@@ -79,6 +79,24 @@ models:
 # diagnosis:
 #   notify_wait_s: 90   # hold the "opened" push this long for the diagnosis, then send it plain
 
+# The NixOS configuration repository this host is built from. The model reads it (the .nix
+# lines that mention the failing service go into the evidence; tools list, read and search
+# it). With pr_enabled, the tier 2 model may open a pull request (GitHub, Gitea/Forgejo) or
+# merge request (GitLab) with a proposed fix on a
+# new branch monaitoring/<host>/incident-<id> (never the default branch, never forced).
+# On NixOS, prefer services.monaitoring.nixosRepo (see the README).
+# nixos:
+#   enabled: true
+#   repo: https://github.com/me/nixos-config   # or file:///etc/nixos; no credentials here
+#   # branch: main                              # default: the remote's default branch
+#   path: hosts/beast                           # where this host's configuration lives
+#   token_file: /etc/monaitoring/github-token   # private repo / pull requests; never in the URL
+#   pr_enabled: false                           # needs token_file and an https:// URL
+#   # forge: gitlab        # github | gitlab | gitea (Forgejo too); detected from the host
+#   # api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
+#   # max_prs_per_day: 3
+#   # refresh_s: 900
+
 # Free text about this host (setup, known quirks); the model reads it with every incident.
 # site_notes: /etc/monaitoring/site-notes.md
 

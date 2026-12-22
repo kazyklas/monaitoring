@@ -1,9 +1,30 @@
 # NixOS VM test: the module starts monaitoring, the OnFailure hook reports a failed unit,
-# monaitoring's own units do not report themselves, and /metrics serves Prometheus text.
+# monaitoring's own units do not report themselves, /metrics serves Prometheus text, and a
+# linked NixOS configuration repository (nixosRepo) is checked out.
 self: {
   name = "monaitoring";
   nodes.machine =
     { pkgs, ... }:
+    let
+      # A tiny configuration repository in the store, fetched over file:// (no network).
+      configRepo =
+        pkgs.runCommand "nixos-config-repo"
+          {
+            nativeBuildInputs = [ pkgs.git ];
+            GIT_AUTHOR_NAME = "t";
+            GIT_AUTHOR_EMAIL = "t@t";
+            GIT_COMMITTER_NAME = "t";
+            GIT_COMMITTER_EMAIL = "t@t";
+          }
+          ''
+            mkdir -p $out/hosts/machine
+            cd $out
+            echo '{ ... }: { services.nginx.enable = true; }' > hosts/machine/default.nix
+            git init --quiet --initial-branch=main
+            git add .
+            git commit --quiet -m init
+          '';
+    in
     {
       imports = [ self.nixosModules.default ];
       services.monaitoring = {
@@ -23,6 +44,12 @@ self: {
           ];
         };
         environmentFile = "/etc/monaitoring-env";
+        nixosRepo = {
+          enable = true;
+          url = "file://${configRepo}";
+          path = "hosts/machine";
+          forge = "gitea"; # read-only here; checks that the option reaches the config
+        };
         settings.metrics.enabled = true;
       };
       environment.etc."monaitoring-env".text = "OPENAI_API_KEY=sk-test";
@@ -58,6 +85,14 @@ self: {
     machine.succeed("journalctl -u 'monaitoring-report@broken.service.service' | grep -q 'Finished\\|Deactivated'")
     machine.succeed("curl -sf http://127.0.0.1:9130/api/health | jq -e '.status == \"ok\"'")
     machine.succeed("curl -sf http://127.0.0.1:9130/ | grep -q '<div id=\"root\">'")
+
+    # The configuration repository is checked out and its tools are offered.
+    machine.wait_until_succeeds(
+        "curl -sf http://127.0.0.1:9130/api/settings | jq -e '.nixos.commit != null and .nixos.branch == \"main\" and .nixos.forge == \"gitea\"'",
+        timeout=60,
+    )
+    machine.succeed("curl -sf http://127.0.0.1:9130/api/settings | jq -e '.tools | index(\"nixos_read_file\")'")
+    machine.succeed("test -f /var/lib/monaitoring/nixos-repo/hosts/machine/default.nix")
     # Prometheus exposition (metrics.enabled), with the failed unit counted.
     machine.succeed("curl -sf http://127.0.0.1:9130/metrics | grep -q '^monaitoring_build_info{'")
     machine.succeed(

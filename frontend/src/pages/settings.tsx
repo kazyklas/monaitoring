@@ -150,6 +150,22 @@ export function SettingsPage() {
             </span>
           </div>
           <div className={row}>
+            <span>NixOS repository</span>
+            <span className="num text-right text-xs text-fg-2">
+              {data.nixos
+                ? [
+                    data.nixos.repo.replace(/^\w+:\/\//, ""),
+                    data.nixos.commit
+                      ? `${data.nixos.branch ?? "?"} @ ${data.nixos.commit.slice(0, 7)}`
+                      : `not fetched${data.nixos.error ? `: ${data.nixos.error}` : ""}`,
+                    data.nixos.pr_enabled
+                      ? `${data.nixos.forge ?? "?"} PRs ${data.nixos.prs_today} / ${data.nixos.max_prs_per_day} today`
+                      : "read-only",
+                  ].join(" · ")
+                : "not linked"}
+            </span>
+          </div>
+          <div className={row}>
             <span>Containers</span>
             <span className="text-fg-2">{data.containers ?? "no socket found"}</span>
           </div>

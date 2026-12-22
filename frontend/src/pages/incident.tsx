@@ -25,6 +25,7 @@ const PART_LABELS: Record<string, string> = {
   resources: "Resources",
   history: "History",
   site_notes: "Site notes",
+  nixos_config: "NixOS config",
   containers: "Containers",
   tool_calls: "Tool calls",
 };
@@ -225,6 +226,20 @@ function DiagnosisCard({
           <p className="mt-1 text-base leading-snug">{r.probable_cause}</p>
         </div>
         <ConfidenceMeter value={r.confidence} adjusted={qc?.original_confidence} />
+        {r.pull_request?.startsWith("https://") && (
+          <p className="text-sm">
+            <span className="text-fg-2">Proposed fix: </span>
+            <a
+              href={r.pull_request}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="text-accent underline underline-offset-2"
+            >
+              {r.pull_request.replace(/^https:\/\/[^/]+\//, "")}
+            </a>
+            <span className="text-fg-2"> (review before merging)</span>
+          </p>
+        )}
         {r.related_change && (
           <p className="text-sm">
             <span className="text-fg-2">Related change: </span>
