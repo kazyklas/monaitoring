@@ -3,6 +3,7 @@
   python3Packages,
   buildNpmPackage,
   nodejs_22,
+  git,
 }:
 let
   pyproject = lib.importTOML ../pyproject.toml;
@@ -69,6 +70,16 @@ python3Packages.buildPythonApplication {
     apprise = [ apprise ];
     anthropic = [ anthropic ];
   };
+
+  # The linked NixOS repository (`nixos:`) is checked out with git. Carried by the package so it
+  # works however the repo is configured (settings, configFile, nixosRepo) and outside the
+  # module; --suffix lets a git in services.monaitoring.path (or the user's PATH) win.
+  makeWrapperArgs = [
+    "--suffix"
+    "PATH"
+    ":"
+    (lib.makeBinPath [ git ])
+  ];
 
   pythonImportsCheck = [
     "monaitoring.app"

@@ -28,7 +28,7 @@ from monaitoring.config import (
 from monaitoring.diagnosis import Diagnoser
 from monaitoring.host import VitalsReader
 from monaitoring.models import Incident, IncidentState, Severity, utcnow
-from monaitoring.nixos_repo import NixosRepo, RepoError
+from monaitoring.nixos_repo import NO_GIT, NixosRepo, RepoError
 from monaitoring.providers import Completion, OpenAIProvider, ProviderError
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
@@ -271,6 +271,24 @@ async def test_unreachable_remote_is_reported_not_raised(tmp_path: Path) -> None
     with pytest.raises(ToolError, match="not checked out"):
         repo.list_files()
     assert "last refresh failed" in repo.context(["nginx.service"])
+
+
+async def test_missing_git_is_reported_at_startup_and_on_every_refresh(
+    tmp_path: Path, remote: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #23: without git on PATH the only trace was "cannot run git
+    (FileNotFoundError)", first seen inside an incident's evidence."""
+    empty = tmp_path / "bin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    with caplog.at_level(logging.ERROR, logger="monaitoring.nixos_repo"):
+        repo = make_repo(tmp_path, remote)
+    assert repo.error == NO_GIT
+    assert "git is not on the service's PATH" in caplog.text
+    assert repo.status()["error"] == NO_GIT
+    assert not await repo.refresh()
+    assert repo.error == NO_GIT
+    assert "pkgs.git" in repo.context(["nginx.service"])
 
 
 async def test_context_shows_how_the_affected_service_is_configured(

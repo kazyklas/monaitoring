@@ -57,7 +57,11 @@ in), `claudeConfigDir` and `claudePackage` set up the `claude-code` provider (se
 `services.monaitoring.nixosRepo` (`enable`, `url`, `branch`, `path`,
 `tokenFile`, `pullRequests`, `pullRequestTiers`, `forge`, `apiUrl`) links the configuration
 repository this host is built from, see
-[NixOS configuration repository](#nixos-configuration-repository). `nix flake check` runs a
+[NixOS configuration repository](#nixos-configuration-repository). With `configFile`, write
+the `nixos:` section into that file yourself (the module cannot read the file, so it warns
+when `nixosRepo` is set too); git comes with the package, so the checkout works either way.
+On a flake revision from before git was part of the package (up to `86e53a3`), add
+`services.monaitoring.path = [ pkgs.git ];` for a `nixos:` section in `configFile`. `nix flake check` runs a
 VM test that fails a unit and expects the incident.
 
 ### Container
@@ -429,8 +433,17 @@ Any other host needs `forge:` set when `pr_enabled` is on (config validation say
 `api_url` when the API is not at the default root, for example GitLab behind a path prefix.
 A read-only checkout works with any https or `file://` remote, whatever the forge.
 
+**git** does the checkout and the pushes, so it must be on the service's PATH. The Nix
+package (which the NixOS module runs) carries its own git, and the container image includes
+it; with `uv tool install` or `pip`, install it from your distribution (`apt install git`,
+`dnf install git`). A `git` you put on the PATH yourself (`services.monaitoring.path` on
+NixOS) comes first. Without git the repository is never fetched: monaitoring logs an error
+at startup, `monaitoring check-config` prints a warning (it still exits 0, because it may run
+where the service does not), and Settings and every incident's evidence say
+"git is not on the service's PATH".
+
 On NixOS use the module instead (the token is passed with `LoadCredential`, so the file may
-stay root-only, as agenix writes it; git is added to the service's PATH):
+stay root-only, as agenix writes it):
 
 ```nix
 services.monaitoring.nixosRepo = {
@@ -501,7 +514,9 @@ Install `monaitoring` where the service can run it. `uv tool install` puts it in
 sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring
 ```
 
-(or adjust `ExecStart=` in the unit files to wherever it lives).
+(or adjust `ExecStart=` in the unit files to wherever it lives). Install `git` from your
+distribution too if you link a [NixOS configuration repository](#nixos-configuration-repository)
+(`nixos:`); nothing else needs it.
 
 ```sh
 cd packaging/systemd

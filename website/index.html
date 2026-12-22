@@ -454,7 +454,7 @@ podman compose up -d                  # or: docker compose up -d</pre>
             </div>
 
             <div class="tabpanel" role="tabpanel" id="p-pip" aria-labelledby="t-pip" hidden>
-              <p>Install system-wide, create the user, drop in the config and the hardened unit.</p>
+              <p>Install system-wide, create the user, drop in the config and the hardened unit. Install <code>git</code> too if you link your NixOS repository.</p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring

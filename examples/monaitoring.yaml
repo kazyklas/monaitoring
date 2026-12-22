@@ -134,7 +134,10 @@ models:
 # pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) with a proposed fix on a new
 # branch monaitoring/<host>/incident-<id> (never the default branch, never forced); one per
 # incident across tiers. Tier 1 on `tools: auto` then gets the nixos_* tools, and only those.
-# On NixOS, prefer services.monaitoring.nixosRepo (see the README).
+# Needs git on the service's PATH (the Nix package and the container image include it;
+# otherwise install it from your distribution). check-config warns when it is missing.
+# On NixOS, prefer services.monaitoring.nixosRepo (see the README); in a configFile this
+# section works too.
 # nixos:
 #   enabled: true
 #   repo: https://github.com/me/nixos-config   # or file:///etc/nixos; no credentials here

@@ -57,7 +57,13 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def _check_config(args: argparse.Namespace) -> int:
-    load_config(args.config)
+    from .nixos_repo import NO_GIT, git_available  # lazy: `report` must stay light
+
+    config = load_config(args.config)
+    if config.nixos.enabled and not git_available():
+        # A warning, not a failure: check-config may run where the service does not (a CI
+        # job, a shell without the unit's PATH), and the config itself is valid.
+        print(f"monaitoring: warning: nixos.enabled: {NO_GIT}", file=sys.stderr)
     print("config ok")
     return 0
 

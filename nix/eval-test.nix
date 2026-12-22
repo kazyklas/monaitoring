@@ -1,7 +1,8 @@
 # Module evaluation test (no VM): `nix build .#checks.x86_64-linux.module-eval`.
 # Evaluates a system with services.monaitoring.claudeCredentialsFile and checks what the
 # module derives from it: the claude-code keys injected into settings (tiers and fallbacks),
-# pkgs.claude-code on the service's PATH, the seed copy units, the folder and its access.
+# pkgs.claude-code on the service's PATH, the seed copy units, the folder and its access;
+# and that the package finds git on its own (the linked NixOS repository).
 {
   self,
   nixpkgs,
@@ -70,6 +71,12 @@ assert check "seed copied before start" (builtins.elem "monaitoring-claude-seed.
 assert check "seed watched" (
   c.systemd.paths.monaitoring-claude-seed.pathConfig.PathChanged
   == "/home/alice/.claude/.credentials.json"
+);
+# Issue #23: git used to be added to the unit's PATH only when the module saw `nixos:` in
+# settings or nixosRepo, so a `nixos:` section in configFile ran without git. The package
+# now carries git in its wrapper, whatever the configuration.
+assert check "git in the package's wrapper" (
+  builtins.elem (lib.makeBinPath [ pkgs.git ]) c.services.monaitoring.package.makeWrapperArgs
 );
 assert check "unfree refused with a clear message" (
   lib.any (lib.hasInfix "allowUnfreePredicate") (failed refused.config)
