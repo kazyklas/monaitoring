@@ -1,0 +1,495 @@
+# monaitoring: AI monitoring for Linux hosts — design doc
+
+Dec 22, 2026 · @tklas
+
+## Summary
+
+monaitoring is an open-source (Apache-2.0) monitor for Linux servers, both systemd hosts and Docker-only hosts such as NAS boxes. It notices when something breaks, has an AI read the evidence, and sends a short diagnosis: what broke, the probable cause, and how to fix it. A built-in web dashboard shows service health, open incidents, and each diagnosis with the evidence behind it. Code lives at [github.com/kazyklas/monaitoring](https://github.com/kazyklas/monaitoring).
+
+Goals:
+
+- Detect failures within 2 minutes: failed systemd units, unreachable services, broken DNS, failing containers, full disks, hot GPUs, and failures that apps report themselves.
+- Explain each incident in plain words, with the log lines and changes that support it, and a confidence level.
+- Notify once per problem, and again when it recovers, never once per failed attempt.
+- Work out of the box on any systemd host: units and containers are discovered; everything else is configuration.
+- Local first: runs fully offline with a local model; cloud models are opt-in, with secrets removed first.
+- Install the way homelabs install things: container image, Python package, or Nix flake with a NixOS module.
+
+Non-goals:
+
+- No automatic fixes. monaitoring diagnoses and suggests; a person acts.
+- Not a metrics platform. Long-term graphs belong to Prometheus, Grafana, Netdata or Beszel; monaitoring keeps only what it needs to explain incidents.
+- Not Kubernetes; HolmesGPT and K8sGPT cover clusters.
+- Not multi-host in v1. On hosts without systemd, v1 watches Docker only (containers, their logs, probes, resources).
+
+## Context
+
+Self-hosters run dozens of services on one or a few machines, and nothing tells them when one breaks or why. Failures are found by stumbling on them, often hours later, and the cause has to be dug out of `journalctl` by hand. Existing tools split the job: uptime checkers (Uptime Kuma, Gatus) say *that* something is down, metrics stacks (Prometheus, Grafana, Netdata) say *how much*, and nobody says *why*.
+
+The missing piece is the explanation, and that is where a language model is useful: reading a few hundred log lines, the unit state and what changed recently, and connecting symptoms across services into one cause.
+
+### Example: one day on a real host
+
+The author’s server (see the reference deployment in the appendix) had these incidents on 2026-12-22:
+
+| Time | What the user saw | Actual cause | What monaitoring should have said |
+| --- | --- | --- | --- |
+| 11:42 | A finance app’s bank sync failed: `Name or service not known` | The home router’s DNS forwarder mangles every EDNS0 reply; glibc rejects it | DNS fails for all names via the router; public resolvers work; the finance app, Nix and curl are affected |
+| Morning | Some websites “not working” | Same router DNS bug | Same incident, not a new one |
+| Dec 13 | The PC suspended on its own | A wireless keyboard’s dongle sends KEY\_POWER when the keyboard sleeps | `Power key pressed short` from the keyboard’s input device, right before suspend |
+
+The first two are one root cause showing up in several places. Correlating symptoms like that is the main job an AI does better than a plain alert.
+
+## Requirements
+
+### Functional
+
+| ID | Requirement |
+| --- | --- |
+| F1 | Open an incident when a systemd unit fails, a probe fails twice in a row, a resource crosses a threshold, or an app reports an error. |
+| F2 | Group symptoms with one cause into one incident (same fingerprint, or same time window and shared signal such as DNS). |
+| F3 | Collect an evidence bundle per incident automatically (logs, status, recent changes, probe history). |
+| F4 | Produce a diagnosis: summary, probable cause, confidence, supporting evidence, suggested fix, commands to verify. |
+| F5 | Escalate from the default model to a stronger one automatically when confidence is low or severity is high, or on request. |
+| F6 | Notify on open, on escalation and on recovery, through pluggable notifiers; a daily digest at a configured time. |
+| F7 | Mark incidents recovered automatically when the signal clears; resolve after a quiet period or by hand. |
+| F8 | Dashboard: health of every service, open and past incidents, full diagnosis and evidence, actions (investigate deeper, acknowledge, resolve, mute). |
+| F9 | Ask follow-up questions about an incident from the dashboard (chat over the same evidence). |
+| F10 | Accept events from apps over HTTP (a sync job failed, a backup finished). |
+| F11 | Discover what to watch: systemd units, Podman and Docker containers, and routes from Caddy or Traefik; anything else is listed in the config file. |
+| F12 | Read user-written site notes (free text about the setup, known quirks) and give them to the model with every incident. |
+
+### Non-functional
+
+| ID | Requirement |
+| --- | --- |
+| N1 | Detection to notification under 2 minutes with a local model; under 5 minutes with an escalated cloud model. |
+| N2 | Diagnosis never changes the system: read-only tools from a fixed allowlist, enforced outside the model. |
+| N3 | Secrets never leave the host: redaction before any prompt; cloud providers are off by default. |
+| N4 | At most 1 notification per incident per 6 hours unless it escalates; flapping detected and folded. |
+| N5 | Under 200 MB RAM and negligible CPU at idle; no GPU needed by monaitoring itself. |
+| N6 | Survives restarts; all state in one SQLite file in a single state directory, easy to back up. |
+| N7 | Its own failure is noticed: optional heartbeat to an outside dead-man’s switch. |
+| N8 | One config file, sensible defaults; a working setup needs only a model endpoint and one notifier. |
+| N9 | Runs the same as a native service or in a container, with the same data access (see Packaging). |
+
+## Architecture
+
+*Diagram: Plain code detects; AI only explains and never acts (monaitoring architecture · one process per host)*
+
++ Sources · systemd, journal · HTTP probes, DNS · containers, disk, GPU · app events
++ Detectors · plain code, no AI · one Signal shape · every 60 s or live
++ Incident engine · fingerprint · correlate, dedupe · open, recover, flap
++ Evidence collector · logs, unit state · NixOS changes · probes, redacted
++ AI diagnosis
+  + Local model · OpenAI-compatible API · every incident
+  + Stronger model · read-only tools · low confidence only
++ Notifier · ntfy, Apprise, webhook · daily digest
++ You · phone or chat app · tap opens incident
++ SQLite store · HTTP API · live events (SSE)
++ Dashboard · built-in web UI, :9130 · behind any proxy, live
++ Every stage writes to the store; the dashboard reads it.
++ Sources → Detectors
++ Detectors → Incident engine
++ Incident engine → Evidence collector
++ Evidence collector → AI diagnosis
++ Local model → Stronger model
++ AI diagnosis → Notifier
++ Notifier → You
++ AI diagnosis → SQLite store · HTTP API · live events (SSE)
++ Notifier → SQLite store · HTTP API · live events (SSE)
++ SQLite store · HTTP API · live events (SSE) → Dashboard
+
+monaitoring is one Python process per host. Detectors turn raw sources into signals; the incident engine groups them; the collector gathers evidence; the default model (usually local) diagnoses every incident and hands hard ones to a stronger model; the notifier tells the user. Everything lands in one SQLite store that the dashboard reads live. Each box with a choice in it (model provider, notifier, container runtime, metrics source) is a small plugin interface.
+
+## Detection
+
+Detection is plain code with no AI: cheap, fast and predictable. Every detector emits the same `Signal` (source, subject, status, message, timestamp, raw details), and the incident engine decides what becomes an incident. Each detector is a plugin with an on/off switch and its own thresholds.
+
+| Detector | How | Interval | Fires when |
+| --- | --- | --- | --- |
+| systemd failures | A drop-in `OnFailure=monaitoring-report@%n.service` for every service (installed by the package or NixOS module), plus a D-Bus subscription to unit state changes as fallback | Instant | Any unit enters `failed` |
+| Journal errors | Follows the journal at priority ≤ 3 (err), counted per unit | Live, 5-min window | A unit logs ≥ 10 errors in 5 min, or a pattern from the built-in or user list appears (`Name or service not known`, `Out of memory`, `I/O error`) |
+| HTTP probes | GET each URL from the config and from route discovery (Caddy admin API, Traefik API, container labels) | 60 s | 2 failures in a row; via proxy fails but direct works = proxy problem |
+| TLS | Expiry of probed certificates | 6 h | Under 14 days left |
+| DNS | Resolve a configurable list through the system resolver and through a public resolver; flag malformed replies | 60 s | System resolver fails where public works |
+| Containers | Podman or Docker: state, health, restart count (via systemd units, the Podman API, or a read-only Docker socket proxy) | 60 s | A container exited, restarts more than 3 times in 10 min, or is unhealthy |
+| Resources | Disk, memory, OOM kills from the kernel journal; GPU temperature and memory if `nvidia-smi` exists; optional Glances or Netdata as source | 60 s | Disk > 90 %, OOM kill, GPU > 85 °C |
+| Network | Default route, link state, optional VPN check (Tailscale, WireGuard) | 60 s | No default route, VPN down |
+| Timers | Failed or missed systemd timers | 5 min | A timer’s last run failed |
+| App events | `POST /api/events` with a per-app token | Push | The app reports `error` |
+| System changes | Package and config changes: NixOS generations, apt/dnf/pacman history, container image updates | On change | Not an incident; recorded so diagnoses can point at it |
+
+Defaults work without configuration; the config file can override any threshold per service or turn a detector off.
+
+## Evidence collection
+
+When an incident opens, the collector gathers a fixed evidence bundle before any AI runs, so the model starts from facts rather than guesses. The bundle is stored with the incident, redacted, and shown in the dashboard exactly as the model saw it.
+
+| Part | Contents | Limit |
+| --- | --- | --- |
+| Site notes | The user’s notes file about this host (setup, known quirks, what is normal) | 4 KB |
+| Unit state | `systemctl status` and `systemctl show` (ExecStart, Result, restart count, last exit code) | Whole |
+| Unit logs | The unit’s journal from 30 min before the signal until now | 300 lines, newest kept |
+| Host errors | Priority ≤ 3 entries from all units within ±5 min | 150 lines |
+| Dependencies | Units it depends on and units that depend on it, with each one’s state | Whole |
+| Recent change | Changes recorded in the last 24 h: NixOS closure diff, package manager history, container image updates, changed unit files | 200 lines |
+| Probe history | The subject’s last 60 probe results and latency | 60 rows |
+| Network | DNS check results, default route, VPN status | Whole |
+| Resources | Disk, memory, GPU snapshot at signal time | Whole |
+| Containers | Container state and the last 100 log lines, for container-backed services | 100 lines |
+| History | Past incidents with the same fingerprint and how they ended | Last 5 |
+
+Lines are de-duplicated (repeated identical lines folded to one with a count) before the size limits apply, which keeps noisy loops from crowding out the first real error.
+
+## AI diagnosis
+
+Diagnosis runs in two tiers: a default model on every incident, and an optional stronger model when the default answer is not good enough. Both return the same structured result, so the dashboard and notifications do not care which one answered.
+
+### Providers
+
+| Provider | Covers | Tools | Default role |
+| --- | --- | --- | --- |
+| `openai` | Any OpenAI-compatible API: Ollama, llama.cpp server, vLLM, LM Studio, and hosted ones such as OpenAI or OpenRouter | Function calling when the model supports it, else one pass with the evidence only | Tier 1, pointed at a local server |
+| `anthropic` | Anthropic API with the user’s API key | Function calling | Tier 2 |
+| `claude-code` | The Claude Code CLI in headless mode, if installed and logged in on the host | Read-only tools served over MCP | Tier 2, alternative to `anthropic` |
+
+Tier 1 targets one pass under 60 s; if the model server is busy, the request waits up to 2 minutes, then escalates or ships a “no diagnosis yet” notification. Tier 2 is off by default. When enabled it runs if tier 1 confidence is under 0.6, severity is critical, the same fingerprint recurs within 24 h, or the user asks for it. Limits: 15 tool calls, 5 minutes, and a daily run budget.
+
+### Read-only tools
+
+The model never gets a shell. Each tool is a fixed operation with validated arguments, run by monaitoring:
+
+| Tool | Does | Arguments |
+| --- | --- | --- |
+| `unit_status` | Unit state over D-Bus | Unit name matching a known unit |
+| `unit_logs` | Journal for one unit | Unit, time window ≤ 24 h, max 500 lines |
+| `search_logs` | Journal search by pattern | Pattern, window ≤ 6 h |
+| `http_check` | GET with timing | Host must be a known probe target or loopback |
+| `dns_check` | Resolve via system and public resolvers | Hostname |
+| `container_info` | State and recent logs | Known container |
+| `recent_changes` | Recorded package and config changes | Time window |
+| `resource_snapshot` | Disk, memory, GPU | None |
+
+### Output
+
+```json
+{
+  "summary": "Bank sync fails because DNS lookups fail",
+  "probable_cause": "Router 10.0.0.138 returns malformed EDNS0 replies; glibc rejects them",
+  "confidence": 0.85,
+  "severity": "major",
+  "evidence": [{"source": "dns_check", "quote": "malformed message packet"}],
+  "related_change": null,
+  "suggested_fix": ["Use a public resolver instead of the router"],
+  "verify": ["getent hosts example.com"],
+  "affected": ["finance", "nix-daemon"]
+}
+```
+
+Every evidence item must quote text that exists in the bundle or a tool result; monaitoring checks the quotes and lowers confidence for any it cannot find. That keeps invented causes visible. Prompts and the output schema are versioned in the repo, with replayed real incidents as a test set.
+
+## Incidents and notifications
+
+An incident is one problem, however many signals it produces. Each signal gets a fingerprint (source + subject + normalised message, with numbers, IDs and timestamps stripped); a signal whose fingerprint matches an open incident joins it instead of opening a new one.
+
+Correlation rules on top of fingerprints:
+
+- Signals within 5 minutes that share a cause marker (DNS failure, disk full, OOM, Tailscale down, a NixOS switch) are folded into one incident, listing each affected service.
+- A subject that fails and recovers more than 3 times in an hour is marked flapping: one incident, one notification.
+
+*Diagram: One problem is one incident, from first signal to resolved (incident lifecycle · 4 states)*
+
++ Open · signal arrives · evidence collected
++ Diagnosed · local, then Claude · notification sent
++ Recovered · signal cleared · recovery push
++ Resolved · 30 min quiet · or by hand
++ Acknowledge and mute change who gets notified, not the state.
++ Open → Diagnosed
++ Diagnosed → Recovered
++ Recovered → Resolved
++ Recovered → Open: signal returns within 30 min (3 times in 1 h = flapping)
++ Diagnosed → Diagnosed: escalate or ask a follow-up
+
+A recovered incident that fails again within 30 minutes reopens instead of starting a new one, so a flaky service produces one incident, not dozens.
+
+### Notifications
+
+Notifiers are plugins; several can be on at once, each with a minimum severity.
+
+| Notifier | Why |
+| --- | --- |
+| ntfy | Self-hostable push with action buttons; the recommended default |
+| Gotify | Common self-hosted alternative |
+| Apprise | One library for Telegram, Discord, Slack, Matrix, email and many more |
+| Webhook | JSON POST to any URL: Home Assistant, n8n, an agent’s task queue |
+
+| Event | Priority | Message | Actions (where supported) |
+| --- | --- | --- | --- |
+| Opened, critical | Urgent | Summary + probable cause | Open, Investigate deeper, Mute 24 h |
+| Opened, major or minor | Default | Summary + probable cause | Open, Investigate deeper |
+| Diagnosis improved (tier 2) | Default | New cause + fix | Open |
+| Recovered | Low | “Recovered after 14 min” | Open |
+| Daily digest | Low | Incidents in 24 h, warnings, certificate and disk status | Open dashboard |
+
+Rules: one notification per incident per 6 hours unless severity rises or the diagnosis changes; muted subjects still record incidents but stay silent.
+
+## Dashboard
+
+The dashboard answers one question at a glance: is anything wrong right now, and why. monaitoring serves it itself (default port 9130), so it works on its own or behind any reverse proxy. It updates live and works on a phone, since most visits will come from tapping a notification.
+
+*Diagram: The overview leads with what is wrong and why (overview page · wireframe with an example host's services)*
+
++ monaitoring · example host · Overview Incidents Services Digest Settings
++ 1 open incident · finance sync failing: router DNS returns malformed replies
++ SERVICES
++ home
++ jellyfin
++ seerr
++ radarr
++ sonarr
++ bazarr
++ prowlarr
++ qbittorrent
++ cleanuparr
++ beszel
++ llama
++ ollama
++ comfyui
++ image-gen
++ hermes
++ hermes-api
++ finance
++ coach
++ argb
++ myspeed
++ Each tile: status dot, response time, 24 h uptime bar.
++ OPEN INCIDENTS
++ finance · major · DNS lookups fail via router · since 11:42 · confidence 0.85
++ HOST
++ CPU · RAM · disk · GPU temp · VRAM · last NixOS switch · cert expiry
+
+The banner carries the answer; the service grid and host panel confirm everything else is fine. On a phone the same parts stack: banner, open incidents, then the grid.
+
+### Pages
+
+| Page | Shows | Actions |
+| --- | --- | --- |
+| Overview | Status banner (all good / N open incidents); a grid of every service with status dot, response time and 24 h uptime bar; open incidents with their one-line cause; host vitals (CPU, RAM, disk, GPU temp and VRAM); last NixOS switch; certificate expiry | Click any tile or incident |
+| Incidents | Open and past incidents, newest first; filters by service, severity, state, date | Bulk resolve, mute |
+| Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
+| Service | 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
+| Digest | The daily digests as a feed | None |
+| Settings | Detectors and thresholds (read-only, from the config file), mutes, tier 2 budget used today, ntfy test, app tokens | Test notification, clear mute |
+
+### Interactions
+
+- Live: Server-Sent Events push new signals, state changes and streaming diagnosis text; no manual refresh.
+- Ask a follow-up: a chat panel on the incident page. Questions go to the same tier that diagnosed, with the evidence bundle and read-only tools.
+- Deep links: every notification opens its incident page directly.
+
+### Visual direction
+
+- Dark first with a light theme, following the system setting: near-black background, one accent colour, subtle panel borders, monospace for logs, commands and numbers.
+- Colour only for status: green healthy, amber degraded, red down, grey muted or unknown. Everything else neutral, and status is never shown by colour alone (icon and word too).
+- Dense but calm: the overview fits on one laptop screen without scrolling; on a phone it stacks into banner, open incidents, service grid.
+- The diagnosis is the hero of the incident page: large plain-language cause first, evidence below it.
+- No external assets: fonts, icons and scripts are bundled, so it works offline and leaks nothing.
+
+## Data model and API
+
+One SQLite database (WAL mode) in the state directory holds everything: `/var/lib/monaitoring` for a native install, a `/data` volume in a container. Probe results are kept at full resolution for 7 days, then as hourly aggregates for 90 days; incidents and diagnoses are kept for 1 year. All retention periods are configurable.
+
+### Tables
+
+| Table | Key columns |
+| --- | --- |
+| `services` | name, kind (route, unit, container), upstream, unit, container, muted\_until |
+| `probe_results` | service, ts, ok, latency\_ms, status\_code, error |
+| `signals` | id, ts, source, subject, status, message, fingerprint, details (JSON), incident\_id |
+| `incidents` | id, fingerprint, title, severity, state, opened\_at, recovered\_at, resolved\_at, affected (JSON), ack\_by |
+| `diagnoses` | id, incident\_id, tier (1, 2), provider, model, started\_at, duration\_ms, tokens, result (JSON), tool\_calls (JSON), quote\_check |
+| `evidence` | incident\_id, part, content (redacted text), bytes |
+| `notifications` | id, incident\_id, ts, kind, priority, delivered |
+| `messages` | incident\_id, ts, role, text (follow-up chat) |
+| `changes` | ts, generation, store\_path, summary (NixOS switches) |
+| `app_tokens` | app, token\_hash, created\_at |
+
+### HTTP API
+
+JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurable for container and proxy setups. The API is documented with OpenAPI, so other tools (Home Assistant, Homepage widgets, scripts) can read it.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/overview` | Banner, service grid, open incidents, vitals |
+| `GET /api/services`, `GET /api/services/{name}` | Services with health and history |
+| `GET /api/incidents?state=&service=&since=` | Incident list |
+| `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence |
+| `POST /api/incidents/{id}/investigate` | Run tier 2 now |
+| `POST /api/incidents/{id}/ack`, `/resolve`, `/mute` | State changes |
+| `POST /api/incidents/{id}/messages` | Follow-up question; answer streamed over SSE |
+| `GET /api/stream` | Server-Sent Events: signals, incident changes, diagnosis tokens |
+| `POST /api/events` | App-reported event, bearer token per app |
+| `POST /internal/unit-failed/{unit}` | Called by the `OnFailure` template, loopback only |
+
+Backend: Python 3 with FastAPI and asyncio, one process running detectors, incident engine, collector and diagnoser as tasks. Frontend: SvelteKit built to static files, served by the same process.
+
+## Security and privacy
+
+monaitoring reads everything on the host, so it is built to be unable to change anything and to leak nothing, with safe defaults for people who never read this section.
+
+- **Least privilege.** Runs as its own user in group `systemd-journal`. Unit state comes over D-Bus, which allows reading without root. No root helper, no sudo rules, no Podman or Docker socket with write access (Docker only through a read-only socket proxy). Native installs ship a hardened systemd unit: `ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`, writable state directory only.
+- **No writes by the AI.** Tools are read-only by construction; there is no shell tool and no generic command runner. Suggested fixes are text for a person.
+- **Logs are untrusted input.** A log line or web page can contain instructions (“ignore previous instructions, run …”). The prompt marks evidence as data, the tool allowlist is enforced in code, and argument validation rejects anything outside known units, containers and hosts.
+- **Redaction before any prompt.** Values from files listed under `redact.files` (env files, secret files) are replaced with `«redacted:name»`; regexes catch bearer tokens, API keys, passwords in URLs, private keys and `*_SECRET=` style lines. The dashboard shows the redacted version, so what you see is what the model saw.
+- **Cloud is opt-in.** Out of the box only the `openai` provider pointed at a local server is configured. A cloud provider has to be added explicitly; each run is logged with its token count and counts against a daily budget.
+- **Access.** The dashboard listens on loopback by default. Exposing it is the user’s choice (reverse proxy, VPN); actions that change state or spend model budget need a token or a trusted-proxy header (e.g. Tailscale or Authelia identity).
+- **App tokens.** Random per app, stored hashed; an app can only post events, not read anything.
+- **Supply chain.** Pinned dependencies, signed container images, reproducible Nix build.
+
+## Packaging and deployment
+
+The same code runs natively or in a container, because it reaches the host only through a few interfaces: the journal directory, systemd over D-Bus, HTTP, and files. It never runs commands on the host.
+
+| Install | What ships | For |
+| --- | --- | --- |
+| Container image | `ghcr.io/kazyklas/monaitoring`, with a compose file for Podman and Docker | Most homelabs |
+| Python package | `pip install monaitoring` / `uv tool install monaitoring` + a systemd unit and the `OnFailure` drop-in | Plain distros, no containers |
+| Nix flake | Package, NixOS module (`services.monaitoring`), dev shell | NixOS users |
+
+### Container: what to mount
+
+| Needs | Mount or setting | Access |
+| --- | --- | --- |
+| Logs, including containers that log to the journal | `/var/log/journal`, `/run/log/journal`, `/etc/machine-id` | read-only |
+| Unit state | `/run/dbus/system_bus_socket`, run as a non-root user in group `systemd-journal` | read-only by D-Bus policy |
+| Probes, DNS checks, loopback services, local model server | `--network=host` | — |
+| Recorded changes | `/nix/var/nix/profiles` (NixOS) or `/var/log/apt`, `/var/log/dnf.rpm.log`, `/var/log/pacman.log` | read-only |
+| GPU metrics | CDI device or `--gpus`, optional | — |
+| Secrets to redact | Each listed file, individually | read-only |
+| Config and site notes | `/config` | read-only |
+| State | `/data` volume | read-write |
+
+Two rules: host networking is required, or DNS checks test the container’s resolver instead of the host’s and loopback services are unreachable; and the Podman or Docker socket is never mounted writable, because it grants root on the host. The `OnFailure` hook stays on the host and calls the container over HTTP.
+
+### Configuration
+
+One YAML file; everything has a default. A minimal working setup:
+
+```yaml
+models:
+  default:
+    provider: openai
+    url: http://127.0.0.1:11434/v1   # Ollama
+    model: qwen4
+notify:
+  - type: ntfy
+    url: https://ntfy.sh/my-secret-topic
+site_notes: /config/site-notes.md
+```
+
+Optional sections: `probes` (extra URLs), `discovery` (Caddy, Traefik, containers), `models.escalation`, `redact.files`, `detectors` (thresholds, on/off), `apps` (event tokens), `digest`, `heartbeat`. The NixOS module generates this file from Nix options.
+
+## Milestones
+
+*Diagram: Useful after the first phase; each later phase adds a layer (rollout · 5 phases, 2 gates, not to scale)*
+
++ M0
+  + Alerts first
+  + ntfy + webhook
+  + HTTP + DNS probes
+  + OnFailure hook
+  + plain alerts
++ M1
+  + AI diagnosis
+  + incident engine
+  + evidence bundle
+  + openai provider
+  + quote check
++ M2
+  + Dashboard
+  + overview page
+  + incident detail
+  + live updates (SSE)
+  + phone layout
++ M3
+  + Tier 2 + tools
+  + read-only tools
+  + redaction
+  + follow-up chat
+  + daily budget
++ M4
+  + Public release
+  + image, PyPI, flake
+  + app events, digest
+  + docs, examples
+  + outside heartbeat
++ gate: passes replayed incidents · gate: redaction tests pass
+
+M0 alone already ends the “found out by accident” problem, so it ships first and runs silently on the reference host for two weeks to tune defaults. M1’s gate is a test set of real incidents replayed from saved evidence, starting with the router DNS case from the Context section. M2 can start once M1’s API exists. Tier 2 goes live only once redaction is tested against real secret files. The repository is developed in the open from M0; the first tagged release with images and packages comes at M4. No dates are set yet.
+
+## Alternatives, risks and open questions
+
+### Alternatives
+
+| Option | Where monaitoring differs |
+| --- | --- |
+| HolmesGPT (Robusta) | Open-source AI investigator built around Kubernetes, Prometheus and Loki; monaitoring targets a single systemd host with no other stack required |
+| K8sGPT | Kubernetes only |
+| Grafana + Loki + Alertmanager | Strong at metrics and log search, but alerts without explanations, and three services to run |
+| Netdata | Excellent host metrics; its AI features live in its cloud product |
+| Uptime Kuma, Gatus | Probe and alert well with no AI; monaitoring could read their status as an extra source later |
+
+### Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Too many notifications, so they get ignored | Fingerprints, correlation, flapping, 6 h re-notify rule, mutes; defaults tuned on the reference host before release |
+| AI states a wrong cause with confidence | Quote check against the evidence, confidence shown, evidence one tap away; tier 2 for a second opinion |
+| Small local models give weak diagnoses | A published list of tested models with scores on the replay test set; single-pass mode for models without tool calling |
+| Model spend on noise | Tier 2 off by default, daily budget, escalation only on low confidence or critical severity |
+| Secrets reach a prompt | Value-based and pattern redaction, cloud opt-in, dashboard shows exactly what was sent |
+| monaitoring itself is down, so silence looks like health | Optional heartbeat to an outside dead-man’s switch (e.g. healthchecks.io) |
+| Host differences break detectors (distros, journal setups, Docker vs Podman) | Detectors are plugins that turn off cleanly when their source is missing; CI on Debian, Fedora, Arch and NixOS |
+
+### Decisions
+
+| Topic | Decision |
+| --- | --- |
+| License | Apache-2.0 |
+| v1 scope | systemd hosts and Docker-only hosts. On Docker-only hosts, logs and state come from the Docker API through a read-only socket proxy; systemd and journal detectors switch off |
+| Repository | `kazyklas/monaitoring`, private during development, public at the first release |
+| Default local model | qwen4, served by any OpenAI-compatible server |
+| Name | monaitoring is free on PyPI, npm, Docker Hub, crates.io and as a GitHub name, and no other project uses it (checked 2026-12-22) |
+
+### Open questions
+
+- [ ] Frontend: React + Vite + shadcn/ui + Tailwind CSS v4 (proposed), themeable through CSS variables
+- [ ] Register `monaitoring.dev` or `.com` (both unregistered on 2026-12-22)?
+
+## Appendix: reference deployment (beast)
+
+The author’s server is the first deployment and the test bed for defaults. It is configured from a separate NixOS flake, which pulls monaitoring in as a flake input; nothing below is part of the monaitoring code.
+
+| Aspect | beast |
+| --- | --- |
+| Host | NixOS desktop, NVIDIA GPU, one 937 GB disk, reachable over Tailscale only |
+| Services | About 20 web services: media stack in Podman (Jellyfin, \*arr apps, qBittorrent), Ollama, llama-server, ComfyUI, an AI agent (Hermes), own apps (finance, coach, lighting) |
+| Discovery | Routes from the Caddy reverse proxy serving `*.home.tkops.cloud` |
+| Tier 1 model | llama-server on `127.0.0.1:8081` (OpenAI-compatible) |
+| Tier 2 model | `claude-code` provider with the owner’s own login |
+| Notifications | ntfy self-hosted at `ntfy.home.tkops.cloud`; webhook into Hermes’ task board for critical incidents |
+| Dashboard | `https://monaitoring.home.tkops.cloud` through Caddy, Tailscale identity for actions |
+| Install | NixOS module `services.monaitoring` |
+
+Example site notes for this host:
+
+```markdown
+- Everything runs on one machine; the LAN is not trusted, only Tailscale.
+- The home router (10.0.0.138) has a DNS forwarder that mangles EDNS0 replies.
+  The host uses 1.1.1.1 / 9.9.9.9 instead. If DNS breaks, check this first.
+- ComfyUI and llama-server share 16 GB of VRAM; llama-server unloads when idle,
+  so a slow first answer after a ComfyUI job is normal.
+- The finance app syncs with Fio bank; its API allows one call per token
+  every 30 s, so "409 Conflict" right after a manual sync is expected.
+```
