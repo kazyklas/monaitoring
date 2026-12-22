@@ -12,6 +12,7 @@
 #                         model = "gpt-5"; api_key_env = "OPENAI_API_KEY"; } ];
 #       };
 #       discovery.caddy.enabled = true;
+#       metrics.enabled = true;  # Prometheus / OpenTelemetry scrape on :9130/metrics
 #     };
 #     # Secrets (the ntfy topic URL, app tokens) do not belong in the Nix store: put the
 #     # whole config in a file that agenix/sops-nix writes, and point configFile at it.
@@ -85,6 +86,7 @@ in
           models.default = { provider = "openai"; url = "http://127.0.0.1:11434/v1"; };
           detectors.dns.names = [ "example.com" ];
           discovery.caddy.enabled = true;
+          metrics.enabled = true; # GET /metrics for Prometheus or an OTel Collector
         }
       '';
       description = ''

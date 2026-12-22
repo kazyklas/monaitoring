@@ -20,7 +20,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
@@ -31,6 +31,9 @@ from .providers import Provider, ProviderError
 from .redact import Redactor
 from .store import Store
 from .tools import ToolBox, ToolSession
+
+if TYPE_CHECKING:
+    from .metrics import Metrics
 
 log = logging.getLogger(__name__)
 
@@ -251,6 +254,7 @@ class Diagnoser:
         self.store = store
         self.toolbox = toolbox
         self._slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
+        self.metrics: Metrics | None = None
         # The first provider of each tier; `fallbacks` holds the rest of its chain, built from
         # the tier's `fallbacks` config in the same order.
         self.tiers: dict[int, Provider] = {}
@@ -406,6 +410,7 @@ class Diagnoser:
                 tool_calls=_calls(session),
             )
             log.warning("diagnosis tier %d of #%d failed: %s", tier, incident.id, error)
+            self._observe(provider, tier, started, session, ok=False)
             return None
         check = quote_check(result, parts | (session.results_text() if session else {}))
         self.store.finish_diagnosis(
@@ -417,7 +422,40 @@ class Diagnoser:
             result=result.model_dump(mode="json") | {"prompt_version": PROMPT_VERSION},
             quote_check=check,
         )
+        self._observe(
+            provider,
+            tier,
+            started,
+            session,
+            ok=True,
+            tokens=completion.tokens,
+            confidence=result.confidence,
+        )
         return result
+
+    def _observe(
+        self,
+        provider: Provider,
+        tier: int,
+        started: float,
+        session: ToolSession | None,
+        *,
+        ok: bool,
+        tokens: int | None = None,
+        confidence: float | None = None,
+    ) -> None:
+        if self.metrics is None:
+            return
+        self.metrics.diagnosis(
+            tier=tier,
+            provider=provider.name,
+            model=provider.model,
+            ok=ok,
+            seconds=time.monotonic() - started,
+            tokens=tokens,
+            tool_calls=len(session.calls) if session else 0,
+            confidence=confidence,
+        )
 
     async def answer(self, incident: Incident, question: str) -> str:
         """A follow-up question, answered by the tier that last diagnosed (else tier 1)."""

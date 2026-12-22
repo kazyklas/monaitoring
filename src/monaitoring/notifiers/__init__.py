@@ -12,7 +12,7 @@ import importlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
@@ -20,6 +20,9 @@ from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
 from ..models import Severity, utcnow
 from ..store import OutboxRow, Store
+
+if TYPE_CHECKING:
+    from ..metrics import Metrics
 
 log = logging.getLogger(__name__)
 
@@ -296,6 +299,7 @@ class Outbox:
         self.store = store
         self.notifiers = {n.name: n for n in notifiers}
         self.rules = rules
+        self.metrics: Metrics | None = None
 
     def enqueue(self, event: Event, now: datetime | None = None) -> int:
         """Queue one notification per notifier whose severity filter accepts the incident."""
@@ -369,6 +373,7 @@ class Outbox:
                     self._failed(row, exc, now)
                 else:
                     self.store.mark_sent(row.id, now)
+                    self._count(row.notifier, "sent")
                     sent += 1
         return sent
 
@@ -378,17 +383,25 @@ class Outbox:
         if is_permanent(exc) or expired:
             log.error("giving up on notification %s via %s: %s", row.id, row.notifier, error)
             self.store.mark_failed_attempt(row.id, error, None)
+            self._count(row.notifier, "dropped")
             return
+        self._count(row.notifier, "retry")
         delay = min(10 * 2 ** (row.attempts + 1), MAX_BACKOFF_S)
         log.warning(
             "notification %s via %s failed (%s); retry in %ss", row.id, row.notifier, error, delay
         )
         self.store.mark_failed_attempt(row.id, error, now + timedelta(seconds=delay))
 
+    def _count(self, notifier: str, outcome: str) -> None:
+        if self.metrics is not None:
+            self.metrics.deliveries.labels(notifier, outcome).inc()
+
     async def run_forever(self, interval_s: float = 5) -> None:
         while True:
             try:
                 await self.deliver_pending()
+                if self.metrics is not None:
+                    self.metrics.loop_done("outbox")
             except asyncio.CancelledError:
                 raise
             except Exception:

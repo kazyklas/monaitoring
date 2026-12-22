@@ -9,7 +9,7 @@ the dashboard (M2), tier 2 with read-only tools, the `claude-code` provider and 
 chat with tools (M3), and the release pieces (M4): journal, container, disk/memory/GPU/OOM,
 TLS and network detectors, Caddy/Traefik route discovery, Gotify and Apprise, the daily
 digest, the outside heartbeat, the container image, the PyPI release workflow and the Nix
-flake with a NixOS module. No release is tagged yet.
+flake with a NixOS module. Since then: Prometheus/OpenTelemetry metrics on `/metrics`. No release is tagged yet.
 
 ## Install
 
@@ -425,6 +425,97 @@ Digest page, and a digest missed while monaitoring was down is sent at the next 
 The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every
 minute while monaitoring is healthy, and stops while notifications are being dropped, so
 the outside service raises the alarm when monaitoring cannot.
+
+## Prometheus and OpenTelemetry metrics
+
+monaitoring can expose metrics about itself, so a Prometheus, VictoriaMetrics, Grafana
+Alloy or OpenTelemetry stack sees what it sees: which probes are down, how many incidents
+are open, whether notifications get through, how long and how well the AI diagnoses run.
+Off by default:
+
+```yaml
+metrics:
+  enabled: true
+  token_file: /etc/monaitoring/metrics-token   # optional
+```
+
+`GET /metrics` then serves the Prometheus text format (0.0.4), or OpenMetrics 1.0 when the
+scraper asks for it in `Accept` (Prometheus does). It lives on the API's listen address and
+port, and is as open as the rest of the read-only API (loopback by default). When
+monaitoring listens beyond loopback, set `token_file`: every scrape must then send
+`Authorization: Bearer <token>`, and an empty or unreadable file locks the endpoint rather
+than opening it. The file is read on every scrape, so rotation needs no restart. If you set
+`server.allowed_hosts`, include the name or address Prometheus scrapes (loopback is always
+allowed).
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: monaitoring
+    authorization:
+      credentials_file: /etc/prometheus/monaitoring-token   # only with token_file
+    static_configs:
+      - targets: ["127.0.0.1:9130"]
+```
+
+For OpenTelemetry, scrape the same endpoint with the Collector's `prometheus` receiver and
+export it anywhere with OTLP; the names follow the
+[Prometheus naming practices](https://prometheus.io/docs/practices/naming/) and the
+[OpenTelemetry Prometheus compatibility spec](https://opentelemetry.io/docs/specs/otel/compatibility/prometheus_and_openmetrics/)
+(base units in the name, `_total` on counters), so they map 1:1 in both directions.
+`job`/`instance` come from your scrape config, as usual.
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `monaitoring_build_info` | gauge | `version` | Always 1. |
+| `monaitoring_incidents` | gauge | `state` (open, diagnosed, recovered), `severity` | Incidents not resolved yet. All 9 combinations are always present. |
+| `monaitoring_incident_events_total` | counter | `kind` (opened, reopened, flapping, escalated, updated, recovered, baseline, improved), `severity` | Incident lifecycle events from the engine. |
+| `monaitoring_signals_total` | counter | `source` (probe, systemd, dns, tls, disk, journal, container, `app:<name>`, ...), `status` (ok, failing) | Signals from detectors, the hook and apps. |
+| `monaitoring_probe_success` | gauge | `probe` | 1 if the probe's last check succeeded, else 0 (like blackbox exporter's `probe_success`). |
+| `monaitoring_probe_checks_total` | counter | `probe`, `result` (success, failure) | HTTP probe requests. |
+| `monaitoring_probe_duration_seconds` | histogram | `probe` | Probe request duration. |
+| `monaitoring_tls_certificate_expiry_timestamp_seconds` | gauge | `target` (host:port) | When the certificate expires. |
+| `monaitoring_detector_runs_total` | counter | `detector`, `outcome` (ok, error) | Detector checks; `error` means the check itself crashed. |
+| `monaitoring_detector_run_duration_seconds` | histogram | `detector` | How long one check took. |
+| `monaitoring_detector_last_success_timestamp_seconds` | gauge | `detector` | Freshness: the last check that did not crash. |
+| `monaitoring_loop_last_success_timestamp_seconds` | gauge | `loop` (sweep, outbox, discovery) | Freshness of the internal loops. |
+| `monaitoring_diagnosis_runs_total` | counter | `tier`, `provider`, `model`, `outcome` (success, failure) | AI diagnosis attempts; each provider tried in a fallback chain counts once. |
+| `monaitoring_diagnosis_duration_seconds` | histogram | `tier` | Wall time of a run, tool calls included. |
+| `monaitoring_diagnosis_tokens_total` | counter | `tier`, `provider`, `model` | Tokens used (input plus output, as the provider reports them). |
+| `monaitoring_diagnosis_tool_calls_total` | counter | `tier` | Read-only tool calls made by the model. |
+| `monaitoring_diagnosis_confidence_ratio` | histogram | `tier` | Confidence of successful diagnoses after the quote check, 0 to 1. |
+| `monaitoring_diagnoses_in_progress` | gauge | | Investigations running now. |
+| `monaitoring_escalation_daily_budget`, `monaitoring_escalation_budget_remaining` | gauge | | Tier 2 runs per UTC day, and left today (only with `models.escalation`). |
+| `monaitoring_notification_deliveries_total` | counter | `notifier` (`ntfy:0`, ...), `outcome` (sent, retry, dropped) | Delivery attempts. |
+| `monaitoring_notifications_pending` | gauge | | Queued, not delivered yet. |
+| `monaitoring_notifications_failed` | gauge | | Given up on since that notifier's last success; > 0 means `/api/health` is degraded. |
+| `monaitoring_app_events_total` | counter | `app`, `outcome` (accepted, rate_limited) | Events posted to `/api/events`. |
+| `monaitoring_discovery_up` | gauge | `proxy` (caddy, traefik) | 1 if the last route discovery worked (only with discovery on). |
+| `monaitoring_discovered_probes` | gauge | | Probe targets found in the proxies' routes. |
+| `monaitoring_heartbeat_last_success_timestamp_seconds` | gauge | | Last successful dead-man's-switch ping (after the first one). |
+| `monaitoring_digest_last_sent_timestamp_seconds` | gauge | | Last daily digest (only with `digest.enabled`). |
+
+Plus the standard `process_*` and `python_*` metrics. Labels only ever hold values that come
+from your config or from the code (probe, notifier, app and detector names, tiers, models,
+severities); never an incident ID, a host's unit name, a message or a timestamp, so the
+number of series stays flat however many incidents you have. With 20 probes and two
+notifiers a scrape is about 600 series, most of them histogram buckets. Event counters
+reset when monaitoring restarts, which `rate()` and `increase()` handle; incident and
+outbox gauges are read from the database at scrape time. Host metrics (CPU, disk, memory)
+are deliberately not duplicated: run node_exporter for those.
+
+Example alerts:
+
+```yaml
+- alert: MonaitoringNotificationsFailing
+  expr: monaitoring_notifications_failed > 0
+- alert: MonaitoringDetectorStale       # a detector stopped completing checks
+  expr: time() - monaitoring_detector_last_success_timestamp_seconds > 600
+- alert: MonaitoringCriticalIncident
+  expr: sum(monaitoring_incidents{severity="critical",state!="recovered"}) > 0
+- alert: MonaitoringProbeDown
+  expr: monaitoring_probe_success == 0
+```
 
 ## Contributing
 

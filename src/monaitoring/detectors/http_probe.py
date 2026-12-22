@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from typing import Final
 
 import httpx
@@ -31,6 +32,7 @@ class HttpProbeDetector:
         *,
         interval_s: float = 60,
         failures_to_open: int = 2,
+        observe: Callable[[str, float, bool], None] | None = None,
     ) -> None:
         self.probes = probes
         self.client = client
@@ -38,6 +40,8 @@ class HttpProbeDetector:
         self.interval_s = interval_s
         self.failures_to_open = failures_to_open
         self._streak: dict[str, int] = {}
+        self.observe = observe  # (probe name, seconds, ok), for the metrics
+        self.last_ok: dict[str, bool] = {}  # result of each probe's latest check
 
     async def check(self) -> list[Signal]:
         # Concurrent, so a few hung probes cannot push detection past the 2 minute goal.
@@ -65,6 +69,9 @@ class HttpProbeDetector:
             error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
         latency = (time.perf_counter() - started) * 1000
         now = utcnow()
+        self.last_ok[probe.name] = ok
+        if self.observe is not None:
+            self.observe(probe.name, latency / 1000, ok)
         self.store.add_probe_result(probe.name, now, ok, latency, status, error)
 
         if ok:

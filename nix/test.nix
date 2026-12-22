@@ -1,5 +1,5 @@
 # NixOS VM test: the module starts monaitoring, the OnFailure hook reports a failed unit,
-# and monaitoring's own units do not report themselves.
+# monaitoring's own units do not report themselves, and /metrics serves Prometheus text.
 self: {
   name = "monaitoring";
   nodes.machine =
@@ -23,6 +23,7 @@ self: {
           ];
         };
         environmentFile = "/etc/monaitoring-env";
+        settings.metrics.enabled = true;
       };
       environment.etc."monaitoring-env".text = "OPENAI_API_KEY=sk-test";
       environment.systemPackages = [ pkgs.curl pkgs.jq ];
@@ -57,5 +58,11 @@ self: {
     machine.succeed("journalctl -u 'monaitoring-report@broken.service.service' | grep -q 'Finished\\|Deactivated'")
     machine.succeed("curl -sf http://127.0.0.1:9130/api/health | jq -e '.status == \"ok\"'")
     machine.succeed("curl -sf http://127.0.0.1:9130/ | grep -q '<div id=\"root\">'")
+    # Prometheus exposition (metrics.enabled), with the failed unit counted.
+    machine.succeed("curl -sf http://127.0.0.1:9130/metrics | grep -q '^monaitoring_build_info{'")
+    machine.succeed(
+        "curl -sf http://127.0.0.1:9130/metrics"
+        " | grep -E '^monaitoring_signals_total\\{source=\"systemd\",status=\"failing\"\\} [1-9]'"
+    )
   '';
 }

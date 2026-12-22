@@ -107,3 +107,16 @@ def test_allowed_hosts_follow_the_listen_address() -> None:
 def test_r2_1_identity_header_without_trusted_proxies_is_a_config_error() -> None:
     with pytest.raises(ConfigError, match="trusted_proxies"):
         parse_config({"auth": {"identity_header": "X-User"}})
+
+
+def test_metrics_are_off_by_default_and_parse(tmp_path: Path) -> None:
+    assert load_config(None).metrics.enabled is False
+    token = tmp_path / "metrics-token"
+    token.write_text("  scrape-token  \n")
+    config = parse_config({"metrics": {"enabled": True, "token_file": str(token)}})
+    assert config.metrics.enabled is True
+    assert config.metrics.token() == "scrape-token"
+    # An unreadable token file locks the endpoint (empty token); it never opens it.
+    token.unlink()
+    assert config.metrics.token() == ""
+    assert parse_config({"metrics": {"enabled": True}}).metrics.token() is None

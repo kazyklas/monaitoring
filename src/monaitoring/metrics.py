@@ -1,0 +1,379 @@
+"""Prometheus / OpenMetrics metrics about monaitoring itself, served on GET /metrics.
+
+Built on the official `prometheus_client`: it speaks both the Prometheus text format and
+OpenMetrics (chosen from the scraper's Accept header), and an OpenTelemetry Collector reads
+the same endpoint with its `prometheus` receiver, so one exposition serves both worlds.
+
+Naming follows https://prometheus.io/docs/practices/naming/ and the OpenTelemetry
+Prometheus-compatibility spec: a `monaitoring_` prefix, base units in the name (`_seconds`,
+`_ratio`), `_total` on counters, `_timestamp_seconds` for freshness, `_info` for metadata.
+
+Label rule: only bounded values, i.e. things named in the config or fixed by the code
+(detector, probe, notifier, app, tier, provider, model, severity, state, kind, outcome).
+Never an incident ID, a unit name from the host, a message or a timestamp: those live in
+the API and the store, where a dashboard link can find them.
+
+Event counters are counted in the process (they reset on restart, as Prometheus expects);
+state gauges (incidents, outbox, probe up/down, budgets) are read from the monitor at scrape
+time, so they are exactly what the dashboard shows.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING
+
+from prometheus_client import (
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    disable_created_metrics,
+)
+from prometheus_client.core import GaugeMetricFamily, Metric
+from prometheus_client.exposition import choose_encoder
+from prometheus_client.gc_collector import GCCollector
+from prometheus_client.platform_collector import PlatformCollector
+from prometheus_client.process_collector import ProcessCollector
+from prometheus_client.registry import Collector
+
+from . import __version__
+
+if TYPE_CHECKING:
+    from .app import Monitor
+    from .config import Config
+
+# No `*_created` series: in the Prometheus text format they are an extra gauge per counter
+# and histogram series that nobody queries, nearly doubling the series count.
+disable_created_metrics()  # type: ignore[no-untyped-call]
+
+SEVERITIES = ("minor", "major", "critical")
+ACTIVE_STATES = ("open", "diagnosed", "recovered")
+EVENT_KINDS = (
+    "opened",
+    "reopened",
+    "flapping",
+    "escalated",
+    "updated",
+    "recovered",
+    "baseline",
+    "improved",
+)
+DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
+
+DETECTOR_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
+PROBE_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
+DIAGNOSIS_BUCKETS = (1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600)
+CONFIDENCE_BUCKETS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+
+
+class Metrics:
+    """Every instrument, on a registry of its own (never the global default one, so two
+    apps in one process, as in the tests, never share or clash)."""
+
+    def __init__(self, config: Config) -> None:
+        r = self.registry = CollectorRegistry()
+        # The standard process_* / python_* metrics, as every Prometheus Python exporter has.
+        ProcessCollector(registry=r)
+        PlatformCollector(registry=r)
+        GCCollector(registry=r)
+
+        Gauge(
+            "monaitoring_build_info",
+            "Always 1; the labels say which monaitoring is running.",
+            ["version"],
+            registry=r,
+        ).labels(__version__).set(1)
+
+        self.detector_runs = Counter(
+            "monaitoring_detector_runs_total",
+            "Detector checks run, by outcome (ok: the check ran, whatever it found; error: "
+            "the check itself crashed).",
+            ["detector", "outcome"],
+            registry=r,
+        )
+        self.detector_duration = Histogram(
+            "monaitoring_detector_run_duration_seconds",
+            "How long one detector check took.",
+            ["detector"],
+            buckets=DETECTOR_BUCKETS,
+            registry=r,
+        )
+        self.detector_last_success = Gauge(
+            "monaitoring_detector_last_success_timestamp_seconds",
+            "Unix time of the detector's last check that did not crash.",
+            ["detector"],
+            registry=r,
+        )
+
+        self.probe_checks = Counter(
+            "monaitoring_probe_checks_total",
+            "HTTP probe requests, by result.",
+            ["probe", "result"],
+            registry=r,
+        )
+        self.probe_duration = Histogram(
+            "monaitoring_probe_duration_seconds",
+            "HTTP probe request duration, failures included.",
+            ["probe"],
+            buckets=PROBE_BUCKETS,
+            registry=r,
+        )
+
+        self.signals = Counter(
+            "monaitoring_signals_total",
+            "Signals from detectors, the OnFailure hook and apps, by source and status.",
+            ["source", "status"],
+            registry=r,
+        )
+        self.incident_events = Counter(
+            "monaitoring_incident_events_total",
+            "Incident lifecycle events from the engine (opened, recovered, flapping, ...).",
+            ["kind", "severity"],
+            registry=r,
+        )
+        for kind in EVENT_KINDS:
+            for sev in SEVERITIES:
+                self.incident_events.labels(kind, sev)
+
+        self.diagnosis_runs = Counter(
+            "monaitoring_diagnosis_runs_total",
+            "AI diagnosis attempts (each provider tried in a fallback chain counts), by tier, "
+            "provider, model and outcome.",
+            ["tier", "provider", "model", "outcome"],
+            registry=r,
+        )
+        self.diagnosis_duration = Histogram(
+            "monaitoring_diagnosis_duration_seconds",
+            "Wall time of one AI diagnosis run, tool calls included.",
+            ["tier"],
+            buckets=DIAGNOSIS_BUCKETS,
+            registry=r,
+        )
+        self.diagnosis_tokens = Counter(
+            "monaitoring_diagnosis_tokens_total",
+            "Tokens used by AI diagnosis runs (input plus output, as the provider reports).",
+            ["tier", "provider", "model"],
+            registry=r,
+        )
+        self.diagnosis_tool_calls = Counter(
+            "monaitoring_diagnosis_tool_calls_total",
+            "Read-only tool calls made by the model during diagnosis runs.",
+            ["tier"],
+            registry=r,
+        )
+        self.diagnosis_confidence = Histogram(
+            "monaitoring_diagnosis_confidence_ratio",
+            "Confidence of successful diagnoses after the quote check (0 to 1).",
+            ["tier"],
+            buckets=CONFIDENCE_BUCKETS,
+            registry=r,
+        )
+
+        self.deliveries = Counter(
+            "monaitoring_notification_deliveries_total",
+            "Notification delivery attempts, by notifier and outcome (sent; retry: failed, "
+            "will be retried; dropped: failed for good).",
+            ["notifier", "outcome"],
+            registry=r,
+        )
+        for i, n in enumerate(config.notify):
+            for outcome in DELIVERY_OUTCOMES:
+                self.deliveries.labels(f"{n.type}:{i}", outcome)
+
+        self.app_events = Counter(
+            "monaitoring_app_events_total",
+            "Events posted by apps to /api/events, by app and outcome.",
+            ["app", "outcome"],
+            registry=r,
+        )
+        for a in config.apps:
+            for outcome in ("accepted", "rate_limited"):
+                self.app_events.labels(a.name, outcome)
+
+        self.loop_last_success = Gauge(
+            "monaitoring_loop_last_success_timestamp_seconds",
+            "Unix time of the last completed pass of an internal loop (sweep, outbox, discovery).",
+            ["loop"],
+            registry=r,
+        )
+        self.heartbeat_last_success: float | None = None
+
+    # -- recording helpers -----------------------------------------------------------------
+
+    def detector_run(self, detector: str, seconds: float, ok: bool) -> None:
+        self.detector_runs.labels(detector, "ok" if ok else "error").inc()
+        self.detector_duration.labels(detector).observe(seconds)
+        if ok:
+            self.detector_last_success.labels(detector).set(time.time())
+
+    def probe_result(self, probe: str, seconds: float, ok: bool) -> None:
+        self.probe_checks.labels(probe, "success" if ok else "failure").inc()
+        self.probe_duration.labels(probe).observe(seconds)
+
+    def forget_probes(self, names: Iterable[str]) -> None:
+        """Drop the series of probes that no longer exist (a route left the proxy), so a
+        removed target does not linger until the next restart."""
+        for name in names:
+            for result in ("success", "failure"):
+                _remove(self.probe_checks, name, result)
+            _remove(self.probe_duration, name)
+
+    def diagnosis(
+        self,
+        *,
+        tier: int,
+        provider: str,
+        model: str,
+        ok: bool,
+        seconds: float,
+        tokens: int | None = None,
+        tool_calls: int = 0,
+        confidence: float | None = None,
+    ) -> None:
+        t = str(tier)
+        self.diagnosis_runs.labels(t, provider, model, "success" if ok else "failure").inc()
+        self.diagnosis_duration.labels(t).observe(seconds)
+        if tokens:
+            self.diagnosis_tokens.labels(t, provider, model).inc(tokens)
+        if tool_calls:
+            self.diagnosis_tool_calls.labels(t).inc(tool_calls)
+        if ok and confidence is not None:
+            self.diagnosis_confidence.labels(t).observe(confidence)
+
+    def loop_done(self, loop: str) -> None:
+        self.loop_last_success.labels(loop).set(time.time())
+
+    def watch(self, monitor: Monitor) -> None:
+        """Add the gauges that are read from the monitor's state at scrape time."""
+        self.registry.register(StateCollector(monitor, self))
+
+    def render(self, accept: str | None) -> tuple[bytes, str]:
+        """The exposition and its content type, OpenMetrics when the scraper asks for it."""
+        encoder, content_type = choose_encoder(accept or "")
+        return encoder(self.registry), content_type
+
+
+def _remove(metric: Counter | Histogram, *labels: str) -> None:
+    try:
+        metric.remove(*labels)
+    except KeyError:
+        pass
+
+
+class StateCollector(Collector):
+    """Gauges computed from current state on every scrape."""
+
+    def __init__(self, monitor: Monitor, metrics: Metrics) -> None:
+        self.monitor = monitor
+        self.metrics = metrics
+
+    def describe(self) -> Iterable[Metric]:
+        return []  # dynamic: some families exist only when their feature is configured
+
+    def collect(self) -> Iterator[Metric]:
+        m = self.monitor
+        cfg = m.config
+        store = m.store
+
+        incidents = GaugeMetricFamily(
+            "monaitoring_incidents",
+            "Incidents that are not resolved yet, by state and severity.",
+            labels=["state", "severity"],
+        )
+        counts = store.active_incident_counts()
+        for state in ACTIVE_STATES:
+            for sev in SEVERITIES:
+                incidents.add_metric([state, sev], counts.get((state, sev), 0))
+        yield incidents
+
+        pending, failed = store.notification_counts()
+        yield GaugeMetricFamily(
+            "monaitoring_notifications_pending",
+            "Notifications queued and not delivered yet.",
+            value=pending,
+        )
+        yield GaugeMetricFamily(
+            "monaitoring_notifications_failed",
+            "Notifications given up on since their notifier last delivered one (> 0 means "
+            "/api/health reports degraded).",
+            value=failed,
+        )
+
+        yield GaugeMetricFamily(
+            "monaitoring_diagnoses_in_progress",
+            "AI investigations running right now.",
+            value=len(m._running),
+        )
+
+        if m.probe_detector is not None:
+            up = GaugeMetricFamily(
+                "monaitoring_probe_success",
+                "1 if the probe's last check succeeded, 0 if it failed (like blackbox "
+                "exporter's probe_success). Absent until the probe has run once.",
+                labels=["probe"],
+            )
+            last = m.probe_detector.last_ok
+            for probe in m.all_probes():
+                if probe.name in last:
+                    up.add_metric([probe.name], 1 if last[probe.name] else 0)
+            yield up
+
+        if m.tls is not None:
+            expiry = GaugeMetricFamily(
+                "monaitoring_tls_certificate_expiry_timestamp_seconds",
+                "Unix time the certificate of an https probe target expires.",
+                labels=["target"],
+            )
+            for target, status in sorted(m.tls.status.items()):
+                if status.expires is not None:
+                    expiry.add_metric([target], status.expires.timestamp())
+            yield expiry
+
+        esc = cfg.models.escalation
+        if esc is not None and 2 in m.diagnoser.tiers:
+            from .models import utcnow
+
+            yield GaugeMetricFamily(
+                "monaitoring_escalation_daily_budget",
+                "Tier 2 runs allowed per UTC day (models.escalation.daily_budget).",
+                value=esc.daily_budget,
+            )
+            yield GaugeMetricFamily(
+                "monaitoring_escalation_budget_remaining",
+                "Tier 2 runs left today.",
+                value=m.diagnoser.budget_left(utcnow()),
+            )
+
+        if m.discovery.enabled:
+            discovery = GaugeMetricFamily(
+                "monaitoring_discovery_up",
+                "1 if the last route discovery from this reverse proxy worked, else 0.",
+                labels=["proxy"],
+            )
+            for proxy in ("caddy", "traefik"):
+                if getattr(cfg.discovery, proxy).enabled:
+                    discovery.add_metric([proxy], 0 if proxy in m.discovery.errors else 1)
+            yield discovery
+            yield GaugeMetricFamily(
+                "monaitoring_discovered_probes",
+                "Probe targets currently discovered from reverse proxies.",
+                value=len(m.discovery.probes),
+            )
+
+        if self.metrics.heartbeat_last_success is not None:
+            yield GaugeMetricFamily(
+                "monaitoring_heartbeat_last_success_timestamp_seconds",
+                "Unix time of the last successful dead-man's-switch ping.",
+                value=self.metrics.heartbeat_last_success,
+            )
+
+        if cfg.digest.enabled:
+            last_digest = store.last_digest_at()
+            if last_digest is not None:
+                yield GaugeMetricFamily(
+                    "monaitoring_digest_last_sent_timestamp_seconds",
+                    "Unix time the last daily digest was built and queued.",
+                    value=last_digest.timestamp(),
+                )

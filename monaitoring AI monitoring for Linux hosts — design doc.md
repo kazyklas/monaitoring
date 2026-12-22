@@ -335,6 +335,15 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `GET /api/stream` | Server-Sent Events: signals, incident changes, diagnosis tokens |
 | `POST /api/events` | App-reported event, bearer token per app |
 | `POST /internal/unit-failed/{unit}` | Called by `monaitoring report`; needs the hook token; not part of the public schema |
+| `GET /metrics` | Prometheus text / OpenMetrics exposition of monaitoring's own metrics; off unless `metrics.enabled`; optional bearer token (`metrics.token_file`) |
+
+Metrics are for people who already run Prometheus or OpenTelemetry: monaitoring stays the
+thing that explains a failure, and the metrics let their stack graph and alert on it too
+(probe up/down, open incidents, delivery failures, diagnosis runs, tokens and confidence).
+They use the official `prometheus_client`, so one endpoint serves Prometheus and an OTel
+Collector's `prometheus` receiver; an OTLP push exporter was left out to keep the
+dependency small. Labels only carry values bounded by the config or the code, never an
+incident ID, a host unit name or free text. The catalogue is in the README.
 
 Backend: Python 3 with FastAPI and asyncio, one process running detectors, incident engine, collector and diagnoser as tasks. Frontend: React + Vite + Tailwind CSS v4 + shadcn/ui built to static files, served by the same process. Themes are plain CSS-variable files loaded from a `themes/` directory next to the config file (`/config/themes/` in the container, `/etc/monaitoring/themes/` on a native install), and the UI uses only the public OpenAPI API.
 

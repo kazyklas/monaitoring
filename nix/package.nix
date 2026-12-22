@@ -62,6 +62,7 @@ python3Packages.buildPythonApplication {
     certifi
     dnspython
     dbus-fast
+    prometheus-client
   ];
 
   optional-dependencies = with python3Packages; {

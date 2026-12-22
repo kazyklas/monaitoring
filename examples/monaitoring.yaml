@@ -93,3 +93,9 @@ models:
 #   at: "08:00"
 # heartbeat:
 #   url_file: /etc/monaitoring/heartbeat-url   # e.g. https://hc-ping.com/<uuid> (a secret)
+
+# Prometheus / OpenMetrics exposition on GET /metrics (off by default), for Prometheus,
+# VictoriaMetrics, Grafana Alloy or an OpenTelemetry Collector's prometheus receiver.
+# metrics:
+#   enabled: true
+#   token_file: /etc/monaitoring/metrics-token   # optional: scrapers must send it as a Bearer token

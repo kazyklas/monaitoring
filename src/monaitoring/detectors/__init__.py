@@ -18,6 +18,8 @@ from ..models import Signal
 log = logging.getLogger(__name__)
 
 Emit = Callable[[Signal], Awaitable[None]]
+# (detector name, seconds the check took, whether it ran without crashing)
+Observe = Callable[[str, float, bool], None]
 
 
 class Detector(Protocol):
@@ -27,18 +29,23 @@ class Detector(Protocol):
     async def check(self) -> list[Signal]: ...
 
 
-async def run_periodic(detector: Detector, emit: Emit) -> None:
+async def run_periodic(detector: Detector, emit: Emit, observe: Observe | None = None) -> None:
     """Run a detector forever. A crashing check is logged and retried, never fatal.
 
     The interval is measured start to start, so a slow check does not stretch the period.
     """
     while True:
         started = time.monotonic()
+        ok = False
         try:
-            for signal in await detector.check():
+            signals = await detector.check()
+            ok = True
+            for signal in signals:
                 await emit(signal)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("detector %s failed", detector.name)
+        if observe is not None:
+            observe(detector.name, time.monotonic() - started, ok)
         await asyncio.sleep(max(1.0, detector.interval_s - (time.monotonic() - started)))

@@ -955,6 +955,14 @@ class Store:
             for r in rows
         ]
 
+    def active_incident_counts(self) -> dict[tuple[str, str], int]:
+        """(state, severity) -> number of incidents that are not resolved yet."""
+        rows = self._all(
+            "SELECT state, severity, COUNT(*) AS n FROM incidents WHERE state != 'resolved'"
+            " GROUP BY state, severity"
+        )
+        return {(r["state"], r["severity"]): int(r["n"]) for r in rows}
+
     def notification_counts(self) -> tuple[int, int]:
         """(pending, failed). Failed counts only rows newer than that notifier's last success,
         so it shows a current problem and clears itself once delivery works again."""
