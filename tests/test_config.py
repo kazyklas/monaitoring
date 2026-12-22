@@ -208,3 +208,77 @@ def test_service_links_default_parse_and_reject_other_schemes(
             parse_config({"probes": [{"name": "a", "url": "http://a.test/", "link": bad}]})
     with pytest.raises(ConfigError, match="at most 10"):
         parse_config({"links": {"x": [f"https://h{i}.test/" for i in range(11)]}})
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({"type": "pagerduty"}, "pagerduty needs .token. or .token_file."),
+        ({"type": "slack"}, "slack needs .url. or .url_file."),
+        ({"type": "telegram", "token": "1:x"}, "telegram needs .chat_id."),
+        ({"type": "pushover", "token": "t"}, "pushover needs .user_key."),
+        ({"type": "matrix", "url": "https://m.x", "token": "t"}, "matrix needs .room_id."),
+        ({"type": "email", "smtp_host": "h"}, "email needs .smtp_host., .from_address. and .to."),
+        ({"type": "incidentio", "url": "https://api.incident.io/x"}, "incidentio needs .token."),
+    ],
+)
+def test_notifier_types_say_what_they_are_missing(entry: dict[str, str], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        parse_config({"notify": [entry]})
+
+
+def test_email_refuses_a_password_over_plain_smtp_and_never_echoes_it() -> None:
+    entry = {
+        "type": "email",
+        "smtp_host": "mail.example",
+        "smtp_security": "none",
+        "from_address": "a@b.c",
+        "to": ["d@e.f"],
+        "username": "u",
+        "password": "hunter2-secret",
+    }
+    with pytest.raises(ConfigError) as exc:
+        parse_config({"notify": [entry]})
+    assert "clear text" in str(exc.value) and "hunter2-secret" not in str(exc.value)
+
+
+def test_notifier_field_validation() -> None:
+    with pytest.raises(ConfigError, match="chat_id"):
+        parse_config({"notify": [{"type": "telegram", "token": "t", "chat_id": "not a chat"}]})
+    email = {"type": "email", "smtp_host": "h", "from_address": "a@b.c", "to": ["x"]}
+    with pytest.raises(ConfigError, match=r"to\.0"):
+        parse_config({"notify": [email]})
+    matrix = {"type": "matrix", "url": "https://m.x", "token": "t", "room_id": "#a"}
+    with pytest.raises(ConfigError, match="room_id"):
+        parse_config({"notify": [matrix]})
+
+
+def test_new_notifier_defaults_and_existing_entries_unchanged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cfg = parse_config(
+        {
+            "notify": [
+                {"type": "ntfy", "url": "https://ntfy.sh/topic"},
+                {"type": "pagerduty", "token_file": "/nonexistent/pd"},
+                {"type": "email", "smtp_host": "h", "from_address": "a@b.c", "to": ["d@e.f"]},
+                {"type": "slack", "url_file": "/nonexistent/slack", "chat_idd": "typo"},
+            ]
+        }
+    )
+    ntfy, pd, email, _slack = cfg.notify
+    assert str(ntfy.url) == "https://ntfy.sh/topic" and ntfy.min_severity == "minor"
+    assert pd.url is None and pd.secret_token() is None  # file missing: read at send time
+    assert email.smtp_security == "starttls" and email.smtp_port is None
+    assert email.timeout_s == 15
+    assert "notify[3].chat_idd" in caplog.text  # unknown keys still warn
+
+
+def test_url_file_wins_and_must_hold_a_url(tmp_path: Path) -> None:
+    good, bad = tmp_path / "good", tmp_path / "bad"
+    good.write_text("https://hooks.slack.com/services/x\n")
+    bad.write_text("not a url")
+    entries = [{"type": "slack", "url_file": str(good)}, {"type": "slack", "url_file": str(bad)}]
+    cfg = parse_config({"notify": entries})
+    assert cfg.notify[0].secret_url() == "https://hooks.slack.com/services/x"
+    assert cfg.notify[1].secret_url() is None

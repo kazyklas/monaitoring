@@ -1,0 +1,200 @@
+"""Shared pieces of the notifiers: the message, the protocol, error classification and the
+helpers every integration uses (deep links, per-incident keys, severity mapping).
+
+Split out of `__init__.py` so the integration modules can import them without a cycle.
+"""
+
+from __future__ import annotations
+
+import re
+import socket
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from typing import Any, Literal, Protocol
+
+import httpx
+
+from ..models import Severity, utcnow
+
+# Kinds an on-call tool acts on. Everything else (the digest, the start-up summary, test
+# messages are handled apart) stays out of paging tools: a page wakes someone up.
+TRIGGER_KINDS = frozenset({"opened", "reopened", "escalated", "flapping", "improved"})
+RESOLVE_KINDS = frozenset({"recovered", "resolved"})
+PAGE_KINDS = TRIGGER_KINDS | RESOLVE_KINDS
+
+
+@dataclass(frozen=True)
+class Message:
+    kind: str
+    title: str
+    body: str
+    priority: str
+    incident_id: int
+    payload: dict[str, Any]
+    # The outbox row this message comes from (0 for test messages). Retries of one row
+    # carry the same id, so a notifier can make its send idempotent (Matrix txn ids).
+    outbox_id: int = 0
+
+
+class Notifier(Protocol):
+    name: str
+    min_severity: Severity
+    # True for human-facing channels: only the latest state of an incident is worth sending.
+    # False for machine consumers, which get every event, in order.
+    coalesce: bool
+    # True for on-call tools (PagerDuty, incident.io, ...): they get only PAGE_KINDS, and a
+    # resolve even when the user muted the incident or resolved it by hand.
+    pages: bool
+
+    async def send(self, message: Message) -> None: ...
+
+
+class NotifierError(Exception):
+    """A delivery failure with a message that is safe to store, log and serve.
+
+    Build the message from constants and `safe_detail()` only: never from a URL, a token or
+    a raw response that could echo one.
+    """
+
+    def __init__(
+        self, message: str, *, permanent: bool = False, retry_after: float | None = None
+    ) -> None:
+        super().__init__(message)
+        self.permanent = permanent
+        self.retry_after = retry_after
+
+
+PERMANENT_STATUSES = range(400, 500)
+RETRYABLE_CLIENT_STATUSES = {408, 425, 429}
+
+_URL = re.compile(r"\S+://\S+")
+_TOKENISH = re.compile(r"[A-Za-z0-9_\-+/=]{24,}")
+_UNSAFE = re.compile(r"[^\w .,:;'()\-/#@!?*<>]")
+
+
+def safe_detail(text: object, secrets: tuple[str | None, ...] = (), limit: int = 120) -> str:
+    """A short error detail from a service's reply, with anything secret-shaped removed:
+    the configured secrets, URLs (webhook URLs are credentials) and long token-like runs."""
+    out = str(text or "")
+    for secret in secrets:
+        # A secret of a few characters cannot be hidden by replacing it (it would mangle
+        # every word that contains it); real keys are long and caught here or below.
+        if secret and len(secret) >= 6:
+            out = out.replace(secret, "***")
+    out = _URL.sub("<url>", out)
+    out = _TOKENISH.sub("***", out)
+    out = _UNSAFE.sub(" ", out)
+    out = " ".join(out.split())
+    return out[:limit]
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Retry-After is either seconds or an HTTP date."""
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, (when - utcnow()).total_seconds())
+
+
+def check_response(
+    resp: httpx.Response,
+    *,
+    detail: str = "",
+    retry_after: float | None = None,
+) -> None:
+    """Raise a NotifierError for a non-2xx reply: 4xx is permanent (bad key, bad chat id,
+    deleted webhook) except 408/425/429; 5xx and network trouble are retried."""
+    if resp.is_success:
+        return
+    code = resp.status_code
+    permanent = code in PERMANENT_STATUSES and code not in RETRYABLE_CLIENT_STATUSES
+    wait = (
+        retry_after
+        if retry_after is not None
+        else parse_retry_after(resp.headers.get("Retry-After"))
+    )
+    text = f"HTTP {code}" + (f": {detail}" if detail else "")
+    raise NotifierError(text, permanent=permanent, retry_after=wait)
+
+
+def json_or_empty(resp: httpx.Response) -> dict[str, Any]:
+    try:
+        data = resp.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def click_url(base_url: str | None, message: Message) -> str | None:
+    """Where tapping the notification goes: the incident, or the digest page."""
+    if not base_url:
+        return None
+    base = base_url.rstrip("/")
+    if message.kind == "digest":
+        return f"{base}/digest"
+    if message.incident_id:
+        return f"{base}/incidents/{message.incident_id}"
+    return base
+
+
+def host_name() -> str:
+    return socket.gethostname() or "localhost"
+
+
+def incident_key(message: Message, source: str) -> str:
+    """A stable key per incident, shared by its trigger and its resolve.
+
+    The host keeps two monitors on one PagerDuty service apart; the open time keeps a new
+    incident with a reused id (after the database was reset) from merging into an old page.
+    """
+    if message.kind == "test":
+        return f"monaitoring:{source}:test:{uuid.uuid4().hex[:12]}"
+    stamp = ""
+    opened = message.payload.get("opened_at")
+    if isinstance(opened, str):
+        try:
+            stamp = f":{int(datetime.fromisoformat(opened).timestamp())}"
+        except ValueError:
+            stamp = ""
+    return f"monaitoring:{source}:{message.incident_id}{stamp}"[:255]
+
+
+def severity_of(message: Message) -> Severity | None:
+    """The incident's severity, or None for a test or digest message."""
+    value = message.payload.get("severity")
+    try:
+        return Severity(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+PageAction = Literal["trigger", "resolve", "test"]
+
+
+def page_action(kind: str) -> PageAction | None:
+    if kind == "test":
+        return "test"
+    if kind in TRIGGER_KINDS:
+        return "trigger"
+    if kind in RESOLVE_KINDS:
+        return "resolve"
+    return None
+
+
+def affected(message: Message) -> list[str]:
+    value = message.payload.get("affected")
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+def truncate(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"

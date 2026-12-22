@@ -226,37 +226,158 @@ class DiscoveryConfig(_Section):
     traefik: TraefikDiscovery = Field(default_factory=TraefikDiscovery)
 
 
+NotifierType = Literal[
+    "ntfy",
+    "webhook",
+    "gotify",
+    "apprise",
+    "pagerduty",
+    "incidentio",
+    "jsm",
+    "splunk_oncall",
+    "slack",
+    "discord",
+    "teams",
+    "telegram",
+    "pushover",
+    "matrix",
+    "email",
+]
+
+# Types whose `url` (or `url_file`) is required: the endpoint itself, often with the secret
+# inside it (Slack, Discord, Teams and Splunk On-Call webhook URLs are credentials).
+_NEEDS_URL = {
+    "ntfy",
+    "webhook",
+    "gotify",
+    "incidentio",
+    "splunk_oncall",
+    "slack",
+    "discord",
+    "teams",
+    "matrix",
+}
+# Types whose main secret is `token` / `token_file`.
+_NEEDS_TOKEN = {
+    "gotify": "an application token",
+    "pagerduty": "the Events API v2 integration key",
+    "incidentio": "the alert source's secret token",
+    "jsm": "the integration's API key",
+    "telegram": "the bot token",
+    "pushover": "the application API token",
+    "matrix": "an access token",
+}
+_EMAIL = r"^[^@\s<>\",;]+@[^@\s<>\",;]+$"
+
+
+def _read_secret(value: str | None, path: Path | None) -> str | None:
+    """`*_file` wins over the inline value; read on every send, so rotation needs no restart."""
+    if path is not None:
+        try:
+            return path.read_text().strip() or None
+        except OSError:
+            return None
+    return value
+
+
 class NotifierConfig(_Section):
-    type: Literal["ntfy", "webhook", "gotify", "apprise"]
-    url: HttpUrl | None = None  # ntfy topic URL, webhook URL, Gotify server URL
+    """One notification channel. One flat class for every type, so an existing entry keeps
+    working unchanged; the validator checks that each type has what it needs."""
+
+    type: NotifierType
+    # The endpoint: ntfy topic URL, webhook URL, Gotify / Matrix server URL, Slack, Discord or
+    # Teams webhook, Splunk On-Call REST endpoint, incident.io alert source URL. Optional
+    # for pagerduty, jsm and telegram, where it replaces the public API (PagerDuty's EU
+    # region, Opsgenie, a self-hosted Bot API server).
+    url: HttpUrl | None = None
+    url_file: Path | None = None  # like `url`, read at send time (webhook URLs are secrets)
     min_severity: Severity = Severity.MINOR
     base_url: str | None = None  # dashboard base URL for deep links
-    # ntfy: access token (Authorization: Bearer ...), for locked-down servers.
-    # gotify: the application token.
+    # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,
+    # incident.io alert source token, JSM API key, Telegram bot token, Pushover app token,
+    # Matrix access token.
     token: str | None = None
     token_file: Path | None = None  # like `token`, read at send time
     # apprise: notification URLs (tgram://..., discord://..., mailto://...).
     urls: list[str] = Field(default_factory=list)
+    # On-call tools: the alert's source and part of its dedup key. Default: the host name.
+    source: str | None = Field(default=None, min_length=1, max_length=100)
+    # telegram: a numeric chat id (-100... for channels and groups) or @channelname.
+    chat_id: str | None = Field(default=None, pattern=r"^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})$")
+    thread_id: int | None = Field(default=None, ge=1)  # telegram forum topic
+    # pushover: the user or group key (a secret, so `user_key_file` is preferred).
+    user_key: str | None = None
+    user_key_file: Path | None = None
+    device: str | None = Field(default=None, max_length=100)  # pushover: only these devices
+    # matrix: the room to post in (`!id:server`; the account must have joined it).
+    room_id: str | None = Field(default=None, pattern=r"^!\S+:\S+$")
+    # email (SMTP)
+    smtp_host: str | None = Field(default=None, min_length=1, max_length=253)
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)  # default 587 / 465 / 25
+    smtp_security: Literal["starttls", "tls", "none"] = "starttls"
+    username: str | None = None
+    password: str | None = None
+    password_file: Path | None = None
+    from_address: str | None = Field(default=None, pattern=_EMAIL)
+    to: list[Annotated[str, StringConstraints(pattern=_EMAIL)]] = Field(
+        default_factory=list, max_length=50
+    )
+    timeout_s: float = Field(default=15, ge=1, le=120)  # per request or SMTP session
 
     @model_validator(mode="after")
     def _complete(self) -> NotifierConfig:
-        if self.type == "apprise":
-            if not self.urls:
-                raise ValueError("apprise needs `urls`")
-        elif self.url is None:
-            raise ValueError(f"{self.type} needs `url`")
-        if self.type == "gotify" and not (self.token or self.token_file):
-            raise ValueError("gotify needs `token` or `token_file` (an application token)")
+        t = self.type
+        if t == "apprise" and not self.urls:
+            raise ValueError("apprise needs `urls`")
+        if t in _NEEDS_URL and self.url is None and self.url_file is None:
+            raise ValueError(f"{t} needs `url` or `url_file`")
+        if t in _NEEDS_TOKEN and not (self.token or self.token_file):
+            raise ValueError(f"{t} needs `token` or `token_file` ({_NEEDS_TOKEN[t]})")
+        if t == "telegram" and self.chat_id is None:
+            raise ValueError("telegram needs `chat_id`")
+        if t == "pushover" and not (self.user_key or self.user_key_file):
+            raise ValueError("pushover needs `user_key` or `user_key_file`")
+        if t == "matrix" and self.room_id is None:
+            raise ValueError("matrix needs `room_id`")
+        if t == "email":
+            if not self.smtp_host or not self.from_address or not self.to:
+                raise ValueError("email needs `smtp_host`, `from_address` and `to`")
+            has_password = bool(self.password or self.password_file)
+            if has_password and self.smtp_security == "none":
+                raise ValueError(
+                    "email: smtp_security `none` would send the password in clear text; "
+                    "use `starttls` or `tls`"
+                )
+            if has_password and not self.username:
+                raise ValueError("email: `password` needs `username`")
         return self
 
     def secret_token(self) -> str | None:
-        """`token_file` wins over `token`; read on every send, so rotation needs no restart."""
-        if self.token_file is not None:
-            try:
-                return self.token_file.read_text().strip() or None
-            except OSError:
+        return _read_secret(self.token, self.token_file)
+
+    def secret_url(self) -> str | None:
+        """The endpoint, from `url_file` if set. None when the file cannot be read."""
+        if self.url_file is not None:
+            value = _read_secret(None, self.url_file)
+            if value is None or not value.startswith(("https://", "http://")):
                 return None
-        return self.token
+            return value
+        return str(self.url) if self.url is not None else None
+
+    def secret_user_key(self) -> str | None:
+        return _read_secret(self.user_key, self.user_key_file)
+
+    def secret_password(self) -> str | None:
+        return _read_secret(self.password, self.password_file)
+
+    def secrets(self) -> tuple[str | None, ...]:
+        """Every secret this entry holds, for scrubbing error details."""
+        return (
+            self.secret_token(),
+            self.secret_url(),
+            self.secret_user_key(),
+            self.secret_password(),
+        )
 
 
 class AppConfig(_Section):

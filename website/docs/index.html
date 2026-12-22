@@ -33,6 +33,7 @@
           <nav class="nav" aria-label="Main">
             <a href="/#features">Features</a>
             <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
             <a href="/#install">Install</a>
             <a href="/docs/" aria-current="page">Docs</a>
             <a href="/docs/#configuration">Configuration</a>
@@ -538,12 +539,24 @@ links:
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>type</code></td><td>required</td><td><code>ntfy</code>, <code>gotify</code>, <code>apprise</code> or <code>webhook</code>.</td></tr>
-              <tr><td><code>url</code></td><td>required except apprise</td><td>ntfy topic URL, Gotify server URL or webhook URL.</td></tr>
-              <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>tgram://</code>, <code>discord://</code>, <code>mailto://</code>…). Required for apprise.</td></tr>
-              <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>ntfy access token (for deny-all servers) or Gotify application token. <code>token_file</code> wins and is read at send time.</td></tr>
+              <tr><td><code>type</code></td><td>required</td><td><code>pagerduty</code>, <code>incidentio</code>, <code>jsm</code>, <code>splunk_oncall</code>, <code>slack</code>, <code>discord</code>, <code>teams</code>, <code>telegram</code>, <code>pushover</code>, <code>matrix</code>, <code>email</code>, <code>ntfy</code>, <code>gotify</code>, <code>apprise</code> or <code>webhook</code>.</td></tr>
+              <tr><td><code>url</code> / <code>url_file</code></td><td>see description</td><td>The endpoint. Required for ntfy (topic URL), gotify and matrix (server URL), webhook, slack, discord, teams (webhook URL), splunk_oncall (REST endpoint URL) and incidentio (alert source URL). Optional for pagerduty (e.g. <code>https://events.eu.pagerduty.com/v2/enqueue</code>), jsm (e.g. <code>https://api.opsgenie.com</code>) and telegram (a self-hosted Bot API server). <code>url_file</code> wins and is read at send time; use it for webhook URLs, which are credentials.</td></tr>
+              <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The type's secret: ntfy access token (optional), Gotify application token, PagerDuty integration (routing) key, incident.io alert source token, JSM API key, Telegram bot token, Pushover application token, Matrix access token. <code>token_file</code> wins and is read at send time.</td></tr>
+              <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
               <tr><td><code>min_severity</code></td><td><code>minor</code></td><td>Lowest severity this notifier receives (the digest ignores it).</td></tr>
-              <tr><td><code>base_url</code></td><td>none</td><td>The dashboard's public URL; pushes then open the incident page.</td></tr>
+              <tr><td><code>base_url</code></td><td>none</td><td>The dashboard's public URL; messages then link to the incident page (a button in Slack and Teams, a link in PagerDuty and incident.io).</td></tr>
+              <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
+              <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id (<code>-100…</code> for groups and channels) or <code>@channelname</code>. Required.</td></tr>
+              <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
+              <tr><td><code>user_key</code> / <code>user_key_file</code></td><td>none</td><td>pushover: the user or group key. Required.</td></tr>
+              <tr><td><code>device</code></td><td>none</td><td>pushover: send only to these devices (comma-separated).</td></tr>
+              <tr><td><code>room_id</code></td><td>none</td><td>matrix: <code>!id:server</code> of a room the account has joined. Required.</td></tr>
+              <tr><td><code>smtp_host</code></td><td>none</td><td>email: the SMTP server. Required with <code>from_address</code> and <code>to</code>.</td></tr>
+              <tr><td><code>smtp_security</code></td><td><code>starttls</code></td><td>email: <code>starttls</code>, <code>tls</code> (implicit TLS) or <code>none</code>. Certificates are verified. <code>none</code> refuses a password.</td></tr>
+              <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
+              <tr><td><code>username</code>, <code>password</code> / <code>password_file</code></td><td>none</td><td>email: SMTP login (optional).</td></tr>
+              <tr><td><code>from_address</code>, <code>to</code></td><td>none, <code>[]</code></td><td>email: sender and up to 50 recipients.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>15</code></td><td>Per request or SMTP session (1–120) for the native integrations.</td></tr>
             </tbody>
           </table></div>
 
@@ -952,8 +965,60 @@ services.monaitoring = {
   pr_enabled: true</pre></div>
 
           <h2 id="notifiers">Notifiers</h2>
-          <p><code>ntfy</code>, <code>gotify</code>, <code>apprise</code> and <code>webhook</code>; several at once, each with a <code>min_severity</code>.</p>
+          <p>Several notifiers at once, each with its own <code>min_severity</code>. All are built in except Apprise.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Integration</th><th><code>type</code></th><th>What it gets</th></tr></thead>
+            <tbody>
+              <tr><td>PagerDuty</td><td><code>pagerduty</code></td><td>Events API v2: one alert per incident, triggered and resolved.</td></tr>
+              <tr><td>incident.io</td><td><code>incidentio</code></td><td>HTTP alert source: firing and resolved, one alert per incident.</td></tr>
+              <tr><td>Jira Service Management (Opsgenie's successor)</td><td><code>jsm</code></td><td>Ops alert API: created and closed by alias.</td></tr>
+              <tr><td>Splunk On-Call (VictorOps)</td><td><code>splunk_oncall</code></td><td>REST endpoint: CRITICAL / WARNING, then RECOVERY.</td></tr>
+              <tr><td>Slack</td><td><code>slack</code></td><td>Incoming webhook, Block Kit message with a button to the incident.</td></tr>
+              <tr><td>Discord</td><td><code>discord</code></td><td>Webhook, one coloured embed, mentions switched off.</td></tr>
+              <tr><td>Microsoft Teams</td><td><code>teams</code></td><td>Workflows webhook, Adaptive Card.</td></tr>
+              <tr><td>Telegram</td><td><code>telegram</code></td><td>Bot API <code>sendMessage</code>, HTML, optional forum topic.</td></tr>
+              <tr><td>Pushover</td><td><code>pushover</code></td><td>Messages API, priority from the incident.</td></tr>
+              <tr><td>Matrix</td><td><code>matrix</code></td><td>Client-server API, <code>m.notice</code> in one room.</td></tr>
+              <tr><td>Email</td><td><code>email</code></td><td>SMTP with STARTTLS or TLS, one thread per incident.</td></tr>
+              <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link.</td></tr>
+              <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
+              <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>).</td></tr>
+              <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident.</td></tr>
+            </tbody>
+          </table></div>
 <div class="code"><pre data-lang="yaml">notify:
+  - type: pagerduty
+    token_file: /etc/monaitoring/pagerduty-key  # Events API v2 integration (routing) key
+    min_severity: major
+  - type: incidentio
+    url: https://api.incident.io/v2/alert_events/http/01H...
+    token_file: /etc/monaitoring/incidentio-token
+  - type: jsm
+    token_file: /etc/monaitoring/jsm-key        # API key of a JSM "API" integration
+  - type: splunk_oncall
+    url_file: /etc/monaitoring/victorops-url    # .../alert/&lt;api key&gt;/&lt;routing key&gt;
+  - type: slack
+    url_file: /etc/monaitoring/slack-webhook
+  - type: discord
+    url_file: /etc/monaitoring/discord-webhook
+  - type: teams
+    url_file: /etc/monaitoring/teams-workflow   # "Send webhook alerts to a channel" workflow
+  - type: telegram
+    token_file: /etc/monaitoring/telegram-bot
+    chat_id: "-1001234567890"
+  - type: pushover
+    token_file: /etc/monaitoring/pushover-app
+    user_key_file: /etc/monaitoring/pushover-user
+  - type: matrix
+    url: https://matrix.example.org
+    token_file: /etc/monaitoring/matrix-token
+    room_id: "!AbCdEf:example.org"
+  - type: email
+    smtp_host: smtp.example.org                 # starttls on 587 by default
+    username: monaitoring@example.org
+    password_file: /etc/monaitoring/smtp-password
+    from_address: monaitoring@example.org
+    to: [ops@example.org]
   - type: ntfy
     url: https://ntfy.example.org/my-topic
     token_file: /etc/monaitoring/ntfy-token     # or token: tk_..., for deny-all servers
@@ -961,11 +1026,44 @@ services.monaitoring = {
     url: https://gotify.example.org
     token_file: /etc/monaitoring/gotify-token   # an application token (sent as a header)
   - type: apprise                               # pip install monaitoring[apprise]
-    urls: ["tgram://bottoken/chatid", "mailto://user:pass@example.org"]
+    urls: ["rocket://user:pass@chat.example.org/room"]
   - type: webhook
-    url: https://n8n.example.org/webhook/abc
-    min_severity: major</pre></div>
-          <p>Webhook, ntfy and Apprise URLs are secrets: they are never stored in error text, logs or the public API. Use <b>Settings → Send test notification</b> (or <code>POST /api/notify/test</code>) to check every notifier.</p>
+    url: https://n8n.example.org/webhook/abc</pre></div>
+          <p>
+            <b>On-call tools page, chat channels inform.</b> PagerDuty, incident.io, JSM and Splunk On-Call get one alert
+            per incident, keyed by <code>monaitoring:&lt;host&gt;:&lt;incident id&gt;:&lt;opened at&gt;</code>. It is
+            triggered when the incident opens, comes back, gets worse, starts flapping or gets a new diagnosis (same key, so
+            the alert is updated, not paged twice), and resolved when the incident recovers, is resolved by hand in the
+            dashboard, or recovers while muted. On-call tools never get the daily digest or the start-up summary of units
+            that were already failed. Severity maps to PagerDuty <code>critical</code> / <code>error</code> /
+            <code>warning</code>, JSM <code>P1</code> / <code>P2</code> / <code>P3</code> and Splunk On-Call
+            <code>CRITICAL</code> (critical, major) / <code>WARNING</code> (minor). Chat, push and email get the same
+            messages as ntfy, digest included; email follows up in the thread of an incident's first message.
+          </p>
+          <p>
+            <b>Retries.</b> A 5xx, a timeout or a rate limit is retried with backoff (10 s doubling, up to 15 min; a longer
+            <code>Retry-After</code> or Telegram's and Discord's <code>retry_after</code> is honoured) for 24 h. A 4xx (wrong
+            key, deleted webhook, unknown chat) fails at once and shows in <code>/api/health</code>. Retries are safe:
+            on-call tools de-duplicate by key, Matrix messages reuse their transaction id.
+          </p>
+          <p>
+            <b>Secrets.</b> Every credential can come from a file read at send time (<code>token_file</code>,
+            <code>url_file</code>, <code>user_key_file</code>, <code>password_file</code>). Webhook URLs (Slack, Discord,
+            Teams, Splunk On-Call, ntfy topics, Apprise) are credentials too. Secrets are never stored in error text, logs or
+            the public API; an error shows the status and the service's reason (<code>HTTP 400: Bad Request: chat not
+            found</code>) with URLs and token-like strings removed.
+          </p>
+          <p>
+            <b>Test.</b> <b>Settings → Send test</b> (or <code>POST /api/notify/test</code>) sends to every notifier.
+            On-call tools get a low-priority alert (PagerDuty <code>info</code>, JSM <code>P5</code>, a Splunk On-Call
+            <code>INFO</code> timeline entry that pages no one) that is resolved straight away.
+          </p>
+          <p>
+            Native integrations cover the channels most teams and self-hosters use, with resolve and de-duplication where
+            the service has them; Apprise covers the rest (Rocket.Chat, Mattermost, Zulip, Signal, SMS gateways…). Grafana
+            OnCall OSS is not supported (archived in March 2026). Opsgenie customers can point <code>jsm</code> at
+            <code>https://api.opsgenie.com</code> until Opsgenie's end of support on 5 April 2027.
+          </p>
 
           <h2 id="digest">Daily digest and heartbeat</h2>
 <div class="code"><pre data-lang="yaml">digest:
@@ -975,8 +1073,8 @@ heartbeat:
   url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
           <p>
             The digest lists the last 24 h of incidents, what is still open, disk use, the next certificate expiry and
-            warnings (a nearly full disk, a certificate under 28 days, dropped notifications). It goes to every notifier,
-            whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
+            warnings (a nearly full disk, a certificate under 28 days, dropped notifications). It goes to every notifier
+            except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
             down is sent at the next start. <code>POST /api/digest/send</code> sends one now.
           </p>
           <p>
@@ -1148,7 +1246,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/incidents</code></td><td>open</td><td>Incident list.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/ack</code></td><td>admin</td><td>Acknowledge.</td></tr>
-              <tr><td><code>POST /api/incidents/{id}/resolve</code></td><td>admin</td><td>Resolve (409 while a unit is still failed).</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/resolve</code></td><td>admin</td><td>Resolve (409 while a unit is still failed). Also resolves the alert in on-call notifiers.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident. <code>DELETE</code> unmutes.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
@@ -1157,7 +1255,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days).</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
               <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed.</td></tr>
-              <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier.</td></tr>
+              <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
               <tr><td><code>GET /api/digests</code></td><td>open</td><td>Past digests.</td></tr>
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
               <tr><td><code>GET /api/stream</code></td><td>open</td><td>Server-Sent Events for live updates.</td></tr>
@@ -1254,6 +1352,10 @@ auth:
           <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
           <h4>No pushes arrive</h4>
           <p>Use <b>Send test notification</b>, then check <code>GET /api/health</code>: <code>degraded</code> means deliveries were dropped after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
+          <h4>A notifier test fails</h4>
+          <p>The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
+          <h4>A page stays open in PagerDuty or another on-call tool</h4>
+          <p>monaitoring resolves it when the incident recovers, is resolved by hand, or recovers while muted. An incident that closes without a recovery (an app that went silent past <code>expire_after_s</code>) does not resolve it; resolve it in the tool. Pages raised by another host have another <code>source</code> in their key.</p>
           <h4>The diagnosis is missing or low-confidence</h4>
           <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
           <h4>Tier 1 never opens a pull request</h4>

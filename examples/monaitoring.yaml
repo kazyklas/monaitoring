@@ -20,6 +20,40 @@ notify:
     url: https://ntfy.sh/my-secret-topic   # use a long random topic name
     # base_url: https://monaitoring.example.org   # makes pushes open the incident page
     # token: tk_...                                # ntfy access token, for servers with deny-all access
+  # More channels (secrets in *_file keys, read at send time). On-call tools get one alert per
+  # incident, triggered and resolved; never the digest.
+  # - type: pagerduty                 # Events API v2
+  #   token_file: /etc/monaitoring/pagerduty-key     # integration (routing) key
+  #   min_severity: major
+  # - type: incidentio                # HTTP alert source
+  #   url: https://api.incident.io/v2/alert_events/http/01H...
+  #   token_file: /etc/monaitoring/incidentio-token
+  # - type: jsm                       # Jira Service Management (Opsgenie's successor)
+  #   token_file: /etc/monaitoring/jsm-key
+  # - type: splunk_oncall             # Splunk On-Call (VictorOps) REST endpoint
+  #   url_file: /etc/monaitoring/victorops-url       # the URL holds the keys
+  # - type: slack                     # incoming webhook
+  #   url_file: /etc/monaitoring/slack-webhook
+  # - type: discord                   # channel webhook
+  #   url_file: /etc/monaitoring/discord-webhook
+  # - type: teams                     # Workflows "Send webhook alerts to a channel"
+  #   url_file: /etc/monaitoring/teams-workflow
+  # - type: telegram                  # bot from @BotFather, added to the chat
+  #   token_file: /etc/monaitoring/telegram-bot
+  #   chat_id: "-1001234567890"
+  # - type: pushover
+  #   token_file: /etc/monaitoring/pushover-app
+  #   user_key_file: /etc/monaitoring/pushover-user
+  # - type: matrix                    # a bot account that has joined the room
+  #   url: https://matrix.example.org
+  #   token_file: /etc/monaitoring/matrix-token
+  #   room_id: "!AbCdEf:example.org"
+  # - type: email                     # SMTP; smtp_security: starttls (587), tls (465), none (25)
+  #   smtp_host: smtp.example.org
+  #   username: monaitoring@example.org
+  #   password_file: /etc/monaitoring/smtp-password
+  #   from_address: monaitoring@example.org
+  #   to: [ops@example.org]
 
 detectors:
   dns:

@@ -10,45 +10,61 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
-from ..models import Severity, utcnow
+from ..models import Incident, Severity, UserState, utcnow
 from ..store import OutboxRow, Store
+from .base import (
+    PAGE_KINDS,
+    PERMANENT_STATUSES,
+    RETRYABLE_CLIENT_STATUSES,
+    Message,
+    Notifier,
+    NotifierError,
+    click_url,
+    parse_retry_after,
+)
+from .chat import (
+    DiscordNotifier,
+    MatrixNotifier,
+    PushoverNotifier,
+    SlackNotifier,
+    TeamsNotifier,
+    TelegramNotifier,
+)
+from .oncall import (
+    IncidentIoNotifier,
+    JsmNotifier,
+    PagerDutyNotifier,
+    SplunkOnCallNotifier,
+)
+from .smtp import EmailNotifier
 
 if TYPE_CHECKING:
     from ..metrics import Metrics
+
+__all__ = [
+    "Message",
+    "Notifier",
+    "NotifierError",
+    "Outbox",
+    "build_notifiers",
+    "click_url",
+    "describe_error",
+    "is_permanent",
+    "render",
+]
 
 log = logging.getLogger(__name__)
 
 NTFY_PRIORITY = {"urgent": 5, "default": 3, "low": 2}
 GOTIFY_PRIORITY = {"urgent": 8, "default": 5, "low": 2}
 BASELINE_LISTED = 20  # units named in the start-up summary; the rest are counted
-
-
-@dataclass(frozen=True)
-class Message:
-    kind: str
-    title: str
-    body: str
-    priority: str
-    incident_id: int
-    payload: dict[str, Any]
-
-
-class Notifier(Protocol):
-    name: str
-    min_severity: Severity
-    # True for human-facing channels: only the latest state of an incident is worth sending.
-    # False for machine consumers, which get every event, in order.
-    coalesce: bool
-
-    async def send(self, message: Message) -> None: ...
 
 
 def render(event: Event) -> tuple[str, str, str]:
@@ -114,22 +130,18 @@ def _diagnosis_body(event: Event, affected: str) -> str:
     return "\n".join(lines)[:1500]
 
 
-def click_url(base_url: str | None, message: Message) -> str | None:
-    """Where tapping the notification goes: the incident, or the digest page."""
-    if not base_url:
-        return None
-    base = base_url.rstrip("/")
-    if message.kind == "digest":
-        return f"{base}/digest"
-    if message.incident_id:
-        return f"{base}/incidents/{message.incident_id}"
-    return base
+def _endpoint(cfg: NotifierConfig) -> str:
+    url = cfg.secret_url()
+    if url is None:
+        raise NotifierError("url_file could not be read")
+    return url
 
 
 class NtfyNotifier:
     """Publishes as JSON so titles and messages are UTF-8 safe."""
 
     coalesce = True
+    pages = False
 
     def __init__(self, name: str, cfg: NotifierConfig, client: httpx.AsyncClient) -> None:
         self.name = name
@@ -137,12 +149,11 @@ class NtfyNotifier:
         self.base_url = cfg.base_url
         self.cfg = cfg
         self.client = client
-        url = str(cfg.url).rstrip("/")
-        self.server, _, self.topic = url.rpartition("/")
 
     async def send(self, message: Message) -> None:
+        server, _, topic = _endpoint(self.cfg).rstrip("/").rpartition("/")
         body: dict[str, Any] = {
-            "topic": self.topic,
+            "topic": topic,
             "title": message.title,
             "message": message.body,
             "priority": NTFY_PRIORITY.get(message.priority, 3),
@@ -153,7 +164,7 @@ class NtfyNotifier:
             body["click"] = click
         token = self.cfg.secret_token()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        resp = await self.client.post(self.server + "/", json=body, headers=headers)
+        resp = await self.client.post(server + "/", json=body, headers=headers)
         resp.raise_for_status()
 
 
@@ -164,15 +175,16 @@ class GotifyNotifier:
     """Gotify: POST /message with the application token in a header (not the URL)."""
 
     coalesce = True
+    pages = False
 
     def __init__(self, name: str, cfg: NotifierConfig, client: httpx.AsyncClient) -> None:
         self.name = name
         self.min_severity = cfg.min_severity
         self.cfg = cfg
         self.client = client
-        self.url = str(cfg.url).rstrip("/") + "/message"
 
     async def send(self, message: Message) -> None:
+        url = _endpoint(self.cfg).rstrip("/") + "/message"
         body: dict[str, Any] = {
             "title": message.title,
             "message": message.body,
@@ -182,7 +194,7 @@ class GotifyNotifier:
         if click:
             body["extras"] = {"client::notification": {"click": {"url": click}}}
         resp = await self.client.post(
-            self.url, json=body, headers={"X-Gotify-Key": self.cfg.secret_token() or ""}
+            url, json=body, headers={"X-Gotify-Key": self.cfg.secret_token() or ""}
         )
         resp.raise_for_status()
 
@@ -200,6 +212,7 @@ class AppriseNotifier:
     monaitoring[apprise]`. Its URLs hold credentials, so they are never logged."""
 
     coalesce = True
+    pages = False
 
     def __init__(self, name: str, cfg: NotifierConfig) -> None:
         self.name = name
@@ -227,11 +240,12 @@ class AppriseNotifier:
 
 class WebhookNotifier:
     coalesce = False
+    pages = False
 
     def __init__(self, name: str, cfg: NotifierConfig, client: httpx.AsyncClient) -> None:
         self.name = name
         self.min_severity = cfg.min_severity
-        self.url = str(cfg.url)
+        self.cfg = cfg
         self.client = client
 
     async def send(self, message: Message) -> None:
@@ -242,14 +256,32 @@ class WebhookNotifier:
             "priority": message.priority,
             "incident": message.payload,
         }
-        resp = await self.client.post(self.url, json=payload)
+        resp = await self.client.post(_endpoint(self.cfg), json=payload)
         resp.raise_for_status()
 
 
 def silence_http_request_logs() -> None:
-    """httpx logs every request URL at INFO, and webhook and ntfy URLs are secrets."""
+    """httpx logs every request URL at INFO, and webhook and ntfy URLs are secrets (so is
+    the Telegram API path, which carries the bot token)."""
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
+
+
+_HTTP_NOTIFIERS: dict[str, Any] = {
+    "ntfy": NtfyNotifier,
+    "gotify": GotifyNotifier,
+    "webhook": WebhookNotifier,
+    "pagerduty": PagerDutyNotifier,
+    "incidentio": IncidentIoNotifier,
+    "jsm": JsmNotifier,
+    "splunk_oncall": SplunkOnCallNotifier,
+    "slack": SlackNotifier,
+    "discord": DiscordNotifier,
+    "teams": TeamsNotifier,
+    "telegram": TelegramNotifier,
+    "pushover": PushoverNotifier,
+    "matrix": MatrixNotifier,
+}
 
 
 def build_notifiers(cfgs: list[NotifierConfig], client: httpx.AsyncClient) -> list[Notifier]:
@@ -258,29 +290,37 @@ def build_notifiers(cfgs: list[NotifierConfig], client: httpx.AsyncClient) -> li
     for i, cfg in enumerate(cfgs):
         name = f"{cfg.type}:{i}"
         notifier: Notifier
-        if cfg.type == "ntfy":
-            notifier = NtfyNotifier(name, cfg, client)
-        elif cfg.type == "gotify":
-            notifier = GotifyNotifier(name, cfg, client)
-        elif cfg.type == "apprise":
+        if cfg.type == "apprise":
             notifier = AppriseNotifier(name, cfg)
+        elif cfg.type == "email":
+            notifier = EmailNotifier(name, cfg)
         else:
-            notifier = WebhookNotifier(name, cfg, client)
+            notifier = _HTTP_NOTIFIERS[cfg.type](name, cfg, client)
         out.append(notifier)
     return out
 
 
-PERMANENT_STATUSES = range(400, 500)
-RETRYABLE_CLIENT_STATUSES = {408, 425, 429}
 MAX_BACKOFF_S = 900
 
 
 def describe_error(exc: BaseException) -> str:
     """A short error that is safe to store, log and serve: never the URL, which can hold a
-    secret (a webhook token, a private ntfy topic). httpx puts the full URL in its messages."""
+    secret (a webhook token, a private ntfy topic). httpx puts the full URL in its messages;
+    NotifierError messages are built from constants and scrubbed service replies."""
+    if isinstance(exc, NotifierError):
+        return str(exc)
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
     return type(exc).__name__
+
+
+def retry_after(exc: BaseException) -> float | None:
+    """How long the service asked us to wait (HTTP 429 / 503 Retry-After), if it said."""
+    if isinstance(exc, NotifierError):
+        return exc.retry_after
+    if isinstance(exc, httpx.HTTPStatusError):
+        return parse_retry_after(exc.response.headers.get("Retry-After"))
+    return None
 
 
 def is_permanent(exc: BaseException) -> bool:
@@ -302,8 +342,12 @@ class Outbox:
         self.metrics: Metrics | None = None
 
     def enqueue(self, event: Event, now: datetime | None = None) -> int:
-        """Queue one notification per notifier whose severity filter accepts the incident."""
-        if not event.notify:
+        """Queue one notification per notifier whose severity filter accepts the incident.
+
+        On-call tools only get the kinds that trigger or resolve a page: never the start-up
+        summary (one message for many incidents), and never the digest (`enqueue_message`).
+        """
+        if not (event.notify or event.page_only):
             return 0
         now = now or utcnow()
         title, body, priority = render(event)
@@ -311,6 +355,10 @@ class Outbox:
         queued = 0
         for notifier in self.notifiers.values():
             if inc.severity.rank < notifier.min_severity.rank:
+                continue
+            if notifier.pages and event.kind.value not in PAGE_KINDS:
+                continue
+            if not notifier.pages and not event.notify:
                 continue
             if notifier.coalesce:
                 self.store.supersede_pending(inc.id, notifier.name)
@@ -337,9 +385,13 @@ class Outbox:
         payload: dict[str, Any],
         now: datetime | None = None,
     ) -> int:
-        """A notification about no single incident (the daily digest), to every notifier."""
+        """A notification about no single incident (the daily digest), to every notifier
+        except the on-call tools: a digest is reading material, not a page."""
         now = now or utcnow()
+        queued = 0
         for notifier in self.notifiers.values():
+            if notifier.pages:
+                continue
             self.store.enqueue_notification(
                 incident_id=None,
                 ts=now,
@@ -350,7 +402,33 @@ class Outbox:
                 body=body,
                 payload=payload,
             )
-        return len(self.notifiers)
+            queued += 1
+        return queued
+
+    def enqueue_resolved(self, incident: Incident, actor: str, now: datetime | None = None) -> int:
+        """Resolved by hand in the dashboard: close the page in the on-call tools too. Chat
+        channels hear nothing (the user did it). Only when a page can be open, i.e. the
+        user was last told "down"."""
+        if incident.user_state is not UserState.DOWN:
+            return 0
+        now = now or utcnow()
+        queued = 0
+        for notifier in self.notifiers.values():
+            if not notifier.pages or incident.severity.rank < notifier.min_severity.rank:
+                continue
+            self.store.supersede_pending(incident.id, notifier.name)
+            self.store.enqueue_notification(
+                incident_id=incident.id,
+                ts=now,
+                kind="resolved",
+                priority="low",
+                notifier=notifier.name,
+                title=f"Resolved: {incident.title}",
+                body=f"Resolved by hand in monaitoring by {actor}.",
+                payload=incident.model_dump(mode="json"),
+            )
+            queued += 1
+        return queued
 
     async def deliver_pending(self, now: datetime | None = None) -> int:
         """Deliver everything that is due. Returns how many notifications were sent."""
@@ -387,6 +465,10 @@ class Outbox:
             return
         self._count(row.notifier, "retry")
         delay = min(10 * 2 ** (row.attempts + 1), MAX_BACKOFF_S)
+        asked = retry_after(exc)
+        if asked is not None:
+            # Honour a longer Retry-After (rate limits), still within the backoff cap.
+            delay = min(max(delay, int(asked) + 1), MAX_BACKOFF_S)
         log.warning(
             "notification %s via %s failed (%s); retry in %ss", row.id, row.notifier, error, delay
         )
@@ -417,4 +499,5 @@ def _message(row: OutboxRow) -> Message:
         priority=row.priority,
         incident_id=row.incident_id or 0,
         payload=row.payload,
+        outbox_id=row.id,
     )

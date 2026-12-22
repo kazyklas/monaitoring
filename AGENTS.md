@@ -38,7 +38,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `report`, `gen-token`. |
 | `src/monaitoring/engine.py` | Incident engine: signals to incidents, reopen, flapping, cause folding. |
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
-| `src/monaitoring/notifiers/__init__.py` | Notifiers, message rendering, the delivery outbox. |
+| `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. |
 | `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `tools.py`, `redact.py` | AI diagnosis: evidence bundle, quote check, model providers, read-only tools, redaction. |
 | `src/monaitoring/metrics.py` | Prometheus / OpenMetrics metrics on `GET /metrics` (`metrics.enabled`). A new metric goes here and into the README and docs catalogue; labels only take config- or code-bounded values. |
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
@@ -308,11 +308,18 @@ why anything that looks relevant was skipped. The PR template
 
 ### A new notifier
 
-- [ ] `NotifierConfig.type` literal in `config.py`; class and `build_notifiers` entry in
-      `notifiers/__init__.py`; the URL/token never appears in logs, errors or the API.
-- [ ] Tests in `tests/test_notifiers.py`.
-- [ ] README **Notifiers**; docs `#notifiers` and `#cfg-notify`; landing page
-      "Notifies where you are" card; example config.
+- [ ] `NotifierConfig.type` literal in `config.py` (and the type's required fields in its
+      validator; secrets as `*_file` keys); the class in `notifiers/oncall.py` (an on-call
+      tool: `pages = True`, trigger/resolve by `incident_key()`), `notifiers/chat.py` or its
+      own module, and its `build_notifiers` entry in `notifiers/__init__.py`. Failures raise
+      `NotifierError` through `check_response()` / `safe_detail()`, so 4xx is permanent,
+      5xx and 429 are retried with `Retry-After`, and the URL/token never appears in logs,
+      errors or the API.
+- [ ] Tests in `tests/test_notifier_integrations.py` (or `tests/test_notifiers.py` for the
+      outbox): payload shape, trigger/resolve keys, error classification, no secret in errors.
+- [ ] README **Notifiers** (table and example); docs `#notifiers` (table), `#cfg-notify` and
+      troubleshooting; landing page "Notifies where you are" card and the `#integrations`
+      list; the design doc **Notifications** table; example config.
 - [ ] A new Python dependency as an extra: `pyproject.toml` (then `uv lock`),
       `nix/package.nix` `optional-dependencies`, and the `Containerfile` `--extra` flags.
 

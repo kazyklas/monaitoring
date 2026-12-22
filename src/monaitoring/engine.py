@@ -47,6 +47,9 @@ class Event:
     subjects: tuple[str, ...] = ()
     # The diagnosis result (summary, probable_cause, ...) when one is ready.
     diagnosis: dict[str, Any] | None = None
+    # Not for the user (muted), but an on-call page raised before the mute must still be
+    # resolved, or it stays open in PagerDuty & co. forever.
+    page_only: bool = False
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)
@@ -216,7 +219,7 @@ class Engine:
             muted = self.store.is_muted(incident.id, now)
             self.store.set_user_state(incident.id, UserState.RECOVERED)
             updated = self.store.get_incident(incident.id, now)
-            out.append(Event(EventKind.RECOVERED, updated, notify=not muted))
+            out.append(Event(EventKind.RECOVERED, updated, notify=not muted, page_only=muted))
         return out
 
     def _announce_baseline(self, now: datetime) -> list[Event]:

@@ -1024,6 +1024,8 @@ def create_app(
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
             )
         resolved = monitor.engine.resolve_by_hand(incident_id, utcnow())
+        # Close the page in on-call tools too; chat channels are not told.
+        monitor.outbox.enqueue_resolved(resolved, actor)
         monitor.bus.publish("incident", {"id": incident_id})
         return resolved
 
