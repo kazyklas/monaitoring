@@ -50,9 +50,10 @@ topic URL is a secret: either accept that on a single-user host, or write the wh
 with agenix/sops-nix and set `services.monaitoring.configFile` instead. Model API keys
 go in a key file (`api_key_file`) or in `services.monaitoring.environmentFile`, read by
 `api_key_env`. `services.monaitoring.nixosRepo` (`enable`, `url`, `branch`, `path`,
-`tokenFile`, `pullRequests`, `forge`, `apiUrl`) links the configuration repository this host
-is built from, see [NixOS configuration repository](#nixos-configuration-repository). `nix
-flake check` runs a VM test that fails a unit and expects the incident.
+`tokenFile`, `pullRequests`, `pullRequestTiers`, `forge`, `apiUrl`) links the configuration
+repository this host is built from, see
+[NixOS configuration repository](#nixos-configuration-repository). `nix flake check` runs a
+VM test that fails a unit and expects the incident.
 
 ### Container
 
@@ -144,7 +145,7 @@ suggested fix and commands to verify it.
 - **Never acts.** The model only reads; suggested fixes are text for a person. Logs are
   fenced as data in the prompt, and a log line cannot close that fence. The one opt-in
   exception never touches the host either: with a linked NixOS repository and
-  `nixos.pr_enabled`, tier 2 may open a pull request for you to review (see below).
+  `nixos.pr_enabled`, either tier may open a pull request for you to review (see below).
 
 ### Providers and fallbacks
 
@@ -201,13 +202,17 @@ containers must be ones the container API lists. Results are redacted and size-l
 quotes from them pass the quote check like evidence does. A run is limited to
 `max_tool_calls` (15) and `timeout_s` (300 s for tier 2). Every call, with its arguments and
 result, is stored with the diagnosis and shown in the incident's **Tool calls** tab. With a
-linked NixOS repository, three more tools read it, and tier 2 can propose a fix with a
-fourth when pull requests are on (see below).
+linked NixOS repository, three more tools read it, and a fourth proposes a fix when pull
+requests are on (see below).
 
 `tools: auto` (the default) turns tools on for tier 2 and off for tier 1, where small local
 models do better with one pass; set `tools: true` on `models.default` to give tier 1 the
-tools too. An OpenAI-compatible server that rejects function calling gets one pass instead,
-automatically. Follow-up questions use the tools of the tier that diagnosed.
+tools too. One exception: when tier 1 may open pull requests (`nixos.pr_enabled`, tier 1 in
+`nixos.pr_tiers`), `auto` gives it the four `nixos_*` tools, and only those. `tools: false`
+always means no tools; config validation warns if that leaves a tier in `pr_tiers` unable to
+propose. An OpenAI-compatible server that rejects function calling gets one pass instead,
+automatically (no pull request then). Follow-up questions use the tools of the tier that
+diagnosed.
 
 ### The `claude-code` provider
 
@@ -231,9 +236,9 @@ works too), or log in once as that user with `HOME=/var/lib/monaitoring`.
 ### NixOS configuration repository
 
 If the host is built from a NixOS configuration repository, link it so the model sees how
-the failing service is actually configured, and (optionally) let tier 2 propose a fix as a
-pull request on GitHub or Gitea/Forgejo, or a merge request on GitLab. Everything is off by
-default.
+the failing service is actually configured, and (optionally) let the models propose a fix
+as a pull request on GitHub or Gitea/Forgejo, or a merge request on GitLab. Everything is off
+by default.
 
 ```yaml
 nixos:
@@ -242,7 +247,8 @@ nixos:
   # branch: main                              # default: the remote's default branch
   path: hosts/beast                           # where this host's configuration lives (a hint)
   token_file: /etc/monaitoring/github-token   # private repository and pull requests
-  pr_enabled: true                            # let tier 2 open pull requests
+  pr_enabled: true                            # let the models open pull requests
+  # pr_tiers: [1, 2]                          # which tiers may (default both; [2]: tier 2 only)
   # forge: gitlab                             # github | gitlab | gitea; detected from the host
   # api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
   # max_prs_per_day: 3
@@ -269,6 +275,7 @@ services.monaitoring.nixosRepo = {
   path = "hosts/beast";
   tokenFile = config.age.secrets.monaitoring-github.path;   # only for private repos / PRs
   pullRequests = true;
+  # pullRequestTiers = [ 2 ];   # default [ 1 2 ]: every tier may open one
 };
 ```
 
@@ -279,17 +286,23 @@ services.monaitoring.nixosRepo = {
   `nixos_search` (plain text, no regular expressions). Paths are checked in code: nothing
   outside the checkout, nothing under `.git`, no symlinks out. Results are redacted like any
   other tool result.
-- **Pull requests** (`pr_enabled`, tier 2 only). The model may call `nixos_propose_fix`
-  once per incident with exact-text edits (each `old` must occur exactly once in its file).
-  monaitoring applies them in a separate worktree on top of the newest commit, commits as
-  `monaitoring`, pushes to a new branch `monaitoring/<host>/incident-<id>` and opens a pull
-  (merge) request against the base branch. It never pushes to the base branch, never
-  force-pushes and never touches an existing branch; edits that contain redacted text or a
-  known secret value are refused, and at most `max_prs_per_day` (3) are opened. Every
-  provider of the tier 2 chain gets the tool, fallbacks included, but an incident gets one
-  request at most: a fallback that tries again is told the existing link. If the push worked
-  but opening the request failed, it is not retried. Nothing is applied to the host: you
-  review, merge and deploy. The link is shown on the diagnosis in the dashboard.
+- **Pull requests** (`pr_enabled`, the tiers in `pr_tiers`: both by default). The model
+  may call `nixos_propose_fix` once per incident with exact-text edits (each `old` must
+  occur exactly once in its file). It is told to do so only when the evidence shows the
+  cause is in the configuration and it is sure of the change. monaitoring applies the edits
+  in a separate worktree on top of the newest commit, commits as `monaitoring`, pushes to a
+  new branch `monaitoring/<host>/incident-<id>` and opens a pull (merge) request against
+  the base branch. It never pushes to the base branch, never force-pushes and never touches
+  an existing branch; edits that contain redacted text or a known secret value are refused,
+  and at most `max_prs_per_day` (3) are opened, all tiers together. Every provider of an
+  allowed tier gets the tool, fallbacks included, but an incident gets one request at most,
+  whichever tier opens it: once it exists, no tier gets the tool again for that incident,
+  and later runs (a fallback, tier 2 escalating after tier 1 opened it, a follow-up
+  question) are told the link instead. The link is remembered across restarts through the
+  stored diagnosis. If the push worked but opening the request failed, it is not retried.
+  Set `pr_tiers: [2]` to keep pull requests to tier 2 (the behaviour before `pr_tiers`
+  existed). Nothing is applied to the host: you review, merge and deploy. The link is shown
+  on the diagnosis in the dashboard.
 - **The token** is read from `token_file` when it is needed, never stored in the config, and
   given to git as an HTTP Basic header (scoped to the repository's host) through the
   environment: never in the URL, on the command line, in a git config file or in a log. The

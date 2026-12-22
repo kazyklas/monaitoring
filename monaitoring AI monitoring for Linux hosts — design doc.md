@@ -157,7 +157,7 @@ Diagnosis runs in two tiers: a default model on every incident, and an optional 
 
 Any provider can serve either tier, and each tier may list `fallbacks`: further providers tried in order when the one before fails (an error, a timeout, no login, a used-up subscription limit, an unusable reply). A host without a Claude subscription points tier 2 at OpenAI, OpenRouter or any other OpenAI-compatible API instead; a host with one keeps `claude-code` first and an API key behind it. Each attempt is stored and shown; fallbacks do not count against the tier 2 budget. Keys come from a file (`api_key_file`) or an environment variable named in the config (`api_key_env`), never from the config itself.
 
-Tier 1 targets one pass under 60 s; if the model server is busy, the request waits up to 2 minutes, then escalates or ships a “no diagnosis yet” notification. Tier 2 is off by default. When enabled it runs if tier 1 confidence is under 0.6, severity is critical, the same fingerprint recurs within 24 h, or the user asks for it. Limits: 15 tool calls, 5 minutes, and a daily run budget.
+Tier 1 targets one pass under 60 s (no tools, unless it may propose a NixOS fix, see Read-only tools); if the model server is busy, the request waits up to 2 minutes, then escalates or ships a “no diagnosis yet” notification. Tier 2 is off by default. When enabled it runs if tier 1 confidence is under 0.6, severity is critical, the same fingerprint recurs within 24 h, or the user asks for it. Limits: 15 tool calls, 5 minutes, and a daily run budget.
 
 ### Read-only tools
 
@@ -175,7 +175,7 @@ The model never gets a shell. Each tool is a fixed operation with validated argu
 | `resource_snapshot` | Disk, memory, GPU | None |
 | `nixos_list_files`, `nixos_read_file`, `nixos_search` | The linked NixOS configuration repository (only with `nixos.enabled`) | Paths inside the checkout, never `.git`, no symlinks out; plain-text search |
 
-One tool writes, and never to the host: with `nixos.pr_enabled`, tier 2 (every provider of its chain) gets `nixos_propose_fix`. It takes exact-text edits, pushes them to a new branch `monaitoring/<host>/incident-<id>` (never the base branch, never forced, never an existing branch) and opens a pull request on GitHub or Gitea/Forgejo, or a merge request on GitLab, for a person to review. One per incident, a daily cap (3), and edits holding redacted text or a known secret are refused. The forge is detected from the repository host or set with `nixos.forge`; the token comes from `nixos.token_file` and goes to git as a host-scoped HTTP header through the environment, never into a URL or a log.
+One tool writes, and never to the host: with `nixos.pr_enabled`, every tier in `nixos.pr_tiers` (default both, every provider of each chain) gets `nixos_propose_fix`. Tier 1 on `tools: auto` gets it together with the three `nixos_*` read tools and no host tools, so a small local model can propose a fix without being handed the full toolset; its prompt says to propose only when the evidence shows the cause is in the configuration and the model is sure of the change. It takes exact-text edits, pushes them to a new branch `monaitoring/<host>/incident-<id>` (never the base branch, never forced, never an existing branch) and opens a pull request on GitHub or Gitea/Forgejo, or a merge request on GitLab, for a person to review. One per incident across all tiers: once a request exists (in the repository's record or a stored diagnosis, so also after a restart), no tier gets the tool again for that incident, and later runs are given the link instead. A daily cap (3) shared by all tiers, and edits holding redacted text or a known secret are refused. The forge is detected from the repository host or set with `nixos.forge`; the token comes from `nixos.token_file` and goes to git as a host-scoped HTTP header through the environment, never into a URL or a log.
 
 ### Output
 
@@ -480,7 +480,8 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | Repository | `kazyklas/monaitoring`, private during development, public at the first release |
 | Default local model | qwen4, served by any OpenAI-compatible server |
 | Frontend | React + Vite + Tailwind CSS v4 + shadcn/ui, themeable through CSS variables (decided 2026-12-22) |
-| NixOS repository (#6) | Off by default. Read access for every tier; proposing a fix only for tier 2, as a pull/merge request on a new branch for review, on GitHub, GitLab or Gitea/Forgejo. Never applied to the host (decided 2026-12-22) |
+| NixOS repository (#6) | Off by default. Read access for every tier; proposing a fix as a pull/merge request on a new branch for review, on GitHub, GitLab or Gitea/Forgejo. Never applied to the host (decided 2026-12-22) |
+| Pull requests from every tier (#15) | With `pr_enabled`, tiers 1 and 2 may both propose (`nixos.pr_tiers`, default `[1, 2]`; `[2]` restores tier-2-only), one request per incident across tiers. Tier 1 on `tools: auto` gets only the `nixos_*` tools then, rather than requiring `tools: true` (decided 2026-12-22) |
 | Name | monaitoring is free on PyPI, npm, Docker Hub, crates.io and as a GitHub name, and no other project uses it (checked 2026-12-22) |
 
 ### Open questions

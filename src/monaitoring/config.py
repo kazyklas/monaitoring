@@ -297,7 +297,8 @@ class ProviderConfig(_Section):
     timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
     max_tokens: int = Field(default=1500, ge=100)
     # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
-    # where small local models do better with one pass over the evidence.
+    # where small local models do better with one pass over the evidence; but when tier 1 may
+    # propose NixOS fixes (nixos.pr_tiers), "auto" gives it the nixos_* tools, and only those.
     tools: bool | Literal["auto"] = "auto"
     max_tool_calls: int = Field(default=15, ge=0)
     # claude-code only: the CLI to run (default: `claude` on PATH).
@@ -401,12 +402,17 @@ def detect_forge(host: str) -> Forge | None:
     return None
 
 
+Tier = Literal[1, 2]
+TIERS: tuple[Tier, ...] = (1, 2)
+
+
 class NixosConfig(_Section):
     """The NixOS configuration repository this host is built from. The model may read it
-    (as evidence and through read-only tools), and with `pr_enabled` the tier 2 model may
-    open a pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) with a proposed fix
-    on a new branch. Nothing is ever applied to the host, and the default branch is never
-    pushed to."""
+    (as evidence and through read-only tools), and with `pr_enabled` the models of the tiers
+    in `pr_tiers` (both by default, fallbacks included) may open a pull request (GitHub,
+    Gitea/Forgejo) or merge request (GitLab) with a proposed fix on a new branch, one per
+    incident across all tiers. Nothing is ever applied to the host, and the default branch is
+    never pushed to."""
 
     enabled: bool = False
     # https URL (GitHub, GitLab or Gitea/Forgejo for pull requests), or file:// for a
@@ -422,6 +428,10 @@ class NixosConfig(_Section):
     # access token with repository read/write.
     token_file: Path | None = None
     pr_enabled: bool = False
+    # Which tiers may propose a fix (with pr_enabled): 1 (the default model) and 2 (the
+    # escalation model), each with its fallbacks. Tier 1 on `tools: auto` then gets the
+    # nixos_* tools, and only those.
+    pr_tiers: list[Tier] = Field(default_factory=lambda: list(TIERS), min_length=1)
     # Where pull requests are opened. Default: detected from the repository host
     # (github.com, gitlab.com or a host with "gitlab" in it, codeberg.org or a host with
     # "gitea"/"forgejo" in it); set it for any other self-hosted instance.
@@ -452,6 +462,15 @@ class NixosConfig(_Section):
         if parts.query or parts.fragment:
             raise ValueError("repo must not have a query or fragment")
         return value
+
+    @field_validator("pr_tiers")
+    @classmethod
+    def _sorted_tiers(cls, value: list[Tier]) -> list[Tier]:
+        return sorted(set(value))
+
+    def may_propose(self, tier: int) -> bool:
+        """May this tier's models (fallbacks included) open a pull request with a fix?"""
+        return self.enabled and self.pr_enabled and tier in self.pr_tiers
 
     @field_validator("branch")
     @classmethod
@@ -580,6 +599,28 @@ class Config(_Section):
         tokens = [a.token for a in self.apps]
         if len(set(tokens)) != len(tokens):
             raise ValueError("two apps share a token")
+        return self
+
+    @model_validator(mode="after")
+    def _warn_pr_tier_without_tools(self) -> Config:
+        """A tier allowed to propose fixes whose models all have `tools: false` never can. A
+        warning, not an error: `pr_tiers` covers both tiers by default, and an existing config
+        with `tools: false` on tier 1 must keep starting."""
+        tiers: dict[int, tuple[str, ModelConfig | None]] = {
+            1: ("models.default", self.models.default),
+            2: ("models.escalation", self.models.escalation),
+        }
+        for tier, (key, model) in tiers.items():
+            if model is None or not self.nixos.may_propose(tier):
+                continue
+            if all(p.tools is False and p.provider != "claude-code" for p in model.chain()):
+                log.warning(
+                    "config: nixos.pr_tiers includes tier %d, but %s has tools: false, so it "
+                    "cannot propose fixes; set tools: auto (or true), or remove %d from pr_tiers",
+                    tier,
+                    key,
+                    tier,
+                )
         return self
 
     @model_validator(mode="after")

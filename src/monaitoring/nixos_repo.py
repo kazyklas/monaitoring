@@ -5,8 +5,9 @@ monaitoring keeps a shallow checkout in <state_dir>/nixos-repo, refreshed every
 checked here, in code, to stay inside the checkout; every result is redacted like any
 other tool result.
 
-With `pr_enabled`, the tier 2 model may propose a fix: exact-text edits, applied in a
-separate worktree, committed, and pushed to a new branch `monaitoring/<host>/incident-<id>`
+With `pr_enabled`, the models of the tiers in `pr_tiers` (both by default, fallbacks
+included) may propose a fix, one per incident across all tiers: exact-text edits, applied in
+a separate worktree, committed, and pushed to a new branch `monaitoring/<host>/incident-<id>`
 (never with force, never to the default branch), then opened as a pull request (GitHub,
 Gitea/Forgejo) or merge request (GitLab, see forges.py) for a person to review. Nothing is
 ever applied to the host.
@@ -514,6 +515,7 @@ class NixosRepo:
             "fetched_at": self.fetched_at.isoformat() if self.fetched_at else None,
             "error": self.error,
             "pr_enabled": self.cfg.pr_enabled,
+            "pr_tiers": self.cfg.pr_tiers,
             "forge": self.forge.kind if self.forge else None,
             "prs_today": self.prs_today(),
             "max_prs_per_day": self.cfg.max_prs_per_day,

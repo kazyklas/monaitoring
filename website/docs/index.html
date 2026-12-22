@@ -271,7 +271,8 @@ services.monaitoring = {
                 <tr><td><code>nixosRepo.branch</code></td><td><code>null</code></td><td>The branch this host is built from; default: the remote's default branch.</td></tr>
                 <tr><td><code>nixosRepo.path</code></td><td><code>null</code></td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code> (a hint for the model).</td></tr>
                 <tr><td><code>nixosRepo.tokenFile</code></td><td><code>null</code></td><td>Token for a private repository and pull requests. Passed with <code>LoadCredential</code>, so the file may be root-only (agenix).</td></tr>
-                <tr><td><code>nixosRepo.pullRequests</code></td><td><code>false</code></td><td>Let tier 2 open pull requests (merge requests on GitLab) with a proposed fix. Needs <code>tokenFile</code>.</td></tr>
+                <tr><td><code>nixosRepo.pullRequests</code></td><td><code>false</code></td><td>Let the models open pull requests (merge requests on GitLab) with a proposed fix, one per incident. Needs <code>tokenFile</code>.</td></tr>
+                <tr><td><code>nixosRepo.pullRequestTiers</code></td><td><code>[ 1 2 ]</code></td><td>Which tiers may open them (<code>pr_tiers</code>); <code>[ 2 ]</code> keeps them to tier 2.</td></tr>
                 <tr><td><code>nixosRepo.forge</code></td><td><code>null</code></td><td><code>github</code>, <code>gitlab</code> or <code>gitea</code> (Forgejo too). Default: detected from the URL's host.</td></tr>
                 <tr><td><code>nixosRepo.apiUrl</code></td><td><code>null</code></td><td>The forge's API root, for a self-hosted instance where it is not the usual one.</td></tr>
               </tbody>
@@ -553,7 +554,7 @@ uv run monaitoring run --config examples/monaitoring.yaml</pre>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
               <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>For tier 2, the whole run including tool calls.</td></tr>
               <tr><td><code>max_tokens</code></td><td><code>1500</code></td><td>Answer length limit.</td></tr>
-              <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1. <code>true</code> / <code>false</code> to force.</td></tr>
+              <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run.</td></tr>
               <tr><td><code>command</code></td><td><code>claude</code></td><td>claude-code only: the CLI to run.</td></tr>
               <tr><td><code>fallbacks</code></td><td><code>[]</code></td><td>Up to five more providers (same keys as above, without <code>fallbacks</code>), tried in order when the one before fails. Unset <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> come from the tier.</td></tr>
@@ -609,10 +610,11 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>branch</code></td><td>the remote's default</td><td>The branch this host is built from, and the base of pull requests.</td></tr>
               <tr><td><code>path</code></td><td>none</td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code>. A hint; the whole repository stays readable.</td></tr>
               <tr><td><code>token_file</code></td><td>none</td><td>A token for a private repository and for pull requests, read at use time and redacted everywhere. See the token each forge needs in <a href="#nixos-repo">NixOS repository</a>.</td></tr>
-              <tr><td><code>pr_enabled</code></td><td><code>false</code></td><td>Let tier 2 open a pull request (a merge request on GitLab) with a proposed fix. Needs <code>token_file</code>, an <code>https://</code> URL and a known forge.</td></tr>
+              <tr><td><code>pr_enabled</code></td><td><code>false</code></td><td>Let the models of the tiers in <code>pr_tiers</code> open a pull request (a merge request on GitLab) with a proposed fix. Needs <code>token_file</code>, an <code>https://</code> URL and a known forge.</td></tr>
+              <tr><td><code>pr_tiers</code></td><td><code>[1, 2]</code></td><td>Which tiers may propose a fix, each with its fallbacks: <code>1</code> (<code>models.default</code>), <code>2</code> (<code>models.escalation</code>). <code>[2]</code> keeps pull requests to tier 2. A listed tier whose models all have <code>tools: false</code> cannot propose; config validation warns.</td></tr>
               <tr><td><code>forge</code></td><td>detected</td><td><code>github</code> (github.com), <code>gitlab</code> (gitlab.com or a host with "gitlab" in it), <code>gitea</code> for Gitea and Forgejo (codeberg.org or a host with "gitea"/"forgejo" in it). Required with <code>pr_enabled</code> when the host gives nothing away.</td></tr>
               <tr><td><code>api_url</code></td><td>the forge's usual root</td><td>API root for self-hosted instances: <code>https://HOST/api/v3</code> (GitHub Enterprise), <code>/api/v4</code> (GitLab), <code>/api/v1</code> (Gitea/Forgejo). Must be <code>https://</code>.</td></tr>
-              <tr><td><code>max_prs_per_day</code></td><td><code>3</code></td><td>Pull requests per 24 h, at most one per incident.</td></tr>
+              <tr><td><code>max_prs_per_day</code></td><td><code>3</code></td><td>Pull requests per 24 h, all tiers together, at most one per incident.</td></tr>
               <tr><td><code>refresh_s</code></td><td><code>900</code></td><td>How often the checkout is fetched.</td></tr>
             </tbody>
           </table></div>
@@ -621,7 +623,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
   repo: https://github.com/me/nixos-config
   path: hosts/beast
   token_file: /etc/monaitoring/github-token   # private repository / pull requests
-  pr_enabled: true</pre></div>
+  pr_enabled: true
+  # pr_tiers: [2]                             # default [1, 2]: every tier may open one</pre></div>
 
           <h3 id="cfg-other">redact, digest, heartbeat, metrics, retention</h3>
           <div class="table-wrap"><table>
@@ -687,7 +690,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s) for the diagnosis and carries it; if the model is slow or fails, the plain alert goes out. Anything else about that incident releases the held push first, so order is kept.</li>
             <li><b>Tier 2</b> (<code>models.escalation</code>) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
             <li><b>Follow-up chat.</b> Ask questions on the incident page; the answers use the same evidence and the tools of the tier that diagnosed.</li>
-            <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="#nixos-repo">linked NixOS repository</a>, tier 2 may open a pull request for you to review.</li>
+            <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="#nixos-repo">linked NixOS repository</a>, either tier may open a pull request for you to review.</li>
           </ul>
 
           <h3 id="tools">Read-only tools</h3>
@@ -711,8 +714,9 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             result, is stored with the diagnosis and shown in the incident's <b>Tool calls</b> tab. An OpenAI-compatible
             server that rejects function calling automatically gets one pass instead. With a
             <a href="#nixos-repo">linked NixOS repository</a>, three more tools read it (<code>nixos_list_files</code>,
-            <code>nixos_read_file</code>, <code>nixos_search</code>), and with pull requests on, tier 2 gets a fourth,
-            <code>nixos_propose_fix</code>.
+            <code>nixos_read_file</code>, <code>nixos_search</code>), and with pull requests on, the tiers in
+            <code>nixos.pr_tiers</code> get a fourth, <code>nixos_propose_fix</code>. Tier 1 on <code>tools: auto</code>
+            then gets these four tools and no others.
           </p>
 
           <h3 id="providers">Model providers</h3>
@@ -770,7 +774,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <p>
             If the host is built from a NixOS configuration repository, link it (<a href="#cfg-nixos"><code>nixos:</code></a>,
             or <code>services.monaitoring.nixosRepo</code> on NixOS) so the model sees how the failing service is actually
-            configured. With <code>pr_enabled</code>, tier 2 may also propose a fix as a pull request (GitHub, Gitea/Forgejo) or a merge request (GitLab). Everything is off by
+            configured. With <code>pr_enabled</code>, the models may also propose a fix as a pull request (GitHub, Gitea/Forgejo) or a merge request (GitLab): both tiers by default, set by <code>pr_tiers</code>. Everything is off by
             default.
           </p>
 <div class="code"><pre data-lang="nix">services.monaitoring.nixosRepo = {
@@ -779,11 +783,13 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
   path = "hosts/beast";
   tokenFile = config.age.secrets.monaitoring-github.path;   # private repos / pull requests
   pullRequests = true;
+  # pullRequestTiers = [ 2 ];   # default [ 1 2 ]: every tier may open one
 };</pre></div>
           <ul>
             <li><b>Read access.</b> A shallow checkout in <code>&lt;state_dir&gt;/nixos-repo</code>, fetched at start and every <code>refresh_s</code>. Every incident's evidence gets a <b>NixOS config</b> part: repository, branch, commit, and the <code>.nix</code> lines that mention the affected services, so even a tier 1 model without tools sees them.</li>
             <li><b>Three read tools</b> for models with tools: <code>nixos_list_files</code>, <code>nixos_read_file</code> (with line numbers) and <code>nixos_search</code> (plain text, not a regular expression). Paths are checked in code: nothing outside the checkout, nothing under <code>.git</code>, no symlinks out. Results are redacted like every tool result.</li>
-            <li><b>Pull requests</b> (tier 2 only). <code>nixos_propose_fix</code> takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) per day. Every provider of the tier 2 chain gets the tool, fallbacks included; a fallback that tries again is told the existing link instead of opening a second request. The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
+            <li><b>Pull requests</b> (the tiers in <code>pr_tiers</code>, both by default). The model is told to call <code>nixos_propose_fix</code> only when the evidence shows the cause is in the configuration and it is sure of the change. It takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) per day, all tiers together. Every provider of an allowed tier gets the tool, fallbacks included. Once an incident has a request, whichever tier opened it, no tier gets the tool again for that incident: later runs (a fallback, tier 2 escalating after tier 1 opened one, a follow-up question) are told the existing link instead, also after a restart. The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
+            <li><b>Tier 1 and small models.</b> Tier 1 runs without tools by default (<code>tools: auto</code>). When it may open pull requests, <code>auto</code> gives it the four <code>nixos_*</code> tools and nothing else, so a small local model is not handed the host tools too; <code>tools: true</code> gives it all tools, <code>tools: false</code> none. A model server without function calling gets one pass over the evidence instead, and opens no request.</li>
             <li><b>The token</b> is read from <code>token_file</code> only when needed and handed to git as an HTTP Basic header scoped to the repository's host, through the environment: never in the URL, on a command line, in a git config file or in a log, scrubbed from error messages, and redacted from everything monaitoring stores or sends. Without pull requests, a read-only token is enough for a private repository.</li>
           </ul>
           <div class="table-wrap"><table>
@@ -1076,6 +1082,8 @@ auth:
           <p>Use <b>Send test notification</b>, then check <code>GET /api/health</code>: <code>degraded</code> means deliveries were dropped after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
           <h4>The diagnosis is missing or low-confidence</h4>
           <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
+          <h4>Tier 1 never opens a pull request</h4>
+          <p>Check that <code>nixos.pr_enabled</code> is on and <code>nixos.pr_tiers</code> includes <code>1</code>, that <code>models.default.tools</code> is not <code>false</code> (startup logs a warning if it is), and that the model server supports function calling: a server that rejects <code>tools</code> gets one pass over the evidence and cannot propose. The model is also told to propose only when it is sure the cause is in the configuration, and an incident that already has a request gets no second one from any tier.</p>
 
           <h2 id="contributing">Contributing</h2>
           <p>monaitoring is open source under the <a href="https://github.com/kazyklas/monaitoring/blob/main/LICENSE">Apache-2.0 license</a>. Issues and pull requests are welcome: a failure it missed, a detector or notifier you need, or a fix to these docs.</p>

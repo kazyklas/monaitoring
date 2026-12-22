@@ -56,6 +56,7 @@ models:
     provider: openai                 # any OpenAI-compatible server: Ollama, llama.cpp, vLLM
     url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
     model: qwen4
+    # tools: auto                    # off for tier 1 (nixos_* only if it may open PRs)
     # fallbacks: []                  # more providers, tried in order if this one fails
   # Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
   # within 24 h, or "Investigate deeper". Any provider works: `claude-code` (a Claude
@@ -81,9 +82,10 @@ models:
 
 # The NixOS configuration repository this host is built from. The model reads it (the .nix
 # lines that mention the failing service go into the evidence; tools list, read and search
-# it). With pr_enabled, the tier 2 model may open a pull request (GitHub, Gitea/Forgejo) or
-# merge request (GitLab) with a proposed fix on a
-# new branch monaitoring/<host>/incident-<id> (never the default branch, never forced).
+# it). With pr_enabled, the models of the tiers in pr_tiers (fallbacks included) may open a
+# pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) with a proposed fix on a new
+# branch monaitoring/<host>/incident-<id> (never the default branch, never forced); one per
+# incident across tiers. Tier 1 on `tools: auto` then gets the nixos_* tools, and only those.
 # On NixOS, prefer services.monaitoring.nixosRepo (see the README).
 # nixos:
 #   enabled: true
@@ -92,6 +94,7 @@ models:
 #   path: hosts/beast                           # where this host's configuration lives
 #   token_file: /etc/monaitoring/github-token   # private repo / pull requests; never in the URL
 #   pr_enabled: false                           # needs token_file and an https:// URL
+#   # pr_tiers: [1, 2]     # tiers that may open one (default both); [2] = tier 2 only
 #   # forge: gitlab        # github | gitlab | gitea (Forgejo too); detected from the host
 #   # api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
 #   # max_prs_per_day: 3
