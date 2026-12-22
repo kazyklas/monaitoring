@@ -21,6 +21,7 @@ A tier can list `fallbacks`; the Diagnoser tries them in order when a provider f
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -354,6 +355,89 @@ ISOLATION_FLAGS = (
 )
 
 
+SEED_HASH_FILE = ".monaitoring-seed.sha256"
+
+
+def _file_state(path: Path) -> str:
+    """ "readable", "unreadable" or "missing", from metadata and access() only."""
+    try:
+        if not path.is_file():
+            return "missing"
+    except OSError:
+        return "unreadable"  # a folder on the way is closed to us
+    return "readable" if os.access(path, os.R_OK) else "unreadable"
+
+
+def _usable_login(raw: bytes) -> bool:
+    """Whether a credentials file holds a login that can still be refreshed. The CLI
+    blanks the tokens of a login it found dead; copying that would log the service out."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    return isinstance(oauth, dict) and bool(oauth.get("refreshToken"))
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Atomic write, mode 0600, owned by this process's user: a temp file in the same
+    folder, fsync, rename. A reader (the CLI) never sees half a file."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".monaitoring-")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def seed_credentials(config_dir: Path, seed: Path) -> bool:
+    """Copy the login in `seed` to `config_dir/.credentials.json` when the folder has none,
+    or when the seed holds a different login than the one last copied. Returns whether it
+    copied.
+
+    Runs before every claude-code call: reading a small file is cheap, and it means a fresh
+    login on the seed's side (a re-login after the two copies' shared refresh token got
+    spent) reaches the service at its next run, without a restart. The copy the CLI
+    refreshed itself is kept while the seed is unchanged. Only a SHA-256 of the seed is
+    kept (in SEED_HASH_FILE), and the seed is never written to. Errors name the problem,
+    never the contents."""
+    try:
+        raw = seed.read_bytes()
+    except OSError as exc:
+        raise ProviderError(
+            f"claude-code: cannot read credentials_seed_file ({type(exc).__name__})"
+        ) from None
+    digest = hashlib.sha256(raw).hexdigest()
+    cred = config_dir / ".credentials.json"
+    marker = config_dir / SEED_HASH_FILE
+    try:
+        config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        have = cred.exists() or cred.is_symlink()
+        last = marker.read_text().strip() if marker.exists() else None
+    except OSError as exc:
+        raise ProviderError(f"claude-code: cannot use config_dir ({type(exc).__name__})") from None
+    if have and last == digest:
+        return False
+    if not _usable_login(raw):
+        if have:
+            return False  # a logged-out seed never replaces a working copy
+        raise ProviderError("claude-code: credentials_seed_file holds no usable login")
+    try:
+        _write_private(cred, raw)
+        _write_private(marker, (digest + "\n").encode())
+    except OSError as exc:
+        raise ProviderError(
+            f"claude-code: cannot write the login to config_dir ({type(exc).__name__})"
+        ) from None
+    log.info("claude-code: copied the login from credentials_seed_file into config_dir")
+    return True
+
+
 def check_config_dir(path: Path) -> None:
     """Refuse a Claude Code config folder the CLI cannot use safely, before running it.
 
@@ -394,6 +478,8 @@ def check_config_dir(path: Path) -> None:
 def credential_source(cfg: ProviderConfig) -> str:
     """Where a provider's credentials come from, for the settings page. Never the secret."""
     if cfg.config_dir is not None:
+        if cfg.credentials_seed_file is not None:
+            return f"config folder {cfg.config_dir}, seeded from {cfg.credentials_seed_file}"
         return f"config folder {cfg.config_dir}"
     if cfg.api_key_file is not None:
         return "key file"
@@ -424,10 +510,105 @@ class ClaudeCodeProvider:
         self.model = cfg.model or "default"
         self.server = server
         self.mcp = mcp
+        # For Settings and the startup check: no secrets, only the CLI's own messages.
+        self.last_error: str | None = None
+        self.cli_version: str | None = None
+
+    def _exe(self) -> str | None:
+        return shutil.which(self.cfg.command or "claude")  # None if it is not there
+
+    async def probe(self) -> None:
+        """Ask the CLI for its version (at startup), so Settings can show it."""
+        exe = self._exe()
+        if not exe:
+            return
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                exe,
+                "--version",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                cwd=self._cwd(),
+            )
+        except OSError:
+            return
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), 15)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return
+        lines = out.decode(errors="replace").strip().splitlines()
+        if proc.returncode == 0 and lines:
+            self.cli_version = lines[0][:80]
+
+    def status(self) -> dict[str, Any]:
+        """What Settings and the startup warning show: is the CLI there, is the seed
+        readable, is there a login copy, what failed last, and what to do about it. File
+        metadata only, never contents."""
+        cfg = self.cfg
+        exe = self._exe()
+        problems: list[str] = []
+        if exe is None:
+            problems.append("the `claude` CLI is not installed or not on PATH")
+        seed: str | None = None
+        if cfg.credentials_seed_file is not None:
+            seed = _file_state(cfg.credentials_seed_file)
+            if seed != "readable":
+                problems.append(f"credentials_seed_file is {seed}")
+        copy: str | None = None
+        if cfg.config_dir is not None:
+            copy = _file_state(cfg.config_dir / ".credentials.json")
+            if copy == "missing" and seed is None:
+                problems.append("config_dir has no login yet")
+        return {
+            "cli": exe,
+            "version": self.cli_version,
+            "config_dir": str(cfg.config_dir) if cfg.config_dir else None,
+            "seed": seed,
+            "copy": copy,
+            "last_error": self.last_error,
+            "problems": problems,
+            "hint": self._hint(problems),
+        }
+
+    def _hint(self, problems: list[str]) -> str | None:
+        cfg = self.cfg
+        if self._exe() is None:
+            return (
+                "install Claude Code where the service runs it: the NixOS module adds "
+                "pkgs.claude-code (unfree, needs allowUnfree); the container image does not "
+                "bundle it, mount the binary and set `command`"
+            )
+        if cfg.credentials_seed_file is not None and problems:
+            return (
+                "check the seed: services.monaitoring.claudeCredentialsFile on NixOS, the "
+                "read-only mount of your .credentials.json in a container"
+            )
+        err = (self.last_error or "").lower()
+        login_lost = any(
+            s in err for s in ("not logged in", "oauth", "expired", "authenticat", "no login")
+        )
+        if not (login_lost or problems):
+            return None
+        if cfg.credentials_seed_file is not None:
+            return (
+                "log in again on your machine (claude auth login); the service copies the "
+                "new login at its next run. A `claude setup-token` token never expires this way"
+            )
+        if cfg.config_dir is not None:
+            return (
+                f"log in as the service user: CLAUDE_CONFIG_DIR={cfg.config_dir} claude auth "
+                "login, or use a `claude setup-token` token in api_key_file"
+            )
+        return "run `claude setup-token` and put the token in api_key_file"
 
     def _env(self) -> dict[str, str]:
         env = dict(os.environ)
         if self.cfg.config_dir is not None:
+            if self.cfg.credentials_seed_file is not None:
+                seed_credentials(self.cfg.config_dir, self.cfg.credentials_seed_file)
             check_config_dir(self.cfg.config_dir)
             for var in _CLI_CREDENTIAL_VARS:
                 env.pop(var, None)
@@ -447,7 +628,23 @@ class ClaudeCodeProvider:
         json_output: bool,
         tools: ToolSession | None = None,
     ) -> Completion:
-        exe = self.cfg.command or shutil.which("claude")
+        try:
+            got = await self._complete(system, messages, json_output=json_output, tools=tools)
+        except ProviderError as exc:
+            self.last_error = str(exc).removeprefix("claude-code: ")
+            raise
+        self.last_error = None
+        return got
+
+    async def _complete(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        *,
+        json_output: bool,
+        tools: ToolSession | None,
+    ) -> Completion:
+        exe = self._exe()
         if not exe:
             raise ProviderError("claude-code: the `claude` CLI is not installed or not on PATH")
         token = self.mcp.open(tools) if tools is not None else None

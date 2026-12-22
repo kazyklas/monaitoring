@@ -1,6 +1,7 @@
 """M3: read-only tools, tool-calling loops, the claude-code provider and its MCP endpoint."""
 
 import json
+import logging
 import os
 import stat
 from datetime import datetime
@@ -10,16 +11,25 @@ from typing import Any
 import httpx
 import pytest
 
-from monaitoring.config import Config, EscalationConfig, ModelConfig, ModelsConfig, ServerConfig
+from monaitoring.config import (
+    Config,
+    EscalationConfig,
+    ModelConfig,
+    ModelsConfig,
+    ServerConfig,
+    parse_config,
+)
 from monaitoring.diagnosis import Diagnoser
 from monaitoring.host import VitalsReader
 from monaitoring.models import Incident, IncidentState, Severity, utcnow
 from monaitoring.providers import (
+    SEED_HASH_FILE,
     ClaudeCodeProvider,
     Completion,
     McpSessions,
     OpenAIProvider,
     ProviderError,
+    seed_credentials,
 )
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
@@ -485,6 +495,144 @@ async def test_claude_code_refuses_an_unusable_config_dir(
         await refused(login, "not writable")
         cred.chmod(0o600)
     assert await _ask(_claude(tmp_path, config_dir=login)) == Completion("{}", None)
+
+
+def _seed(tmp_path: Path, content: str = _SECRET) -> Path:
+    seed = tmp_path / "seed" / ".credentials.json"
+    seed.parent.mkdir(exist_ok=True)
+    seed.unlink(missing_ok=True)
+    seed.write_text(content)
+    seed.chmod(0o400)  # read-only, like a :ro mount or a systemd credential
+    return seed
+
+
+async def test_claude_code_seeds_its_login_from_a_credentials_file(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    seed = _seed(tmp_path)
+    copy_dir = tmp_path / "state" / "claude"  # created on first use
+    p = _claude(tmp_path, config_dir=copy_dir, credentials_seed_file=seed)
+    with caplog.at_level(logging.DEBUG):
+        assert await _ask(p) == Completion("{}", None)
+    cred = copy_dir / ".credentials.json"
+    assert cred.read_text() == _SECRET
+    assert stat.S_IMODE(cred.stat().st_mode) == 0o600
+    assert stat.S_IMODE(copy_dir.stat().st_mode) == 0o700
+    assert (tmp_path / "env").read_text() == f"CLAUDE_CONFIG_DIR={copy_dir}\n"
+    marker = (copy_dir / SEED_HASH_FILE).read_text()
+    assert "SECRET" not in marker and len(marker.strip()) == 64  # a hash, not the login
+    assert "SECRET" not in caplog.text and "copied the login" in caplog.text
+    assert seed.read_text() == _SECRET  # never written to
+
+    # The CLI refreshes the copy; an unchanged seed must not undo that.
+    refreshed = _SECRET.replace("SECRET", "REFRESHED")
+    cred.write_text(refreshed)
+    assert seed_credentials(copy_dir, seed) is False
+    assert cred.read_text() == refreshed
+
+    # A new login on the seed's side (re-login) replaces the copy at the next run.
+    seed.chmod(0o600)
+    relogin = _SECRET.replace("SECRET", "RELOGIN")
+    seed.write_text(relogin)
+    await _ask(p)
+    assert cred.read_text() == relogin
+
+    # A seed whose login the CLI blanked (found dead) never replaces a working copy.
+    seed.write_text('{"claudeAiOauth": {"accessToken": "", "refreshToken": ""}}')
+    assert seed_credentials(copy_dir, seed) is False
+    assert cred.read_text() == relogin
+
+
+async def test_claude_code_seed_problems_are_provider_errors(tmp_path: Path) -> None:
+    copy_dir = tmp_path / "claude-copy"
+
+    async def refused(seed: Path, match: str) -> None:
+        (tmp_path / "env").unlink(missing_ok=True)
+        p = _claude(tmp_path, config_dir=copy_dir, credentials_seed_file=seed)
+        with pytest.raises(ProviderError, match=match) as exc:
+            await _ask(p)
+        assert "SECRET" not in str(exc.value) and str(seed) not in str(exc.value)
+        assert not (tmp_path / "env").exists()  # the CLI never ran
+        assert p.last_error is not None and match.split()[0] in p.last_error
+
+    await refused(tmp_path / "nope.json", "cannot read credentials_seed_file")
+    await refused(_seed(tmp_path, '{"claudeAiOauth": {}}'), "no usable login")
+    if os.geteuid() != 0:
+        seed = _seed(tmp_path)
+        seed.chmod(0o000)
+        await refused(seed, "cannot read credentials_seed_file")
+
+
+def test_a_seed_without_config_dir_keeps_its_copy_in_the_state_dir(tmp_path: Path) -> None:
+    cfg = parse_config(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "models": {
+                "default": {"provider": "openai"},
+                "escalation": {
+                    "provider": "claude-code",
+                    "credentials_seed_file": "/run/seed.json",
+                    "fallbacks": [
+                        {
+                            "provider": "claude-code",
+                            "credentials_seed_file": "/run/seed.json",
+                            "config_dir": "/srv/claude",  # an explicit folder wins
+                        }
+                    ],
+                },
+            },
+        }
+    )
+    esc = cfg.models.escalation
+    assert esc is not None
+    assert esc.config_dir == tmp_path / "claude"
+    assert esc.fallbacks[0].config_dir == Path("/srv/claude")
+    assert [p.provider for p in cfg.claude_code_providers()] == ["claude-code", "claude-code"]
+
+
+async def test_claude_code_status_says_what_is_missing(tmp_path: Path) -> None:
+    seed = tmp_path / "missing-seed.json"
+    p = ClaudeCodeProvider(
+        ModelConfig(
+            provider="claude-code",
+            command=str(tmp_path / "no-claude"),
+            config_dir=tmp_path / "claude-copy",
+            credentials_seed_file=seed,
+        ),
+        ServerConfig(state_dir=tmp_path),
+        McpSessions(),
+    )
+    st = p.status()
+    assert st["cli"] is None and st["seed"] == "missing" and st["copy"] == "missing"
+    assert "the `claude` CLI is not installed or not on PATH" in st["problems"]
+    assert "credentials_seed_file is missing" in st["problems"]
+    assert "install Claude Code" in st["hint"]
+
+    cli = _env_cli(tmp_path)
+    ok = _claude(
+        tmp_path, config_dir=tmp_path / "claude-copy", credentials_seed_file=_seed(tmp_path)
+    )
+    await ok.probe()  # the fake CLI prints JSON for --version; only its first line is kept
+    assert ok.status()["cli"] == str(cli) and ok.status()["problems"] == []
+    await _ask(ok)
+    assert ok.status()["copy"] == "readable" and ok.status()["last_error"] is None
+    ok.last_error = "Failed to authenticate: OAuth session expired and could not be refreshed"
+    assert "log in again on your machine" in (ok.status()["hint"] or "")
+
+
+async def test_startup_warns_once_about_a_broken_claude_code(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        models=ModelsConfig(
+            default=ModelConfig(provider="claude-code", command=str(tmp_path / "no-claude"))
+        ),
+    )
+    async with live_server(cfg) as live:
+        with caplog.at_level(logging.WARNING):
+            await live.monitor.check_claude_code()
+    assert "claude-code (tier 1): the `claude` CLI is not installed" in caplog.text
 
 
 async def test_mcp_endpoint_serves_tools_to_a_session_token(tmp_path: Path) -> None:

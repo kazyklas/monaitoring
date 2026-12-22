@@ -166,3 +166,18 @@ def test_claude_code_config_dir_is_validated() -> None:
                 }
             }
         )
+
+
+def test_credentials_seed_file_is_validated() -> None:
+    def tier(**kw: object) -> dict[str, object]:
+        return {"models": {"default": {"provider": "claude-code", **kw}}}
+
+    with pytest.raises(ConfigError, match="claude-code provider only"):
+        parse_config({"models": {"default": {"credentials_seed_file": "/run/seed"}}})
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config(tier(credentials_seed_file="seed.json"))
+    with pytest.raises(ConfigError, match="cannot be combined"):
+        parse_config(tier(credentials_seed_file="/run/seed", api_key_env="X"))
+    cfg = parse_config(tier(credentials_seed_file="/run/seed"))
+    assert cfg.models.default is not None
+    assert cfg.models.default.config_dir == (cfg.server.state_dir / "claude").absolute()

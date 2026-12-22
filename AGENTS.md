@@ -51,7 +51,7 @@ Read the relevant section before changing behaviour.
 | `packaging/systemd/` | Hardened units, the `OnFailure=` drop-in with its masks, sysusers file. |
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy) and the image's default `config.yaml`. |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
-| `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix` | Nix package, NixOS module (`services.monaitoring`) and its VM test. |
+| `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, nix build), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | User-facing documentation (install, behaviour, every feature). |
@@ -117,12 +117,15 @@ or Prettier config: **do not run Prettier** (or any formatter) over `frontend/` 
 ```sh
 nix build .#monaitoring -L                       # the package, dashboard included (CI runs this)
 nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident
-nix flake check                                  # both checks
+nix build .#checks.x86_64-linux.module-eval -L   # module evaluation only (seconds): claude-code wiring
+nix flake check                                  # all checks
 ```
 
 - Nix only sees files that git knows about. After creating a file, run `git add -N <file>`
   (or `git add`) before any `nix build`, or the build will not find it.
-- After touching `nix/module.nix` or `nix/test.nix`, run the VM test.
+- After touching `nix/module.nix` or `nix/test.nix`, run the VM test and `module-eval`.
+  Anything the module derives from options (injected settings keys, PATH, units) gets an
+  assertion in `nix/eval-test.nix`.
 - After changing `frontend/package-lock.json`, update `npmDepsHash` in `nix/package.nix`:
   `nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`. CI's `nix` job fails
   otherwise.
@@ -194,6 +197,8 @@ Observed in the code; follow them.
   metadata, never read by monaitoring; Settings may say *where* credentials come from
   (`credential_source` in `providers.py`), never what they are. NixOS module options that
   point at secrets are `types.str`, never `types.path`, so nothing is copied to the store.
+  A seed (`credentials_seed_file`) is read, hashed and copied, never logged or written to;
+  only its SHA-256 is kept.
 - Detectors implement the `Detector` protocol (`name`, `interval_s`, `async check()`), and
   report `ok` for healthy subjects, not only `failing` ones (see
   `detectors/__init__.py`). A detector switches itself off when its source is missing; it

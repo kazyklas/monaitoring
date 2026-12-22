@@ -8,7 +8,6 @@
 #       # Tier 2: the Claude subscription, then OpenAI if it fails (no login, limit hit).
 #       models.escalation = {
 #         provider = "claude-code";
-#         config_dir = "/var/lib/monaitoring/claude";  # its own login, see claudeConfigDir
 #         fallbacks = [ { provider = "openai"; url = "https://api.openai.com/v1";
 #                         model = "gpt-5"; api_key_env = "OPENAI_API_KEY"; } ];
 #       };
@@ -19,10 +18,11 @@
 #     # whole config in a file that agenix/sops-nix writes, and point configFile at it.
 #     configFile = config.age.secrets.monaitoring.path;
 #     environmentFile = config.age.secrets.monaitoring-env.path;   # OPENAI_API_KEY=...
-#     path = [ pkgs.claude-code ];
-#     # A Claude subscription login for the service (not your own ~/.claude). Once:
-#     #   sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude claude auth login
-#     claudeConfigDir = "/var/lib/monaitoring/claude";
+#     # Your Claude subscription for the claude-code provider: copied into the service's own
+#     # folder (config_dir and pkgs.claude-code are wired automatically). Needs
+#     #   nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];
+#     # (With configFile, settings are not generated: the module warns with the keys to add.)
+#     claudeCredentialsFile = "/home/me/.claude/.credentials.json";
 #   };
 self:
 {
@@ -51,9 +51,80 @@ let
       api_url = repo.apiUrl;
     };
   };
+  # A Claude subscription for the claude-code provider. With claudeCredentialsFile (your own
+  # login), root copies that file to claudeSeedPath whenever it changes (a path unit), and
+  # the service copies it into its own folder on its next run when it holds a new login.
+  claudeSeedPath = "${stateDir}/claude-seed.json";
+  claudeDir =
+    if cfg.claudeConfigDir != null then
+      cfg.claudeConfigDir
+    else if cfg.claudeCredentialsFile != null then
+      "${stateDir}/claude"
+    else
+      null;
+  claudeKeys = lib.filterAttrs (_: v: v != null) {
+    config_dir = claudeDir;
+    credentials_seed_file = if cfg.claudeCredentialsFile != null then claudeSeedPath else null;
+  };
+  isClaude = p: (p.provider or "openai") == "claude-code";
+  # Keys a provider sets itself win; a provider with an API key or token is left alone.
+  injectOne =
+    p: if isClaude p && !(p ? api_key_file) && !(p ? api_key_env) then claudeKeys // p else p;
+  injectTier =
+    t: injectOne t // lib.optionalAttrs (t ? fallbacks) { fallbacks = map injectOne t.fallbacks; };
+  userModels = cfg.settings.models or { };
+  userTiers = lib.filter (t: t != null) [
+    (userModels.default or null)
+    (userModels.escalation or null)
+  ];
+  claudeProviders = lib.concatMap (t: lib.filter isClaude ([ t ] ++ (t.fallbacks or [ ]))) userTiers;
+  settings =
+    if claudeKeys == { } || userModels == { } then
+      cfg.settings
+    else
+      cfg.settings
+      // {
+        models = lib.mapAttrs (
+          n: t:
+          if
+            lib.elem n [
+              "default"
+              "escalation"
+            ]
+            && t != null
+          then
+            injectTier t
+          else
+            t
+        ) userModels;
+      };
+  # The CLI: pkgs.claude-code unless the user brings one (in `path`, or a provider `command`).
+  wantClaude = claudeProviders != [ ] || claudeDir != null;
+  userHasClaude =
+    lib.any (p: lib.getName p == "claude-code") cfg.path || lib.any (p: p ? command) claudeProviders;
+  addClaude = wantClaude && !userHasClaude && cfg.claudePackage != null;
+  # pkgs.claude-code is unfree: without allowUnfree it throws on evaluation. tryEval turns
+  # that into the assertion below, with a message that says what to do.
+  claudeEvaluates = cfg.claudePackage != null && (builtins.tryEval cfg.claudePackage.outPath).success;
+
   generated = yaml.generate "monaitoring.yaml" (
-    lib.recursiveUpdate (lib.recursiveUpdate { server.state_dir = stateDir; } repoSettings) cfg.settings
+    lib.recursiveUpdate (lib.recursiveUpdate { server.state_dir = stateDir; } repoSettings) settings
   );
+  # Runs as root, so the user's 0600 file can be read; writes an atomic 0600 copy owned by
+  # monaitoring. Never writes to the source. A missing source (logged out) changes nothing.
+  claudeSeedScript = pkgs.writeShellScript "monaitoring-claude-seed" ''
+    set -eu
+    src=${lib.escapeShellArg (toString cfg.claudeCredentialsFile)}
+    if [ ! -f "$src" ]; then
+      echo "$src does not exist; keeping the current copy" >&2
+      exit 0
+    fi
+    tmp=$(mktemp ${stateDir}/.claude-seed.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    install -m 0600 -o monaitoring -g monaitoring "$src" "$tmp"
+    mv -f "$tmp" ${claudeSeedPath}
+    trap - EXIT
+  '';
   needsGit = repo.enable || (cfg.settings.nixos.enabled or false);
   configPath = if cfg.configFile != null then cfg.configFile else generated;
   exe = lib.getExe cfg.package;
@@ -168,19 +239,51 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "/var/lib/monaitoring/claude";
+      defaultText = lib.literalExpression ''"/var/lib/monaitoring/claude" when claudeCredentialsFile is set, else null'';
       description = ''
-        A Claude Code config folder with a subscription login for the `claude-code` provider
-        (set `config_dir` to the same path in its settings). The service may write it
-        (ReadWritePaths), because the CLI saves refreshed logins there. A string, not a Nix
-        path, so the login never lands in the Nix store. The folder and its
-        `.credentials.json` must belong to the `monaitoring` user: give the service a login
-        of its own, e.g. `sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude
-        claude auth login`. Not under `/home`, `/root` or `/run/user` (asserted): the
-        service runs as another user, ProtectHome keeps those read-only, and monaitoring
-        refuses a login it does not own. Only the login is used from the folder; its
-        settings, hooks, plugins and CLAUDE.md are ignored. A long-lived token
-        from `claude setup-token` in `api_key_file` is the alternative that never needs
-        refreshing.
+        The service's own Claude Code config folder for the `claude-code` provider. It is
+        created (0700, owned by `monaitoring`), made writable for the service (the CLI saves
+        refreshed logins there), and set as `config_dir` on every claude-code provider in
+        `settings` that does not set its own. A string, not a Nix path, so the login never
+        lands in the Nix store. Not under `/home`, `/root` or `/run/user` (asserted):
+        ProtectHome keeps those read-only for the service. Fill it with
+        `claudeCredentialsFile` (your own login), or log in once as the service user:
+        `sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude claude auth login`.
+        Only the login is used from the folder; its settings, hooks, plugins and CLAUDE.md
+        are ignored.
+      '';
+    };
+
+    claudeCredentialsFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/home/alice/.claude/.credentials.json";
+      description = ''
+        Your own Claude subscription login (`~/.claude/.credentials.json`) for the
+        `claude-code` provider, with nothing else to wire: the service keeps running as
+        `monaitoring` and gets its own copy in `claudeConfigDir`. Root copies this file to
+        ${claudeSeedPath} at boot and whenever it changes (a path unit), so it may stay
+        0600 in your home; the service copies that into its folder when it holds a new login,
+        and never writes back. `config_dir` and `credentials_seed_file` are set on every
+        claude-code provider in `settings`, and `pkgs.claude-code` is put on the service's
+        PATH. A string, never copied to the Nix store.
+
+        Trade-off: the copy and your own login share one refresh token, so a refresh on one
+        side can log the other out. Logging in again on your side heals the service at its
+        next run. A `claude setup-token` token in `api_key_file` never has this problem.
+      '';
+    };
+
+    claudePackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = pkgs.claude-code;
+      defaultText = lib.literalExpression "pkgs.claude-code";
+      description = ''
+        The Claude Code CLI put on the service's PATH when a claude-code provider,
+        `claudeConfigDir` or `claudeCredentialsFile` is configured, unless `path` already has
+        a `claude-code` package or a provider sets `command`. It is unfree: allow it with
+        `nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];`
+        (or `allowUnfree = true`). `null` adds nothing.
       '';
     };
 
@@ -308,13 +411,42 @@ in
           ];
         message = "services.monaitoring.claudeConfigDir must not be under /home, /root or /run/user (the service cannot write there, and it needs a login of its own): use e.g. /var/lib/monaitoring/claude";
       }
+      {
+        assertion =
+          cfg.claudeCredentialsFile == null
+          || (
+            lib.hasPrefix "/" cfg.claudeCredentialsFile && !lib.hasPrefix "/nix/store" cfg.claudeCredentialsFile
+          );
+        message = "services.monaitoring.claudeCredentialsFile must be an absolute path outside the Nix store, e.g. /home/alice/.claude/.credentials.json";
+      }
+      {
+        assertion = !addClaude || claudeEvaluates;
+        message = ''
+          services.monaitoring: the claude-code provider needs the Claude Code CLI, and
+          pkgs.claude-code is unfree. Allow it:
+            nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];
+          (or nixpkgs.config.allowUnfree = true), or set services.monaitoring.claudePackage = null
+          and put your own `claude` in services.monaitoring.path.
+        '';
+      }
     ];
-    warnings = lib.optional (repo.enable && cfg.configFile != null) ''
-      services.monaitoring.nixosRepo is set together with configFile: settings are not generated,
-      so add the `nixos:` section to your config file yourself${
-        lib.optionalString (repo.tokenFile != null) " (token_file: ${repoTokenPath})"
-      }.
-    '';
+    warnings =
+      lib.optional (repo.enable && cfg.configFile != null) ''
+        services.monaitoring.nixosRepo is set together with configFile: settings are not generated,
+        so add the `nixos:` section to your config file yourself${
+          lib.optionalString (repo.tokenFile != null) " (token_file: ${repoTokenPath})"
+        }.
+      ''
+      ++ lib.optional (claudeKeys != { } && cfg.configFile != null) ''
+        services.monaitoring: claudeConfigDir/claudeCredentialsFile is set together with configFile:
+        settings are not generated, so add these keys to every claude-code provider in your
+        config file yourself (fallbacks included):
+        ${lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "  ${k}: ${v}") claudeKeys)}
+      ''
+      ++ lib.optional (claudeKeys != { } && cfg.configFile == null && claudeProviders == [ ]) ''
+        services.monaitoring: claudeConfigDir/claudeCredentialsFile is set, but no provider in
+        settings.models uses it. Add one, e.g. settings.models.escalation.provider = "claude-code";
+      '';
 
     users.groups.monaitoring = { };
     users.users.monaitoring = {
@@ -330,10 +462,21 @@ in
     systemd.services.monaitoring = {
       description = "monaitoring: AI monitoring for Linux hosts";
       wantedBy = [ "multi-user.target" ];
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
+      after = [
+        "network-online.target"
+      ]
+      ++ lib.optional (cfg.claudeCredentialsFile != null) "monaitoring-claude-seed.service";
+      wants = [
+        "network-online.target"
+      ]
+      ++ lib.optional (cfg.claudeCredentialsFile != null) "monaitoring-claude-seed.service";
       restartTriggers = [ configPath ];
-      path = [ config.systemd.package ] ++ lib.optional needsGit pkgs.git ++ cfg.path; # journalctl, git
+      path = [
+        config.systemd.package
+      ] # journalctl
+      ++ lib.optional needsGit pkgs.git
+      ++ lib.optional (addClaude && claudeEvaluates) cfg.claudePackage
+      ++ cfg.path;
       environment.HOME = stateDir; # claude-code keeps its login here
       serviceConfig =
         hardening
@@ -356,12 +499,44 @@ in
         // lib.optionalAttrs (repo.enable && repo.tokenFile != null) {
           LoadCredential = "nixos-token:${repo.tokenFile}";
         }
-        // lib.optionalAttrs (cfg.claudeConfigDir != null) {
+        // lib.optionalAttrs (claudeDir != null) {
           # Writable through ProtectSystem/ProtectHome: the CLI saves refreshed logins here.
           # "-": a missing folder does not stop the service; the provider reports it and
           # the next fallback runs.
-          ReadWritePaths = [ "-${cfg.claudeConfigDir}" ];
+          ReadWritePaths = [ "-${claudeDir}" ];
         };
+    };
+
+    # The service's own login folder, 0700 and owned by monaitoring.
+    systemd.tmpfiles.rules = lib.optionals (claudeDir != null) [
+      "d ${stateDir} 0700 monaitoring monaitoring -"
+      "d ${claudeDir} 0700 monaitoring monaitoring -"
+    ];
+
+    # Copy-in of your own login: at boot, before monaitoring starts, and whenever the file
+    # changes (your CLI refreshed it, or you logged in again).
+    systemd.services.monaitoring-claude-seed = lib.mkIf (cfg.claudeCredentialsFile != null) {
+      description = "Copy the Claude login for monaitoring";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = claudeSeedScript;
+        # Root, to read a 0600 file in a home; it only writes into the state directory.
+        ProtectSystem = "strict";
+        ReadWritePaths = [ stateDir ];
+        PrivateTmp = true;
+        PrivateNetwork = true;
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = [
+          "CAP_CHOWN"
+          "CAP_DAC_READ_SEARCH"
+          "CAP_DAC_OVERRIDE"
+          "CAP_FOWNER"
+        ];
+      };
+    };
+    systemd.paths.monaitoring-claude-seed = lib.mkIf (cfg.claudeCredentialsFile != null) {
+      wantedBy = [ "multi-user.target" ];
+      pathConfig.PathChanged = cfg.claudeCredentialsFile;
     };
 
     systemd.services."monaitoring-report@" = lib.mkIf cfg.reportFailures {

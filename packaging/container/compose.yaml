@@ -26,22 +26,29 @@ services:
       # Recorded changes: whichever your distribution has.
       # - /nix/var/nix/profiles:/nix/var/nix/profiles:ro
       # - /var/log/apt:/var/log/apt:ro
+      # Claude subscription (claude-code provider): the image does not bundle the proprietary
+      # `claude` CLI. Mount the native installer's binary and set `command` (see below).
+      # - /home/me/.local/bin/claude:/usr/local/bin/claude:ro
     # GPU metrics (optional): --gpus all with Docker, or a CDI device with Podman.
     # Model API keys read through `api_key_env` (e.g. OPENAI_API_KEY=...), kept out of
     # config.yaml; or mount key files and use `api_key_file`.
     # env_file: ./monaitoring.env
     #
-    # A Claude subscription for the claude-code provider (README, "The claude-code
-    # provider"). Simplest: a `claude setup-token` token in a mounted file + api_key_file.
-    # Or your login folder, with `config_dir: /claude` in config.yaml. The CLI rewrites the
-    # login when it refreshes it, so: mount it read-write (never :ro, never a copy), and run
-    # the container as the folder's owner, or monaitoring refuses it:
-    #   rootless Podman: userns_mode: "keep-id:uid=9130,gid=9130"  (you = the image's user)
-    #   rootful:         user: "1000:1000"  (id -u, id -g) and `monaitoring-data:/data:U`
-    # The image has no `claude` CLI: mount the native installer's binary and set
-    # `command: /usr/local/bin/claude` next to config_dir. SELinux: add `,z` to the mounts.
-    # - /home/me/.claude:/claude:rw
-    # - /home/me/.local/bin/claude:/usr/local/bin/claude:ro
+    # Your Claude subscription, copied in (no uid mapping needed). Once, and again after
+    # you log in anew: podman secret create --replace claude-credentials ~/.claude/.credentials.json
+    # then in config.yaml, on the claude-code provider:
+    #   command: /usr/local/bin/claude
+    #   credentials_seed_file: /run/secrets/claude-credentials   # copied to /data/claude
+    # monaitoring keeps its own copy in /data/claude and never writes to yours. The copy and
+    # your login share a refresh token: a refresh on one side can log the other out; log in
+    # again (and re-create the secret), or use a `claude setup-token` token in api_key_file.
+    # Settings and the startup log say what is missing (CLI, seed, login).
+    # secrets:
+    #   - source: claude-credentials
+    #     uid: "9130"
+    #     mode: 0400
+    # Alternative with live updates: rootless Podman with userns_mode: "keep-id:uid=9130,gid=9130"
+    # and a read-only bind mount of ~/.claude/.credentials.json as the seed (README).
     # tmpfs: [/tmp]          # Docker: the CLI needs a writable /tmp on a read-only root
 
   # Read-only container API for the containers detector. In config.yaml:
@@ -59,3 +66,7 @@ services:
 
 volumes:
   monaitoring-data:
+
+# secrets:                 # the Claude login, see above
+#   claude-credentials:
+#     external: true

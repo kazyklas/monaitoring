@@ -135,6 +135,36 @@ export function SettingsPage() {
               </span>
             </div>
           ))}
+          {Object.entries(data.models).flatMap(([tier, m]) =>
+            m
+              ? [m, ...(m.fallbacks ?? [])].flatMap((p, i) => {
+                  const s = p.status;
+                  if (!s) return [];
+                  const label = `${tier === "default" ? "Tier 1" : "Tier 2"}${i ? ` fallback ${i}` : ""}`;
+                  const bad = s.problems.length > 0 || s.last_error;
+                  return [
+                    <div key={`cc-${tier}-${i}`} className={row}>
+                      <span>Claude Code ({label})</span>
+                      <span className="num text-right text-xs text-fg-2">
+                        {[
+                          s.cli ? `CLI ${s.version ?? s.cli}` : "CLI not found",
+                          s.seed && `seed ${s.seed}`,
+                          s.copy && `login copy ${s.copy}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                        {bad && (
+                          <span className="block text-warn">
+                            {[...s.problems, s.last_error].filter(Boolean).join("; ")}
+                            {s.hint ? `: ${s.hint}` : ""}
+                          </span>
+                        )}
+                      </span>
+                    </div>,
+                  ];
+                })
+              : [],
+          )}
           {data.tier2_budget != null && (
             <div className={row}>
               <span>Tier 2 runs today</span>

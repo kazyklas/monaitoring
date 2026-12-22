@@ -61,7 +61,13 @@ from .models import (
 )
 from .nixos_repo import NixosRepo
 from .notifiers import Outbox, build_notifiers
-from .providers import McpSessions, ProviderError, build_provider, credential_source
+from .providers import (
+    ClaudeCodeProvider,
+    McpSessions,
+    ProviderError,
+    build_provider,
+    credential_source,
+)
 from .redact import Redactor
 from .store import Store
 from .tools import ToolBox
@@ -253,6 +259,28 @@ class Monitor:
             # Without D-Bus we cannot see a unit come back, so let reports expire.
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
+
+    def claude_code_providers(self) -> list[tuple[str, ClaudeCodeProvider]]:
+        """Every claude-code provider in use, labelled like Settings shows it."""
+        found = []
+        for tier in (1, 2):
+            for i, (_, p) in enumerate(self.diagnoser.chain(tier)):
+                if isinstance(p, ClaudeCodeProvider):
+                    found.append((f"tier {tier}" + (f" fallback {i}" if i else ""), p))
+        return found
+
+    async def check_claude_code(self) -> None:
+        """At startup: say plainly what a claude-code provider is missing (the CLI, the seed,
+        a login), once, instead of leaving it to a silent failover at the first incident."""
+        for label, p in self.claude_code_providers():
+            await p.probe()
+            st = p.status()
+            if st["problems"]:
+                log.warning(
+                    "claude-code (%s): %s. %s", label, "; ".join(st["problems"]), st["hint"] or ""
+                )
+            else:
+                log.info("claude-code (%s): %s %s", label, st["cli"], st["version"] or "")
 
     async def units_still_broken(self, incident_id: int) -> list[str]:
         """Units of an incident that the next systemd scan would report again: still in
@@ -671,6 +699,7 @@ def create_app(
         app.state.monitor = monitor
         tasks: list[asyncio.Task[None]] = []
         if start_background:
+            await monitor.check_claude_code()
             try:  # before the probes start, so discovered targets are checked right away
                 await asyncio.wait_for(monitor.refresh_discovery(), 15)
             except Exception as exc:
@@ -843,19 +872,24 @@ def create_app(
         cfg = monitor.config
         esc = cfg.models.escalation
 
-        def model_info(m: Any) -> dict[str, Any] | None:
+        def model_info(m: Any, tier: int) -> dict[str, Any] | None:
             if not m:
                 return None
+            running = [p for _, p in monitor.diagnoser.chain(tier)]
 
-            def one(p: Any) -> dict[str, Any]:
+            def one(i: int, p: Any) -> dict[str, Any]:
                 # Where the credentials come from (a folder, a key file, a variable), no secret.
-                return {
+                info = {
                     "provider": p.provider,
                     "model": p.model,
                     "credentials": credential_source(p),
                 }
+                live = running[i] if i < len(running) else None
+                if isinstance(live, ClaudeCodeProvider):
+                    info["status"] = live.status()  # CLI, seed, login copy, last error
+                return info
 
-            return {**one(m), "fallbacks": [one(f) for f in m.fallbacks]}
+            return {**one(0, m), "fallbacks": [one(i + 1, f) for i, f in enumerate(m.fallbacks)]}
 
         return Settings(
             version=__version__,
@@ -879,8 +913,8 @@ def create_app(
                 for a in cfg.apps
             ],
             models={
-                "default": model_info(cfg.models.default),
-                "escalation": model_info(esc),
+                "default": model_info(cfg.models.default, 1),
+                "escalation": model_info(esc, 2),
             },
             tier2_budget=esc.daily_budget if esc else None,
             tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(utcnow()))
