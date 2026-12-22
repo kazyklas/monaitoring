@@ -11,6 +11,7 @@ came back within 24 h, or someone asks for it; it has a daily run budget.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -19,7 +20,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
 from .config import Config
 from .evidence import bundle_text
@@ -33,6 +34,8 @@ log = logging.getLogger(__name__)
 PROMPT_VERSION = "diagnose-v1"
 QUOTE_PENALTY = 0.15  # confidence lost per quote that is not in the evidence
 MAX_LIST = 8
+MAX_CONCURRENT_CALLS = 2  # a correlated outage must not flood a local model server
+SEVERITIES = frozenset({"minor", "major", "critical"})
 
 SYSTEM_PROMPT = """\
 You are the diagnosis engine of monaitoring, a monitor for one Linux host. An incident has \
@@ -74,8 +77,12 @@ class EvidenceItem(BaseModel):
 
 
 class DiagnosisResult(BaseModel):
-    summary: str = Field(default="", max_length=500)
-    probable_cause: str = Field(default="", max_length=2000)
+    """What a model returned, normalised. Models get shapes wrong (a number for a string, a
+    list for an enum, an essay for a sentence); every field is coerced or trimmed here, so
+    a usable diagnosis is never thrown away over its form."""
+
+    summary: str = ""
+    probable_cause: str = ""
     confidence: float = 0.0
     severity: Severity = Severity.MAJOR
     evidence: list[EvidenceItem] = Field(default_factory=list)
@@ -92,10 +99,17 @@ class DiagnosisResult(BaseModel):
         except (TypeError, ValueError):
             return 0.0
 
+    @field_validator("summary", "probable_cause", mode="before")
+    @classmethod
+    def _text(cls, value: Any, info: ValidationInfo) -> str:
+        limit = 500 if info.field_name == "summary" else 2000
+        return "" if value is None else str(value)[:limit]
+
     @field_validator("severity", mode="before")
     @classmethod
     def _severity(cls, value: Any) -> Any:
-        return value if value in {"minor", "major", "critical"} else "major"
+        # Membership in a set would raise TypeError (not a ValidationError) for a list.
+        return value if isinstance(value, str) and value in SEVERITIES else "major"
 
     @field_validator("suggested_fix", "verify", "affected", mode="before")
     @classmethod
@@ -217,6 +231,7 @@ class Diagnoser:
             config.redact.files
         )
         self.store = store
+        self._slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
         self.tiers: dict[int, Provider] = {}
         if tier1 is not None:
             self.tiers[1] = tier1
@@ -259,6 +274,17 @@ class Diagnoser:
         provider = self.tiers.get(tier)
         if provider is None:
             return None
+        async with self._slots:
+            return await self._diagnose(provider, incident, parts, tier, now)
+
+    async def _diagnose(
+        self,
+        provider: Provider,
+        incident: Incident,
+        parts: dict[str, str],
+        tier: int,
+        now: datetime,
+    ) -> DiagnosisResult | None:
         diag_id = self.store.start_diagnosis(incident.id, tier, provider.name, provider.model, now)
         started = time.monotonic()
         try:
@@ -269,12 +295,13 @@ class Diagnoser:
             )
             raw = extract_json(completion.text)
             result = DiagnosisResult.model_validate(raw)
-        except (ProviderError, ValueError, ValidationError) as exc:
-            error = (
-                str(exc)
-                if isinstance(exc, ProviderError)
-                else f"unusable reply: {type(exc).__name__}"
-            )
+        except Exception as exc:  # anything else would leave the row `running` forever
+            if isinstance(exc, ProviderError):
+                error = str(exc)
+            elif isinstance(exc, ValueError | ValidationError):
+                error = f"unusable reply: {type(exc).__name__}"
+            else:
+                error = f"model call failed: {type(exc).__name__}"
             self.store.finish_diagnosis(
                 diag_id, status="failed", duration_ms=_ms(started), error=error[:300]
             )
@@ -305,19 +332,23 @@ class Diagnoser:
         )
         if latest and latest.result:
             context += "\n\nEarlier diagnosis:\n" + json.dumps(latest.result, indent=1)
+        question = redact(question)
         history = self.store.messages_for(incident.id)
         messages: list[dict[str, str]] = [
             {"role": "user", "content": context},
             {"role": "assistant", "content": "I have read the evidence. What is your question?"},
         ]
+        # Stored messages are redacted on the way in; redact again in case a secret file
+        # gained a value since.
         for m in history[-20:]:
-            messages.append(
-                {"role": "assistant" if m.role == "assistant" else "user", "content": m.text}
-            )
-        if not history or history[-1].text != question:
-            messages.append({"role": "user", "content": redact(question)})
-        completion = await provider.complete(CHAT_PROMPT, messages, json_output=False)
-        return re.sub(r"<think>.*?</think>", "", completion.text, flags=re.DOTALL).strip()
+            role = "assistant" if m.role == "assistant" else "user"
+            messages.append({"role": role, "content": redact(m.text)})
+        if not history or redact(history[-1].text) != question:
+            messages.append({"role": "user", "content": question})
+        async with self._slots:
+            completion = await provider.complete(CHAT_PROMPT, messages, json_output=False)
+        text = re.sub(r"<think>.*?</think>", "", completion.text, flags=re.DOTALL).strip()
+        return redact(text)
 
 
 def _ms(started: float) -> int:

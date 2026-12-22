@@ -141,7 +141,7 @@ class AnthropicProvider:
             )
         except anthropic.APIStatusError as exc:
             raise ProviderError(f"HTTP {exc.status_code}") from None
-        except anthropic.APIConnectionError as exc:
+        except anthropic.APIError as exc:  # connection, timeout, response validation
             raise ProviderError(type(exc).__name__) from None
         finally:
             await client.close()

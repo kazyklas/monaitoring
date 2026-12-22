@@ -76,6 +76,8 @@ def render(event: Event) -> tuple[str, str, str]:
                 urgent,
             )
         case EventKind.REOPENED:
+            if event.diagnosis:
+                return f"Down again: {inc.title}", _diagnosis_body(event, affected), urgent
             return f"Down again: {inc.title}", f"{inc.severity} · affected: {affected}", urgent
         case EventKind.FLAPPING:
             body = (

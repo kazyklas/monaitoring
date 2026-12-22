@@ -73,13 +73,20 @@ export function useLiveQuery<T>(
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
+  // Refetches overlap (live events, actions, navigation); only the newest may land, or a
+  // slow older response would overwrite fresh data, or show the previous page's data.
+  const seq = useRef(0);
 
   const load = useCallback(async () => {
     if (!path) return;
+    const mine = ++seq.current;
     try {
-      setData(await api.get<T>(path));
+      const result = await api.get<T>(path);
+      if (mine !== seq.current) return;
+      setData(result);
       setError(null);
     } catch (e) {
+      if (mine !== seq.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [path]);

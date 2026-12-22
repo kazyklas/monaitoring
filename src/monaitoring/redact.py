@@ -25,7 +25,9 @@ _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",
     re.DOTALL,
 )
-_URL_PASSWORD = re.compile(r"(?P<pre>\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+(?=@)", re.I)
+# The password may contain "/" (base64 secrets do); a rare URL with "@" in its path then
+# loses its port and path to the mark, which is the safe way to be wrong.
+_URL_PASSWORD = re.compile(r"(?P<pre>\b[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@]+(?=@)", re.I)
 _BEARER = re.compile(r"(?P<pre>\b(?:bearer|token)\s+)[A-Za-z0-9._~+/=-]{12,}", re.I)
 _AUTH_HEADER = re.compile(r"(?P<pre>\bauthorization\s*[:=]\s*)(?:basic|bearer)?\s*\S+", re.I)
 _ASSIGN = re.compile(

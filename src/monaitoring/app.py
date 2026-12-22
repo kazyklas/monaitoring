@@ -51,7 +51,7 @@ from .models import (
     utcnow,
 )
 from .notifiers import Outbox, build_notifiers
-from .providers import build_provider
+from .providers import ProviderError, build_provider
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -192,14 +192,19 @@ class Monitor:
         if inc_id in self._held and event.kind is not EventKind.BASELINE:
             self._release(inc_id, None)
         starts = event.kind in (EventKind.OPENED, EventKind.REOPENED)
-        if starts and self.diagnoser.enabled and inc_id not in self._running:
-            hold = event.notify and self.config.diagnosis.notify_wait_s > 0
-            if hold:
+        if starts and self.diagnoser.enabled:
+            latest = self.store.latest_diagnosis(inc_id)
+            fresh = event.kind is EventKind.OPENED or latest is None
+            # Hold only while a diagnosis is actually on its way; a reopen of an incident
+            # that was already diagnosed goes out at once, with the known cause.
+            coming = inc_id in self._running or fresh
+            if event.notify and coming and self.config.diagnosis.notify_wait_s > 0:
                 self._held[inc_id] = event
                 self._spawn(self._release_later(inc_id))
             elif event.notify:
-                self.outbox.enqueue(event)
-            if event.kind is EventKind.OPENED or not self.store.latest_diagnosis(inc_id):
+                known = latest.result if latest and not fresh else None
+                self.outbox.enqueue(event.with_diagnosis(known, event.incident))
+            if fresh:
                 self.start_investigation(inc_id)
         else:
             self.outbox.enqueue(event)
@@ -297,7 +302,9 @@ class Monitor:
         try:
             answer = await self.diagnoser.answer(self.store.get_incident(incident_id), question)
         except Exception as exc:
-            answer = f"(no answer: {exc if str(exc) else type(exc).__name__})"
+            # Only ProviderError messages are known to be safe to show (no URLs, no keys).
+            reason = str(exc) if isinstance(exc, ProviderError) and str(exc) else None
+            answer = f"(no answer: {reason or type(exc).__name__})"
             log.warning("follow-up on #%d failed: %s", incident_id, type(exc).__name__)
         self.store.add_message(incident_id, "assistant", answer, utcnow())
         self.bus.publish("message", {"id": incident_id})
@@ -457,6 +464,10 @@ def create_app(
         try:
             yield
         finally:
+            # Held "opened" pushes live in memory only: queue them plain before stopping,
+            # or a restart inside notify_wait_s would swallow the alert for good.
+            for inc_id in list(monitor._held):
+                monitor._release(inc_id, None)
             tasks += list(monitor._tasks)
             for t in tasks:
                 t.cancel()
@@ -544,9 +555,11 @@ def create_app(
         _require(monitor, incident_id)
         if not monitor.diagnoser.enabled:
             raise HTTPException(409, "no model configured (models.default)")
-        monitor.store.add_message(incident_id, "user", body.text, utcnow())
+        # Redacted before it is stored, shown or sent: people paste log lines with secrets.
+        text = monitor.collector.redactor()(body.text)
+        monitor.store.add_message(incident_id, "user", text, utcnow())
         monitor.bus.publish("message", {"id": incident_id})
-        monitor._spawn(monitor.ask(incident_id, body.text))
+        monitor._spawn(monitor.ask(incident_id, text))
         return Accepted()
 
     @app.get("/api/overview")
