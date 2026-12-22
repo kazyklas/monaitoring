@@ -9,7 +9,9 @@ the dashboard (M2), tier 2 with read-only tools, the `claude-code` provider and 
 chat with tools (M3), and the release pieces (M4): journal, container, disk/memory/GPU/OOM,
 TLS and network detectors, Caddy/Traefik route discovery, Gotify and Apprise, the daily
 digest, the outside heartbeat, the container image, the PyPI release workflow and the Nix
-flake with a NixOS module. Since then: Prometheus/OpenTelemetry metrics on `/metrics`. No release is tagged yet.
+flake with a NixOS module. Since then: Prometheus/OpenTelemetry metrics on `/metrics`, and
+native PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack, Discord,
+Teams, Telegram, Pushover, Matrix and email notifiers. No release is tagged yet.
 
 ## Install
 
@@ -111,8 +113,8 @@ design tokens as the dashboard). Preview with `python3 -m http.server -d website
 - A "Recovered" push waits 2 minutes, and doubles after each bounce, so your last push
   never says "recovered" while the thing is down.
 - Pushes go through a database outbox and are retried with backoff for up to 24 hours, so a
-  down ntfy delays an alert instead of losing it. ntfy only gets the *latest* state of an
-  incident; webhooks get every event, in order. `GET /api/health` reports `degraded`, with
+  down ntfy delays an alert instead of losing it. ntfy (and every chat, push and on-call
+  integration) only gets the *latest* state of an incident; webhooks get every event, in order. `GET /api/health` reports `degraded`, with
   HTTP 503, when notifications had to be dropped (200 and `ok` otherwise), so an outside
   dead-man check can watch the status code alone.
 - **Resolve** means "this one is dealt with". If the thing is still failing, the next
@@ -123,7 +125,8 @@ design tokens as the dashboard). Preview with `python3 -m http.server -d website
   watched thing (`source:subject`) for a while. `GET /api/mutes` lists them and
   `DELETE /api/mutes/{key}` clears one.
 - Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed
-  quietly after `expire_after_s`. That is not a recovery, so nobody is told it recovered.
+  quietly after `expire_after_s`. That is not a recovery, so nobody is told it recovered;
+  only an open page in an on-call tool is resolved.
 
 ## AI diagnosis
 
@@ -681,10 +684,70 @@ in `links` (`[{url, source}]`, source `caddy`, `traefik` or `config`) on
 
 ## Notifiers
 
-`ntfy`, `gotify`, `apprise` and `webhook`; several at once, each with a `min_severity`.
+Several notifiers at once, each with its own `min_severity`: `minor` by default, `major`
+for the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), so a burst of journal
+errors does not page anyone at night. An explicit `min_severity` always wins. All of them
+are built in (no extra package) except Apprise.
+
+| Integration | `type` | What it gets |
+| --- | --- | --- |
+| PagerDuty | `pagerduty` | Events API v2: one alert per incident, triggered and resolved |
+| incident.io | `incidentio` | HTTP alert source: firing and resolved, one alert per incident |
+| Jira Service Management (Opsgenie's successor) | `jsm` | Ops alert API: created and closed by alias |
+| Splunk On-Call (VictorOps) | `splunk_oncall` | REST endpoint: CRITICAL / WARNING, then RECOVERY |
+| Slack | `slack` | Incoming webhook, Block Kit message with a button to the incident |
+| Discord | `discord` | Webhook, one coloured embed, mentions switched off |
+| Microsoft Teams | `teams` | Workflows webhook, Adaptive Card |
+| Telegram | `telegram` | Bot API `sendMessage`, HTML, optional forum topic |
+| Pushover | `pushover` | Messages API, priority from the incident |
+| Matrix | `matrix` | Client-server API, `m.notice` in one room |
+| Email | `email` | SMTP with STARTTLS or TLS, one thread per incident |
+| ntfy | `ntfy` | JSON publish, priority and click link |
+| Gotify | `gotify` | `POST /message`, priority and click link |
+| Apprise | `apprise` | 100+ other services by URL (`pip install monaitoring[apprise]`) |
+| Webhook | `webhook` | Every event as JSON, in order, with the full incident |
 
 ```yaml
 notify:
+  # On-call tools
+  - type: pagerduty
+    token_file: /etc/monaitoring/pagerduty-key  # the Events API v2 integration (routing) key
+    # min_severity: major                       # the default for on-call tools; minor pages all
+    # url: https://events.eu.pagerduty.com/v2/enqueue    # EU service region
+  - type: incidentio
+    url: https://api.incident.io/v2/alert_events/http/01H...   # the HTTP alert source URL
+    token_file: /etc/monaitoring/incidentio-token
+  - type: jsm
+    token_file: /etc/monaitoring/jsm-key        # API key of a JSM "API" integration
+    # url: https://api.opsgenie.com             # Opsgenie, until its end of support
+  - type: splunk_oncall
+    url_file: /etc/monaitoring/victorops-url    # .../alert/<api key>/<routing key>
+  # Chat, push and email
+  - type: slack
+    url_file: /etc/monaitoring/slack-webhook    # https://hooks.slack.com/services/...
+  - type: discord
+    url_file: /etc/monaitoring/discord-webhook  # https://discord.com/api/webhooks/...
+  - type: teams
+    url_file: /etc/monaitoring/teams-workflow   # "Send webhook alerts to a channel" workflow
+  - type: telegram
+    token_file: /etc/monaitoring/telegram-bot   # from @BotFather
+    chat_id: "-1001234567890"                   # or "@channelname"
+    # thread_id: 42                             # a forum topic
+  - type: pushover
+    token_file: /etc/monaitoring/pushover-app
+    user_key_file: /etc/monaitoring/pushover-user
+  - type: matrix
+    url: https://matrix.example.org             # the homeserver
+    token_file: /etc/monaitoring/matrix-token   # access token of a bot account in the room
+    room_id: "!AbCdEf:example.org"
+  - type: email
+    smtp_host: smtp.example.org
+    smtp_security: starttls                     # starttls (port 587), tls (465), none (25)
+    username: monaitoring@example.org
+    password_file: /etc/monaitoring/smtp-password
+    from_address: monaitoring@example.org
+    to: [ops@example.org]
+  # Self-hosted push and the rest
   - type: ntfy
     url: https://ntfy.example.org/my-topic
     token_file: /etc/monaitoring/ntfy-token     # or token: tk_..., for deny-all servers
@@ -692,13 +755,48 @@ notify:
     url: https://gotify.example.org
     token_file: /etc/monaitoring/gotify-token   # an application token (sent as a header)
   - type: apprise                               # pip install monaitoring[apprise]
-    urls: ["tgram://bottoken/chatid", "mailto://user:pass@example.org"]
+    urls: ["rocket://user:pass@chat.example.org/room", "mailto://user:pass@example.org"]
   - type: webhook
     url: https://n8n.example.org/webhook/abc
 ```
 
-Webhook, ntfy and Apprise URLs are secrets: they are never stored in error text, logs or the
-public API.
+**On-call tools page, chat channels inform.** PagerDuty, incident.io, JSM and Splunk On-Call
+get one alert per incident, keyed by `monaitoring:<host>:<incident id>:<opened at>`. The
+alert is triggered when the incident opens, comes back, gets worse, starts flapping or gets a
+new diagnosis (the same key, so the tool updates the alert instead of paging again), and it
+is resolved when the incident recovers, when someone resolves it by hand in the dashboard,
+when it recovers while muted, and when a push-style source (an app, units without D-Bus)
+goes silent past `expire_after_s` and the incident is closed without a recovery (chat
+channels hear nothing about that). They never get the daily digest or the start-up summary of
+units that were already failed (each of those still pages if it fails again). Severity
+maps to PagerDuty `critical` / `error` / `warning`, JSM `P1` / `P2` / `P3`, and Splunk
+On-Call `CRITICAL` (critical, major) / `WARNING` (minor). `source` sets the host name in
+the key and the alert (default: the machine's host name), so two monitors can share one
+service. Chat, push and email channels get the same messages as ntfy, digest included;
+email follows up on an incident in the thread of its first message.
+
+**Test.** `POST /api/notify/test` (Settings, "Send test") sends to every notifier at once.
+On-call tools get a low-priority alert (PagerDuty `info`, JSM `P5`, a Splunk On-Call `INFO`
+timeline entry, which pages no one) that is resolved again straight away.
+
+**Retries.** Delivery goes through the outbox: a 5xx, a timeout or a rate limit is retried
+with backoff (10 s doubling, up to 15 min; a longer `Retry-After` or Telegram's / Discord's
+`retry_after` is honoured) for `notify_rules.delivery_ttl_s` (24 h). A 4xx (a wrong key, a
+deleted webhook, an unknown chat) fails at once and shows in `/api/health`. Retrying is safe:
+on-call tools de-duplicate by key, and Matrix messages reuse their transaction id.
+
+**Secrets.** Every credential can come from a file read at send time (`token_file`,
+`url_file`, `user_key_file`, `password_file`), so rotation needs no restart. Webhook URLs
+(Slack, Discord, Teams, Splunk On-Call, ntfy topics) are credentials too: use `url_file`.
+Secrets are never stored in error text, logs or the public API; an error shows the status
+and the service's own reason (for example `HTTP 400: Bad Request: chat not found`) with
+URLs and anything token-like removed. Email refuses a password with `smtp_security: none`.
+
+Native integrations cover the channels most people use and know about incidents (resolve,
+de-duplication, colours, buttons). Apprise stays for everything else (Rocket.Chat, Zulip,
+Mattermost, Signal, SMS gateways, ...). Grafana OnCall OSS is not supported (archived in
+March 2026); Opsgenie customers can point `jsm` at `api.opsgenie.com` until Atlassian ends
+Opsgenie on 5 April 2027.
 
 ## Daily digest and heartbeat
 
@@ -712,7 +810,8 @@ heartbeat:
 
 The digest lists the last 24 h of incidents, what is still open, disk use, the next
 certificate expiry and warnings (a nearly full disk, a certificate under 28 days, dropped
-notifications). It goes to every notifier, whatever its `min_severity`, is kept on the
+notifications). It goes to every notifier except the on-call tools (PagerDuty, incident.io,
+JSM, Splunk On-Call), whatever its `min_severity`, is kept on the
 Digest page, and a digest missed while monaitoring was down is sent at the next start.
 `POST /api/digest/send` sends one now. On a quiet day it says "all good"
 (`when_quiet: false` skips it).
@@ -764,7 +863,7 @@ export it anywhere with OTLP; the names follow the
 | --- | --- | --- | --- |
 | `monaitoring_build_info` | gauge | `version` | Always 1. |
 | `monaitoring_incidents` | gauge | `state` (open, diagnosed, recovered), `severity` | Incidents not resolved yet. All 9 combinations are always present. |
-| `monaitoring_incident_events_total` | counter | `kind` (opened, reopened, flapping, escalated, updated, recovered, baseline, improved), `severity` | Incident lifecycle events from the engine. |
+| `monaitoring_incident_events_total` | counter | `kind` (opened, reopened, flapping, escalated, updated, recovered, baseline, improved, expired), `severity` | Incident lifecycle events from the engine. |
 | `monaitoring_signals_total` | counter | `source` (probe, systemd, dns, tls, disk, journal, container, `app:<name>`, ...), `status` (ok, failing) | Signals from detectors, the hook and apps. |
 | `monaitoring_probe_success` | gauge | `probe` | 1 if the probe's last check succeeded, else 0 (like blackbox exporter's `probe_success`). |
 | `monaitoring_probe_checks_total` | counter | `probe`, `result` (success, failure) | HTTP probe requests. |

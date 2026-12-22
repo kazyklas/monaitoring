@@ -39,6 +39,7 @@
           <nav class="nav" aria-label="Main">
             <a href="/#features">Features</a>
             <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
             <a href="/#install">Install</a>
             <a href="/docs/">Docs</a>
             <a href="/docs/#configuration">Configuration</a>
@@ -82,7 +83,7 @@
             <div class="hero-meta">
               <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>systemd, journal, containers</span>
               <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>Ollama, OpenAI, Claude and more</span>
-              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>ntfy, Gotify, Apprise, webhooks</span>
+              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>PagerDuty, Slack, Teams, email and more</span>
             </div>
           </div>
 
@@ -219,8 +220,10 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#message" /></svg></span>
               <h3>Notifies where you are</h3>
               <p>
-                ntfy, Gotify, Apprise (Telegram, Discord, email and 100+ more) and webhooks, each with its own minimum
-                severity. A database outbox retries a failed push for up to 24 hours.
+                PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack, Discord, Teams, Telegram,
+                Pushover, Matrix, email, ntfy, Gotify and webhooks built in, Apprise for 100+ more. On-call alerts resolve
+                themselves on recovery; a database outbox retries a failed push for up to 24 hours.
+                <a href="#integrations">All integrations</a>
               </p>
             </article>
             <article class="card glass">
@@ -317,7 +320,61 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
             </div>
             <div class="step glass">
               <h3>Notify</h3>
-              <p>One push per incident, through a retrying outbox. Acknowledge, mute, resolve or ask follow-up questions in the dashboard.</p>
+              <p>One push per incident, through a retrying outbox, to chat, phone or email, or a page in PagerDuty or incident.io that resolves itself. Acknowledge, mute, resolve or ask follow-up questions in the dashboard.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Integrations -->
+      <section id="integrations">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">Integrations</span>
+            <h2>Pages your on-call, posts to your chat</h2>
+            <p>
+              Built in, no plugin to install. On-call tools get one alert per incident that resolves itself when the
+              incident recovers; chat, push and email get the message with a link to the incident.
+              <a href="/docs/#notifiers">Set them up</a>
+            </p>
+          </div>
+          <div class="grid grid-3">
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#siren" /></svg></span>
+              <h3>On-call and incident management</h3>
+              <p>Trigger on failure, resolve on recovery, one de-duplicated alert per incident. Never the digest.</p>
+              <ul class="chips" aria-label="On-call integrations">
+                <li class="pill">PagerDuty</li>
+                <li class="pill">incident.io</li>
+                <li class="pill">Jira Service Management</li>
+                <li class="pill">Opsgenie (until April 2027)</li>
+                <li class="pill">Splunk On-Call</li>
+              </ul>
+            </div>
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#message" /></svg></span>
+              <h3>Chat, push and email</h3>
+              <p>Native formatting: Block Kit, embeds, Adaptive Cards, HTML. Email threads per incident.</p>
+              <ul class="chips" aria-label="Chat and push integrations">
+                <li class="pill">Slack</li>
+                <li class="pill">Microsoft Teams</li>
+                <li class="pill">Discord</li>
+                <li class="pill">Telegram</li>
+                <li class="pill">Matrix</li>
+                <li class="pill">Pushover</li>
+                <li class="pill">Email (SMTP)</li>
+              </ul>
+            </div>
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#server" /></svg></span>
+              <h3>Self-hosted and everything else</h3>
+              <p>Your own push server, automation through a webhook, and the long tail through Apprise.</p>
+              <ul class="chips" aria-label="Other integrations">
+                <li class="pill">ntfy</li>
+                <li class="pill">Gotify</li>
+                <li class="pill">Webhook (n8n, Node-RED, ...)</li>
+                <li class="pill">Apprise: Rocket.Chat, Mattermost, Signal, SMS and 100+ more</li>
+              </ul>
             </div>
           </div>
         </div>
@@ -461,6 +518,9 @@ notify:
   - type: ntfy
     url: https://ntfy.sh/my-long-random-topic
     base_url: https://monaitoring.example.org   # pushes open the incident
+  - type: pagerduty
+    token_file: /etc/monaitoring/pagerduty-key  # resolves when the incident recovers
+    min_severity: critical
 
 detectors:
   dns:
@@ -572,6 +632,7 @@ metrics:
             <ul>
               <li><a href="/#features">Features</a></li>
               <li><a href="/#how">How it works</a></li>
+              <li><a href="/#integrations">Integrations</a></li>
               <li><a href="/#install">Quick install</a></li>
               <li><a href="/#config">Example config</a></li>
             </ul>

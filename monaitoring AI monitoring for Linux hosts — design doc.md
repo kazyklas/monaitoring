@@ -84,7 +84,7 @@ The first two are one root cause showing up in several places. Correlating sympt
 + AI diagnosis
   + Local model · OpenAI-compatible API · every incident
   + Stronger model · read-only tools · low confidence only
-+ Notifier · ntfy, Apprise, webhook · daily digest
++ Notifier · ntfy, chat, email, on-call tools, Apprise, webhook · daily digest
 + You · phone or chat app · tap opens incident
 + SQLite store · HTTP API · live events (SSE)
 + Dashboard · built-in web UI, :9130 · behind any proxy, live
@@ -229,8 +229,14 @@ Notifiers are plugins; several can be on at once, each with a minimum severity.
 | --- | --- |
 | ntfy | Self-hostable push with action buttons; the recommended default |
 | Gotify | Common self-hosted alternative |
-| Apprise | One library for Telegram, Discord, Slack, Matrix, email and many more |
+| Apprise | The long tail in one library: Rocket.Chat, Mattermost, Zulip, Signal, SMS gateways and many more |
 | Webhook | JSON POST to any URL: Home Assistant, n8n, an agent’s task queue |
+| PagerDuty, incident.io, Jira Service Management, Splunk On-Call | On-call tools: one alert per incident, triggered and resolved by a stable key, so a recovery closes the page |
+| Slack, Discord, Microsoft Teams, Telegram, Pushover, Matrix, email | The chat, push and mail channels most teams and self-hosters already use, with native formatting (Block Kit, embeds, Adaptive Cards, HTML, threads) |
+
+Native integrations exist where they add something Apprise cannot: resolve and de-duplication for on-call tools, rich formatting with a link to the incident, Retry-After handling, and error text that names the cause without the secret. Apprise stays for the long tail. Integrations follow what is current: Teams uses Workflows webhooks (Office 365 connectors were retired in 2026), Opsgenie is reached through its successor Jira Service Management (Opsgenie ends on 5 April 2027; the same alert API can point at Opsgenie until then), and Grafana OnCall OSS (archived in March 2026) is not supported.
+
+On-call tools get a different stream from chat channels. They are triggered on open, reopen, escalation, flapping and a new diagnosis, all with the same key (`monaitoring:<host>:<incident id>:<opened at>`, so two hosts or a reset database never merge alerts), and resolved on recovery, on a resolve by hand, on a recovery while muted (a page raised before the mute must not stay open), and when a push-style incident is closed without a recovery after `expire_after_s` (an `expired` event that only on-call tools receive). Incidents that are resolved after staying recovered, and retention, which deletes only resolved incidents, need nothing more: their page was resolved at the recovery. They never get the daily digest or the start-up summary: a page wakes someone up, and for the same reason their `min_severity` defaults to major (minor for every other notifier; an explicit value wins). Like every human-facing notifier they only get the latest state of an incident, and a retried trigger or resolve is harmless because the tools de-duplicate by key.
 
 | Event | Priority | Message | Actions (where supported) |
 | --- | --- | --- | --- |
@@ -240,7 +246,7 @@ Notifiers are plugins; several can be on at once, each with a minimum severity.
 | Recovered | Low | “Recovered after 14 min” | Open |
 | Daily digest | Low | Incidents in 24 h, warnings, certificate and disk status | Open dashboard |
 
-Rules: the engine records what the user last heard about each incident (`user_state`: down, recovered, or nothing yet) and speaks only when that changes. An incident notifies when it opens, when severity rises or the diagnosis changes, when it comes back after the user was told it had recovered, and when it recovers; failures that repeat while the last word is already "down" stay silent. A recovery push waits a hold-down (2 minutes, doubling with each reopen in the last hour, 30 minutes once flapping) so the last push never says "recovered" while the thing is down. The second reopen within an hour is flapping: one notice, then silence until it has been stable. Muted things still record incidents but stay silent; an incident that opened while muted and is still down when the mute ends is announced then. Muting an incident lasts as long as that incident, and a mute on a watched thing (`source:subject`) is listed and cleared through `/api/mutes`. Push-style sources (apps, and units when D-Bus is unavailable) that go quiet are closed after `expire_after_s` without a "recovered" push, since nothing is known to have recovered. Notifications go through a database outbox: each is retried with backoff (capped at 15 minutes) for 24 hours, client errors such as a wrong URL fail at once, and `GET /api/health` reports `degraded` (with HTTP 503) when any were dropped. Per incident, a human-facing notifier (ntfy) only gets the latest state, so a stale "down" never overtakes a newer "recovered"; machine consumers (webhook) get every event, in order. Error text is limited to the status code and exception class, never the URL, because notifier URLs are secrets. *Resolve* means "dealt with": if the thing still fails, the next signal opens a new incident; use mute to stay quiet. A systemd unit that is still `failed` or crash-looping cannot be resolved (409), because the next scan would reopen it within 30 s; fix it and `systemctl reset-failed` it first. Problems that already existed when monaitoring started (failed units at the first scan) open their incidents silently and are announced in one summary push.
+Rules: the engine records what the user last heard about each incident (`user_state`: down, recovered, or nothing yet) and speaks only when that changes. An incident notifies when it opens, when severity rises or the diagnosis changes, when it comes back after the user was told it had recovered, and when it recovers; failures that repeat while the last word is already "down" stay silent. A recovery push waits a hold-down (2 minutes, doubling with each reopen in the last hour, 30 minutes once flapping) so the last push never says "recovered" while the thing is down. The second reopen within an hour is flapping: one notice, then silence until it has been stable. Muted things still record incidents but stay silent; an incident that opened while muted and is still down when the mute ends is announced then. Muting an incident lasts as long as that incident, and a mute on a watched thing (`source:subject`) is listed and cleared through `/api/mutes`. Push-style sources (apps, and units when D-Bus is unavailable) that go quiet are closed after `expire_after_s` without a "recovered" push, since nothing is known to have recovered (an open on-call page is still resolved). Notifications go through a database outbox: each is retried with backoff (capped at 15 minutes) for 24 hours, client errors such as a wrong URL fail at once, and `GET /api/health` reports `degraded` (with HTTP 503) when any were dropped. Per incident, a human-facing notifier (ntfy) only gets the latest state, so a stale "down" never overtakes a newer "recovered"; machine consumers (webhook) get every event, in order. Error text is limited to the status code, the exception class and the service's own reason with URLs and token-like strings removed, never the URL, because notifier URLs are secrets. *Resolve* means "dealt with": if the thing still fails, the next signal opens a new incident; use mute to stay quiet. A systemd unit that is still `failed` or crash-looping cannot be resolved (409), because the next scan would reopen it within 30 s; fix it and `systemctl reset-failed` it first. Problems that already existed when monaitoring started (failed units at the first scan) open their incidents silently and are announced in one summary push.
 
 ## Dashboard
 
@@ -290,7 +296,7 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 | Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
 | Service | Its links (where to open it), 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
 | Digest | The daily digests as a feed | None |
-| Settings | Detectors and thresholds (read-only, from the config file), mutes, tier 2 budget used today, ntfy test, app tokens | Test notification, clear mute |
+| Settings | Detectors and thresholds (read-only, from the config file), mutes, tier 2 budget used today, notifier test, app tokens | Test notification, clear mute |
 
 ### Interactions
 
@@ -320,7 +326,7 @@ One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in t
 | `incidents` | id, fingerprint (for history), title, severity, state, opened\_at, down\_since, recovered\_at, resolved\_at, ack\_by, flapping, user\_state, muted\_until (incident-level mute); the watched things of an incident are rows in `incident_subjects` |
 | `diagnoses` | id, incident\_id, tier (1, 2), provider, model, started\_at, duration\_ms, tokens, result (JSON), tool\_calls (JSON), quote\_check |
 | `evidence` | incident\_id, part, content (redacted text), bytes |
-| `notifications` | id, incident\_id, ts, kind, priority, notifier, state (pending, sent, failed, superseded), attempts, last\_error (status code and exception class only), next\_attempt\_at (also the delivery outbox) |
+| `notifications` | id, incident\_id, ts, kind, priority, notifier, state (pending, sent, failed, superseded), attempts, last\_error (status code, exception class or the service's scrubbed reason; never a URL or secret), next\_attempt\_at (also the delivery outbox) |
 | `messages` | incident\_id, ts, role, text (follow-up chat) |
 | `changes` | ts, generation, store\_path, summary (NixOS switches) |
 | `app_tokens` | app, token\_hash, created\_at |
@@ -367,7 +373,7 @@ monaitoring reads everything on the host, so it is built to be unable to change 
 - **Access.** The dashboard listens on loopback by default. Exposing it is the user’s choice (reverse proxy, VPN); actions that change state or spend model budget need the admin token, or an identity header from a trusted proxy. Proxy identity is accepted only when the TCP peer is a configured proxy, the request carries a shared proxy secret, and the identity header is set; `X-Forwarded-For` is never used for this, and the proxy must strip any identity header a client sends. The `Host` header is checked against the configured names plus loopback (DNS rebinding), a browser `Origin` must match the host (CSRF), and request bodies over 64 KB are refused before authentication.
 - **App tokens.** Random per app (at least 16 characters), stored hashed; an app can only post events, not read anything. Each app has a severity cap, a rate limit and a size limit on its events.
 - **The hook has its own token.** `OnFailure` reports are authenticated with a token delivered through `LoadCredential=`; being able to reach the port is never enough, whether or not the caller is local.
-- **Secrets stay out of logs and the API.** Webhook and ntfy URLs are secrets (a webhook URL is a password), so error text, log lines and API responses carry status codes and exception names only, and request logging by the HTTP client is turned off.
+- **Secrets stay out of logs and the API.** Webhook URLs (generic, Slack, Discord, Teams, Splunk On-Call), ntfy topics and notifier tokens are secrets (a webhook URL is a password; each can be read from a `*_file` at send time), so error text, log lines and API responses carry status codes, exception names and the service's own reason with configured secrets, URLs and token-like strings removed, and request logging by the HTTP client is turned off.
 - **Supply chain.** Pinned dependencies, signed container images, reproducible Nix build.
 
 ## Packaging and deployment

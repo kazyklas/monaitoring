@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -148,6 +149,34 @@ async def test_actions_require_admin_token(app: FastAPI) -> None:
         assert (await c.post("/api/incidents/1/mute", json={"hours": 2})).json()["muted"] is True
         assert (await c.post("/api/incidents/1/resolve")).json()["state"] == "resolved"
         assert (await c.post("/api/incidents/99/ack")).status_code == 404
+
+
+async def test_manual_resolve_resolves_the_pagerduty_alert(tmp_path: Path, hits: Hits) -> None:
+    """Resolving by hand in the dashboard must not leave the page open in PagerDuty."""
+    pd = NotifierConfig(type="pagerduty", token="R0UT1NGKEYabcdefghijklmnopqrstuv")  # type: ignore[arg-type]
+    application = create_app(
+        make_config(tmp_path).model_copy(update={"notify": [pd]}),
+        start_background=False,
+        store=Store(":memory:"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(hits)),
+    )
+    async with application.router.lifespan_context(application):
+        m = monitor(application)
+        async with client(application, headers=hook(application)) as c:
+            await c.post("/internal/unit-failed/nginx.service")
+        await m.outbox.deliver_pending()
+        async with client(application, headers=admin(application)) as c:
+            assert (await c.post("/api/incidents/1/resolve")).json()["state"] == "resolved"
+            tested = (await c.post("/api/notify/test")).json()
+        await m.outbox.deliver_pending()
+    bodies = [json.loads(r.content) for r in hits.requests]
+    page = [b for b in bodies if ":test:" not in b["dedup_key"]]
+    test = [b for b in bodies if ":test:" in b["dedup_key"]]
+    assert [b["event_action"] for b in page] == ["trigger", "resolve"]
+    assert page[0]["dedup_key"] == page[1]["dedup_key"]
+    assert [b["event_action"] for b in test] == ["trigger", "resolve"]  # resolved at once
+    assert test[0]["payload"]["severity"] == "info"
+    assert tested == [{"notifier": "pagerduty:0", "ok": True, "error": None}]
 
 
 async def test_cross_origin_post_is_refused_even_with_credentials(app: FastAPI) -> None:

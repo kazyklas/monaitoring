@@ -59,6 +59,7 @@ EVENT_KINDS = (
     "recovered",
     "baseline",
     "improved",
+    "expired",
 )
 DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
 

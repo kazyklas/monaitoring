@@ -36,6 +36,9 @@ class EventKind(StrEnum):
     RECOVERED = "recovered"
     BASELINE = "baseline"  # one summary of what was already broken at start
     IMPROVED = "improved"  # tier 2 found a different cause
+    # A push-style failure went silent and was closed without a recovery. The user is not
+    # told (nothing is known to have recovered), but an open on-call page is resolved.
+    EXPIRED = "expired"
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,9 @@ class Event:
     subjects: tuple[str, ...] = ()
     # The diagnosis result (summary, probable_cause, ...) when one is ready.
     diagnosis: dict[str, Any] | None = None
+    # Not for the user (muted), but an on-call page raised before the mute must still be
+    # resolved, or it stays open in PagerDuty & co. forever.
+    page_only: bool = False
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)
@@ -185,7 +191,10 @@ class Engine:
     def _expire_quiet(self, now: datetime) -> list[Event]:
         """Close push-style failures that went silent. As far as we know nothing recovered, so
         this is deliberately not a "Recovered" push: the incident is just closed, and the next
-        failure opens (and announces) a new one."""
+        failure opens (and announces) a new one. On-call tools still get a resolve (a
+        `page_only` EXPIRED event): the closed incident's page would otherwise stay open
+        forever, and the next failure pages again under a new key."""
+        out: list[Event] = []
         for prefix, ttl in self.ttl.items():
             for incident_id, key, subject in self.store.stale_failing(
                 [prefix], now - timedelta(seconds=ttl)
@@ -204,7 +213,10 @@ class Engine:
                 )
                 if self.store.clear_subject(incident_id, key, now) == 0:
                     self.store.set_state(incident_id, IncidentState.RESOLVED, now)
-        return []
+                    closed = self.store.get_incident(incident_id, now)
+                    if closed.user_state is UserState.DOWN:  # a page can be open
+                        out.append(Event(EventKind.EXPIRED, closed, notify=False, page_only=True))
+        return out
 
     def _recovery_pushes(self, now: datetime) -> list[Event]:
         out: list[Event] = []
@@ -216,7 +228,7 @@ class Engine:
             muted = self.store.is_muted(incident.id, now)
             self.store.set_user_state(incident.id, UserState.RECOVERED)
             updated = self.store.get_incident(incident.id, now)
-            out.append(Event(EventKind.RECOVERED, updated, notify=not muted))
+            out.append(Event(EventKind.RECOVERED, updated, notify=not muted, page_only=muted))
         return out
 
     def _announce_baseline(self, now: datetime) -> list[Event]:
