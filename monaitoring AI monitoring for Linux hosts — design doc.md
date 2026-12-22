@@ -279,14 +279,16 @@ The dashboard answers one question at a glance: is anything wrong right now, and
 
 The banner carries the answer; the service grid and host panel confirm everything else is fine. On a phone the same parts stack: banner, open incidents, then the grid.
 
+Service links come from the same reverse-proxy routes as the probes: each route keeps its public URL (scheme as the proxy serves it, host, path prefix) next to the upstream it probes. A link belongs to the probes of that upstream and, by exact case-insensitive name (a unit's `.service` left off), to the unit and the container of the same name; there is no fuzzy matching, since a wrong link is worse than none. `link:` on a probe and the `links:` map in the config replace discovered links for a name. Only http(s) URLs are shown, without user names or passwords.
+
 ### Pages
 
 | Page | Shows | Actions |
 | --- | --- | --- |
-| Overview | Status banner (all good / N open incidents); a grid of every service with status dot, response time and 24 h uptime bar; open incidents with their one-line cause; host vitals (CPU, RAM, disk, GPU temp and VRAM); last NixOS switch; certificate expiry | Click any tile or incident |
+| Overview | Status banner (all good / N open incidents); a grid of every service with status dot, response time, 24 h uptime bar and an open button when the service has a link; open incidents with their one-line cause; host vitals (CPU, RAM, disk, GPU temp and VRAM); last NixOS switch; certificate expiry | Click any tile or incident; open a service's own page in a new tab |
 | Incidents | Open and past incidents, newest first; filters by service, severity, state, date | Bulk resolve, mute |
 | Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
-| Service | 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
+| Service | Its links (where to open it), 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
 | Digest | The daily digests as a feed | None |
 | Settings | Detectors and thresholds (read-only, from the config file), mutes, tier 2 budget used today, ntfy test, app tokens | Test notification, clear mute |
 
@@ -409,7 +411,7 @@ notify:
 site_notes: /config/site-notes.md
 ```
 
-Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs), `discovery` (Caddy, Traefik, containers), `models.escalation` and per-tier `fallbacks`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
+Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs, each with an optional dashboard `link`), `links` (dashboard links per service name), `discovery` (Caddy, Traefik, containers), `models.escalation` and per-tier `fallbacks`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
 
 ## Milestones
 

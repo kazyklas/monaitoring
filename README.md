@@ -477,7 +477,9 @@ services.monaitoring.nixosRepo = {
 
 `http://127.0.0.1:9130/` (same port as the API): the overview banner says whether anything
 is wrong and why; below it are every watched service with its 24 h uptime, the open incidents
-and the host's vitals. The incident page puts the diagnosis first, with copyable fix and
+and the host's vitals. A service with a link (see [Service links](#service-links)) has an
+open button that opens it in a new tab; the tile itself opens the service's page, which lists
+its links under **Open**. The incident page puts the diagnosis first, with copyable fix and
 verify commands, then the evidence tabs, a timeline and a follow-up chat that sees the same
 evidence. Everything updates live over Server-Sent Events (`GET /api/stream`).
 
@@ -637,6 +639,45 @@ as up, since many apps answer `/` with 401 or 404; use `paths` for apps whose `/
 A configured probe of the same upstream wins. The public host names are checked by the TLS
 detector. Discovery runs at start and every 5 minutes; when the proxy is unreachable, the
 last result is kept.
+
+### Service links
+
+The dashboard links each service to the page where you open it, for example
+`https://jellyfin.example.com/`. Discovery keeps every route's public URL (it is shown,
+never probed):
+
+- **Caddy**: `https`, unless the server has no TLS policy of its own and listens only on
+  the HTTP port (`:80`, a `http://` site), has `automatic_https.disable`, or lists the
+  host in `automatic_https.skip`. A non-standard listen port (`:8443`) is kept, and so is
+  a path matcher's prefix (`/grafana/*` gives `/grafana/`).
+- **Traefik**: `https` when the router has `tls` or one of its entry points serves TLS
+  (read from `/api/entrypoints`; without it, an entry point named `websecure` or
+  `https` counts), else `http`. A `PathPrefix` is kept. When a redirect router serves
+  the same host on http, only the https URL is shown.
+
+A route's links go to every probe of the same upstream (so a configured probe of
+`127.0.0.1:8096` gets Jellyfin's URLs too), and from a probe to the systemd unit and the
+container with the same name. Names match exactly and case-insensitively, with `.service`
+left off a unit's name: the probe `jellyfin`, the unit `jellyfin.service` and the
+container `Jellyfin` share links; `jellyfin-db` does not. There is no fuzzy matching.
+
+Set or add links in the config. They replace the discovered links for that name, and work
+for any service, discovered or not:
+
+```yaml
+probes:
+  - name: router
+    url: http://192.168.1.1/
+    link: https://router.lan/          # shown, not probed
+links:
+  jellyfin: https://tv.example.com/    # one URL or a list; [] hides the discovered ones
+  nas.service: [https://nas.lan:5001/]
+```
+
+Only `http` and `https` URLs are accepted (anything else is a config error), at most 10
+per name. User names and passwords in a URL are removed before it reaches the API. Links are
+in `links` (`[{url, source}]`, source `caddy`, `traefik` or `config`) on
+`GET /api/services`, `GET /api/services/{name}` and `GET /api/overview`.
 
 ## Notifiers
 

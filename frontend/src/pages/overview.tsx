@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { IncidentItem } from "@/components/incident-list";
+import { OpenLinkButton } from "@/components/links";
 import { StatusMark } from "@/components/status";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ago, bytes, duration, ms, pct } from "@/lib/format";
@@ -243,24 +244,33 @@ function OpenIncidents({ data }: { data: Overview }) {
 }
 
 function ServiceTile({ s }: { s: Service }) {
+  const link = s.links[0];
+  // The whole tile opens the detail page through the name's link, stretched over the tile
+  // (::after), so the "open" button can sit inside it without nesting one <a> in another.
   return (
-    <Link
-      to={`/services/${encodeURIComponent(s.key)}`}
+    <div
       className={cn(
-        "group flex flex-col gap-2.5 rounded-xl border bg-bg/40 p-3.5 transition-all hover:-translate-y-px hover:bg-surface-2/50",
+        "group relative flex flex-col gap-2.5 rounded-xl border bg-bg/40 p-3.5 transition-all focus-within:border-accent/60 hover:-translate-y-px hover:bg-surface-2/50",
         s.status === "down"
           ? "border-bad/40 shadow-[0_0_24px_-8px_var(--bad)]"
           : "border-border hover:border-fg-2/30",
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-medium" title={s.name}>
+        <Link
+          to={`/services/${encodeURIComponent(s.key)}`}
+          className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-xl after:content-['']"
+          title={s.name}
+        >
           {s.name}
-        </span>
+        </Link>
         <StatusMark status={s.status} showLabel={s.status !== "ok"} />
       </div>
       <div className="flex items-end justify-between gap-2">
-        <span className="rounded-full bg-surface-2/70 px-2 py-0.5 text-[11px] text-fg-2">{s.kind}</span>
+        <span className="flex items-center gap-1">
+          <span className="rounded-full bg-surface-2/70 px-2 py-0.5 text-[11px] text-fg-2">{s.kind}</span>
+          {link && <OpenLinkButton link={link} name={s.name} />}
+        </span>
         <span className="text-right">
           {s.latency_ms != null && (
             <span className="num block text-base leading-tight font-semibold">{ms(s.latency_ms)}</span>
@@ -272,8 +282,13 @@ function ServiceTile({ s }: { s: Service }) {
           )}
         </span>
       </div>
-      {s.buckets.length > 0 && <UptimeBar buckets={s.buckets} height={18} />}
-    </Link>
+      {s.buckets.length > 0 && (
+        // The bar sits above the stretched link (for its hover tips), so it links on its own.
+        <Link to={`/services/${encodeURIComponent(s.key)}`} tabIndex={-1} aria-hidden className="block">
+          <UptimeBar buckets={s.buckets} height={18} />
+        </Link>
+      )}
+    </div>
   );
 }
 

@@ -1,8 +1,9 @@
-import { BellOff } from "lucide-react";
+import { BellOff, ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { useParams } from "react-router";
 import { LatencyChart, UptimeBar } from "@/components/charts";
 import { IncidentItem } from "@/components/incident-list";
+import { linkLabel, linkSource, safeHref } from "@/components/links";
 import { StatusMark } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,6 +51,42 @@ export function ServicePage() {
         </Button>
       </div>
       {msg && <p className="text-sm text-fg-2">{msg}</p>}
+
+      {s.links.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Open</CardTitle>
+            <span className="text-xs text-fg-2">opens in a new tab</span>
+          </CardHeader>
+          <CardContent>
+            <ul className="flex flex-col gap-2">
+              {s.links.map((link) => {
+                const href = safeHref(link.url);
+                return (
+                  <li key={link.url} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {href ? (
+                      <a
+                        href={href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="num inline-flex min-w-0 items-center gap-1.5 break-all text-sm font-medium text-accent hover:underline"
+                      >
+                        <ExternalLink className="size-3.5 shrink-0" aria-hidden />
+                        {linkLabel(link.url)}
+                      </a>
+                    ) : (
+                      <span className="num break-all text-sm text-fg-2">{link.url}</span>
+                    )}
+                    <span className="rounded-full bg-surface-2/70 px-2 py-0.5 text-[11px] text-fg-2">
+                      {linkSource(link)}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
 
       {s.kind === "probe" && (
         <Card>

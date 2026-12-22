@@ -3,11 +3,15 @@
 A "service" is a watched thing: every configured probe, every DNS name, and every subject
 that ever had an incident (systemd units, apps). Its status comes from open incidents
 first, then from the latest probe result.
+
+Links (where a person opens a service) match by name: see `link_key`.
 """
 
 from __future__ import annotations
 
 import socket
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -22,7 +26,9 @@ from .models import (
     MessageRecord,
     NotificationRecord,
     ProbeRow,
+    ServiceLink,
     SignalRecord,
+    clean_link,
 )
 from .store import Store
 
@@ -34,6 +40,8 @@ KINDS = {
     "systemd": "unit",
     "systemd-restart": "unit",
 }
+# Kinds that take a probe's discovered links by name. Others get only configured links.
+LINK_KINDS = {"probe", "unit", "container"}
 
 
 class IncidentRow(Incident):
@@ -61,6 +69,56 @@ class ServiceSummary(BaseModel):
     buckets: list[UptimeBucket] = []  # 24 hourly buckets, oldest first
     open_incident: int | None = None
     last_checked: datetime | None = None
+    links: list[ServiceLink] = []  # where to open it: proxy routes, or the config
+
+
+def link_key(name: str) -> str:
+    """The name services are matched on for links: exact and case-insensitive, with a systemd
+    service unit's `.service` left off, so the probe `jellyfin`, the unit `jellyfin.service`
+    and the container `jellyfin` are one service. No fuzzy matching: a wrong link is worse
+    than none."""
+    key = name.strip().lower()
+    if key.endswith(".service") and key != ".service":
+        key = key.removesuffix(".service")
+    return key
+
+
+def _clean(links: Iterable[ServiceLink]) -> list[ServiceLink]:
+    out: list[ServiceLink] = []
+    for link in links:
+        url = clean_link(link.url)
+        if url is not None and url not in {o.url for o in out}:
+            out.append(ServiceLink(url=url, source=link.source))
+    return out
+
+
+@dataclass
+class LinkTable:
+    """Links per `link_key`. `manual` (from the config) replaces `discovered` for a name."""
+
+    discovered: dict[str, list[ServiceLink]] = field(default_factory=dict)
+    manual: dict[str, list[ServiceLink]] = field(default_factory=dict)
+
+    @classmethod
+    def build(
+        cls,
+        discovered: Iterable[tuple[str, list[ServiceLink]]],
+        manual: Iterable[tuple[str, list[str]]],
+    ) -> LinkTable:
+        table = cls()
+        for name, links in discovered:
+            cleaned = _clean(links)
+            if cleaned:
+                table.discovered.setdefault(link_key(name), cleaned)  # the first probe wins
+        for name, urls in manual:  # later entries win: probe `link:` first, then `links:`
+            table.manual[link_key(name)] = _clean(ServiceLink(url=u, source="config") for u in urls)
+        return table
+
+    def get(self, name: str, kind: str) -> list[ServiceLink]:
+        key = link_key(name)
+        if key in self.manual:
+            return list(self.manual[key])
+        return list(self.discovered.get(key, [])) if kind in LINK_KINDS else []
 
 
 class Overview(BaseModel):
@@ -136,6 +194,7 @@ def services(
     now: datetime,
     probes: list[tuple[str, str]],
     dns_names: list[str],
+    links: LinkTable | None = None,
 ) -> list[ServiceSummary]:
     """`probes` is (name, url) from the config."""
     active = store.list_incidents(ACTIVE, limit=500)
@@ -197,6 +256,9 @@ def services(
                 name=subject, key=key, kind=_kind(key), status=status, open_incident=inc_id
             )
         )
+    if links is not None:
+        for summary in out:
+            summary.links = links.get(summary.name, summary.kind)
     return out
 
 
@@ -207,6 +269,7 @@ def overview(
     dns_names: list[str],
     vitals: Vitals | None,
     diagnosis_enabled: bool,
+    links: LinkTable | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100)]
     headline = None
@@ -220,7 +283,7 @@ def overview(
         open_count=len(rows),
         headline=headline,
         incidents=rows,
-        services=services(store, now, probes, dns_names),
+        services=services(store, now, probes, dns_names, links),
         vitals=vitals,
         diagnosis_enabled=diagnosis_enabled,
     )

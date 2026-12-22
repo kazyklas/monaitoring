@@ -181,3 +181,30 @@ def test_credentials_seed_file_is_validated() -> None:
     cfg = parse_config(tier(credentials_seed_file="/run/seed"))
     assert cfg.models.default is not None
     assert cfg.models.default.config_dir == (cfg.server.state_dir / "claude").absolute()
+
+
+def test_service_links_default_parse_and_reject_other_schemes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = parse_config({})
+    assert config.links == {}
+    with caplog.at_level(logging.WARNING):
+        config = parse_config(
+            {
+                "probes": [
+                    {"name": "a", "url": "http://a.test/", "link": "https://a.example.com/"}
+                ],
+                "links": {"jellyfin": "https://tv.example.com", "nas.service": []},
+            }
+        )
+    assert str(config.probes[0].link) == "https://a.example.com/"
+    assert [str(u) for u in config.links["jellyfin"]] == ["https://tv.example.com/"]
+    assert config.links["nas.service"] == []
+    assert "links" not in caplog.text  # a known key, no unknown-key warning
+    for bad in ["javascript:alert(1)", "ftp://x.test/", "/relative"]:
+        with pytest.raises(ConfigError, match="links"):
+            parse_config({"links": {"x": bad}})
+        with pytest.raises(ConfigError, match="probes.0.link"):
+            parse_config({"probes": [{"name": "a", "url": "http://a.test/", "link": bad}]})
+    with pytest.raises(ConfigError, match="at most 10"):
+        parse_config({"links": {"x": [f"https://h{i}.test/" for i in range(11)]}})
