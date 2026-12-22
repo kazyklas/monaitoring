@@ -49,6 +49,9 @@ class ServerConfig(ServerAddress):
     # Extra Host headers the API answers to, e.g. a reverse proxy's public name (defeats DNS
     # rebinding). Loopback names are always allowed. Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Dashboard themes: CSS-variable files; `theme.css` in here is loaded on every page
+    # (/etc/monaitoring/themes on a native install, /config/themes in the container).
+    themes_dir: Path | None = None
 
     def effective_allowed_hosts(self) -> list[str]:
         """Loopback names are always allowed: the OnFailure hook and local tools reach the API

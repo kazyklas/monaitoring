@@ -1,0 +1,456 @@
+import { Bell, BellOff, Check, CheckCheck, Loader2, Search, Send } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Link, useParams } from "react-router";
+import { ConfidenceMeter } from "@/components/charts";
+import { CopyLine } from "@/components/copy";
+import { SeverityBadge, StateBadge } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs } from "@/components/ui/tabs";
+import { api, ApiError } from "@/lib/api";
+import { clock, duration, full, ms } from "@/lib/format";
+import { useLiveQuery } from "@/lib/live";
+import type { Diagnosis, IncidentDetail } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const PART_LABELS: Record<string, string> = {
+  signals: "Signals",
+  unit_logs: "Logs",
+  host_errors: "Host errors",
+  unit_state: "Unit state",
+  dependencies: "Dependencies",
+  probe_history: "Probes",
+  recent_changes: "Changes",
+  network: "Network",
+  resources: "Resources",
+  history: "History",
+  site_notes: "Site notes",
+};
+
+export function IncidentPage() {
+  const { id } = useParams();
+  const incidentId = Number(id);
+  const { data, error, reload } = useLiveQuery<IncidentDetail>(
+    `/api/incidents/${incidentId}`,
+    ["incident", "diagnosis", "message"],
+    (d) => d.id === incidentId,
+  );
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  if (error && !data) return <p className="text-bad">{error}</p>;
+  if (!data) return <p className="text-fg-2">Loading...</p>;
+  const inc = data.incident;
+  const active = inc.state === "open" || inc.state === "diagnosed";
+  const latest = [...data.diagnoses].reverse().find((d) => d.status === "done" && d.result);
+  const running = data.investigating || data.diagnoses.some((d) => d.status === "running");
+
+  async function act(name: string, fn: () => Promise<unknown>) {
+    setBusy(name);
+    setActionError(null);
+    try {
+      await fn();
+      await reload();
+    } catch (e) {
+      setActionError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm text-fg-2">
+          <Link to="/incidents" className="hover:text-fg">
+            Incidents
+          </Link>
+          <span>/</span>
+          <span className="num">#{inc.id}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-lg font-semibold">
+            {inc.affected.map((a, i) => (
+              <span key={a}>
+                {i > 0 && ", "}
+                <Link to={`/services/${encodeURIComponent(a)}`} className="hover:underline">
+                  {a}
+                </Link>
+              </span>
+            ))}
+          </h1>
+          <SeverityBadge severity={inc.severity} />
+          <StateBadge state={inc.state} muted={inc.muted} />
+          {inc.flapping && <span className="text-xs text-warn">flapping</span>}
+        </div>
+        <p className="text-sm text-fg-2">{inc.title}</p>
+        <div className="flex flex-wrap gap-x-4 text-xs text-fg-2">
+          <span title={full(inc.opened_at)}>opened {clock(inc.opened_at)}</span>
+          <span>
+            {active ? "down for" : "lasted"}{" "}
+            <span className="num">{duration(inc.down_since, inc.recovered_at ?? inc.resolved_at)}</span>
+          </span>
+          {inc.recovered_at && <span>recovered {clock(inc.recovered_at)}</span>}
+          {inc.resolved_at && <span>resolved {clock(inc.resolved_at)}</span>}
+          {inc.ack_by && <span>acknowledged by {inc.ack_by}</span>}
+          {inc.muted_until && inc.muted && <span>muted until {clock(inc.muted_until)}</span>}
+        </div>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button
+            variant="default"
+            disabled={running || busy != null}
+            onClick={() => act("investigate", () => api.post(`/api/incidents/${inc.id}/investigate`))}
+          >
+            {running ? <Loader2 className="animate-spin" /> : <Search />}
+            {running ? "Investigating..." : "Investigate deeper"}
+          </Button>
+          {!inc.ack_by && active && (
+            <Button
+              disabled={busy != null}
+              onClick={() => act("ack", () => api.post(`/api/incidents/${inc.id}/ack`))}
+            >
+              <Check /> Acknowledge
+            </Button>
+          )}
+          {inc.state !== "resolved" && (
+            <Button
+              disabled={busy != null}
+              onClick={() => act("resolve", () => api.post(`/api/incidents/${inc.id}/resolve`))}
+            >
+              <CheckCheck /> Resolve
+            </Button>
+          )}
+          {inc.state !== "resolved" &&
+            (inc.muted_until && inc.muted ? (
+              <Button
+                disabled={busy != null}
+                onClick={() => act("unmute", () => api.del(`/api/incidents/${inc.id}/mute`))}
+              >
+                <Bell /> Unmute
+              </Button>
+            ) : (
+              <Button
+                disabled={busy != null}
+                onClick={() =>
+                  act("mute", () => api.post(`/api/incidents/${inc.id}/mute`, { hours: 24 }))
+                }
+              >
+                <BellOff /> Mute 24 h
+              </Button>
+            ))}
+        </div>
+        {actionError && (
+          <p role="alert" className="text-sm text-bad">
+            {actionError}
+          </p>
+        )}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />
+          <Evidence evidence={data.evidence} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Chat data={data} />
+          <Timeline data={data} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DiagnosisCard({
+  latest,
+  running,
+  diagnoses,
+}: {
+  latest: Diagnosis | undefined;
+  running: boolean;
+  diagnoses: Diagnosis[];
+}) {
+  const failed = [...diagnoses].reverse().find((d) => d.status === "failed");
+  if (!latest) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Diagnosis</CardTitle>
+        </CardHeader>
+        <CardContent className="text-sm text-fg-2">
+          {running ? (
+            <span className="flex items-center gap-2">
+              <Loader2 className="size-4 animate-spin" /> Reading the evidence...
+            </span>
+          ) : failed ? (
+            <>No diagnosis: {failed.error ?? "the model failed"}. The evidence is below.</>
+          ) : (
+            <>No diagnosis yet.</>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
+  const r = latest.result!;
+  const qc = latest.quote_check;
+  const missing = new Set(qc?.missing ?? []);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Diagnosis</CardTitle>
+        <span className="text-xs text-fg-2">
+          tier {latest.tier} · {latest.model} · {ms(latest.duration_ms)}
+          {running && " · investigating..."}
+        </span>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div>
+          <p className="text-lg leading-snug font-semibold">{r.summary}</p>
+          <p className="mt-1 text-base leading-snug">{r.probable_cause}</p>
+        </div>
+        <ConfidenceMeter value={r.confidence} adjusted={qc?.original_confidence} />
+        {r.related_change && (
+          <p className="text-sm">
+            <span className="text-fg-2">Related change: </span>
+            {r.related_change}
+          </p>
+        )}
+        {r.suggested_fix.length > 0 && (
+          <div>
+            <h3 className="mb-1.5 text-xs font-semibold text-fg-2 uppercase">Fix</h3>
+            <ol className="flex flex-col gap-1.5">
+              {r.suggested_fix.map((f, i) => (
+                <li key={i} className="flex gap-2 text-sm">
+                  <span className="num text-fg-2">{i + 1}.</span>
+                  <div className="min-w-0 flex-1">
+                    {looksLikeCommand(f) ? <CopyLine text={stripTicks(f)} /> : f}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+        {r.verify.length > 0 && (
+          <div>
+            <h3 className="mb-1.5 text-xs font-semibold text-fg-2 uppercase">Verify</h3>
+            <div className="flex flex-col gap-1.5">
+              {r.verify.map((v, i) => (
+                <CopyLine key={i} text={stripTicks(v)} />
+              ))}
+            </div>
+          </div>
+        )}
+        {r.evidence.length > 0 && (
+          <div>
+            <h3 className="mb-1.5 text-xs font-semibold text-fg-2 uppercase">Supporting evidence</h3>
+            <ul className="flex flex-col gap-1">
+              {r.evidence.map((e, i) => (
+                <li key={i} className="text-sm">
+                  <span className="text-xs text-fg-2">{PART_LABELS[e.source] ?? e.source}: </span>
+                  <q className="num text-xs">{e.quote}</q>
+                  {missing.has(e.quote) && (
+                    <span className="ml-1 text-xs text-warn">not found in evidence</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {diagnoses.length > 1 && (
+          <details className="text-xs text-fg-2">
+            <summary className="cursor-pointer">All runs ({diagnoses.length})</summary>
+            <ul className="mt-1 flex flex-col gap-0.5">
+              {diagnoses.map((d) => (
+                <li key={d.id} className="num">
+                  {clock(d.started_at)} tier {d.tier} {d.provider}/{d.model} {d.status}
+                  {d.result && ` conf ${d.result.confidence.toFixed(2)}`}
+                  {d.error && ` (${d.error})`}
+                  {d.tokens != null && ` · ${d.tokens} tokens`}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function looksLikeCommand(s: string): boolean {
+  return /^`[^`]+`$/.test(s.trim()) || /^(sudo |systemctl |journalctl |curl |getent |nix|docker |podman |ip |dig |resolvectl )/.test(s.trim());
+}
+
+function stripTicks(s: string): string {
+  return s.trim().replace(/^`+|`+$/g, "");
+}
+
+const ERROR_LINE = /\b(error|fail(ed|ure)?|fatal|panic|denied|refused|not known|timed? ?out|oom|killed|exception|traceback)\b/i;
+
+function Evidence({ evidence }: { evidence: Record<string, string> }) {
+  const parts = Object.keys(evidence);
+  const preferred = ["unit_logs", "signals", "host_errors"].find((p) => p in evidence) ?? parts[0];
+  const [tab, setTab] = useState<string>(preferred ?? "");
+  const current = tab in evidence ? tab : preferred;
+  if (!parts.length) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Evidence</CardTitle>
+        </CardHeader>
+        <CardContent className="text-sm text-fg-2">
+          No evidence collected (AI diagnosis is off, or it is still being gathered).
+        </CardContent>
+      </Card>
+    );
+  }
+  const lines = (evidence[current] ?? "").split("\n");
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Evidence</CardTitle>
+        <span className="text-xs text-fg-2">redacted, exactly as the model saw it</span>
+      </CardHeader>
+      <CardContent>
+        <Tabs
+          value={current}
+          onChange={setTab}
+          items={parts.map((p) => ({ value: p, label: PART_LABELS[p] ?? p }))}
+        />
+        <pre className="num mt-2 max-h-[480px] overflow-auto rounded-md bg-bg p-2 text-xs leading-relaxed">
+          {lines.map((ln, i) => (
+            <div
+              key={i}
+              className={cn(
+                "px-1 whitespace-pre-wrap break-all",
+                ln.startsWith("## ") && "pt-1 font-semibold text-fg",
+                ERROR_LINE.test(ln) && "border-l-2 border-bad bg-bad/10",
+              )}
+            >
+              {ln || " "}
+            </div>
+          ))}
+        </pre>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Chat({ data }: { data: IncidentDetail }) {
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const waiting =
+    data.messages.length > 0 && data.messages[data.messages.length - 1].role === "user";
+  async function send() {
+    if (!text.trim()) return;
+    setSending(true);
+    setErr(null);
+    try {
+      await api.post(`/api/incidents/${data.incident.id}/messages`, { text });
+      setText("");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSending(false);
+    }
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Ask a follow-up</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        {data.messages.map((m) => (
+          <div
+            key={m.id}
+            className={cn(
+              "rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap",
+              m.role === "user" ? "ml-6 bg-accent/15" : "mr-6 bg-surface-2",
+            )}
+          >
+            {m.text}
+          </div>
+        ))}
+        {waiting && (
+          <div className="mr-6 flex items-center gap-2 text-sm text-fg-2">
+            <Loader2 className="size-4 animate-spin" /> thinking...
+          </div>
+        )}
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send();
+          }}
+        >
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Why did it fail at 11:42?"
+            maxLength={4000}
+            className="h-8 min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-sm outline-none focus:border-accent"
+          />
+          <Button type="submit" size="icon" variant="default" disabled={sending || !text.trim()} aria-label="Send">
+            <Send />
+          </Button>
+        </form>
+        {err && <p className="text-xs text-bad">{err}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+type TimelineItem = { ts: string; kind: string; text: string; tone: "bad" | "ok" | "info" | "fail" };
+
+function Timeline({ data }: { data: IncidentDetail }) {
+  const items = useMemo(() => {
+    const out: TimelineItem[] = [];
+    for (const s of data.signals)
+      out.push({
+        ts: s.ts,
+        kind: s.status === "failing" ? "signal" : "cleared",
+        text: `${s.subject}: ${s.message}`,
+        tone: s.status === "failing" ? "bad" : "ok",
+      });
+    for (const d of data.diagnoses)
+      out.push({
+        ts: d.started_at,
+        kind: `diagnosis t${d.tier}`,
+        text: d.result ? d.result.summary : d.status === "failed" ? `failed: ${d.error}` : d.status,
+        tone: d.status === "failed" ? "fail" : "info",
+      });
+    for (const n of data.notifications)
+      out.push({
+        ts: n.ts,
+        kind: `push ${n.kind}`,
+        text: `${n.notifier} ${n.state}${n.last_error ? ` (${n.last_error})` : ""}`,
+        tone: n.state === "failed" ? "fail" : "info",
+      });
+    return out.sort((a, b) => b.ts.localeCompare(a.ts));
+  }, [data]);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Timeline</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ol className="flex flex-col gap-1.5 border-l border-border pl-3">
+          {items.map((it, i) => (
+            <li key={i} className="relative text-xs">
+              <span
+                className={cn(
+                  "absolute top-1 -left-[16.5px] size-2 rounded-full",
+                  { bad: "bg-bad", ok: "bg-ok", info: "bg-accent", fail: "bg-warn" }[it.tone],
+                )}
+              />
+              <span className="num text-fg-2" title={full(it.ts)}>
+                {clock(it.ts)}
+              </span>{" "}
+              <span className="font-medium">{it.kind}</span>{" "}
+              <span className="text-fg-2 break-words">{it.text}</span>
+            </li>
+          ))}
+        </ol>
+      </CardContent>
+    </Card>
+  );
+}

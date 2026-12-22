@@ -1,0 +1,200 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { api, getToken, setToken } from "@/lib/api";
+import { clock } from "@/lib/format";
+import { useLiveQuery } from "@/lib/live";
+import type { Settings } from "@/lib/types";
+
+export function SettingsPage() {
+  const { data, error, reload } = useLiveQuery<Settings>("/api/settings", ["incident"]);
+  const [token, setTok] = useState(getToken());
+  const [saved, setSaved] = useState(false);
+  const [test, setTest] = useState<string | null>(null);
+  const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "system");
+
+  if (error && !data) return <p className="text-bad">{error}</p>;
+  if (!data) return <p className="text-fg-2">Loading...</p>;
+
+  async function sendTest() {
+    setTest("Sending...");
+    try {
+      const out = await api.post<{ notifier: string; ok: boolean; error: string | null }[]>("/api/notify/test");
+      setTest(out.length ? out.map((r) => `${r.notifier}: ${r.ok ? "sent" : r.error}`).join("\n") : "No notifiers configured.");
+    } catch (e) {
+      setTest(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function clearMute(key: string) {
+    try {
+      await api.del(`/api/mutes/${encodeURIComponent(key)}`);
+      await reload();
+    } catch (e) {
+      setTest(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function applyTheme(t: string) {
+    setTheme(t);
+    if (t === "system") {
+      delete document.documentElement.dataset.theme;
+      localStorage.removeItem("monaitoring.theme");
+    } else {
+      document.documentElement.dataset.theme = t;
+      localStorage.setItem("monaitoring.theme", t);
+    }
+  }
+
+  const row = "flex justify-between gap-4 border-t border-border py-1.5 text-sm first:border-0";
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle>This browser</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 text-sm">
+          <label className="flex flex-col gap-1">
+            <span className="text-fg-2">
+              Admin token (from <code className="num">&lt;state_dir&gt;/admin-token</code>), stored in
+              this browser only. Not needed behind a trusted proxy.
+            </span>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={token}
+                onChange={(e) => {
+                  setTok(e.target.value);
+                  setSaved(false);
+                }}
+                className="h-8 min-w-0 flex-1 rounded-md border border-border bg-bg px-2"
+                autoComplete="off"
+              />
+              <Button
+                onClick={() => {
+                  setToken(token);
+                  setSaved(true);
+                }}
+              >
+                {saved ? "Saved" : "Save"}
+              </Button>
+            </div>
+          </label>
+          <label className="flex items-center justify-between gap-2">
+            <span className="text-fg-2">Theme</span>
+            <select
+              value={theme}
+              onChange={(e) => applyTheme(e.target.value)}
+              className="h-8 rounded-md border border-border bg-surface px-2"
+            >
+              <option value="system">follow system</option>
+              <option value="dark">dark</option>
+              <option value="light">light</option>
+            </select>
+          </label>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Notifications</CardTitle>
+          <Button size="sm" onClick={() => void sendTest()}>
+            Send test
+          </Button>
+        </CardHeader>
+        <CardContent>
+          {data.notifiers.map((n) => (
+            <div key={n.name} className={row}>
+              <span>{n.name}</span>
+              <span className="text-fg-2">from {n.min_severity}</span>
+            </div>
+          ))}
+          {data.notifiers.length === 0 && <p className="text-sm text-fg-2">None configured.</p>}
+          {test && <pre className="mt-2 text-xs whitespace-pre-wrap text-fg-2">{test}</pre>}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>AI diagnosis</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {Object.entries(data.models).map(([tier, m]) => (
+            <div key={tier} className={row}>
+              <span>{tier === "default" ? "Tier 1" : "Tier 2 (escalation)"}</span>
+              <span className="num text-fg-2">{m ? `${m.provider} · ${m.model}` : "off"}</span>
+            </div>
+          ))}
+          {data.tier2_budget != null && (
+            <div className={row}>
+              <span>Tier 2 runs today</span>
+              <span className="num">
+                {data.tier2_used_today} / {data.tier2_budget}
+              </span>
+            </div>
+          )}
+          <div className={row}>
+            <span>Site notes</span>
+            <span className="text-fg-2">{data.site_notes ? "configured" : "none"}</span>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Mutes</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {data.mutes.length === 0 && <p className="text-sm text-fg-2">Nothing is muted.</p>}
+          {data.mutes.map((m) => (
+            <div key={m.key} className={row}>
+              <span className="num">{m.key}</span>
+              <span className="flex items-center gap-2 text-fg-2">
+                until {clock(m.until)}
+                {m.by && ` by ${m.by}`}
+                <Button size="sm" onClick={() => void clearMute(m.key)}>
+                  Clear
+                </Button>
+              </span>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <Card className="lg:col-span-2">
+        <CardHeader>
+          <CardTitle>Detectors and rules</CardTitle>
+          <span className="text-xs text-fg-2">read-only, from the config file · v{data.version}</span>
+        </CardHeader>
+        <CardContent className="grid gap-4 md:grid-cols-3">
+          {Object.entries(data.detectors).map(([name, cfg]) => (
+            <KeyValues key={name} title={name} values={cfg} />
+          ))}
+          <KeyValues title="notify rules" values={data.notify_rules} />
+          <KeyValues title="retention" values={data.retention} />
+          <KeyValues
+            title="apps"
+            values={Object.fromEntries(data.apps.map((a) => [a.name, `${a.max_severity}, ${a.rate_limit_per_min}/min`]))}
+          />
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function KeyValues({ title, values }: { title: string; values: Record<string, unknown> }) {
+  return (
+    <div>
+      <h3 className="mb-1 text-xs font-semibold text-fg-2 uppercase">{title}</h3>
+      <dl className="num text-xs">
+        {Object.entries(values).map(([k, v]) => (
+          <div key={k} className="flex justify-between gap-2 border-t border-border py-0.5 first:border-0">
+            <dt className="text-fg-2">{k}</dt>
+            <dd className="truncate text-right">{Array.isArray(v) ? v.join(", ") || "-" : String(v)}</dd>
+          </div>
+        ))}
+        {Object.keys(values).length === 0 && <div className="text-fg-2">-</div>}
+      </dl>
+    </div>
+  );
+}

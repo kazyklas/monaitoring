@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
 import time
 from collections import deque
 from contextlib import asynccontextmanager, suppress
@@ -756,6 +757,18 @@ def create_app(
             )
         )
         return Accepted()
+
+    @app.get("/themes/{name}", include_in_schema=False)
+    async def theme(name: str, monitor: MonitorDep) -> Response:
+        """A theme file from server.themes_dir; an empty stylesheet when there is none."""
+        folder = monitor.config.server.themes_dir
+        if folder and re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.css", name):
+            path = folder / name
+            if path.is_file():
+                return FileResponse(
+                    path, media_type="text/css", headers={"Cache-Control": "no-cache"}
+                )
+        return Response("", media_type="text/css", headers={"Cache-Control": "no-cache"})
 
     _mount_ui(app)
     return app

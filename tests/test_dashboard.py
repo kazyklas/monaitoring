@@ -1,0 +1,270 @@
+"""M2: dashboard API (overview, services, incident detail, actions, SSE, static UI)."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from monaitoring import app as app_module
+from monaitoring.app import Monitor, create_app
+from monaitoring.config import (
+    Config,
+    DetectorsConfig,
+    DnsDetector,
+    ModelConfig,
+    ModelsConfig,
+    NotifierConfig,
+    ProbeConfig,
+    ServerConfig,
+)
+from monaitoring.events import EventBus
+from monaitoring.models import Signal, SignalStatus
+from monaitoring.providers import Completion
+from monaitoring.store import Store
+
+GOOD = {
+    "summary": "jellyfin is down",
+    "probable_cause": "the container exited",
+    "confidence": 0.9,
+    "evidence": [{"source": "signals", "quote": "connection refused"}],
+}
+
+
+class Fake:
+    name = "openai"
+    model = "fake"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def complete(
+        self, system: str, messages: list[dict[str, str]], *, json_output: bool
+    ) -> Completion:
+        self.calls += 1
+        return Completion(json.dumps(GOOD) if json_output else "It exited with code 137.", 10)
+
+
+def make_config(tmp_path: Path, themes: Path | None = None) -> Config:
+    return Config(
+        server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"], themes_dir=themes),
+        probes=[ProbeConfig(name="jellyfin", url="http://127.0.0.1:8096/health")],  # type: ignore[arg-type]
+        detectors=DetectorsConfig(dns=DnsDetector(names=["example.com"])),
+        notify=[NotifierConfig(type="webhook", url="http://hook.invalid/secret-path")],  # type: ignore[arg-type]
+        models=ModelsConfig(default=ModelConfig()),
+    )
+
+
+@pytest.fixture
+async def app(tmp_path: Path) -> AsyncIterator[FastAPI]:
+    themes = tmp_path / "themes"
+    themes.mkdir()
+    (themes / "theme.css").write_text(":root{--accent:#f0f}")
+    application = create_app(
+        make_config(tmp_path, themes),
+        start_background=False,
+        store=Store(":memory:"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200))),
+    )
+    async with application.router.lifespan_context(application):
+        m: Monitor = application.state.monitor
+        m.diagnoser.tiers[1] = Fake()
+        yield application
+
+
+def client(app: FastAPI, token: str | None = None) -> httpx.AsyncClient:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 1)),
+        base_url="http://test",
+        headers=headers,
+    )
+
+
+def mon(app: FastAPI) -> Monitor:
+    m: Monitor = app.state.monitor
+    return m
+
+
+def admin(app: FastAPI) -> str:
+    return (mon(app).config.server.state_dir / "admin-token").read_text().strip()
+
+
+async def settle(m: Monitor) -> None:
+    for _ in range(300):
+        if not m._running and not m._held:
+            break
+        await asyncio.sleep(0.01)
+
+
+async def open_incident(m: Monitor) -> int:
+    now = datetime.now(UTC)
+    for i in range(5):
+        m.store.add_probe_result("jellyfin", now - timedelta(minutes=10 - i), True, 20.0, 200, None)
+    m.store.add_probe_result("jellyfin", now, False, None, None, "connection refused")
+    await m.emit(
+        Signal(
+            source="probe",
+            subject="jellyfin",
+            status=SignalStatus.FAILING,
+            message="connection refused",
+        )
+    )
+    await settle(m)
+    return m.store.list_incidents()[0].id
+
+
+async def test_overview_has_banner_services_and_diagnosis(app: FastAPI) -> None:
+    async with client(app) as c:
+        data = (await c.get("/api/overview")).json()
+        assert data["status"] == "ok" and data["open_count"] == 0
+        assert {s["key"] for s in data["services"]} == {"probe:jellyfin", "dns:example.com"}
+
+        inc_id = await open_incident(mon(app))
+        data = (await c.get("/api/overview")).json()
+    assert data["status"] == "incidents"
+    assert data["headline"] == "jellyfin is down"
+    [row] = data["incidents"]
+    assert row["id"] == inc_id and row["confidence"] == 0.9 and row["diagnosis_tier"] == 1
+    jelly = next(s for s in data["services"] if s["key"] == "probe:jellyfin")
+    assert jelly["status"] == "down" and jelly["open_incident"] == inc_id
+    assert len(jelly["buckets"]) == 24
+    assert jelly["uptime_24h"] == pytest.approx(100 * 5 / 6, abs=0.01)
+    assert data["diagnosis_enabled"] is True
+
+
+async def test_service_detail_by_key_or_name(app: FastAPI) -> None:
+    await open_incident(mon(app))
+    async with client(app) as c:
+        by_key = (await c.get("/api/services/probe:jellyfin")).json()
+        by_name = (await c.get("/api/services/jellyfin")).json()
+        missing = await c.get("/api/services/nope")
+    assert by_key["service"]["key"] == by_name["service"]["key"] == "probe:jellyfin"
+    assert len(by_key["daily"]) == 30
+    assert by_key["probes"][0]["error"] == "connection refused"
+    assert len(by_key["incidents"]) == 1
+    assert missing.status_code == 404
+
+
+async def test_incident_detail_carries_diagnosis_evidence_and_chat(app: FastAPI) -> None:
+    m = mon(app)
+    inc_id = await open_incident(m)
+    async with client(app, admin(app)) as c:
+        r = await c.post(f"/api/incidents/{inc_id}/messages", json={"text": "why?"})
+        assert r.status_code == 202
+        for _ in range(100):
+            if len(m.store.messages_for(inc_id)) == 2:
+                break
+            await asyncio.sleep(0.01)
+        detail = (await c.get(f"/api/incidents/{inc_id}")).json()
+    assert detail["incident"]["state"] == "diagnosed"
+    assert detail["diagnoses"][0]["result"]["summary"] == "jellyfin is down"
+    assert detail["diagnoses"][0]["quote_check"]["missing"] == []
+    assert "signals" in detail["evidence"]
+    assert [x["role"] for x in detail["messages"]] == ["user", "assistant"]
+    assert detail["messages"][1]["text"] == "It exited with code 137."
+
+
+async def test_actions_need_the_admin_token(app: FastAPI) -> None:
+    inc_id = await open_incident(mon(app))
+    async with client(app) as c:
+        for path, body in [
+            (f"/api/incidents/{inc_id}/investigate", None),
+            (f"/api/incidents/{inc_id}/messages", {"text": "x"}),
+            ("/api/notify/test", None),
+        ]:
+            assert (await c.post(path, json=body)).status_code == 401, path
+
+
+async def test_investigate_reruns_and_refuses_while_running(app: FastAPI) -> None:
+    m = mon(app)
+    inc_id = await open_incident(m)
+    fake = m.diagnoser.tiers[1]
+    async with client(app, admin(app)) as c:
+        r1 = await c.post(f"/api/incidents/{inc_id}/investigate")
+        r2 = await c.post(f"/api/incidents/{inc_id}/investigate")
+        await settle(m)
+        tier2 = await c.post(f"/api/incidents/{inc_id}/investigate", json={"tier": 2})
+    assert r1.status_code == 202
+    assert r2.status_code == 409  # one at a time
+    assert tier2.status_code == 409  # not configured
+    assert fake.calls == 2  # type: ignore[attr-defined]
+
+
+async def test_settings_never_expose_secrets(app: FastAPI) -> None:
+    async with client(app) as c:
+        text = (await c.get("/api/settings")).text
+    data = json.loads(text)
+    assert "secret-path" not in text and "hook.invalid" not in text
+    assert data["notifiers"] == [{"name": "webhook:0", "type": "webhook", "min_severity": "minor"}]
+    assert data["models"]["default"] == {"provider": "openai", "model": "qwen4"}
+
+
+async def test_notify_test_reports_per_notifier(app: FastAPI) -> None:
+    async with client(app, admin(app)) as c:
+        out = (await c.post("/api/notify/test")).json()
+    assert out == [{"notifier": "webhook:0", "ok": True, "error": None}]
+
+
+async def test_event_bus_streams_and_resyncs_slow_clients() -> None:
+    bus = EventBus()
+    stream = bus.stream(heartbeat_s=0.05)
+    assert await anext(stream) == "retry: 3000\n\n"
+    bus.publish("incident", {"id": 1})
+    assert await anext(stream) == 'event: incident\ndata: {"id": 1}\n\n'
+    assert await anext(stream) == ": keepalive\n\n"
+    for i in range(500):
+        bus.publish("signal", {"i": i})
+    assert (await anext(stream)).startswith("event: resync")
+    await stream.aclose()
+    assert bus.subscribers == 0
+
+
+async def test_api_404_and_themes(app: FastAPI) -> None:
+    async with client(app) as c:
+        assert (await c.get("/api/does-not-exist")).status_code == 404
+        theme = await c.get("/themes/theme.css")
+        assert theme.text == ":root{--accent:#f0f}" and "text/css" in theme.headers["content-type"]
+        token = admin(app)
+        for path in ("/themes/..%2Fadmin-token", "/themes/../admin-token", "/admin-token"):
+            assert token not in (await c.get(path)).text, path
+        assert (await c.get("/themes/other.css")).text == ""
+
+
+async def test_ui_serves_index_for_deep_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "index.html").write_text("<html>ui</html>")
+    (web / "assets" / "app.js").write_text("js")
+    (tmp_path / "secret.txt").write_text("nope")
+    monkeypatch.setattr(app_module, "UI_DIR", web)
+    application = create_app(make_config(tmp_path), start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application), client(application) as c:
+        assert (await c.get("/incidents/7")).text == "<html>ui</html>"
+        asset = await c.get("/assets/app.js")
+        assert asset.text == "js" and "immutable" in asset.headers["cache-control"]
+        assert (await c.get("/../secret.txt")).text != "nope"
+        assert (await c.get("/%2e%2e/secret.txt")).text != "nope"
+        assert (await c.get("/api/nope")).status_code == 404
+
+
+async def test_ui_not_built_says_how(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module, "UI_DIR", tmp_path / "missing")
+    application = create_app(make_config(tmp_path), start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application), client(application) as c:
+        r = await c.get("/")
+    assert r.status_code == 503 and "npm run build" in r.text
+
+
+def test_stop_does_not_wait_for_open_dashboards() -> None:
+    """An open dashboard holds /api/stream forever; a stop must not wait for it."""
+    from monaitoring.cli import server_config
+
+    cfg = server_config(object(), Config())
+    assert cfg.timeout_graceful_shutdown is not None and cfg.timeout_graceful_shutdown <= 5
