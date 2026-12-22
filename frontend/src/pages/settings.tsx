@@ -125,7 +125,11 @@ export function SettingsPage() {
               <span className="num text-right text-fg-2">
                 {m
                   ? [m, ...(m.fallbacks ?? [])]
-                      .map((p) => `${p.provider} · ${p.model ?? "default"}`)
+                      .map(
+                        (p) =>
+                          `${p.provider} · ${p.model ?? "default"}` +
+                          (p.credentials ? ` (${p.credentials})` : ""),
+                      )
                       .join(" → ")
                   : "off"}
               </span>

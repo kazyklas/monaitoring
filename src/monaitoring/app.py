@@ -61,7 +61,7 @@ from .models import (
 )
 from .nixos_repo import NixosRepo
 from .notifiers import Outbox, build_notifiers
-from .providers import McpSessions, ProviderError, build_provider
+from .providers import McpSessions, ProviderError, build_provider, credential_source
 from .redact import Redactor
 from .store import Store
 from .tools import ToolBox
@@ -846,11 +846,16 @@ def create_app(
         def model_info(m: Any) -> dict[str, Any] | None:
             if not m:
                 return None
-            return {
-                "provider": m.provider,
-                "model": m.model,
-                "fallbacks": [{"provider": f.provider, "model": f.model} for f in m.fallbacks],
-            }
+
+            def one(p: Any) -> dict[str, Any]:
+                # Where the credentials come from (a folder, a key file, a variable), no secret.
+                return {
+                    "provider": p.provider,
+                    "model": p.model,
+                    "credentials": credential_source(p),
+                }
+
+            return {**one(m), "fallbacks": [one(f) for f in m.fallbacks]}
 
         return Settings(
             version=__version__,

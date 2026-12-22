@@ -342,6 +342,112 @@ async def test_claude_code_errors_are_provider_errors(tmp_path: Path) -> None:
         await missing.complete("s", [{"role": "user", "content": "x"}], json_output=True)
 
 
+_OK = json.dumps({"type": "result", "result": "{}", "is_error": False})
+_SECRET = '{"claudeAiOauth": {"accessToken": "sk-ant-oat01-SECRET", "refreshToken": "r"}}'
+
+
+def _env_cli(tmp_path: Path) -> Path:
+    """A fake `claude` that records the credential variables it was started with."""
+    script = tmp_path / "claude"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'env | grep -E "^(CLAUDE_CONFIG_DIR|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|'
+        f'CLAUDE_CODE_OAUTH_TOKEN)=" | sort > "{tmp_path}/env"\n'
+        "cat > /dev/null\n"
+        f"echo '{_OK}'\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
+def _login_dir(tmp_path: Path) -> Path:
+    d = tmp_path / "claude-login"
+    d.mkdir(mode=0o700)
+    cred = d / ".credentials.json"
+    cred.write_text(_SECRET)
+    cred.chmod(0o600)
+    return d
+
+
+def _claude(tmp_path: Path, **cfg: Any) -> ClaudeCodeProvider:
+    return ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(_env_cli(tmp_path)), **cfg),
+        ServerConfig(state_dir=tmp_path),
+        McpSessions(),
+    )
+
+
+async def _ask(p: ClaudeCodeProvider) -> Completion:
+    return await p.complete("s", [{"role": "user", "content": "x"}], json_output=True)
+
+
+async def test_claude_code_config_dir_runs_the_cli_on_that_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    login = _login_dir(tmp_path)
+    # Inherited credentials would outrank the folder's login inside the CLI: dropped.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-for-the-anthropic-provider")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-other")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/somewhere/else")
+    assert await _ask(_claude(tmp_path, config_dir=login)) == Completion("{}", None)
+    assert (tmp_path / "env").read_text() == f"CLAUDE_CONFIG_DIR={login}\n"
+
+
+async def test_claude_code_without_config_dir_keeps_the_key_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    token = tmp_path / "token"
+    token.write_text("sk-ant-oat01-long-lived\n")
+    await _ask(_claude(tmp_path, api_key_file=token))
+    assert (tmp_path / "env").read_text() == "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-long-lived\n"
+    monkeypatch.setenv("MY_KEY", "sk-ant-api03-key")
+    await _ask(_claude(tmp_path, api_key_env="MY_KEY"))
+    assert (tmp_path / "env").read_text() == "ANTHROPIC_API_KEY=sk-ant-api03-key\n"
+    await _ask(_claude(tmp_path))  # the CLI's own login: nothing added
+    assert (tmp_path / "env").read_text() == ""
+
+
+async def test_claude_code_refuses_an_unusable_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each case is a ProviderError before the CLI starts, so the next fallback runs; the
+    message never carries the file's contents."""
+    login = _login_dir(tmp_path)
+    cred = login / ".credentials.json"
+
+    async def refused(config_dir: Path, match: str) -> None:
+        (tmp_path / "env").unlink(missing_ok=True)
+        with pytest.raises(ProviderError, match=match) as exc:
+            await _ask(_claude(tmp_path, config_dir=config_dir))
+        assert "SECRET" not in str(exc.value) and str(config_dir) not in str(exc.value)
+        assert not (tmp_path / "env").exists()  # the CLI never ran
+
+    await refused(tmp_path / "missing", "not a directory")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    await refused(empty, "no login")
+    link = tmp_path / "linked"
+    link.mkdir()
+    (link / ".credentials.json").symlink_to(cred)
+    await refused(link, "symlink")
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(cred).st_uid + 1)
+    await refused(login, "another user")
+    monkeypatch.undo()
+    if os.geteuid() != 0:  # root may write anything; the access check cannot fail for it
+        cred.chmod(0o400)
+        await refused(login, "not writable")
+        cred.chmod(0o600)
+        login.chmod(0o500)  # a read-only mount looks like this: no room for a refreshed login
+        await refused(login, "not writable")
+        login.chmod(0o700)
+        cred.chmod(0o000)
+        await refused(login, "not writable")
+        cred.chmod(0o600)
+    assert await _ask(_claude(tmp_path, config_dir=login)) == Completion("{}", None)
+
+
 async def test_mcp_endpoint_serves_tools_to_a_session_token(tmp_path: Path) -> None:
     async with live_server(Config(server=ServerConfig(state_dir=tmp_path))) as live:
         m = live.monitor

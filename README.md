@@ -49,7 +49,9 @@ for monaitoring's own units). `settings` lands in the world-readable Nix store, 
 topic URL is a secret: either accept that on a single-user host, or write the whole config
 with agenix/sops-nix and set `services.monaitoring.configFile` instead. Model API keys
 go in a key file (`api_key_file`) or in `services.monaitoring.environmentFile`, read by
-`api_key_env`. `services.monaitoring.nixosRepo` (`enable`, `url`, `branch`, `path`,
+`api_key_env`. `services.monaitoring.claudeConfigDir` makes a Claude Code login folder writable
+for the `claude-code` provider (see [Using a Claude subscription](#using-a-claude-subscription-no-api-access-needed)).
+`services.monaitoring.nixosRepo` (`enable`, `url`, `branch`, `path`,
 `tokenFile`, `pullRequests`, `pullRequestTiers`, `forge`, `apiUrl`) links the configuration
 repository this host is built from, see
 [NixOS configuration repository](#nixos-configuration-repository). `nix flake check` runs a
@@ -63,7 +65,10 @@ checks must use the host's resolver, and probes must reach loopback services), t
 Set `JOURNAL_GID` to the host's `systemd-journal` group id. The Podman/Docker socket is
 never mounted into monaitoring: the compose file runs a read-only socket proxy instead
 (`detectors.containers.sockets: ["http://127.0.0.1:2375"]`). The `OnFailure=` hook stays
-on the host (install `monaitoring` there too, or use the units in `packaging/systemd`).
+on the host (install `monaitoring` there too, or use the units in `packaging/systemd`). For the
+`claude-code` provider on a Claude subscription, see
+[Using a Claude subscription](#using-a-claude-subscription-no-api-access-needed) (the
+image has no `claude` CLI; you mount one).
 
 ## Develop
 
@@ -155,7 +160,7 @@ Any provider can serve either tier:
 | --- | --- | --- |
 | `openai` | Any OpenAI-compatible chat API, local or hosted: Ollama, llama.cpp, vLLM, LM Studio, OpenAI, OpenRouter, Groq, Mistral, Gemini's OpenAI endpoint... Set `url` to its `/v1` base (default: Ollama on loopback). | optional |
 | `anthropic` | The Anthropic API through the official SDK (`pip install monaitoring[anthropic]`); defaults to `claude-opus-5-5`. | `ANTHROPIC_API_KEY` or an `ant auth login` profile if none is configured |
-| `claude-code` | The Claude Code CLI headless, on a Claude subscription (see below). | the CLI's login or a `claude setup-token` token |
+| `claude-code` | The Claude Code CLI headless, on a Claude subscription (see below). | a `claude setup-token` token, a login folder (`config_dir`) or the CLI's login |
 
 Keys never sit in the config: `api_key_file` is read at call time (a rotated key needs no
 restart), or `api_key_env` names an environment variable that holds the key (on NixOS, set
@@ -221,7 +226,8 @@ models:
   escalation:
     provider: claude-code
     # model: claude-opus-5-5        # default: the CLI's own default
-    # api_key_file: /etc/monaitoring/claude-token   # else the CLI's login (see below)
+    # api_key_file: /etc/monaitoring/claude-token   # a setup-token token (see below)
+    # config_dir: /var/lib/monaitoring/claude       # or a login folder (see below)
     # fallbacks: [{provider: openai, url: https://api.openai.com/v1, model: gpt-5,
     #              api_key_env: OPENAI_API_KEY}]  # when the CLI fails or the limit is hit
 ```
@@ -229,9 +235,117 @@ models:
 monaitoring runs `claude -p` with **no built-in tools** (`--tools ""`: no shell, no file
 access, no web), only monaitoring's read-only tools, served over MCP by monaitoring itself
 at `/internal/mcp`. That endpoint answers only to a random token that exists for the length
-of one run. The evidence goes in on stdin. The CLI needs a login for the user monaitoring
-runs as: run `claude setup-token` anywhere and put the token in `api_key_file` (an API key
-works too), or log in once as that user with `HOME=/var/lib/monaitoring`.
+of one run. The evidence goes in on stdin.
+
+#### Using a Claude subscription (no API access needed)
+
+The CLI needs a login. There are three ways, checked in this order:
+
+1. **`config_dir`: a Claude Code config folder** with a subscription login in it (the
+   `.credentials.json` that `claude auth login` writes). monaitoring runs the CLI with
+   `CLAUDE_CONFIG_DIR` set to it, and drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+   `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CONFIG_DIR` from the CLI's environment, so the
+   folder's login is what gets used (the CLI would otherwise prefer an API key). It cannot
+   be combined with `api_key_file` or `api_key_env`, and only applies to `claude-code`.
+2. **`api_key_file` or `api_key_env`** holding a long-lived token from `claude setup-token`
+   (`sk-ant-oat...`, passed as `CLAUDE_CODE_OAUTH_TOKEN`) or an API key (`sk-ant-api...`,
+   passed as `ANTHROPIC_API_KEY`).
+3. Neither: the CLI's own login for the user monaitoring runs as (its `~/.claude`).
+
+**The robust choice is `claude setup-token`.** Run it on any machine with a browser; it
+prints a token valid for one year that is never refreshed, so nothing is written back and
+nothing can clash with your own sessions. Put it in a file only monaitoring can read and
+point `api_key_file` at it. Renew it once a year.
+
+**A login folder** works too, with rules that come from how the CLI keeps a subscription
+login. The access token expires within hours, and the CLI refreshes it by writing a
+new `.credentials.json` (a new file, mode 0600, owned by whoever wrote it); the refresh
+token is single-use and is replaced on every refresh. So:
+
+- **The folder must be writable.** On a read-only mount the first refresh uses up the
+  refresh token and cannot save its replacement, which logs out everyone using that folder
+  within hours. monaitoring refuses a folder it cannot write.
+- **Never copy a login folder you keep using.** A copy forks the refresh token: whichever
+  side refreshes first logs the other out. Moving a folder (and no longer using the
+  original) is fine.
+- **The folder must belong to the user monaitoring runs as.** A refresh by another user
+  would leave the owner unable to read their own login. monaitoring refuses a
+  `.credentials.json` owned by another user, a symlinked one, or a folder with no login,
+  with an error in the incident's runs; the next fallback then runs.
+
+That leaves two setups:
+
+- **A login of its own (recommended for services).** Log in once into a folder only
+  monaitoring uses: same account and plan, a separate login, so its refreshes never touch
+  yours. Usage counts against the same subscription limits.
+- **Your own `~/.claude`, shared.** Only when monaitoring runs as your user (a rootless
+  Podman container with `keep-id`, or a service under your account): it then behaves like
+  one more Claude Code session on your machine. Recent CLI versions take a lock while they
+  refresh and reread the file when another process changed it; older ones could race and
+  log both sides out, so keep the CLI current and keep a fallback configured.
+
+Settings shows which credential source each provider uses (a folder, a key file, a
+variable; never the secret).
+
+**NixOS**, a login of its own:
+
+```nix
+services.monaitoring = {
+  path = [ pkgs.claude-code ];
+  claudeConfigDir = "/var/lib/monaitoring/claude";   # writable for the service
+  settings.models.escalation = {
+    provider = "claude-code";
+    config_dir = "/var/lib/monaitoring/claude";
+  };
+};
+```
+
+After `nixos-rebuild switch`, log in once as the service user (the CLI prints a URL to
+open in any browser and asks for the code it shows):
+
+```sh
+sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude \
+  "$(command -v claude)" auth login
+sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude \
+  "$(command -v claude)" auth status       # "loggedIn": true
+```
+
+(`claude` must be on your own `PATH` for this, e.g. `nix shell nixpkgs#claude-code`.) The
+service runs as `monaitoring`, not as you, so it cannot share your personal `~/.claude`;
+`claudeConfigDir` is a string, so the login never lands in the Nix store. Under
+`/var/lib/monaitoring` the option is not strictly needed; elsewhere it is, because the
+service's file system is read-only except for its state. Alternatively log in on another
+machine into a fresh folder (`CLAUDE_CONFIG_DIR=~/claude-for-monaitoring claude auth
+login`), move it to the host, `chown -R monaitoring:monaitoring` it and never use it
+yourself.
+
+**Podman**, sharing your own login (rootless, as your user):
+
+1. Mount the folder read-write at `/claude` and map your user to the image's user, so the
+   files are yours inside and out: `userns_mode: "keep-id:uid=9130,gid=9130"` in
+   `compose.yaml` (`--userns=keep-id:uid=9130,gid=9130` with `podman run`).
+2. The image has no `claude` CLI: mount the binary from the native installer read-only
+   (`/home/me/.local/bin/claude:/usr/local/bin/claude:ro`) and set
+   `command: /usr/local/bin/claude`.
+3. In `config.yaml`: `config_dir: /claude`. On SELinux hosts add `,z` to both mounts.
+
+```yaml
+    userns_mode: "keep-id:uid=9130,gid=9130"
+    volumes:
+      - /home/me/.claude:/claude:rw,z
+      - /home/me/.local/bin/claude:/usr/local/bin/claude:ro,z
+```
+
+On a NixOS host the `claude` binary depends on the Nix store: mount `/nix/store` read-only
+too and set `command` to `readlink -f $(command -v claude)`'s store path.
+
+For a login of its own in a container, use a dedicated folder (or a named volume) instead
+of `~/.claude` and log in once with `podman compose run --rm --entrypoint
+/usr/local/bin/claude -e CLAUDE_CONFIG_DIR=/claude monaitoring auth login`; the folder must
+belong to uid 9130 in the container. A rootful container that shares your `~/.claude` must run as its owner (`user: "1000:1000"`, plus `:U` on the
+data volume so it can still write its state). Rootless Podman does not get the host's
+`systemd-journal` group from `group_add` with a number; if your user is in that group, use
+`group_add: [keep-groups]` instead.
 
 ### NixOS configuration repository
 

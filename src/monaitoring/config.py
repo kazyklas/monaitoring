@@ -303,9 +303,22 @@ class ProviderConfig(_Section):
     max_tool_calls: int = Field(default=15, ge=0)
     # claude-code only: the CLI to run (default: `claude` on PATH).
     command: str | None = None
+    # claude-code only: a Claude Code config folder holding a subscription login
+    # (`.credentials.json`, made with `claude auth login`). The CLI runs with
+    # CLAUDE_CONFIG_DIR set to it and refreshes the login in place, so the folder must be
+    # writable and owned by the user monaitoring runs as. Not with api_key_file/api_key_env.
+    config_dir: Path | None = None
 
     @model_validator(mode="after")
     def _provider_defaults(self) -> ProviderConfig:
+        if self.config_dir is not None:
+            if self.provider != "claude-code":
+                raise ValueError("config_dir is for the claude-code provider only")
+            if not self.config_dir.is_absolute():
+                raise ValueError("config_dir must be an absolute path")
+            if self.api_key_file is not None or self.api_key_env is not None:
+                # Both set is ambiguous: the CLI would prefer the key over the folder's login.
+                raise ValueError("config_dir cannot be combined with api_key_file or api_key_env")
         if self.provider == "openai":
             self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
             self.model = self.model or "qwen4"

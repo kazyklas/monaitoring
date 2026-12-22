@@ -190,7 +190,10 @@ Observed in the code; follow them.
 - Secrets never live in the config if avoidable: use a `*_file` key (`token_file`,
   `api_key_file`, `url_file`) read at use time. Secrets never appear in logs, error text,
   the database or the public API (`/api/settings` strips them). Notifier and webhook URLs
-  count as secrets.
+  count as secrets. A credential folder (claude-code's `config_dir`) is only checked by
+  metadata, never read by monaitoring; Settings may say *where* credentials come from
+  (`credential_source` in `providers.py`), never what they are. NixOS module options that
+  point at secrets are `types.str`, never `types.path`, so nothing is copied to the store.
 - Detectors implement the `Detector` protocol (`name`, `interval_s`, `async check()`), and
   report `ok` for healthy subjects, not only `failing` ones (see
   `detectors/__init__.py`). A detector switches itself off when its source is missing; it

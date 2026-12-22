@@ -212,8 +212,14 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
     cfg = config(tmp_path, escalation=True)
     cfg.models.escalation = EscalationConfig(
         provider="claude-code",
+        config_dir=tmp_path / "claude",
         fallbacks=[
-            {"provider": "openai", "url": "https://api.openai.com/v1", "model": "gpt-5"},
+            {
+                "provider": "openai",
+                "url": "https://api.openai.com/v1",
+                "model": "gpt-5",
+                "api_key_env": "OPENAI_API_KEY",
+            },
             {"provider": "anthropic"},
         ],
     )
@@ -233,8 +239,17 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
     assert data["models"]["escalation"] == {
         "provider": "claude-code",
         "model": None,
+        "credentials": f"config folder {tmp_path / 'claude'}",  # where, never what
         "fallbacks": [
-            {"provider": "openai", "model": "gpt-5"},
-            {"provider": "anthropic", "model": "claude-opus-5-5"},
+            {
+                "provider": "openai",
+                "model": "gpt-5",
+                "credentials": "environment variable OPENAI_API_KEY",
+            },
+            {
+                "provider": "anthropic",
+                "model": "claude-opus-5-5",
+                "credentials": "ANTHROPIC_API_KEY or an ant profile",
+            },
         ],
     }

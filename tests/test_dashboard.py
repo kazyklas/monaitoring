@@ -201,7 +201,12 @@ async def test_settings_never_expose_secrets(app: FastAPI) -> None:
     data = json.loads(text)
     assert "secret-path" not in text and "hook.invalid" not in text
     assert data["notifiers"] == [{"name": "webhook:0", "type": "webhook", "min_severity": "minor"}]
-    assert data["models"]["default"] == {"provider": "openai", "model": "qwen4", "fallbacks": []}
+    assert data["models"]["default"] == {
+        "provider": "openai",
+        "model": "qwen4",
+        "credentials": "no key",
+        "fallbacks": [],
+    }
 
 
 async def test_notify_test_reports_per_notifier(app: FastAPI) -> None:

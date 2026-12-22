@@ -30,6 +30,19 @@ services:
     # Model API keys read through `api_key_env` (e.g. OPENAI_API_KEY=...), kept out of
     # config.yaml; or mount key files and use `api_key_file`.
     # env_file: ./monaitoring.env
+    #
+    # A Claude subscription for the claude-code provider (README, "The claude-code
+    # provider"). Simplest: a `claude setup-token` token in a mounted file + api_key_file.
+    # Or your login folder, with `config_dir: /claude` in config.yaml. The CLI rewrites the
+    # login when it refreshes it, so: mount it read-write (never :ro, never a copy), and run
+    # the container as the folder's owner, or monaitoring refuses it:
+    #   rootless Podman: userns_mode: "keep-id:uid=9130,gid=9130"  (you = the image's user)
+    #   rootful:         user: "1000:1000"  (id -u, id -g) and `monaitoring-data:/data:U`
+    # The image has no `claude` CLI: mount the native installer's binary and set
+    # `command: /usr/local/bin/claude` next to config_dir. SELinux: add `,z` to the mounts.
+    # - /home/me/.claude:/claude:rw
+    # - /home/me/.local/bin/claude:/usr/local/bin/claude:ro
+    # tmpfs: [/tmp]          # Docker: the CLI needs a writable /tmp on a read-only root
 
   # Read-only container API for the containers detector. In config.yaml:
   #   detectors: { containers: { sockets: ["http://127.0.0.1:2375"] } }

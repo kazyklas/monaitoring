@@ -26,7 +26,9 @@ import logging
 import os
 import secrets
 import shutil
+import stat
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
@@ -320,12 +322,79 @@ def _transcript(messages: list[dict[str, str]]) -> str:
     return "\n\n".join(parts)
 
 
+# Variables the CLI ranks above a /login (its authentication precedence). With config_dir
+# they are dropped from the CLI's environment: an ANTHROPIC_API_KEY meant for the
+# `anthropic` provider would otherwise silently bill the API instead of the subscription.
+_CLI_CREDENTIAL_VARS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+)
+
+
+def check_config_dir(path: Path) -> None:
+    """Refuse a Claude Code config folder the CLI cannot use safely, before running it.
+
+    The CLI refreshes a subscription login by writing a new `.credentials.json` (a rename,
+    mode 0600, owned by whoever writes it), and the server rotates the refresh token on use.
+    So the folder must be writable (on a read-only mount the first refresh consumes the
+    refresh token without saving the new one, which logs out every user of the folder),
+    and the file must belong to the user monaitoring runs as (a rewrite by another user
+    would leave the owner unable to read their own login). Only metadata is read here;
+    the file's contents are never opened, logged or shown."""
+    try:
+        if not path.is_dir():
+            raise ProviderError("claude-code: config_dir is missing or not a directory")
+        cred = path / ".credentials.json"
+        st = cred.lstat()
+    except FileNotFoundError:
+        raise ProviderError(
+            "claude-code: no login in config_dir (no .credentials.json); "
+            "run `claude auth login` with CLAUDE_CONFIG_DIR set to it"
+        ) from None
+    except OSError as exc:
+        raise ProviderError(f"claude-code: cannot read config_dir ({type(exc).__name__})") from None
+    if stat.S_ISLNK(st.st_mode):
+        raise ProviderError("claude-code: .credentials.json in config_dir is a symlink")
+    if not stat.S_ISREG(st.st_mode):
+        raise ProviderError("claude-code: .credentials.json in config_dir is not a file")
+    if st.st_uid != os.geteuid():
+        raise ProviderError(
+            "claude-code: .credentials.json in config_dir belongs to another user; "
+            "run monaitoring as that user or give it a login of its own"
+        )
+    if not os.access(cred, os.R_OK | os.W_OK) or not os.access(path, os.W_OK | os.X_OK):
+        raise ProviderError(
+            "claude-code: config_dir is not writable; the CLI must save refreshed logins there"
+        )
+
+
+def credential_source(cfg: ProviderConfig) -> str:
+    """Where a provider's credentials come from, for the settings page. Never the secret."""
+    if cfg.config_dir is not None:
+        return f"config folder {cfg.config_dir}"
+    if cfg.api_key_file is not None:
+        return "key file"
+    if cfg.api_key_env is not None:
+        return f"environment variable {cfg.api_key_env}"
+    if cfg.provider == "claude-code":
+        return "the CLI's own login"
+    if cfg.provider == "anthropic":
+        return "ANTHROPIC_API_KEY or an ant profile"
+    return "no key"
+
+
 class ClaudeCodeProvider:
     """Runs `claude -p` with no built-in tools (no shell, no file access, no web) and only
     monaitoring's read-only tools, over MCP on the local API. The prompt goes on stdin.
 
-    Credentials: the CLI's own login for the user monaitoring runs as, or `api_key_file`
-    holding an API key (sk-ant-api...) or a long-lived token from `claude setup-token`."""
+    Credentials, in this order: `config_dir` (a Claude Code config folder with a
+    subscription login, passed as CLAUDE_CONFIG_DIR); `api_key_file` / `api_key_env` holding
+    an API key (sk-ant-api...) or a long-lived token from `claude setup-token`; else the
+    CLI's own login for the user monaitoring runs as. `config_dir` excludes the key options
+    (config.py), and with it inherited credential variables are dropped, so the folder's
+    login is what the CLI uses (it would otherwise prefer ANTHROPIC_API_KEY)."""
 
     name = "claude-code"
 
@@ -337,6 +406,12 @@ class ClaudeCodeProvider:
 
     def _env(self) -> dict[str, str]:
         env = dict(os.environ)
+        if self.cfg.config_dir is not None:
+            check_config_dir(self.cfg.config_dir)
+            for var in _CLI_CREDENTIAL_VARS:
+                env.pop(var, None)
+            env["CLAUDE_CONFIG_DIR"] = str(self.cfg.config_dir)
+            return env
         key = _read_key(self.cfg)
         if key:
             var = "CLAUDE_CODE_OAUTH_TOKEN" if key.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"

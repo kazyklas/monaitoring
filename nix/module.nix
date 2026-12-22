@@ -8,6 +8,7 @@
 #       # Tier 2: the Claude subscription, then OpenAI if it fails (no login, limit hit).
 #       models.escalation = {
 #         provider = "claude-code";
+#         config_dir = "/var/lib/monaitoring/claude";  # its own login, see claudeConfigDir
 #         fallbacks = [ { provider = "openai"; url = "https://api.openai.com/v1";
 #                         model = "gpt-5"; api_key_env = "OPENAI_API_KEY"; } ];
 #       };
@@ -18,6 +19,10 @@
 #     # whole config in a file that agenix/sops-nix writes, and point configFile at it.
 #     configFile = config.age.secrets.monaitoring.path;
 #     environmentFile = config.age.secrets.monaitoring-env.path;   # OPENAI_API_KEY=...
+#     path = [ pkgs.claude-code ];
+#     # A Claude subscription login for the service (not your own ~/.claude). Once:
+#     #   sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude claude auth login
+#     claudeConfigDir = "/var/lib/monaitoring/claude";
 #   };
 self:
 {
@@ -159,6 +164,24 @@ in
       description = "Extra programs on the service's PATH (claude-code, nvidia-smi).";
     };
 
+    claudeConfigDir = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/var/lib/monaitoring/claude";
+      description = ''
+        A Claude Code config folder with a subscription login for the `claude-code` provider
+        (set `config_dir` to the same path in its settings). The service may write it
+        (ReadWritePaths), because the CLI saves refreshed logins there. A string, not a Nix
+        path, so the login never lands in the Nix store. The folder and its
+        `.credentials.json` must belong to the `monaitoring` user: give the service a login
+        of its own, e.g. `sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude
+        claude auth login`. Do not point it at your own `~/.claude`: the service runs as
+        another user, and monaitoring refuses a login it does not own. A long-lived token
+        from `claude setup-token` in `api_key_file` is the alternative that never needs
+        refreshing.
+      '';
+    };
+
     nixosRepo = {
       enable = lib.mkEnableOption ''
         linking the NixOS configuration repository this host is built from: the model reads
@@ -265,6 +288,12 @@ in
         assertion = !repo.pullRequests || (repo.enable && repo.tokenFile != null);
         message = "services.monaitoring.nixosRepo.pullRequests needs nixosRepo.enable and nixosRepo.tokenFile";
       }
+      {
+        assertion =
+          cfg.claudeConfigDir == null
+          || (lib.hasPrefix "/" cfg.claudeConfigDir && !lib.hasPrefix "/nix/store" cfg.claudeConfigDir);
+        message = "services.monaitoring.claudeConfigDir must be an absolute path outside the Nix store";
+      }
     ];
     warnings = lib.optional (repo.enable && cfg.configFile != null) ''
       services.monaitoring.nixosRepo is set together with configFile: settings are not generated,
@@ -312,6 +341,12 @@ in
         }
         // lib.optionalAttrs (repo.enable && repo.tokenFile != null) {
           LoadCredential = "nixos-token:${repo.tokenFile}";
+        }
+        // lib.optionalAttrs (cfg.claudeConfigDir != null) {
+          # Writable through ProtectSystem/ProtectHome: the CLI saves refreshed logins here.
+          # "-": a missing folder does not stop the service; the provider reports it and
+          # the next fallback runs.
+          ReadWritePaths = [ "-${cfg.claudeConfigDir}" ];
         };
     };
 

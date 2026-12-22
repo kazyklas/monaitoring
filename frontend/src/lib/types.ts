@@ -113,6 +113,8 @@ export interface DiagnosisResult {
 export interface ProviderInfo {
   provider: string;
   model: string | null;
+  /** Where its credentials come from (a config folder, a key file, a variable); never the secret. */
+  credentials?: string;
 }
 
 export interface ModelInfo extends ProviderInfo {
