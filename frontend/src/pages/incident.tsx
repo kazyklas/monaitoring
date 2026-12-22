@@ -86,7 +86,7 @@ export function IncidentPage() {
           <span className="num">#{inc.id}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-lg font-semibold">
+          <h1 className="text-2xl font-semibold tracking-tight">
             {inc.affected.map((a, i) => (
               <span key={a}>
                 {i > 0 && ", "}
@@ -337,7 +337,7 @@ function Evidence({ evidence }: { evidence: Record<string, string> }) {
           onChange={setTab}
           items={parts.map((p) => ({ value: p, label: PART_LABELS[p] ?? p }))}
         />
-        <pre className="num mt-2 max-h-[480px] overflow-auto rounded-md bg-bg p-2 text-xs leading-relaxed">
+        <pre className="num mt-2 max-h-[480px] overflow-auto rounded-xl border border-border bg-bg/50 p-3 text-xs leading-relaxed">
           {lines.map((ln, i) => (
             <div
               key={i}
@@ -385,8 +385,8 @@ function Chat({ data }: { data: IncidentDetail }) {
           <div
             key={m.id}
             className={cn(
-              "rounded-md px-2.5 py-1.5 text-sm whitespace-pre-wrap",
-              m.role === "user" ? "ml-6 bg-accent/15" : "mr-6 bg-surface-2",
+              "rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap",
+              m.role === "user" ? "ml-8 rounded-br-md bg-accent-soft" : "mr-8 rounded-bl-md bg-surface-2",
             )}
           >
             {m.text}
@@ -409,7 +409,7 @@ function Chat({ data }: { data: IncidentDetail }) {
             onChange={(e) => setText(e.target.value)}
             placeholder="Why did it fail at 11:42?"
             maxLength={4000}
-            className="h-8 min-w-0 flex-1 rounded-md border border-border bg-bg px-2 text-sm outline-none focus:border-accent"
+            className="h-9 min-w-0 flex-1 rounded-full border border-border bg-bg/50 px-4 text-sm outline-none focus:border-accent focus:shadow-glow"
           />
           <Button type="submit" size="icon" variant="default" disabled={sending || !text.trim()} aria-label="Send">
             <Send />

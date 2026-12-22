@@ -8,7 +8,7 @@ function Tip({ children, x }: { children: ReactNode; x: number }) {
   return (
     <div
       role="tooltip"
-      className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-md border border-border bg-surface-2 px-2 py-1 text-xs whitespace-nowrap shadow-lg"
+      className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-lg border border-border bg-surface-solid px-2.5 py-1.5 text-xs whitespace-nowrap shadow-xl"
       style={{ left: `${Math.min(92, Math.max(8, x))}%` }}
     >
       {children}
@@ -119,7 +119,12 @@ export function Meter({
 }) {
   const v = value == null ? null : Math.max(0, Math.min(100, value));
   const level = v == null ? "none" : v >= bad ? "bad" : v >= warn ? "warn" : "ok";
-  const fill = { none: "bg-none", ok: "bg-accent", warn: "bg-warn", bad: "bg-bad" }[level];
+  const fill = {
+    none: "bg-none",
+    ok: "bg-gradient-to-r from-accent-2 to-accent",
+    warn: "bg-warn",
+    bad: "bg-bad",
+  }[level];
   return (
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
@@ -131,7 +136,7 @@ export function Meter({
         </span>
       </div>
       <div
-        className="mt-1 h-1.5 overflow-hidden rounded-full bg-track"
+        className="mt-1.5 h-2 overflow-hidden rounded-full bg-track"
         role="meter"
         aria-label={label}
         aria-valuenow={v ?? undefined}
@@ -141,6 +146,100 @@ export function Meter({
         <div className={cn("h-full rounded-full", fill)} style={{ width: `${v ?? 0}%` }} />
       </div>
       {sub && <div className="mt-0.5 truncate text-xs text-fg-2">{sub}</div>}
+    </div>
+  );
+}
+
+/**
+ * A ring gauge for one headline value. Accent gradient while normal; the ring
+ * turns to a status colour past a threshold, and then a word appears too.
+ */
+export function RadialGauge({
+  label,
+  value,
+  display,
+  sub,
+  warn = 80,
+  bad = 90,
+  size = 112,
+}: {
+  label: string;
+  value: number | null;
+  display?: string;
+  sub?: string;
+  warn?: number;
+  bad?: number;
+  size?: number;
+}) {
+  const gid = useId();
+  const v = value == null ? null : Math.max(0, Math.min(100, value));
+  const level = v == null ? "none" : v >= bad ? "bad" : v >= warn ? "warn" : "ok";
+  const stroke = 9;
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const arc = c * 0.75; // 270° arc, open at the bottom
+  const filled = arc * ((v ?? 0) / 100);
+  const color =
+    level === "bad" ? "var(--bad)" : level === "warn" ? "var(--warn)" : `url(#${CSS.escape(gid)})`;
+  return (
+    <div className="flex min-w-0 flex-col items-center gap-1">
+      <div
+        className="relative"
+        style={{ width: size, height: size }}
+        role="meter"
+        aria-label={label}
+        aria-valuenow={v ?? undefined}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <svg width={size} height={size} className="rotate-[135deg]" aria-hidden>
+          <defs>
+            <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="var(--accent-2)" />
+              <stop offset="100%" stopColor="var(--accent)" />
+            </linearGradient>
+          </defs>
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke="var(--track)"
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={`${arc} ${c}`}
+          />
+          {v != null && v > 0 && (
+            <circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={color}
+              strokeWidth={stroke}
+              strokeLinecap="round"
+              strokeDasharray={`${filled} ${c}`}
+              style={{
+                transition: "stroke-dasharray 600ms ease",
+                filter: level === "ok" ? "drop-shadow(0 0 6px var(--accent-glow))" : undefined,
+              }}
+            />
+          )}
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="num text-xl font-semibold tracking-tight">{display ?? pct(v)}</span>
+          <span className="text-[11px] text-fg-2">{label}</span>
+        </div>
+      </div>
+      <div className="h-4 max-w-[140px] truncate text-center text-xs text-fg-2" title={sub}>
+        {level === "bad" ? (
+          <span className="text-bad">high</span>
+        ) : level === "warn" ? (
+          <span className="text-warn">elevated</span>
+        ) : (
+          sub
+        )}
+      </div>
     </div>
   );
 }
@@ -156,7 +255,7 @@ export function ConfidenceMeter({ value, adjusted }: { value: number; adjusted?:
         {Array.from({ length: steps }, (_, i) => (
           <div
             key={i}
-            className={cn("h-3 w-1.5 rounded-[2px]", i < filled ? "bg-accent" : "bg-track")}
+            className={cn("h-3.5 w-1.5 rounded-full", i < filled ? "bg-accent" : "bg-track")}
           />
         ))}
       </div>
@@ -190,16 +289,24 @@ export function LatencyChart({
   const x = (i: number) => pad.l + (i / (points.length - 1)) * (W - pad.l - pad.r);
   const y = (v: number) => pad.t + (1 - v / max) * (H - pad.t - pad.b);
   const segments: string[] = [];
+  const areas: string[] = [];
   let cur = "";
+  let first = 0;
+  let last = 0;
+  const close = () => {
+    if (!cur) return;
+    segments.push(cur);
+    const base = (H - pad.b).toFixed(1);
+    areas.push(`${cur}L${x(last).toFixed(1)},${base}L${x(first).toFixed(1)},${base}Z`);
+    cur = "";
+  };
   points.forEach((p, i) => {
-    if (p.v == null) {
-      if (cur) segments.push(cur);
-      cur = "";
-      return;
-    }
+    if (p.v == null) return close();
+    if (!cur) first = i;
+    last = i;
     cur += `${cur ? "L" : "M"}${x(i).toFixed(1)},${y(p.v).toFixed(1)}`;
   });
-  if (cur) segments.push(cur);
+  close();
   const h = hover != null ? points[hover] : null;
   return (
     <div className="relative">
@@ -231,6 +338,15 @@ export function LatencyChart({
               vectorEffect="non-scaling-stroke"
             />
           </g>
+        ))}
+        <defs>
+          <linearGradient id={`${id}-fill`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.28} />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        {areas.map((d, i) => (
+          <path key={`a${i}`} d={d} fill={`url(#${CSS.escape(`${id}-fill`)})`} stroke="none" />
         ))}
         {segments.map((d, i) => (
           <path

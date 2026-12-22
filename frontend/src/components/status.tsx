@@ -39,8 +39,8 @@ export function StatusMark({
 }
 
 const SEVERITY: Record<Severity, string> = {
-  critical: "border-bad/60 text-bad",
-  major: "border-warn/60 text-warn",
+  critical: "border-bad/40 bg-bad/10 text-bad",
+  major: "border-warn/40 bg-warn/10 text-warn",
   minor: "border-border text-fg-2",
 };
 

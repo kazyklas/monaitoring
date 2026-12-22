@@ -46,7 +46,7 @@ export function DigestPage() {
           </CardContent>
         </Card>
       )}
-      <h1 className="text-lg font-semibold">Digest, last 14 days</h1>
+      <h1 className="text-2xl font-semibold tracking-tight">Digest, last 14 days</h1>
       {days.size === 0 && <p className="text-fg-2">A quiet two weeks: no incidents.</p>}
       {[...days.entries()].map(([day, incs]) => {
         const crit = incs.filter((i) => i.severity === "critical").length;

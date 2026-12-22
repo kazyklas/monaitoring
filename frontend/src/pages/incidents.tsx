@@ -54,11 +54,11 @@ export function IncidentsPage() {
     await reload();
   }
 
-  const select = "h-8 rounded-md border border-border bg-surface px-2 text-sm";
+  const select = "h-9 rounded-full border border-border bg-surface-solid px-3 text-sm";
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h1 className="mr-2 text-lg font-semibold">Incidents</h1>
+        <h1 className="mr-2 text-2xl font-semibold tracking-tight">Incidents</h1>
         <select className={select} value={state} onChange={(e) => set("state", e.target.value)} aria-label="State">
           {STATES.map((s) => (
             <option key={s} value={s}>
@@ -80,12 +80,13 @@ export function IncidentsPage() {
           onBlur={(e) => set("service", e.currentTarget.value.trim())}
           aria-label="Service"
         />
-        <div className="flex rounded-md border border-border" role="group" aria-label="Time range">
+        <div className="flex gap-1 rounded-full border border-border bg-surface-2/50 p-1" role="group" aria-label="Time range">
           {Object.keys(RANGES).map((r) => (
             <button
               key={r}
               onClick={() => set("range", r)}
-              className={`px-2.5 py-1 text-sm ${range === r ? "bg-surface-2 text-fg" : "text-fg-2"}`}
+              aria-pressed={range === r}
+              className={`rounded-full px-3 py-1 text-sm transition-colors ${range === r ? "bg-accent-soft text-fg shadow-glow" : "text-fg-2 hover:text-fg"}`}
             >
               {r}
             </button>

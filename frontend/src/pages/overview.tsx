@@ -1,6 +1,7 @@
-import { CheckCircle2, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { UptimeBar, Meter } from "@/components/charts";
+import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { IncidentItem } from "@/components/incident-list";
 import { StatusMark } from "@/components/status";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,24 +23,26 @@ export function OverviewPage() {
 
   const down = data.services.filter((s) => s.status === "down").length;
   return (
-    <div className="flex flex-col gap-4">
-      <Banner data={data} />
-      <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
-        <div className="flex min-w-0 flex-col gap-4">
+    <div className="flex flex-col gap-5">
+      <Hero data={data} />
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="flex min-w-0 flex-col gap-5">
           {data.incidents.length > 0 && (
-            <section aria-labelledby="open-h" className="lg:hidden">
+            <section className="xl:hidden">
               <OpenIncidents data={data} />
             </section>
           )}
           <Card>
             <CardHeader>
               <CardTitle>Services</CardTitle>
-              <span className="text-xs text-fg-2">
-                <span className="num">{data.services.length}</span> watched
+              <span className="flex items-center gap-2 text-xs text-fg-2">
+                <span className="rounded-full bg-surface-2/70 px-2.5 py-1">
+                  <span className="num text-fg">{data.services.length}</span> watched
+                </span>
                 {down > 0 && (
-                  <>
-                    {" "}· <span className="num text-bad">{down}</span> down
-                  </>
+                  <span className="rounded-full bg-bad/10 px-2.5 py-1 text-bad">
+                    <span className="num">{down}</span> down
+                  </span>
                 )}
               </span>
             </CardHeader>
@@ -50,7 +53,7 @@ export function OverviewPage() {
                   wait for systemd to report a unit.
                 </p>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
                   {data.services.map((s) => (
                     <ServiceTile key={s.key} s={s} />
                   ))}
@@ -59,15 +62,15 @@ export function OverviewPage() {
             </CardContent>
           </Card>
         </div>
-        <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-5">
           {data.incidents.length > 0 && (
-            <section className="hidden lg:block">
+            <section className="hidden xl:block">
               <OpenIncidents data={data} />
             </section>
           )}
           <HostPanel vitals={data.vitals} host={data.host} />
           {!data.diagnosis_enabled && (
-            <p className="text-xs text-fg-2">
+            <p className="px-1 text-xs text-fg-2">
               AI diagnosis is off: set <code className="num">models.default</code> in the config.
             </p>
           )}
@@ -77,36 +80,148 @@ export function OverviewPage() {
   );
 }
 
-function Banner({ data }: { data: Overview }) {
+function Hero({ data }: { data: Overview }) {
   const ok = data.status === "ok";
   const first = data.incidents[0];
   const Icon = ok ? CheckCircle2 : XCircle;
-  const body = (
+  const v = data.vitals;
+  const withUptime = data.services.filter((s) => s.uptime_24h != null);
+  const avgUptime = withUptime.length
+    ? withUptime.reduce((a, s) => a + (s.uptime_24h ?? 0), 0) / withUptime.length
+    : null;
+  const withLatency = data.services.filter((s) => s.latency_ms != null);
+  const avgLatency = withLatency.length
+    ? withLatency.reduce((a, s) => a + (s.latency_ms ?? 0), 0) / withLatency.length
+    : null;
+  const healthy = data.services.filter((s) => s.status === "ok").length;
+
+  const status = (
     <div
       className={cn(
-        "status-mark flex items-start gap-3 rounded-lg border px-4 py-3",
-        ok ? "border-ok/40 bg-ok/5" : "border-bad/50 bg-bad/10",
+        "status-mark group flex items-start gap-3 rounded-2xl border p-4 transition-colors",
+        ok ? "border-ok/25 bg-ok/[0.07]" : "border-bad/40 bg-bad/10 hover:bg-bad/15",
       )}
     >
-      <Icon className={cn("mt-0.5 size-5 shrink-0", ok ? "text-ok" : "text-bad")} aria-hidden />
-      <div className="min-w-0">
+      <span
+        className={cn(
+          "grid size-10 shrink-0 place-items-center rounded-xl",
+          ok ? "bg-ok/15 text-ok" : "bg-bad/15 text-bad",
+        )}
+      >
+        <Icon className="size-5" aria-hidden />
+      </span>
+      <div className="min-w-0 flex-1">
         <div className="font-semibold">
           {ok
-            ? "All good"
+            ? "All systems operational"
             : `${data.open_count} open incident${data.open_count === 1 ? "" : "s"}`}
-          <span className="ml-2 text-sm font-normal text-fg-2">{data.host}</span>
         </div>
-        {!ok && data.headline && (
-          <div className="mt-0.5 text-sm">
+        {!ok && data.headline ? (
+          <div className="mt-0.5 line-clamp-2 text-sm">
             {first?.affected[0] && <span className="font-medium">{first.affected[0]}: </span>}
             {data.headline}
           </div>
+        ) : (
+          <div className="text-sm text-fg-2">Nothing is failing right now.</div>
         )}
-        {ok && <div className="text-sm text-fg-2">Nothing is failing right now.</div>}
+      </div>
+      {!ok && first && (
+        <ChevronRight className="mt-2 size-4 shrink-0 text-fg-2 group-hover:text-fg" aria-hidden />
+      )}
+    </div>
+  );
+
+  return (
+    <Card className="relative overflow-hidden">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -top-24 -right-24 size-72 rounded-full bg-accent/10 blur-3xl"
+      />
+      <div className="relative grid gap-6 p-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:p-6">
+        <div className="flex min-w-0 flex-col gap-5">
+          <div>
+            <div className="flex items-center gap-2 text-xs text-fg-2">
+              <Server className="size-3.5" aria-hidden />
+              <span className="truncate">{data.host}</span>
+              <span className="text-fg-2/50">·</span>
+              <span className="num">v{data.version}</span>
+            </div>
+            <h1 className="mt-1 text-3xl font-semibold tracking-tight">Overview</h1>
+          </div>
+          {!ok && first ? <Link to={`/incidents/${first.id}`}>{status}</Link> : status}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Kpi
+              icon={Server}
+              label="Healthy"
+              value={
+                <>
+                  {healthy}
+                  <span className="text-fg-2">/{data.services.length}</span>
+                </>
+              }
+            />
+            <Kpi
+              icon={Siren}
+              label="Open incidents"
+              value={data.open_count}
+              tone={data.open_count > 0 ? "bad" : undefined}
+            />
+            <Kpi
+              icon={Gauge}
+              label="Uptime 24h"
+              value={avgUptime == null ? "-" : pct(avgUptime, avgUptime < 100 ? 1 : 0)}
+            />
+            <Kpi icon={Clock} label="Avg latency" value={avgLatency == null ? "-" : ms(avgLatency)} />
+          </div>
+        </div>
+        {v && (
+          <div className="flex items-center justify-around gap-2 rounded-2xl border border-border bg-bg/30 p-4 sm:justify-center sm:gap-6">
+            <RadialGauge
+              label="CPU"
+              value={v.cpu_percent}
+              sub={v.load ? `load ${v.load[0].toFixed(2)}` : `${v.cpu_count} cores`}
+            />
+            <RadialGauge
+              label="Memory"
+              value={v.memory_percent}
+              sub={v.memory_used_bytes != null ? bytes(v.memory_used_bytes) : undefined}
+            />
+            {v.disks[0] && (
+              <RadialGauge
+                label="Disk"
+                value={v.disks[0].percent}
+                sub={`${bytes(v.disks[0].total_bytes - v.disks[0].used_bytes)} free · ${v.disks[0].path}`}
+              />
+            )}
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function Kpi({
+  icon: Icon,
+  label,
+  value,
+  tone,
+}: {
+  icon: LucideIcon;
+  label: string;
+  value: ReactNode;
+  tone?: "bad";
+}) {
+  return (
+    <div className="rounded-xl border border-border bg-bg/30 px-3.5 py-3">
+      <div className="flex items-center gap-1.5 text-xs text-fg-2">
+        <Icon className="size-3.5" aria-hidden />
+        {label}
+      </div>
+      <div className={cn("num mt-1 text-2xl font-semibold tracking-tight", tone === "bad" && "text-bad")}>
+        {value}
       </div>
     </div>
   );
-  return !ok && first ? <Link to={`/incidents/${first.id}`}>{body}</Link> : body;
 }
 
 function OpenIncidents({ data }: { data: Overview }) {
@@ -114,8 +229,8 @@ function OpenIncidents({ data }: { data: Overview }) {
     <Card>
       <CardHeader>
         <CardTitle>Open incidents</CardTitle>
-        <Link to="/incidents" className="text-xs text-accent hover:underline">
-          all incidents
+        <Link to="/incidents" className="text-xs font-medium text-accent hover:underline">
+          View all
         </Link>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
@@ -132,24 +247,32 @@ function ServiceTile({ s }: { s: Service }) {
     <Link
       to={`/services/${encodeURIComponent(s.key)}`}
       className={cn(
-        "flex flex-col gap-1.5 rounded-md border bg-bg px-2.5 py-2 hover:border-fg-2/40",
-        s.status === "down" ? "border-bad/50" : "border-border",
+        "group flex flex-col gap-2.5 rounded-xl border bg-bg/40 p-3.5 transition-all hover:-translate-y-px hover:bg-surface-2/50",
+        s.status === "down"
+          ? "border-bad/40 shadow-[0_0_24px_-8px_var(--bad)]"
+          : "border-border hover:border-fg-2/30",
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-sm font-medium" title={s.name}>
+        <span className="truncate font-medium" title={s.name}>
           {s.name}
         </span>
         <StatusMark status={s.status} showLabel={s.status !== "ok"} />
       </div>
-      <div className="flex justify-between text-xs text-fg-2">
-        <span>{s.kind}</span>
-        <span className="num">
-          {s.latency_ms != null && ms(s.latency_ms)}
-          {s.uptime_24h != null && ` · ${pct(s.uptime_24h, s.uptime_24h < 100 ? 1 : 0)}`}
+      <div className="flex items-end justify-between gap-2">
+        <span className="rounded-full bg-surface-2/70 px-2 py-0.5 text-[11px] text-fg-2">{s.kind}</span>
+        <span className="text-right">
+          {s.latency_ms != null && (
+            <span className="num block text-base leading-tight font-semibold">{ms(s.latency_ms)}</span>
+          )}
+          {s.uptime_24h != null && (
+            <span className="num block text-[11px] text-fg-2">
+              {pct(s.uptime_24h, s.uptime_24h < 100 ? 1 : 0)} up
+            </span>
+          )}
         </span>
       </div>
-      {s.buckets.length > 0 && <UptimeBar buckets={s.buckets} height={14} />}
+      {s.buckets.length > 0 && <UptimeBar buckets={s.buckets} height={18} />}
     </Link>
   );
 }
@@ -159,9 +282,9 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
     <Card>
       <CardHeader>
         <CardTitle>Host</CardTitle>
-        <span className="text-xs text-fg-2">{host}</span>
+        <span className="truncate text-xs text-fg-2">{host}</span>
       </CardHeader>
-      <CardContent className="flex flex-col gap-3">
+      <CardContent className="flex flex-col gap-4">
         {!vitals ? (
           <p className="text-sm text-fg-2">Collecting...</p>
         ) : (
@@ -189,7 +312,7 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
               />
             ))}
             {vitals.gpus.map((g, i) => (
-              <div key={i} className="flex flex-col gap-3">
+              <div key={i} className="flex flex-col gap-4">
                 <Meter
                   label={`GPU temp${vitals.gpus.length > 1 ? ` ${i}` : ""}`}
                   value={g.temperature_c}
@@ -213,20 +336,20 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
                 />
               </div>
             ))}
-            <dl className="grid grid-cols-2 gap-x-2 gap-y-1 border-t border-border pt-2 text-xs">
+            <dl className="grid grid-cols-2 gap-2 text-xs">
               {vitals.uptime_s != null && (
-                <>
+                <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
                   <dt className="text-fg-2">Up for</dt>
-                  <dd className="num text-right">
+                  <dd className="num mt-0.5 text-sm text-fg">
                     {duration(new Date(Date.now() - vitals.uptime_s * 1000).toISOString())}
                   </dd>
-                </>
+                </div>
               )}
               {vitals.last_switch && (
-                <>
+                <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
                   <dt className="text-fg-2">Last NixOS switch</dt>
-                  <dd className="num text-right">{ago(vitals.last_switch)}</dd>
-                </>
+                  <dd className="num mt-0.5 text-sm text-fg">{ago(vitals.last_switch)}</dd>
+                </div>
               )}
             </dl>
           </>

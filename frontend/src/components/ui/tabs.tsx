@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 
+/** Pill-style segmented control. */
 export function Tabs<T extends string>({
   value,
   onChange,
@@ -12,24 +13,37 @@ export function Tabs<T extends string>({
   className?: string;
 }) {
   return (
-    <div role="tablist" className={cn("flex gap-1 overflow-x-auto overflow-y-hidden border-b border-border", className)}>
-      {items.map((it) => (
-        <button
-          key={it.value}
-          role="tab"
-          aria-selected={value === it.value}
-          onClick={() => onChange(it.value)}
-          className={cn(
-            "-mb-px border-b-2 px-3 py-2 text-sm whitespace-nowrap",
-            value === it.value
-              ? "border-accent text-fg"
-              : "border-transparent text-fg-2 hover:text-fg",
-          )}
-        >
-          {it.label}
-          {it.count != null && <span className="num ml-1 text-xs text-fg-2">{it.count}</span>}
-        </button>
-      ))}
+    <div
+      role="tablist"
+      className={cn(
+        "inline-flex max-w-full gap-1 overflow-x-auto rounded-full border border-border bg-surface-2/50 p-1",
+        className,
+      )}
+    >
+      {items.map((it) => {
+        const active = value === it.value;
+        return (
+          <button
+            key={it.value}
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(it.value)}
+            className={cn(
+              "rounded-full px-3.5 py-1.5 text-sm whitespace-nowrap transition-colors",
+              active
+                ? "bg-accent-soft text-fg shadow-glow"
+                : "text-fg-2 hover:bg-surface-2 hover:text-fg",
+            )}
+          >
+            {it.label}
+            {it.count != null && (
+              <span className={cn("num ml-1.5 text-xs", active ? "text-accent" : "text-fg-2")}>
+                {it.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }

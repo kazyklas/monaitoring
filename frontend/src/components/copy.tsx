@@ -4,7 +4,7 @@ import { useState } from "react";
 export function CopyLine({ text }: { text: string }) {
   const [done, setDone] = useState(false);
   return (
-    <div className="group flex items-start gap-2 rounded-md border border-border bg-bg px-2 py-1.5">
+    <div className="group flex items-start gap-2 rounded-xl border border-border bg-bg/50 px-3 py-2">
       <code className="num min-w-0 flex-1 text-xs break-all whitespace-pre-wrap">{text}</code>
       <button
         className="shrink-0 text-fg-2 hover:text-fg"
