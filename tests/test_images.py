@@ -15,11 +15,15 @@ from prometheus_client.parser import text_string_to_metric_families as parse_pro
 from monaitoring.config import Config, ImagesConfig, MetricsConfig, ServerConfig, parse_config
 from monaitoring.containers import ContainerInfo
 from monaitoring.images import (
+    Check,
     Images,
     LocalImage,
     RegistryError,
     build_rows,
+    list_tags,
+    newer_versions,
     parse_reference,
+    parse_version,
     remote_digest,
     status_of,
 )
@@ -137,14 +141,14 @@ def test_a_remote_index_digest_matches_any_local_digest_of_the_repository() -> N
     """The multi-arch trap: Podman keeps both the index and the platform digest."""
     row = _row(["docker.io/library/nginx@" + PLATFORM, "docker.io/library/nginx@" + INDEX])
     now = utcnow()
-    assert status_of(row, True, (now, INDEX, None))[0] == "up_to_date"
-    assert status_of(row, True, (now, PLATFORM, None))[0] == "up_to_date"
-    assert status_of(row, True, (now, NEWER, None))[0] == "update_available"
+    assert status_of(row, True, Check(now, INDEX, None))[0] == "up_to_date"
+    assert status_of(row, True, Check(now, PLATFORM, None))[0] == "up_to_date"
+    assert status_of(row, True, Check(now, NEWER, None))[0] == "update_available"
 
 
 def test_a_digest_of_another_repository_does_not_count() -> None:
     row = _row(["ghcr.io/someone/nginx@" + INDEX])
-    assert status_of(row, True, (utcnow(), INDEX, None)) == (
+    assert status_of(row, True, Check(utcnow(), INDEX, None)) == (
         "local",
         "built or loaded here: no registry digest to compare",
     )
@@ -159,9 +163,9 @@ def test_podman_local_builds_and_local_registries_are_never_checked() -> None:
 
 def test_status_without_the_registry_check_or_with_a_failed_one() -> None:
     row = _row(["nginx@" + INDEX])
-    assert status_of(row, False, (utcnow(), NEWER, None)) == ("unchecked", None)
+    assert status_of(row, False, Check(utcnow(), NEWER, None)) == ("unchecked", None)
     assert status_of(row, True, None) == ("unchecked", "not checked yet")
-    assert status_of(row, True, (utcnow(), None, "rate-limited by the registry")) == (
+    assert status_of(row, True, Check(utcnow(), None, "rate-limited by the registry")) == (
         "unknown",
         "rate-limited by the registry",
     )
@@ -330,6 +334,8 @@ async def test_checks_are_spaced_cached_and_survive_a_restart(tmp_path: Path) ->
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request.url.path)
+        if request.url.path.endswith("/tags/list"):
+            return httpx.Response(200, json={"tags": ["1", "1.27", "1.28", "2", "latest"]})
         return httpx.Response(200, headers={"docker-content-digest": NEWER})
 
     client = FakeClient(
@@ -350,7 +356,12 @@ async def test_checks_are_spaced_cached_and_survive_a_restart(tmp_path: Path) ->
     ]
     assert await svc.check_due(now, pause_s=0) == 2
     assert await svc.check_due(utcnow(), pause_s=0) == 0  # not due again for 12 h
-    assert len(calls) == 2
+    assert calls == [  # a version tag also gets its repository's tag list
+        "/v2/library/nginx/manifests/1.27",
+        "/v2/library/nginx/tags/list",
+        "/v2/o/unused/manifests/1",
+        "/v2/o/unused/tags/list",
+    ]
     report = svc.report()
     assert report.counts["update_available"] == 2 and report.counts["local"] == 1
     assert report.images[0].checked_at is not None
@@ -455,3 +466,218 @@ async def test_api_and_metrics_show_the_images(tmp_path: Path) -> None:
         assert values[("monaitoring_images", (("status", "unchecked"),))] == 1
         assert values[("monaitoring_images", (("status", "update_available"),))] == 0
         assert values[("monaitoring_containers_recreate_needed", ())] == 1
+        assert values[("monaitoring_images_newer_version", (("scope", "same_major"),))] == 0
+        assert values[("monaitoring_images_newer_version", (("scope", "new_major"),))] == 0
+        assert data["newer_count"] == 0 and data["majors"] is True
+        assert row["newer"] is None and row["newer_major"] is None
+
+
+# -- newer versions --------------------------------------------------------------------
+
+
+def test_version_tags_are_parsed_and_prereleases_and_names_are_not() -> None:
+    v = parse_version("v1.65.1-noble")
+    assert v is not None and v.prefix == "v" and v.numbers == (1, 65, 1)
+    assert v.kind == ("v", 3, "-noble")
+    alpine = parse_version("16-alpine3.20")
+    assert alpine is not None and alpine.variant == "-alpine#.#"
+    assert alpine.suffix_numbers == (3, 20)
+    for tag in ["latest", "stable", "alpine", "3f2a9c1", "17-rc1", "2.0.0-beta.2", "1.2-dev"]:
+        assert parse_version(tag) is None, tag
+
+
+POSTGRES = [
+    "15",
+    "15.8",
+    "16",
+    "16.4",
+    "16.5",
+    "16.6",
+    "17",
+    "17.2",
+    "18-rc1",
+    "16-alpine",
+    "17-alpine",
+    "18-alpine",
+    "16.6-bookworm",
+    "16.6-alpine",
+    "latest",
+    "20240601",
+]
+
+
+@pytest.mark.parametrize(
+    ("tag", "tags", "expected"),
+    [
+        ("16.4", POSTGRES, ("16.6", "17.2")),  # same precision: 16.6, not 16 or 16.6-alpine
+        ("16", POSTGRES, (None, "17")),  # a major-only tag: only new majors; no date tags
+        ("16-alpine", POSTGRES, (None, "18-alpine")),  # same variant, 18-rc1 skipped
+        ("16.6", POSTGRES, (None, "17.2")),
+        ("17.2", POSTGRES, (None, None)),
+        ("latest", POSTGRES, (None, None)),
+        (
+            "3.12-slim",
+            ["3.12-slim", "3.13-slim", "3.13.1-slim", "3.14-slim", "4.0a1-slim"],
+            ("3.14-slim", None),
+        ),
+        (
+            "v1.65.1-noble",
+            [
+                "v1.65.1-noble",
+                "v1.66.0-noble",
+                "v1.66.0-jammy",
+                "1.67.0-noble",
+                "v2.0.0-noble-beta",
+            ],
+            ("v1.66.0-noble", None),
+        ),
+        ("0.21.1", ["0.21.1", "0.21.3", "0.22.0", "1.0.0"], ("0.22.0", "1.0.0")),
+        (
+            "16-alpine3.20",
+            ["16-alpine3.20", "16-alpine3.21", "17-alpine3.20", "17-alpine3.21"],
+            (None, "17-alpine3.21"),
+        ),
+    ],
+)
+def test_newer_versions_compare_only_tags_of_the_same_kind(
+    tag: str, tags: list[str], expected: tuple[str | None, str | None]
+) -> None:
+    assert newer_versions(tag, tags) == expected
+
+
+async def test_tag_lists_follow_pages_on_the_same_host_with_one_token() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.url.host}{request.url.path}?{request.url.query.decode()}")
+        if request.url.host == "auth.docker.io":
+            return httpx.Response(200, json={"token": "tok"})
+        if request.headers.get("authorization") != "Bearer tok":
+            return httpx.Response(401, headers={"www-authenticate": CHALLENGE})
+        if "last=" not in str(request.url):
+            link = '</v2/library/postgres/tags/list?last=16&n=1000>; rel="next"'
+            return httpx.Response(200, json={"tags": ["15", "16"]}, headers={"link": link})
+        evil = '<https://evil.example/v2/x/tags/list?last=x>; rel="next"'
+        return httpx.Response(200, json={"tags": ["17", 5]}, headers={"link": evil})
+
+    ref = parse_reference("postgres:16")
+    assert ref is not None
+    assert await list_tags(_registry(handler), ref) == ["15", "16", "17"]
+    assert [u.split("?")[0] for u in seen] == [
+        "registry-1.docker.io/v2/library/postgres/tags/list",
+        "auth.docker.io/token",
+        "registry-1.docker.io/v2/library/postgres/tags/list",
+        "registry-1.docker.io/v2/library/postgres/tags/list",  # page 2, token reused
+    ]
+
+
+async def test_an_unreadable_tag_list_is_an_error_not_a_crash() -> None:
+    ref = parse_reference("ghcr.io/o/app:1.0")
+    assert ref is not None
+    with pytest.raises(RegistryError, match="invalid tag list"):
+        await list_tags(_registry(lambda r: httpx.Response(200, content=b"<html>")), ref)
+    with pytest.raises(RegistryError, match="repository is not on the registry"):
+        await list_tags(_registry(lambda r: httpx.Response(404)), ref)
+
+
+def _versioned_registry(tags: list[str], digest: str = INDEX) -> Any:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/tags/list"):
+            return httpx.Response(200, json={"tags": tags})
+        return httpx.Response(200, headers={"docker-content-digest": digest})
+
+    return handler
+
+
+async def test_a_version_pin_that_never_moves_still_learns_about_newer_versions() -> None:
+    client = FakeClient(
+        [img(NEW_ID, ["postgres:16.4"], ["postgres@" + INDEX])],
+        [ctr("db", "postgres:16.4", NEW_ID)],
+    )
+    svc = _service(client, _versioned_registry(POSTGRES), registry_check=True)
+    await svc.refresh()
+    await svc.check_due(utcnow(), pause_s=0)
+    report = svc.report()
+    row = report.images[0]
+    assert row.status == "up_to_date"  # the tag has not moved...
+    assert (row.newer, row.newer_major) == ("16.6", "17.2")  # ...but there is newer
+    assert report.newer_count == 1 and report.newer_major_count == 1 and report.majors
+
+    svc.cfg = ImagesConfig(enabled=True, registry_check=True, majors=False)
+    report = svc.report()
+    assert report.images[0].newer_major is None and report.newer_major_count == 0
+    assert report.images[0].newer == "16.6"
+
+    svc.cfg = ImagesConfig(enabled=True, registry_check=False)
+    assert svc.report().images[0].newer is None  # nothing remote without the check
+
+
+async def test_tag_and_digest_pins_are_checked_against_their_tag() -> None:
+    pin = f"docker.io/library/nginx:1.27@{INDEX}"
+    client = FakeClient([img(NEW_ID, [], ["nginx@" + INDEX])], [ctr("web", pin, NEW_ID)])
+    svc = _service(client, _versioned_registry(["1.27", "1.28", "2.0"]), registry_check=True)
+    await svc.refresh()
+    assert [r.key for r in svc.due(utcnow())] == ["docker.io/library/nginx:1.27"]
+    await svc.check_due(utcnow(), pause_s=0)
+    row = svc.report().images[0]
+    assert row.status == "pinned" and row.detail == "the tag still points to the pinned digest"
+    assert (row.newer, row.newer_major) == ("1.28", "2.0")
+
+    moved = _service(client, _versioned_registry(["1.27"], digest=NEWER), registry_check=True)
+    await moved.refresh()
+    await moved.check_due(utcnow(), pause_s=0)
+    row = moved.report().images[0]
+    assert row.status == "update_available"
+    assert row.detail == "the tag has moved on from the pinned digest"
+
+
+async def test_one_tag_list_per_repository_and_its_failure_is_shown() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/tags/list"):
+            return httpx.Response(429)
+        return httpx.Response(200, headers={"docker-content-digest": INDEX})
+
+    client = FakeClient(
+        [
+            img(NEW_ID, ["postgres:16.4"], ["postgres@" + INDEX]),
+            img(OLD_ID, ["postgres:15.8"], ["postgres@" + INDEX]),
+        ],
+        [],
+    )
+    svc = _service(client, handler, registry_check=True)
+    await svc.refresh()
+    await svc.check_due(utcnow(), pause_s=0)
+    assert calls.count("/v2/library/postgres/tags/list") == 1
+    row = svc.report().images[0]
+    assert row.status == "up_to_date" and row.detail == "versions: rate-limited by the registry"
+    assert svc.due(utcnow() + timedelta(minutes=61)) != []  # retried after an hour
+
+
+def test_migration_v7_keeps_v6_checks_and_adds_the_version_columns(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "v6.db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:6]:
+        conn.executescript(step)
+    conn.execute(
+        "INSERT INTO image_checks VALUES ('docker.io/library/nginx:1', "
+        "'2026-12-22T00:00:00.000000+00:00', ?, NULL)",
+        (INDEX,),
+    )
+    conn.execute("PRAGMA user_version=6")
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS)
+    assert store.image_checks()["docker.io/library/nginx:1"][1:] == (INDEX, None, None, None, None)
+    store.save_image_check("docker.io/library/nginx:1", utcnow(), INDEX, None, newer="1.2")
+    assert store.image_checks()["docker.io/library/nginx:1"][3] == "1.2"
+
+
+def test_majors_are_shown_by_default() -> None:
+    assert Config().images.majors is True
+    assert parse_config({"images": {"majors": False}}).images.majors is False

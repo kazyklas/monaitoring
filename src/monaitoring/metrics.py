@@ -374,6 +374,15 @@ class StateCollector(Collector):
             for image_status, n in sorted(report.counts.items()):
                 images.add_metric([image_status], n)
             yield images
+            newer = GaugeMetricFamily(
+                "monaitoring_images_newer_version",
+                "Images with a version tag for which the registry has a newer version, in the "
+                "same major or in a higher one (only with images.registry_check).",
+                labels=["scope"],
+            )
+            newer.add_metric(["same_major"], report.newer_count)
+            newer.add_metric(["new_major"], report.newer_major_count)
+            yield newer
             yield GaugeMetricFamily(
                 "monaitoring_containers_recreate_needed",
                 "Containers still running an older image than their tag now points to.",

@@ -1,5 +1,7 @@
 import {
   ArrowUpCircle,
+  ArrowUpRight,
+  ChevronsUp,
   CheckCircle2,
   CircleDashed,
   CircleHelp,
@@ -19,7 +21,7 @@ import { cn } from "@/lib/utils";
 
 // Never colour alone: every status has an icon and a word.
 export const IMAGE_STATUS: Record<ImageStatus, { label: string; color: string; icon: LucideIcon }> = {
-  update_available: { label: "Update available", color: "border-warn/40 bg-warn/10 text-warn", icon: ArrowUpCircle },
+  update_available: { label: "Newer image", color: "border-warn/40 bg-warn/10 text-warn", icon: ArrowUpCircle },
   up_to_date: { label: "Up to date", color: "border-ok/30 bg-ok/10 text-ok", icon: CheckCircle2 },
   pinned: { label: "Pinned", color: "text-fg-2", icon: Pin },
   local: { label: "Local", color: "text-fg-2", icon: HardDrive },
@@ -27,7 +29,35 @@ export const IMAGE_STATUS: Record<ImageStatus, { label: string; color: string; i
   unknown: { label: "Unknown", color: "text-muted", icon: CircleHelp },
 };
 
-type Filter = "all" | "updates" | "recreate" | "used";
+type Filter = "all" | "updates" | "versions" | "recreate" | "used";
+
+const TITLES: Record<Filter, string> = {
+  all: "All images",
+  updates: "Tag moved to a newer image",
+  versions: "Newer versions",
+  recreate: "Recreate needed",
+  used: "In use",
+};
+
+function NewerCell({ row }: { row: ImageRow }) {
+  if (!row.newer && !row.newer_major) return <span className="text-fg-2">-</span>;
+  return (
+    <div className="flex flex-col items-start gap-1">
+      {row.newer && (
+        <Badge className="status-mark border-warn/40 bg-warn/10 whitespace-nowrap text-warn" title="Newest version in the same major">
+          <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
+          <span className="num">{row.newer}</span>
+        </Badge>
+      )}
+      {row.newer_major && (
+        <Badge className="status-mark border-accent/40 bg-accent-soft whitespace-nowrap text-accent" title="Newest version in a higher major: may need a migration">
+          <ChevronsUp className="size-3.5 shrink-0" aria-hidden />
+          major <span className="num">{row.newer_major}</span>
+        </Badge>
+      )}
+    </div>
+  );
+}
 
 function StatusBadge({ row }: { row: ImageRow }) {
   const s = IMAGE_STATUS[row.status];
@@ -62,12 +92,14 @@ export function ImagesPage() {
 
   const rows = data.images.filter((r) => {
     if (filter === "updates") return r.status === "update_available";
+    if (filter === "versions") return r.newer != null || r.newer_major != null;
     if (filter === "recreate") return r.recreate.length > 0;
     if (filter === "used") return r.containers.length > 0;
     return true;
   });
   const used = data.images.filter((r) => r.containers.length > 0).length;
   const recreateRows = data.images.filter((r) => r.recreate.length > 0).length;
+  const versionRows = data.images.filter((r) => r.newer != null || r.newer_major != null).length;
 
   return (
     <div className="flex flex-col gap-4">
@@ -85,7 +117,8 @@ export function ImagesPage() {
           onChange={setFilter}
           items={[
             { value: "all", label: "All", count: data.images.length },
-            { value: "updates", label: "Updates", count: data.counts.update_available },
+            { value: "updates", label: "Newer image", count: data.counts.update_available },
+            { value: "versions", label: "Newer versions", count: versionRows },
             { value: "recreate", label: "Recreate", count: recreateRows },
             { value: "used", label: "In use", count: used },
           ]}
@@ -110,7 +143,7 @@ export function ImagesPage() {
       <Card>
         <CardHeader>
           <CardTitle>
-            {filter === "all" ? "All images" : filter === "updates" ? "Updates available" : filter === "recreate" ? "Recreate needed" : "In use"}
+            {TITLES[filter]}
           </CardTitle>
           <span className="num text-xs text-fg-2">{rows.length}</span>
         </CardHeader>
@@ -121,13 +154,14 @@ export function ImagesPage() {
             </p>
           ) : (
             <div className="-mx-5 overflow-x-auto">
-              <table className="w-full min-w-[720px] text-sm">
+              <table className="w-full min-w-[860px] text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-fg-2">
                     <th className="px-5 py-2 font-medium">Image</th>
                     <th className="px-3 py-2 font-medium">Used by</th>
                     <th className="px-3 py-2 font-medium">Created</th>
                     <th className="px-3 py-2 text-right font-medium">Size</th>
+                    <th className="px-3 py-2 font-medium">Newer version</th>
                     <th className="px-5 py-2 font-medium">Status</th>
                   </tr>
                 </thead>
@@ -161,6 +195,9 @@ export function ImagesPage() {
                         {r.created ? ago(r.created) : "-"}
                       </td>
                       <td className="num px-3 py-2.5 text-right whitespace-nowrap text-fg-2">{bytes(r.size_bytes)}</td>
+                      <td className="px-3 py-2.5">
+                        <NewerCell row={r} />
+                      </td>
                       <td className="px-5 py-2.5">
                         <StatusBadge row={r} />
                         {r.detail && r.status !== "update_available" && <div className="mt-1 max-w-[260px] text-[11px] text-fg-2">{r.detail}</div>}

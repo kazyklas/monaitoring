@@ -304,6 +304,10 @@ export interface ImageRow {
   status: ImageStatus;
   detail: string | null;
   checked_at: string | null;
+  /** The newest version tag in the same major (16.4 -> 16.6); version tags only. */
+  newer: string | null;
+  /** The newest version tag in a higher major (16.4 -> 17.2), with images.majors. */
+  newer_major: string | null;
 }
 
 export interface ImagesReport {
@@ -314,5 +318,8 @@ export interface ImagesReport {
   refreshed_at: string | null;
   counts: Record<ImageStatus, number>;
   recreate_count: number;
+  newer_count: number;
+  newer_major_count: number;
+  majors: boolean;
   images: ImageRow[];
 }

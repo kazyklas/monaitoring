@@ -378,7 +378,10 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
 function ImagesCard() {
   const { data } = useLiveQuery<ImagesReport>("/api/images", ["images"]);
   if (!data?.enabled) return null;
-  const updates = data.counts.update_available;
+  // A tag that moved, or a version tag with a newer version: either way, something to pull.
+  const updates = data.images.filter(
+    (r) => r.status === "update_available" || r.newer != null || r.newer_major != null,
+  ).length;
   return (
     <Card>
       <CardHeader>

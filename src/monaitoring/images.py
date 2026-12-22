@@ -7,6 +7,10 @@ Two answers per image tag, from two places:
 - Remote and opt-in (`images.registry_check`): a HEAD request for the tag's manifest on its
   registry, compared with the image's local repo digests. Nothing is ever pulled.
 
+Also opt-in with the registry check: for a version tag (`postgres:16.4`, `v1.65.1-noble`),
+the repository's tag list says whether a newer version exists, in the same major or a new
+one. A version tag never moves, so the digest check alone calls it up to date forever.
+
 The remote digest may be a multi-arch index or a single-platform manifest, depending on
 the registry; Docker and Podman both keep the index digest of an image pulled by tag
 (Podman keeps the platform one too), so a match against *any* local repo digest of that
@@ -20,11 +24,12 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from typing import Any, Literal
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -60,6 +65,8 @@ MAX_CHECKS_PER_PASS = 20  # spreads a host with many images over several passes
 CHECK_PAUSE_S = 1.0
 ERROR_RETRY_S = 3600  # a failed check is retried sooner than a good one is repeated
 CHECK_KEEP = timedelta(days=30)
+TAGS_PAGE_SIZE = 1000
+MAX_TAG_PAGES = 20  # 20,000 tags: more than any public image has
 
 _COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 _REPO_RE = re.compile(rf"^{_COMPONENT}(?:/{_COMPONENT})*$")
@@ -68,6 +75,13 @@ _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _DIGEST_RE = re.compile(r"^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,}$")
 _IMAGE_ID_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{12,64}$")
 _AUTH_PARAM_RE = re.compile(r'(\w+)="([^"]*)"')
+_NEXT_LINK_RE = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?')
+_VERSION_RE = re.compile(r"^(v?)(\d{1,9}(?:\.\d{1,9}){0,3})((?:[-_+.][A-Za-z0-9._+-]*)?)$")
+_PRERELEASE_RE = re.compile(
+    r"(?:^|[-_.+])(?:rc|alpha|beta|dev|pre|preview|snapshot|nightly|canary|test|edge|next|"
+    r"unstable|experimental)\d*(?:$|[-_.+])",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +100,11 @@ class Ref:
     @property
     def key(self) -> str:
         return f"{self.name}@{self.digest}" if self.digest else f"{self.name}:{self.tag}"
+
+    @property
+    def tag_key(self) -> str | None:
+        """name:tag, also for `name:tag@digest`: what the registry checks are keyed by."""
+        return f"{self.name}:{self.tag}" if self.tag else None
 
     @property
     def api_host(self) -> str:
@@ -164,30 +183,56 @@ async def _anonymous_token(
     return token if isinstance(token, str) and token else None
 
 
+class _Registry:
+    """Requests about one repository. The anonymous token is fetched on the first 401 and
+    reused, so a digest check and a paged tag list cost one token request."""
+
+    def __init__(self, http: httpx.AsyncClient, ref: Ref, timeout_s: float) -> None:
+        self.http = http
+        self.ref = ref
+        self.timeout_s = timeout_s
+        self.token: str | None = None
+        self.tried_token = False
+
+    async def request(self, method: str, url: str, headers: dict[str, str]) -> httpx.Response:
+        resp = await self._send(method, url, headers)
+        if resp.status_code == 401 and not self.tried_token:
+            self.tried_token = True
+            self.token = await _anonymous_token(
+                self.http, resp.headers.get("www-authenticate", ""), self.ref, self.timeout_s
+            )
+            if self.token:
+                resp = await self._send(method, url, headers)
+        return resp
+
+    async def _send(self, method: str, url: str, headers: dict[str, str]) -> httpx.Response:
+        h = dict(headers)
+        if self.token:
+            h["Authorization"] = f"Bearer {self.token}"
+        return await self.http.request(
+            method, url, headers=h, timeout=self.timeout_s, follow_redirects=False
+        )
+
+
 async def remote_digest(
-    http: httpx.AsyncClient, ref: Ref, timeout_s: float = REGISTRY_TIMEOUT_S
+    http: httpx.AsyncClient,
+    ref: Ref,
+    timeout_s: float = REGISTRY_TIMEOUT_S,
+    session: _Registry | None = None,
 ) -> str:
     """The digest the registry has for `ref`'s tag now. HEAD only, unless the registry
     leaves out Docker-Content-Digest; then one GET of the (small) manifest is hashed."""
     assert ref.tag is not None
+    reg = session or _Registry(http, ref, timeout_s)
     url = f"https://{ref.api_host}/v2/{ref.repository}/manifests/{ref.tag}"
     headers = {"Accept": MANIFEST_TYPES}
     try:
-        resp = await http.head(url, headers=headers, timeout=timeout_s, follow_redirects=False)
-        if resp.status_code == 401:
-            token = await _anonymous_token(
-                http, resp.headers.get("www-authenticate", ""), ref, timeout_s
-            )
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-                resp = await http.head(
-                    url, headers=headers, timeout=timeout_s, follow_redirects=False
-                )
-        _raise_for(resp)
+        resp = await reg.request("HEAD", url, headers)
+        _raise_for(resp, "the tag is not on the registry (any more)")
         digest = str(resp.headers.get("docker-content-digest", "")).strip()
         if not digest:
-            resp = await http.get(url, headers=headers, timeout=timeout_s, follow_redirects=False)
-            _raise_for(resp)
+            resp = await reg.request("GET", url, headers)
+            _raise_for(resp, "the tag is not on the registry (any more)")
             if len(resp.content) > MAX_MANIFEST_BYTES:
                 raise RegistryError("the registry sent an oversized manifest")
             digest = "sha256:" + hashlib.sha256(resp.content).hexdigest()
@@ -198,16 +243,116 @@ async def remote_digest(
     return digest
 
 
-def _raise_for(resp: httpx.Response) -> None:
+async def list_tags(
+    http: httpx.AsyncClient,
+    ref: Ref,
+    timeout_s: float = REGISTRY_TIMEOUT_S,
+    session: _Registry | None = None,
+) -> list[str]:
+    """Every tag of `ref`'s repository, following the registry's `Link: rel="next"` pages
+    (on the same host only)."""
+    reg = session or _Registry(http, ref, timeout_s)
+    url = f"https://{ref.api_host}/v2/{ref.repository}/tags/list?n={TAGS_PAGE_SIZE}"
+    tags: list[str] = []
+    try:
+        for _ in range(MAX_TAG_PAGES):
+            resp = await reg.request("GET", url, {"Accept": "application/json"})
+            _raise_for(resp, "the repository is not on the registry")
+            data = resp.json()
+            page = data.get("tags") if isinstance(data, dict) else None
+            tags += [t for t in page or [] if isinstance(t, str)]
+            next_url = _next_page(resp.headers.get("link", ""), url, ref.api_host)
+            if next_url is None:
+                break
+            url = next_url
+    except httpx.HTTPError as exc:
+        raise RegistryError(f"registry unreachable ({type(exc).__name__})") from None
+    except ValueError:
+        raise RegistryError("the registry sent an invalid tag list") from None
+    return tags
+
+
+def _next_page(link: str, current: str, host: str) -> str | None:
+    match = _NEXT_LINK_RE.search(link)
+    if not match:
+        return None
+    url = urljoin(current, match.group(1))
+    parts = urlsplit(url)
+    # The token goes with the request: never follow a page link to another host or to http.
+    return url if parts.scheme == "https" and parts.netloc == host else None
+
+
+def _raise_for(resp: httpx.Response, missing: str) -> None:
     code = resp.status_code
     if code in (401, 403):
         raise RegistryError("the registry needs credentials (private image?)")
     if code == 404:
-        raise RegistryError("the tag is not on the registry (any more)")
+        raise RegistryError(missing)
     if code == 429:
         raise RegistryError("rate-limited by the registry")
     if code >= 300:
         raise RegistryError(f"the registry answered HTTP {code}")
+
+
+# -- versions --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Version:
+    """A version tag split up: `v1.65.1-noble` is prefix `v`, numbers (1, 65, 1), variant
+    `-noble`. Only tags of the same kind (prefix, precision, variant) are compared, so
+    `16-alpine` is never "updated" to `16.6-bookworm`, nor `3.12-slim` to `3.13.1-slim`."""
+
+    prefix: str
+    numbers: tuple[int, ...]
+    variant: str  # the suffix with its digits masked: -alpine3.20 and -alpine3.21 match
+    suffix_numbers: tuple[int, ...]  # those digits, so the newest of equal versions wins
+
+    @property
+    def kind(self) -> tuple[str, int, str]:
+        return (self.prefix, len(self.numbers), self.variant)
+
+
+def parse_version(tag: str) -> Version | None:
+    """None for tags that are no version (`latest`, `stable`, a commit hash) and for
+    pre-releases (`rc1`, `beta`, `dev`, ...)."""
+    match = _VERSION_RE.fullmatch(tag)
+    if match is None:
+        return None
+    prefix, numbers, suffix = match.groups()
+    if _PRERELEASE_RE.search(suffix):
+        return None
+    return Version(
+        prefix,
+        tuple(int(n) for n in numbers.split(".")),
+        re.sub(r"\d+", "#", suffix.lower()),
+        tuple(int(n) for n in re.findall(r"\d+", suffix)),
+    )
+
+
+def newer_versions(tag: str, tags: Iterable[str]) -> tuple[str | None, str | None]:
+    """(the newest version in the same major, the newest in a higher major), each None
+    when there is none. `tag` itself must be a version."""
+    current = parse_version(tag)
+    if current is None:
+        return None, None
+    same: tuple[Version, str] | None = None
+    major: tuple[Version, str] | None = None
+    width = len(str(current.numbers[0]))
+    for candidate_tag in tags:
+        cand = parse_version(candidate_tag)
+        if cand is None or cand.kind != current.kind or cand.numbers <= current.numbers:
+            continue
+        # A date tag (20240601) is no new major of `16`: it is another numbering.
+        if len(str(cand.numbers[0])) > width + 1:
+            continue
+        rank = (cand.numbers, cand.suffix_numbers)
+        if cand.numbers[0] == current.numbers[0]:
+            if same is None or rank > (same[0].numbers, same[0].suffix_numbers):
+                same = (cand, candidate_tag)
+        elif major is None or rank > (major[0].numbers, major[0].suffix_numbers):
+            major = (cand, candidate_tag)
+    return (same[1] if same else None), (major[1] if major else None)
 
 
 # -- the local picture -----------------------------------------------------------------
@@ -301,6 +446,8 @@ class ImageRow(BaseModel):
     status: ImageStatus
     detail: str | None
     checked_at: datetime | None
+    newer: str | None  # the newest version tag in the same major (version tags only)
+    newer_major: str | None  # the newest in a higher major (with images.majors)
 
 
 class ImagesReport(BaseModel):
@@ -311,10 +458,24 @@ class ImagesReport(BaseModel):
     refreshed_at: datetime | None
     counts: dict[str, int]
     recreate_count: int
+    newer_count: int  # images with a newer version in the same major
+    newer_major_count: int  # images with a newer major (0 without images.majors)
+    majors: bool
     images: list[ImageRow]
 
 
-Check = tuple[datetime, str | None, str | None]  # checked_at, digest, error
+@dataclass(frozen=True)
+class Check:
+    at: datetime
+    digest: str | None
+    error: str | None
+    newer: str | None = None
+    newer_major: str | None = None
+    tags_error: str | None = None
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.error or self.tags_error)
 
 
 def status_of(
@@ -322,25 +483,42 @@ def status_of(
 ) -> tuple[ImageStatus, str | None]:
     if row.ref is None:
         return "local", "untagged image"
-    if row.ref.digest:
-        return "pinned", "referenced by digest, never changes"
+    if row.ref.digest and not row.ref.tag:
+        return "pinned", "referenced by digest only: no tag to compare"
     if row.ref.registry == "localhost":  # Podman names images built here localhost/...
         return "local", "built or loaded here"
     if row.ref.local:
         return "local", "from a registry on this host"
-    own = row.own_digests
+    pinned = row.ref.digest
+    own = {pinned} if pinned else row.own_digests
     if not own:
         return "local", "built or loaded here: no registry digest to compare"
     if not registry_check:
-        return "unchecked", None
+        return ("pinned", "referenced by tag and digest") if pinned else ("unchecked", None)
     if check is None:
-        return "unchecked", "not checked yet"
-    _, digest, error = check
-    if error or not digest:
-        return "unknown", error or "no digest"
-    if digest in own:
-        return "up_to_date", None
+        return ("pinned", "not checked yet") if pinned else ("unchecked", "not checked yet")
+    if check.error or not check.digest:
+        return "unknown", check.error or "no digest"
+    if check.digest in own:
+        return (
+            ("pinned", "the tag still points to the pinned digest")
+            if pinned
+            else (
+                "up_to_date",
+                None,
+            )
+        )
+    if pinned:
+        return "update_available", "the tag has moved on from the pinned digest"
     return "update_available", "the registry has a newer image for this tag"
+
+
+def checkable(row: LocalImage) -> bool:
+    """A tag on a registry elsewhere, with a digest to compare with."""
+    ref = row.ref
+    if ref is None or not ref.tag or ref.local:
+        return False
+    return bool(ref.digest or row.own_digests)
 
 
 class Images:
@@ -362,7 +540,9 @@ class Images:
         self.rows: list[LocalImage] = []
         self.error: str | None = None
         self.refreshed_at: datetime | None = None
-        self.checks: dict[str, Check] = store.image_checks()
+        self.checks: dict[str, Check] = {
+            key: Check(*values) for key, values in store.image_checks().items()
+        }
 
     def ignored(self, row: LocalImage) -> bool:
         names = [row.reference] + ([row.ref.key, row.ref.name] if row.ref else [])
@@ -398,39 +578,71 @@ class Images:
         """Tags to ask the registry about now; images in use first."""
         out: dict[str, tuple[bool, Ref]] = {}
         for row in self.rows:
+            if not checkable(row) or self.ignored(row):
+                continue
             ref = row.ref
-            if ref is None or ref.digest or ref.local or not row.own_digests:
-                continue
-            if self.ignored(row):
-                continue
-            check = self.checks.get(ref.key)
+            assert ref is not None and ref.tag_key is not None
+            key = ref.tag_key
+            check = self.checks.get(key)
             if check is not None:
-                at, _, error = check
-                wait = min(self.cfg.check_interval_s, ERROR_RETRY_S) if error else None
-                if now - at < timedelta(seconds=wait or self.cfg.check_interval_s):
+                wait = self.cfg.check_interval_s
+                if check.failed:
+                    wait = min(wait, ERROR_RETRY_S)
+                if now - check.at < timedelta(seconds=wait):
                     continue
-            used = bool(row.containers) or out.get(ref.key, (False, ref))[0]
-            out[ref.key] = (used, ref)
+            # Check the tag itself, not the pin: name:tag@digest asks about name:tag.
+            plain = Ref(ref.registry, ref.repository, ref.tag, None)
+            used = bool(row.containers) or out.get(key, (False, plain))[0]
+            out[key] = (used, plain)
         return [ref for _, ref in sorted(out.values(), key=lambda u: (not u[0], u[1].key))]
 
     async def check_due(
         self, now: datetime, limit: int = MAX_CHECKS_PER_PASS, pause_s: float = CHECK_PAUSE_S
     ) -> int:
         refs = self.due(now)[:limit]
+        tag_lists: dict[str, list[str] | RegistryError] = {}  # one listing per repository
         for i, ref in enumerate(refs):
             if i:
                 await asyncio.sleep(pause_s)
-            digest: str | None = None
-            error: str | None = None
-            try:
-                digest = await remote_digest(self.http, ref)
-            except RegistryError as exc:
-                error = str(exc)
-                log.info("images: %s: %s", ref.key, error)
-            when = utcnow()
-            self.store.save_image_check(ref.key, when, digest, error)
-            self.checks[ref.key] = (when, digest, error)
+            check = await self._check(ref, tag_lists)
+            key = ref.key
+            self.store.save_image_check(
+                key,
+                check.at,
+                check.digest,
+                check.error,
+                newer=check.newer,
+                newer_major=check.newer_major,
+                tags_error=check.tags_error,
+            )
+            self.checks[key] = check
         return len(refs)
+
+    async def _check(self, ref: Ref, tag_lists: dict[str, list[str] | RegistryError]) -> Check:
+        assert ref.tag is not None
+        session = _Registry(self.http, ref, REGISTRY_TIMEOUT_S)
+        digest: str | None = None
+        error: str | None = None
+        try:
+            digest = await remote_digest(self.http, ref, session=session)
+        except RegistryError as exc:
+            error = str(exc)
+            log.info("images: %s: %s", ref.key, error)
+        newer = newer_major = tags_error = None
+        if parse_version(ref.tag) is not None:
+            tags = tag_lists.get(ref.name)
+            if tags is None:
+                try:
+                    tags = await list_tags(self.http, ref, session=session)
+                except RegistryError as exc:
+                    tags = exc
+                    log.info("images: tags of %s: %s", ref.name, exc)
+                tag_lists[ref.name] = tags
+            if isinstance(tags, RegistryError):
+                tags_error = str(tags)
+            else:
+                newer, newer_major = newer_versions(ref.tag, tags)
+        return Check(utcnow(), digest, error, newer, newer_major, tags_error)
 
     async def run_forever(self) -> None:
         while True:
@@ -448,14 +660,24 @@ class Images:
     def report(self) -> ImagesReport:
         counts = dict.fromkeys(STATUSES, 0)
         rows: list[ImageRow] = []
-        recreate = 0
+        recreate = newer_count = major_count = 0
+        majors = self.cfg.majors
         for row in self.rows:
             if self.ignored(row):
                 continue
-            check = self.checks.get(row.ref.key) if row.ref else None
+            check = None
+            if checkable(row) and row.ref is not None and row.ref.tag_key:
+                check = self.checks.get(row.ref.tag_key)
             status, detail = status_of(row, self.cfg.registry_check, check)
             counts[status] += 1
             recreate += len(row.recreate)
+            on = self.cfg.registry_check and check is not None
+            newer = check.newer if on and check else None
+            newer_major = check.newer_major if on and check and majors else None
+            newer_count += newer is not None
+            major_count += newer_major is not None
+            if on and check and check.tags_error and status != "unknown":
+                detail = f"versions: {check.tags_error}"
             rows.append(
                 ImageRow(
                     reference=row.reference,
@@ -468,9 +690,9 @@ class Images:
                     recreate=row.recreate,
                     status=status,
                     detail=detail,
-                    checked_at=check[0]
-                    if check and status in ("up_to_date", "update_available", "unknown")
-                    else None,
+                    checked_at=check.at if on and check else None,
+                    newer=newer,
+                    newer_major=newer_major,
                 )
             )
         return ImagesReport(
@@ -481,6 +703,9 @@ class Images:
             refreshed_at=self.refreshed_at,
             counts=counts,
             recreate_count=recreate,
+            newer_count=newer_count,
+            newer_major_count=major_count,
+            majors=majors,
             images=rows,
         )
 
@@ -494,5 +719,8 @@ def disabled_report() -> ImagesReport:
         refreshed_at=None,
         counts=dict.fromkeys(STATUSES, 0),
         recreate_count=0,
+        newer_count=0,
+        newer_major_count=0,
+        majors=False,
         images=[],
     )

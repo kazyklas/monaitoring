@@ -660,6 +660,7 @@ socket proxy is the safe way to give it access.
 images:
   enabled: true          # off by default
   registry_check: true   # opt-in: ask the registries whether a tag has a newer image
+  majors: true           # with registry_check: also show newer major versions
   ignore: ["localhost/*"]
 ```
 
@@ -677,9 +678,22 @@ detector (`detectors.containers.sockets`), with GET requests only, every 5 min
   12 h (`check_interval_s: 43200`), a failed check is retried after 1 h, at most 20 checks
   run per pass, 1 s apart, and the results are kept in the database, so a restart does not
   ask every registry again. Docker Hub does not count HEAD requests against its pull limit.
+- **Newer version** (with `registry_check`): a version tag never moves, so `postgres:16.4`
+  is "up to date" by digest forever. For a version tag, monaitoring also reads the
+  repository's tag list (one listing per repository per pass, pages followed on the same
+  host only) and shows the newest version in the same major (`16.6`) and, separately, the
+  newest in a higher major (`17.2`), which usually needs a migration (`majors: false`
+  hides those). Only tags of the same kind are compared: the same prefix (`v`), the same
+  number of parts and the same variant, so `16-alpine` goes to `18-alpine` and never to
+  `16.6-bookworm`, and `3.12-slim` to `3.14-slim`, not `3.13.1-slim`. Pre-releases (`rc`,
+  `beta`, `alpha`, `dev`, ...) and tags that are no version (`latest`, `stable`, a commit
+  hash) are skipped. A major-only tag such as `16-alpine` only gets new majors: it already
+  follows 16.x through the digest check.
 
-Every image gets one status: `up_to_date`, `update_available`, `pinned` (referenced by
-digest), `local` (built or loaded here, Podman's `localhost/...`, or a registry on this
+Every image gets one status: `up_to_date`, `update_available` ("Newer image": the tag
+now points to another image), `pinned` (referenced by digest; with a tag as well,
+`nginx:1.27@sha256:...`, the tag is checked and the status turns `update_available` when
+the tag moves off the pinned digest), `local` (built or loaded here, Podman's `localhost/...`, or a registry on this
 host: nothing to compare with), `unchecked` (the registry check is off, or has not run
 yet) or `unknown` (the check failed: a private image, a rate limit or an unreachable
 registry; the reason is shown). A multi-arch image counts as up to date when the
@@ -687,8 +701,10 @@ registry's digest matches *any* of the image's local digests for that repository
 keeps the index digest, Podman the index and the platform one.
 
 Neither status opens an incident: an outdated image is not an outage. They show on the
-Images page, in a card on the overview, through `GET /api/images` and as metrics
-(`monaitoring_images`, `monaitoring_containers_recreate_needed`). The registry check is
+Images page (filters for newer images, newer versions, recreate needed and in use), in a
+card on the overview, through `GET /api/images` (`newer`, `newer_major` per image) and as
+metrics (`monaitoring_images`, `monaitoring_images_newer_version`,
+`monaitoring_containers_recreate_needed`). The registry check is
 the only part of monaitoring that contacts registries, so it stays a separate opt-in. With
 a socket proxy, give it `IMAGES=1` next to `CONTAINERS=1`, or the page shows "refused
 the image list (HTTP 403)". Private registries show as `unknown` for now; `ignore`
@@ -955,6 +971,7 @@ export it anywhere with OTLP; the names follow the
 | `monaitoring_heartbeat_last_success_timestamp_seconds` | gauge | | Last successful dead-man's-switch ping (after the first one). |
 | `monaitoring_digest_last_sent_timestamp_seconds` | gauge | | Last daily digest (only with `digest.enabled`). |
 | `monaitoring_images` | gauge | `status` (up_to_date, update_available, pinned, local, unchecked, unknown) | Container images by status (only with `images.enabled`). |
+| `monaitoring_images_newer_version` | gauge | `scope` (same_major, new_major) | Images whose version tag has a newer version (only with `images.registry_check`). |
 | `monaitoring_containers_recreate_needed` | gauge | | Containers running an older image than their tag points to (only with `images.enabled`). |
 
 Plus the standard `process_*` and `python_*` metrics. Labels only ever hold values that come

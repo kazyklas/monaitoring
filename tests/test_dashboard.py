@@ -41,11 +41,16 @@ class Fake:
 
     def __init__(self) -> None:
         self.calls = 0
+        # Set it to hold every answer until the test opens it: an instant fake lets an
+        # investigation finish between two requests on a slow runner.
+        self.gate: asyncio.Event | None = None
 
     async def complete(
         self, system: str, messages: list[dict[str, str]], *, json_output: bool
     ) -> Completion:
         self.calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
         return Completion(json.dumps(GOOD) if json_output else "It exited with code 137.", 10)
 
 
@@ -184,9 +189,11 @@ async def test_investigate_reruns_and_refuses_while_running(app: FastAPI) -> Non
     m = mon(app)
     inc_id = await open_incident(m)
     fake = m.diagnoser.tiers[1]
+    fake.gate = asyncio.Event()  # type: ignore[attr-defined]
     async with client(app, admin(app)) as c:
         r1 = await c.post(f"/api/incidents/{inc_id}/investigate")
-        r2 = await c.post(f"/api/incidents/{inc_id}/investigate")
+        r2 = await c.post(f"/api/incidents/{inc_id}/investigate")  # r1's run is still held
+        fake.gate.set()  # type: ignore[attr-defined]
         await settle(m)
         tier2 = await c.post(f"/api/incidents/{inc_id}/investigate", json={"tier": 2})
     assert r1.status_code == 202

@@ -216,6 +216,13 @@ MIGRATIONS: list[str] = [
         error TEXT
     );
     """,
+    # v7: the newer version tags a check found (same major, higher major), and why the tag
+    # list could not be read.
+    """
+    ALTER TABLE image_checks ADD COLUMN newer TEXT;
+    ALTER TABLE image_checks ADD COLUMN newer_major TEXT;
+    ALTER TABLE image_checks ADD COLUMN tags_error TEXT;
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
@@ -1096,21 +1103,40 @@ class Store:
     # -- image registry checks -----------------------------------------------------------
 
     def save_image_check(
-        self, reference: str, when: datetime, digest: str | None, error: str | None
+        self,
+        reference: str,
+        when: datetime,
+        digest: str | None,
+        error: str | None,
+        *,
+        newer: str | None = None,
+        newer_major: str | None = None,
+        tags_error: str | None = None,
     ) -> None:
         with self._tx() as c:
             c.execute(
-                "INSERT INTO image_checks(reference, checked_at, digest, error) VALUES (?,?,?,?)"
+                "INSERT INTO image_checks(reference, checked_at, digest, error, newer,"
+                " newer_major, tags_error) VALUES (?,?,?,?,?,?,?)"
                 " ON CONFLICT(reference) DO UPDATE SET checked_at=excluded.checked_at,"
-                " digest=excluded.digest, error=excluded.error",
-                (reference, _ts(when), digest, error),
+                " digest=excluded.digest, error=excluded.error, newer=excluded.newer,"
+                " newer_major=excluded.newer_major, tags_error=excluded.tags_error",
+                (reference, _ts(when), digest, error, newer, newer_major, tags_error),
             )
 
-    def image_checks(self) -> dict[str, tuple[datetime, str | None, str | None]]:
-        """reference -> (checked_at, digest, error)."""
+    def image_checks(
+        self,
+    ) -> dict[str, tuple[datetime, str | None, str | None, str | None, str | None, str | None]]:
+        """reference -> (checked_at, digest, error, newer, newer_major, tags_error)."""
         rows = self._all("SELECT * FROM image_checks")
         return {
-            r["reference"]: (datetime.fromisoformat(r["checked_at"]), r["digest"], r["error"])
+            r["reference"]: (
+                datetime.fromisoformat(r["checked_at"]),
+                r["digest"],
+                r["error"],
+                r["newer"],
+                r["newer_major"],
+                r["tags_error"],
+            )
             for r in rows
         }
 
