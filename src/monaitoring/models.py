@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import AwareDatetime, BaseModel, Field
 
@@ -116,6 +117,30 @@ class NotificationRecord(BaseModel):
     state: str
     attempts: int
     last_error: str | None
+
+
+class ServiceLink(BaseModel):
+    """A URL where a person opens a service, e.g. the proxy's public https://jellyfin.example/."""
+
+    url: str
+    source: Literal["caddy", "traefik", "config"]
+
+
+def clean_link(url: str) -> str | None:
+    """`url` without user:password, or None unless it is an absolute http(s) URL. Links end up
+    in an <a href>; anything else (javascript:, data:, relative paths) is dropped."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        return None
+    host = parts.hostname
+    if ":" in host:
+        host = f"[{host}]"  # IPv6 literal
+    netloc = f"{host}:{port}" if port is not None else host
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", parts.query, ""))
 
 
 class ProbeRow(BaseModel):

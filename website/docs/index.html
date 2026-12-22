@@ -97,6 +97,7 @@
           <li><a href="#digest">Digest &amp; heartbeat</a></li>
           <li><a href="#metrics">Prometheus &amp; OTel metrics</a></li>
           <li><a href="#discovery">Route discovery</a></li>
+          <li><a href="#links">Service links</a></li>
         </ul>
         <h5>Use</h5>
         <ul>
@@ -445,15 +446,25 @@ uv run monaitoring run --config examples/monaitoring.yaml</pre>
               <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of the incident when it fails.</td></tr>
               <tr><td><code>expect_status</code></td><td>none</td><td>Exact status required; otherwise anything up to <code>max_ok_status</code> is up.</td></tr>
               <tr><td><code>max_ok_status</code></td><td><code>399</code></td><td>Highest status that counts as up.</td></tr>
+              <tr><td><code>link</code></td><td>none</td><td>Where you open the service (<code>http</code>/<code>https</code> only). Shown on the dashboard, never probed; replaces the discovered <a href="#links">links</a>.</td></tr>
             </tbody>
           </table></div>
+          <p>
+            The top-level <code>links</code> map sets dashboard links per service name (a probe, a systemd unit such as
+            <code>nas.service</code>, a container): one URL or a list of up to 10, <code>http</code> or <code>https</code>
+            only. An entry replaces the discovered links for that name; <code>[]</code> hides them. Default: empty.
+          </p>
 <div class="code"><pre data-lang="yaml">probes:
   - name: jellyfin
     url: http://127.0.0.1:8096/health
+    link: https://jellyfin.example.com/   # shown on the dashboard, not probed
   - name: nextcloud
     url: https://cloud.example.org/status.php
     severity: critical
-    expect_status: 200</pre></div>
+    expect_status: 200
+links:
+  nas.service: https://nas.lan:5001/
+  grafana: [https://grafana.example.com/, https://grafana.lan:3000/]</pre></div>
 
           <h3 id="cfg-detectors">detectors</h3>
           <p>Every detector is on by default (<code>enabled: true</code>) and switches itself off when its source is missing. Each has an <code>interval_s</code>.</p>
@@ -1067,6 +1078,34 @@ scrape_configs:
             errors. A configured probe of the same upstream wins. The public host names are checked by the TLS detector.
             Discovery runs at start and every 5 minutes; when the proxy is unreachable, the last result is kept.
           </p>
+
+          <h3 id="links">Service links</h3>
+          <p>
+            The dashboard links each service to the page where you open it, for example
+            <code>https://jellyfin.example.com/</code>. Discovery keeps every route's public URL; it is shown, never probed.
+          </p>
+          <ul>
+            <li><b>Caddy</b>: <code>https</code>, unless the server has no TLS policy of its own and listens only on the HTTP
+              port (<code>:80</code>, a <code>http://</code> site), has <code>automatic_https.disable</code>, or lists the host
+              in <code>automatic_https.skip</code>. A non-standard listen port (<code>:8443</code>) is kept, and so is a path
+              matcher's prefix (<code>/grafana/*</code> gives <code>/grafana/</code>).</li>
+            <li><b>Traefik</b>: <code>https</code> when the router has <code>tls</code> or one of its entry points serves TLS
+              (read from <code>/api/entrypoints</code>; without it, an entry point named <code>websecure</code> or
+              <code>https</code> counts), else <code>http</code>. A <code>PathPrefix</code> is kept. When a redirect router
+              serves the same host on http, only the https URL is shown.</li>
+          </ul>
+          <p>
+            A route's links go to every probe of the same upstream (a configured probe of <code>127.0.0.1:8096</code> gets
+            Jellyfin's URLs too), and from a probe to the systemd unit and the container with the same name. Names match
+            exactly and case-insensitively, with <code>.service</code> left off a unit's name: the probe
+            <code>jellyfin</code>, the unit <code>jellyfin.service</code> and the container <code>Jellyfin</code> share
+            links; <code>jellyfin-db</code> does not. There is no fuzzy matching.
+          </p>
+          <p>
+            A probe's <code>link</code> and the top-level <code>links</code> map (see <a href="#cfg-probes">probes</a>)
+            replace the discovered links for that name and work for any service. Only <code>http</code> and
+            <code>https</code> URLs are accepted; user names and passwords in a URL are removed before it reaches the API.
+          </p>
         </section>
 
         <!-- ============ Use ============ -->
@@ -1075,7 +1114,8 @@ scrape_configs:
           <p>
             <code>http://127.0.0.1:9130/</code>, on the same port as the API. The <b>Overview</b> banner says whether anything
             is wrong and why; below it are every watched service with its 24 h uptime, the open incidents and the host's
-            vitals. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
+            vitals. A service with a <a href="#links">link</a> has an open button that opens it in a new tab; the tile
+            itself opens the service's page, which lists its links under <b>Open</b>. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
             evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
             keeps past daily digests, and <b>Settings</b> shows the effective config, the notifiers and the admin token
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
@@ -1112,7 +1152,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident. <code>DELETE</code> unmutes.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
-              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history.</td></tr>
+              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history; each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
               <tr><td><code>GET /api/mutes</code></td><td>open</td><td>Active mutes.</td></tr>
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days).</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
@@ -1208,6 +1248,8 @@ auth:
           <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
           <h4>No container incidents</h4>
           <p>Check <code>detectors.containers.sockets</code> and that the service can read the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy.</p>
+          <h4>A service has no link, or the wrong scheme</h4>
+          <p>Discovered links need <code>discovery.caddy</code> or <code>discovery.traefik</code> on, and go only to the probe of that upstream and to a unit or container with exactly the same name (<code>jellyfin.service</code>, container <code>jellyfin</code>). For other names, or when the proxy's scheme is judged wrong (for example TLS ended by another proxy in front), set <code>link:</code> on the probe or an entry in <code>links:</code>; it replaces the discovered links.</p>
           <h4>DNS or probes fail only in the container</h4>
           <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
           <h4>No pushes arrive</h4>

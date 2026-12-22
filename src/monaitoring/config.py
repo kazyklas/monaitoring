@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 RESERVED_KEYS: set[str] = set()
 
 Token = Annotated[str, StringConstraints(min_length=16, max_length=256)]
+LinkName = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 
 class _Section(BaseModel):
@@ -92,6 +93,9 @@ class ProbeConfig(_Section):
     severity: Severity = Severity.MAJOR
     expect_status: int | None = None  # None = any status up to max_ok_status
     max_ok_status: int = Field(default=399, ge=200, le=599)
+    # Where a person opens this service (the dashboard shows it as a link). Replaces the
+    # URL found by discovery. Not probed.
+    link: HttpUrl | None = None
 
 
 class ProbesDetector(_Section):
@@ -603,6 +607,24 @@ class Config(_Section):
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     nixos: NixosConfig = Field(default_factory=NixosConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
+    # Dashboard links per service name (`jellyfin`, `nas.service`, a container name): one URL
+    # or a list. Replaces the links found by discovery for that service; [] hides them.
+    links: dict[LinkName, list[HttpUrl]] = Field(default_factory=dict)
+
+    @field_validator("links", mode="before")
+    @classmethod
+    def _links_as_lists(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: [v] if isinstance(v, str) else v for k, v in value.items()}
+        return value
+
+    @field_validator("links")
+    @classmethod
+    def _few_links(cls, links: dict[str, list[HttpUrl]]) -> dict[str, list[HttpUrl]]:
+        for name, urls in links.items():
+            if len(urls) > 10:
+                raise ValueError(f"links.{name}: at most 10 URLs")
+        return links
 
     @field_validator("probes")
     @classmethod

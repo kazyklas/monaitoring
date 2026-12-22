@@ -314,7 +314,7 @@ CADDY = {
 
 def test_caddy_routes_become_upstream_probes() -> None:
     pairs = caddy_routes(CADDY)
-    assert pairs == [
+    assert [(r.host, r.upstream) for r in pairs] == [
         ("jellyfin.home.example", "127.0.0.1:8096"),
         ("llama.home.example", "127.0.0.1:8081"),
     ]
@@ -341,7 +341,9 @@ def test_traefik_routes() -> None:
     services = [
         {"name": "app@docker", "loadBalancer": {"servers": [{"url": "http://172.17.0.2:80"}]}}
     ]
-    assert traefik_routes(routers, services) == [("app.example.org", "http://172.17.0.2:80")]
+    assert [(r.host, r.upstream) for r in traefik_routes(routers, services)] == [
+        ("app.example.org", "http://172.17.0.2:80")
+    ]
     probes = to_probes(traefik_routes(routers, services), TraefikDiscovery(enabled=True), set())
     assert str(probes[0].url) == "http://172.17.0.2/"
 

@@ -836,19 +836,28 @@ def create_app(
             monitor.config.detectors.dns.names,
             monitor.vitals,
             monitor.diagnoser.enabled,
+            _links(monitor),
         )
 
     @app.get("/api/services")
     async def list_services(monitor: MonitorDep) -> list[ServiceSummary]:
         return dashboard.services(
-            monitor.store, utcnow(), _probe_list(monitor), monitor.config.detectors.dns.names
+            monitor.store,
+            utcnow(),
+            _probe_list(monitor),
+            monitor.config.detectors.dns.names,
+            _links(monitor),
         )
 
     @app.get("/api/services/{name:path}")
     async def get_service(name: str, monitor: MonitorDep) -> ServiceDetail:
         now = utcnow()
         all_services = dashboard.services(
-            monitor.store, now, _probe_list(monitor), monitor.config.detectors.dns.names
+            monitor.store,
+            now,
+            _probe_list(monitor),
+            monitor.config.detectors.dns.names,
+            _links(monitor),
         )
         match = next((x for x in all_services if x.key == name), None) or next(
             (x for x in all_services if x.name == name), None
@@ -1197,6 +1206,18 @@ def _mount_ui(app: FastAPI) -> None:
 
 def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:
     return [(p.name, str(p.url)) for p in monitor.all_probes()]
+
+
+def _links(monitor: Monitor) -> dashboard.LinkTable:
+    """Discovered links per probe (by upstream), then the config's `link:` and `links:`."""
+    probes = monitor.all_probes()
+    return dashboard.LinkTable.build(
+        ((p.name, monitor.discovery.links_for(str(p.url))) for p in probes),
+        [
+            *((p.name, [str(p.link)]) for p in probes if p.link is not None),
+            *((name, [str(u) for u in urls]) for name, urls in monitor.config.links.items()),
+        ],
+    )
 
 
 _UNIT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-_.\\@")

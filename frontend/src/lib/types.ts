@@ -37,6 +37,11 @@ export interface UptimeBucket {
   avg_latency_ms: number | null;
 }
 
+export interface ServiceLink {
+  url: string;
+  source: "caddy" | "traefik" | "config";
+}
+
 export interface Service {
   name: string;
   key: string;
@@ -48,6 +53,7 @@ export interface Service {
   buckets: UptimeBucket[];
   open_incident: number | null;
   last_checked: string | null;
+  links: ServiceLink[];
 }
 
 export interface Disk {

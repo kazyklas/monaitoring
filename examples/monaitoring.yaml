@@ -8,6 +8,12 @@ server:
 probes:
   - name: jellyfin
     url: http://127.0.0.1:8096/health
+    # link: https://jellyfin.example.com/   # the dashboard's "open" link; shown, never probed
+
+# Dashboard links per service name (probe, unit such as nas.service, container); one URL or
+# a list, http(s) only. Replaces the links found by discovery for that name; [] hides them.
+# links:
+#   nas.service: https://nas.lan:5001/
 
 notify:
   - type: ntfy
@@ -32,6 +38,7 @@ detectors:
 # Probe every route of your reverse proxy, without listing them here.
 # discovery:
 #   caddy: { enabled: true, paths: { llama: /health } }   # admin API on 127.0.0.1:2019
+#   # routes' public URLs (https://jellyfin.example.com/) become dashboard links
 #   traefik: { enabled: true, api_url: http://127.0.0.1:8080 }
 
 # Apps that report their own errors over POST /api/events. Generate a token with
