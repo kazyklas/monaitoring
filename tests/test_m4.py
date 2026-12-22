@@ -1,6 +1,7 @@
 """M4: new detectors, route discovery, digest, heartbeat, Gotify/Apprise, schema v4."""
 
 import json
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,7 +27,7 @@ from monaitoring.config import (
     TraefikDiscovery,
     parse_config,
 )
-from monaitoring.containers import ContainerInfo, demux
+from monaitoring.containers import ContainerClient, ContainerInfo, demux, usable_socket
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.journal import JournalDetector as JournalDet
 from monaitoring.detectors.network import NetworkDetector as NetworkDet
@@ -579,3 +580,25 @@ def test_package_changes_from_apt_dnf_pacman(tmp_path: Path) -> None:
     assert [ln for ln in lines if ln.startswith("dnf")] == [
         "dnf 2026-12-22T08:00:00+01:00 SUBDEBUG Upgrade: openssl-3.2-1.x86_64"
     ]
+
+
+def test_container_client_skips_sockets_it_cannot_reach(tmp_path: Path) -> None:
+    """A rootful /run/podman that a non-root user cannot traverse made stat raise and
+    crashed startup; it must count as "no socket" instead."""
+    import socket as socketlib
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    path = locked / "podman.sock"
+    server = socketlib.socket(socketlib.AF_UNIX)
+    server.bind(str(path))
+    try:
+        assert usable_socket(str(path))
+        locked.chmod(0)
+        if os.access(locked, os.X_OK):  # running as root: permissions do not apply
+            pytest.skip("root ignores directory permissions")
+        assert not usable_socket(str(path))
+        assert not ContainerClient([str(path)]).available
+    finally:
+        locked.chmod(0o700)
+        server.close()

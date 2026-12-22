@@ -8,7 +8,6 @@ import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import certifi
@@ -41,9 +40,11 @@ def trust_context() -> ssl.SSLContext:
     would reject every certificate."""
     ctx = ssl.create_default_context()
     for bundle in SYSTEM_BUNDLES:
-        if Path(bundle).is_file():
+        try:
             ctx.load_verify_locations(cafile=bundle)
             break
+        except OSError:  # missing or unreadable; try the next one
+            continue
     ctx.load_verify_locations(cafile=certifi.where())
     return ctx
 

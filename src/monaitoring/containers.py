@@ -9,6 +9,7 @@ root on the host.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import struct
 from dataclasses import dataclass
@@ -38,6 +39,15 @@ class ContainerInfo:
         return "(unhealthy)" in self.status
 
 
+def usable_socket(path: str) -> bool:
+    """A unix socket this user can connect to. A directory it cannot traverse (rootful
+    /run/podman for a non-root user) makes stat raise instead of returning False."""
+    try:
+        return Path(path).is_socket() and os.access(path, os.R_OK | os.W_OK)
+    except OSError:
+        return False
+
+
 def valid_name(name: str) -> bool:
     return bool(_NAME_RE.fullmatch(name))
 
@@ -53,7 +63,7 @@ class ContainerClient:
                 self.endpoint = candidate
                 self._client = httpx.AsyncClient(base_url=candidate.rstrip("/"), timeout=timeout_s)
                 break
-            if Path(candidate).is_socket():
+            if usable_socket(candidate):
                 self.endpoint = candidate
                 self._client = httpx.AsyncClient(
                     transport=httpx.AsyncHTTPTransport(uds=candidate),
