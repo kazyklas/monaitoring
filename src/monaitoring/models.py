@@ -70,6 +70,20 @@ class Signal(BaseModel):
         return fingerprint(self.source, self.subject, self.message)
 
 
+# A mute "forever": stored as a date no clock reaches, so every existing query keeps working.
+FOREVER = datetime(9999, 12, 31, tzinfo=UTC)
+
+
+class HostEvent(BaseModel):
+    """Something that happened to the whole host: a boot, a NixOS configuration activation.
+    Opens a settle period (see settle.py) and explains incidents that follow it."""
+
+    id: int
+    kind: str  # "boot" or "rebuild"
+    ts: AwareDatetime
+    detail: str  # "host boot", "NixOS rebuild to generation 42", ...
+
+
 class Incident(BaseModel):
     id: int
     fingerprint: str
@@ -87,12 +101,15 @@ class Incident(BaseModel):
     user_state: UserState | None = None
     muted: bool = False
     muted_until: AwareDatetime | None = None  # incident-level mute; ends with the incident
+    # The boot or rebuild this incident opened shortly after, if any (settle.attribute_s).
+    host_event: HostEvent | None = None
 
 
 class MuteRecord(BaseModel):
     key: str
     until: AwareDatetime
     by: str | None = None
+    forever: bool = False  # `until` is FOREVER: stays until someone clears it
 
 
 class SignalRecord(BaseModel):

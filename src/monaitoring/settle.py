@@ -1,0 +1,284 @@
+"""Settle periods: stay quiet while the host comes up after a boot or a NixOS rebuild.
+
+Right after a boot, services take minutes to start; after `nixos-rebuild switch` (or
+`test`), the changed units restart. Both turn the dashboard red for a while without anyone
+having to act. Watchers notice these host events cheaply (a few file reads per sweep) and
+record them in the store; while an event's window is open, the engine opens incidents as
+usual but holds every notification and diagnosis, and announces what is still failing in
+one summary when the window closes.
+
+A restart of monaitoring itself is not a host event: the boot is identified by the
+kernel's boot id and boot time, so an old boot never opens a new quiet period. The start-up
+baseline (units already failed when monaitoring started) still applies, as before.
+
+Watchers are pluggable (`HostWatcher`); non-NixOS hosts get boot detection only.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Protocol
+
+from pydantic import AwareDatetime, BaseModel
+
+from . import host
+from .config import SettleConfig
+from .models import HostEvent, Severity
+from .store import Store
+
+log = logging.getLogger(__name__)
+
+# Read at call time, so tests (and odd hosts) can point them elsewhere.
+PROC_DIR = Path("/proc")
+CURRENT_SYSTEM = Path("/run/current-system")
+NIX_PROFILES = host.NIX_PROFILES
+
+# At boot the activation script creates /run/current-system; a "switch" that close to the
+# boot time is the boot itself, not a rebuild.
+BOOT_ACTIVATION_S = 300
+
+
+@dataclass(frozen=True)
+class Found:
+    """A host event a watcher saw; the store decides whether it is new (by `ident`)."""
+
+    kind: str
+    ts: datetime
+    detail: str
+    ident: str
+    ref: str | None = None
+
+
+class HostWatcher(Protocol):
+    name: str
+
+    def poll(self, now: datetime, store: Store) -> list[Found]: ...
+
+
+def boot_time(proc: Path | None = None) -> datetime | None:
+    """When the kernel booted (`btime` in /proc/stat; the host's, also in a container)."""
+    try:
+        for line in ((proc or PROC_DIR) / "stat").read_text().splitlines():
+            if line.startswith("btime "):
+                return datetime.fromtimestamp(int(line.split()[1]), UTC)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def boot_id(proc: Path | None = None) -> str | None:
+    try:
+        text = ((proc or PROC_DIR) / "sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return None
+    return text if re.fullmatch(r"[0-9a-f-]{8,64}", text) else None
+
+
+class BootWatcher:
+    """One event per boot. The boot time does not change while we run, so it is read once;
+    a restart of monaitoring finds the same boot id and records nothing new."""
+
+    name = "boot"
+
+    def __init__(self, proc: Path | None = None) -> None:
+        self.proc = proc
+        self._done = False
+
+    def poll(self, now: datetime, store: Store) -> list[Found]:
+        if self._done:
+            return []
+        self._done = True
+        when = boot_time(self.proc)
+        if when is None:
+            log.info("settle: no boot time in /proc/stat; boot detection is off")
+            return []
+        # Without a boot id, the boot time rounded to 5 min: NTP can shift btime a little.
+        ident = boot_id(self.proc) or f"btime:{int(when.timestamp()) // 300}"
+        return [Found("boot", min(when, now), "host boot", f"boot:{ident}", ident)]
+
+
+def nixos_generation_of(target: str, profiles: Path | None = None) -> int | None:
+    """The newest system generation whose link points at `target` (a store path)."""
+    found = [n for n, _, path in host.nixos_generations(profiles or NIX_PROFILES) if path == target]
+    return max(found) if found else None
+
+
+class NixosWatcher:
+    """A change of /run/current-system: `nixos-rebuild switch` (a new generation) or `test`
+    (no new generation; only the link moves). `nixos-rebuild boot` only adds a generation
+    and restarts nothing, so it is not an event. One readlink and one lstat per poll."""
+
+    name = "nixos"
+
+    def __init__(
+        self,
+        current: Path | None = None,
+        profiles: Path | None = None,
+        proc: Path | None = None,
+    ) -> None:
+        self.current = current
+        self.profiles = profiles
+        self.proc = proc
+        self._last: tuple[str, float] | None = None
+
+    def _read(self) -> tuple[str, float] | None:
+        """(system store path, when the link was set). /run/current-system first; else the
+        `system` profile link, for a container where /run/current-system cannot be mounted
+        as a link (a bind mount resolves it). That fallback cannot tell `switch` from
+        `boot`, so there a new generation counts as a rebuild."""
+        try:
+            link = self.current or CURRENT_SYSTEM
+            return os.readlink(link), link.lstat().st_mtime
+        except OSError:
+            pass
+        profiles = self.profiles or NIX_PROFILES
+        try:
+            generation = profiles / os.readlink(profiles / "system")
+            return os.readlink(generation), generation.lstat().st_mtime
+        except OSError:
+            return None  # not NixOS (or nothing mounted into the container)
+
+    def poll(self, now: datetime, store: Store) -> list[Found]:
+        read = self._read()
+        if read is None:
+            return []
+        target, mtime = read
+        state = (target, mtime)
+        previous, self._last = self._last, state
+        if previous == state:
+            return []
+        when = min(datetime.fromtimestamp(mtime, UTC), now)
+        if previous is None:
+            # First look since monaitoring started (often restarted by the switch itself).
+            booted = boot_time(self.proc)
+            if booted is not None and abs((when - booted).total_seconds()) < BOOT_ACTIVATION_S:
+                return []  # the boot's own activation
+            if store.last_host_event_ref("rebuild") == target:
+                return []  # already recorded before this restart
+        elif previous[0] == target:
+            return []  # the activation ran again with the same system: nothing restarted
+        generation = nixos_generation_of(target, self.profiles)
+        if generation is not None:
+            detail = f"NixOS rebuild to generation {generation}"
+        else:
+            detail = "NixOS switch without a new generation (nixos-rebuild test)"
+        return [Found("rebuild", when, detail, f"rebuild:{target}:{int(mtime)}", target)]
+
+
+class SettleStatus(BaseModel):
+    """What the dashboard banner shows (GET /api/settle)."""
+
+    enabled: bool
+    active: bool
+    until: AwareDatetime | None = None
+    cause: HostEvent | None = None
+    notify_critical: bool = False
+
+
+class Settle:
+    """Settle periods from the recorded host events. State lives in the store, so a restart
+    of monaitoring in the middle of a quiet period keeps it, and an old boot never starts
+    one."""
+
+    def __init__(
+        self, cfg: SettleConfig, store: Store, watchers: list[HostWatcher] | None = None
+    ) -> None:
+        self.cfg = cfg
+        self.store = store
+        self.watchers: list[HostWatcher] = (
+            watchers if watchers is not None else [BootWatcher(), NixosWatcher()]
+        )
+
+    @property
+    def enabled(self) -> bool:
+        return self.cfg.enabled
+
+    @property
+    def notify_critical(self) -> bool:
+        return self.cfg.notify_critical
+
+    def poll(self, now: datetime) -> list[HostEvent]:
+        """Ask every watcher; record and return the events that are new."""
+        if not self.enabled:
+            return []
+        new: list[HostEvent] = []
+        for watcher in self.watchers:
+            try:
+                found = watcher.poll(now, self.store)
+            except Exception:  # a watcher must never take the sweep down
+                log.exception("settle: watcher %s failed", watcher.name)
+                continue
+            for f in found:
+                event = self.store.add_host_event(f.kind, f.ts, f.detail, f.ident, f.ref)
+                if event is not None:
+                    new.append(event)
+                    if self.cfg.window(f.kind) and now < f.ts + timedelta(
+                        seconds=self.cfg.window(f.kind)
+                    ):
+                        log.info(
+                            "settle: %s at %s; notifications wait until %s",
+                            f.detail,
+                            f.ts.isoformat(timespec="seconds"),
+                            (f.ts + timedelta(seconds=self.cfg.window(f.kind))).isoformat(
+                                timespec="seconds"
+                            ),
+                        )
+                    else:
+                        log.info("settle: recorded %s at %s", f.detail, f.ts.isoformat())
+        return new
+
+    def _recent(self, now: datetime, horizon_s: int) -> list[HostEvent]:
+        return self.store.host_events(now - timedelta(seconds=horizon_s), limit=20)
+
+    def status(self, now: datetime) -> SettleStatus:
+        if not self.enabled:
+            return SettleStatus(enabled=False, active=False)
+        horizon = max(self.cfg.boot_s, self.cfg.rebuild_s)
+        until: datetime | None = None
+        cause: HostEvent | None = None
+        for event in self._recent(now, horizon):  # newest first
+            end = event.ts + timedelta(seconds=self.cfg.window(event.kind))
+            if end > now and (until is None or end > until):
+                until = end
+                cause = cause or event
+        return SettleStatus(
+            enabled=True,
+            active=until is not None,
+            until=until,
+            cause=cause,
+            notify_critical=self.cfg.notify_critical,
+        )
+
+    def active(self, now: datetime) -> bool:
+        return self.status(now).active
+
+    def quiet_for(self, severity: Severity, now: datetime) -> bool:
+        """Hold notifications for an incident of this severity now?"""
+        if self.cfg.notify_critical and severity is Severity.CRITICAL:
+            return False
+        return self.active(now)
+
+    def cause_of(self, at: datetime) -> HostEvent | None:
+        """The newest boot or rebuild that `at` falls shortly after, if any."""
+        if not self.enabled:
+            return None
+        horizon = max(self.cfg.attribute_s, self.cfg.boot_s, self.cfg.rebuild_s)
+        for event in self._recent(at, horizon):
+            span = max(self.cfg.attribute_s, self.cfg.window(event.kind))
+            if event.ts <= at <= event.ts + timedelta(seconds=span):
+                return event
+        return None
+
+
+def describe(event: HostEvent, *, at: datetime | None = None) -> str:
+    """ "host boot at 09:12" / "opened 3 min after the NixOS rebuild ... at 09:12"."""
+    when = event.ts.astimezone().strftime("%H:%M")
+    if at is None:
+        return f"{event.detail} at {when}"
+    mins = max(0, round((at - event.ts).total_seconds() / 60))
+    return f"opened {mins} min after the {event.detail} at {when}"

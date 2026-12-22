@@ -17,6 +17,7 @@ const KINDS = [
   "digest",
   "services",
   "images",
+  "settle",
   "resync",
 ];
 

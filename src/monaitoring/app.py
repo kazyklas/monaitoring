@@ -51,6 +51,8 @@ from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
 from .metrics import Metrics
 from .models import (
+    FOREVER,
+    HostEvent,
     Incident,
     IncidentState,
     MuteRecord,
@@ -70,6 +72,7 @@ from .providers import (
     credential_source,
 )
 from .redact import Redactor
+from .settle import Settle, SettleStatus
 from .store import Store
 from .tools import ToolBox
 
@@ -107,12 +110,19 @@ class Monitor:
         self.metrics = Metrics(config)
         # Push-style sources never send "ok": they recover after a silence.
         ttl = {f"app:{a.name}:": a.expire_after_s for a in config.apps if a.expire_after_s}
-        self.engine = Engine(store, config.notify_rules, ttl)
+        # Boots and NixOS rebuilds: hold notifications while the host settles. Polled once
+        # here, before any detector runs, so the first scan already counts as settling.
+        self.settle = Settle(config.settle, store)
+        self.engine = Engine(
+            store, config.notify_rules, ttl, self.settle if config.settle.enabled else None
+        )
         self.outbox = Outbox(store, build_notifiers(config.notify, client), config.notify_rules)
         self.outbox.metrics = self.metrics
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
+        self._settle_active = False
+        self.poll_settle(utcnow())
         self.journal = Journal()
         self.disk_paths = list(
             dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
@@ -203,6 +213,14 @@ class Monitor:
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
         self.metrics.watch(self)
+
+    def poll_settle(self, now: datetime) -> None:
+        """Look for a new boot or rebuild; tell the dashboard when the banner changes."""
+        new = self.settle.poll(now)
+        active = self.settle.active(now)
+        if new or active != self._settle_active:
+            self.bus.publish("settle", {"active": active})
+        self._settle_active = active
 
     async def _unit_names(self) -> list[str]:
         assert self.units is not None
@@ -355,6 +373,10 @@ class Monitor:
         self._count_event(event)
         if inc_id in self._held and event.kind is not EventKind.BASELINE:
             self._release(inc_id, None)
+        if event.kind is EventKind.BASELINE and event.settle is not None:
+            self._settled(event)
+            self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
+            return
         starts = event.kind in (EventKind.OPENED, EventKind.REOPENED)
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
@@ -368,11 +390,25 @@ class Monitor:
             elif event.notify:
                 known = latest.result if latest and not fresh else None
                 self.outbox.enqueue(event.with_diagnosis(known, event.incident))
-            if fresh:
+            if fresh and not event.quiet:  # settling: diagnosed when the period ends
                 self.start_investigation(inc_id)
         else:
             self.outbox.enqueue(event)
         self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
+
+    def _settled(self, event: Event) -> None:
+        """The settle period ended and these incidents are still failing: one summary to the
+        chat channels, then normal per-incident behaviour. On-call tools get a page per
+        incident (they never take summaries), and the diagnosis held back starts now."""
+        self.outbox.enqueue(event)
+        for incident_id in event.incident_ids:
+            try:
+                incident = self.store.get_incident(incident_id)
+            except KeyError:
+                continue
+            self.outbox.enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
+            if self.diagnoser.enabled and self.store.latest_diagnosis(incident_id) is None:
+                self.start_investigation(incident_id)
 
     def _count_event(self, event: Event) -> None:
         self.metrics.incident_events.labels(event.kind.value, event.incident.severity.value).inc()
@@ -572,6 +608,7 @@ class Monitor:
         while True:
             await asyncio.sleep(SWEEP_INTERVAL_S)
             try:
+                self.poll_settle(utcnow())
                 for event in self.engine.sweep(utcnow()):
                     self.dispatch(event)
                 self.metrics.loop_done("sweep")
@@ -610,6 +647,9 @@ class AppEvent(BaseModel):
 
 class MuteRequest(BaseModel):
     hours: float = Field(default=24, gt=0, le=24 * 30)
+    # No end: stays until cleared in Settings (or DELETE). For an incident, this mutes its
+    # subjects (the watched things), so later incidents of the same thing stay quiet too.
+    forever: bool = False
 
 
 class ServiceMuteRequest(MuteRequest):
@@ -652,6 +692,7 @@ class Settings(BaseModel):
     tools: list[str] = []
     containers: str | None = None
     nixos: dict[str, Any] | None = None
+    settle: dict[str, Any] = {}
 
 
 class Digest(BaseModel):
@@ -974,7 +1015,18 @@ def create_app(
             if monitor.containers is not None and monitor.containers.available
             else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
+            settle=cfg.settle.model_dump(mode="json"),
         )
+
+    @app.get("/api/settle")
+    async def get_settle(monitor: MonitorDep) -> SettleStatus:
+        """Whether notifications are held after a boot or rebuild, and until when."""
+        return monitor.settle.status(utcnow())
+
+    @app.get("/api/host-events")
+    async def list_host_events(monitor: MonitorDep) -> list[HostEvent]:
+        """Recorded boots and NixOS rebuilds, newest first (the last 30 days)."""
+        return monitor.store.host_events(utcnow() - timedelta(days=30))
 
     @app.post("/api/notify/test")
     async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:
@@ -1068,7 +1120,14 @@ def create_app(
         incident_id: int, body: MuteRequest, monitor: MonitorDep, actor: ActorDep
     ) -> Incident:
         _require(monitor, incident_id)
-        monitor.store.mute_incident(incident_id, utcnow() + timedelta(hours=body.hours), actor)
+        if body.forever:
+            # "Never tell me about this again": the watched things, not only this incident.
+            for key, _subject, _failing in monitor.store.subjects_of(incident_id):
+                monitor.store.set_mute(key, FOREVER, actor)
+            monitor.store.mute_incident(incident_id, FOREVER, actor)
+        else:
+            until = utcnow() + timedelta(hours=body.hours)
+            monitor.store.mute_incident(incident_id, until, actor)
         monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 
@@ -1076,6 +1135,8 @@ def create_app(
     async def unmute(incident_id: int, monitor: MonitorDep, actor: ActorDep) -> Incident:
         _require(monitor, incident_id)
         monitor.store.unmute_incident(incident_id)
+        # A "forever" mute set from this incident lives on its subjects: lift that too.
+        monitor.store.clear_forever_mutes([k for k, _, _ in monitor.store.subjects_of(incident_id)])
         monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 
@@ -1087,9 +1148,10 @@ def create_app(
     async def add_mute(
         body: ServiceMuteRequest, monitor: MonitorDep, actor: ActorDep
     ) -> MuteRecord:
-        until = utcnow() + timedelta(hours=body.hours)
+        until = FOREVER if body.forever else utcnow() + timedelta(hours=body.hours)
         monitor.store.set_mute(body.key, until, actor)
-        return MuteRecord(key=body.key, until=until, by=actor)
+        monitor.bus.publish("incident", {})
+        return MuteRecord(key=body.key, until=until, by=actor, forever=body.forever)
 
     @app.delete("/api/mutes/{key:path}", status_code=204)
     async def delete_mute(key: str, monitor: MonitorDep, actor: ActorDep) -> None:

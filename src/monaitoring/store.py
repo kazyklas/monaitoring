@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
+    FOREVER,
     DiagnosisRecord,
+    HostEvent,
     Incident,
     IncidentState,
     MessageRecord,
@@ -223,6 +225,22 @@ MIGRATIONS: list[str] = [
     ALTER TABLE image_checks ADD COLUMN newer_major TEXT;
     ALTER TABLE image_checks ADD COLUMN tags_error TEXT;
     """,
+    # v8: host events (boots, NixOS activations) that open a settle period, and the event
+    # an incident opened shortly after. `ident` keeps one row per event across restarts;
+    # `ref` is what the watcher compares against (the boot id, the system store path).
+    """
+    CREATE TABLE host_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        ident TEXT NOT NULL UNIQUE,
+        ref TEXT
+    );
+    CREATE INDEX host_events_ts ON host_events(ts);
+    ALTER TABLE incidents ADD COLUMN host_event_id INTEGER
+        REFERENCES host_events(id) ON DELETE SET NULL;
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
@@ -345,6 +363,7 @@ class Store:
             muted_until=_dt(row["muted_until"]),
             user_state=UserState(row["user_state"]) if row["user_state"] else None,
             muted=self.is_muted(row["id"], now or utcnow()),
+            host_event=self.host_event(row["host_event_id"]) if row["host_event_id"] else None,
         )
 
     def create_incident(
@@ -359,11 +378,13 @@ class Store:
         message: str,
         cause_marker: str | None,
         user_state: UserState | None,
+        host_event_id: int | None = None,
     ) -> Incident:
         with self._tx() as c:
             cur = c.execute(
                 "INSERT INTO incidents(fingerprint, title, severity, state, opened_at, down_since,"
-                " cause_marker, user_state, last_signal_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                " cause_marker, user_state, last_signal_at, host_event_id)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (
                     fingerprint,
                     title,
@@ -374,6 +395,7 @@ class Store:
                     cause_marker,
                     user_state.value if user_state else None,
                     _ts(opened_at),
+                    host_event_id,
                 ),
             )
             incident_id = int(cur.lastrowid or 0)
@@ -670,10 +692,21 @@ class Store:
 
     def list_mutes(self, now: datetime) -> list[MuteRecord]:
         rows = self._all("SELECT key, until, by FROM mutes WHERE until>? ORDER BY key", (_ts(now),))
-        return [
-            MuteRecord(key=r["key"], until=datetime.fromisoformat(r["until"]), by=r["by"])
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            until = datetime.fromisoformat(r["until"])
+            out.append(MuteRecord(key=r["key"], until=until, by=r["by"], forever=until >= FOREVER))
+        return out
+
+    def clear_forever_mutes(self, keys: list[str]) -> int:
+        """Lift the permanent mutes of these keys (time-limited ones run out by themselves)."""
+        if not keys:
+            return 0
+        with self._tx() as c:
+            return c.execute(
+                f"DELETE FROM mutes WHERE until>=? AND key IN ({','.join('?' * len(keys))})",
+                (_ts(FOREVER), *keys),
+            ).rowcount
 
     def muted_keys(self, now: datetime) -> dict[str, datetime]:
         rows = self._all("SELECT key, until FROM mutes WHERE until>?", (_ts(now),))
@@ -691,6 +724,42 @@ class Store:
         if row is None:
             return False
         return bool(row["incident_muted"]) or bool(row["total"] and row["muted"] == row["total"])
+
+    # -- host events ---------------------------------------------------------------------
+
+    def add_host_event(
+        self, kind: str, ts: datetime, detail: str, ident: str, ref: str | None = None
+    ) -> HostEvent | None:
+        """Record a boot or rebuild once. None when `ident` is already recorded (the same
+        event, seen again after a restart of monaitoring)."""
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO host_events(kind, ts, detail, ident, ref) VALUES (?,?,?,?,?)"
+                " ON CONFLICT(ident) DO NOTHING",
+                (kind, _ts(ts), detail, ident, ref),
+            )
+            if not cur.rowcount:
+                return None
+            event_id = int(cur.lastrowid or 0)
+        return HostEvent(id=event_id, kind=kind, ts=ts, detail=detail)
+
+    def host_event(self, event_id: int) -> HostEvent | None:
+        row = self._one("SELECT * FROM host_events WHERE id=?", (event_id,))
+        return _host_event(row) if row else None
+
+    def host_events(self, since: datetime | None = None, limit: int = 100) -> list[HostEvent]:
+        """Newest first."""
+        rows = self._all(
+            "SELECT * FROM host_events WHERE ts>=? ORDER BY ts DESC, id DESC LIMIT ?",
+            (_ts(since) if since else "", limit),
+        )
+        return [_host_event(r) for r in rows]
+
+    def last_host_event_ref(self, kind: str) -> str | None:
+        row = self._one(
+            "SELECT ref FROM host_events WHERE kind=? ORDER BY ts DESC, id DESC LIMIT 1", (kind,)
+        )
+        return str(row["ref"]) if row and row["ref"] is not None else None
 
     def unannounced_incidents(self) -> list[Incident]:
         """Active incidents the user was never told about (opened while muted)."""
@@ -1098,6 +1167,7 @@ class Store:
                 "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
             )
             c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
+            c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
 
     # -- image registry checks -----------------------------------------------------------
@@ -1144,6 +1214,15 @@ class Store:
         with self._tx() as c:
             cur = c.execute("DELETE FROM image_checks WHERE checked_at<?", (_ts(before),))
         return cur.rowcount
+
+
+def _host_event(row: sqlite3.Row) -> HostEvent:
+    return HostEvent(
+        id=row["id"],
+        kind=row["kind"],
+        ts=datetime.fromisoformat(row["ts"]),
+        detail=row["detail"],
+    )
 
 
 def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:

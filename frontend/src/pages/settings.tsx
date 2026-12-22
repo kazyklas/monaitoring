@@ -229,11 +229,17 @@ export function SettingsPage() {
         </CardHeader>
         <CardContent>
           {data.mutes.length === 0 && <p className="text-sm text-fg-2">Nothing is muted.</p>}
+          {data.mutes.length > 0 && (
+            <p className="pb-2 text-xs text-fg-2">
+              A muted thing opens incidents on the dashboard but never notifies or pages. Clear a
+              mute to hear about it again.
+            </p>
+          )}
           {data.mutes.map((m) => (
             <div key={m.key} className={row}>
               <span className="num">{m.key}</span>
               <span className="flex items-center gap-2 text-fg-2">
-                until {clock(m.until)}
+                {m.forever ? "forever" : `until ${clock(m.until)}`}
                 {m.by && ` by ${m.by}`}
                 <Button size="sm" onClick={() => void clearMute(m.key)}>
                   Clear
@@ -254,6 +260,7 @@ export function SettingsPage() {
             <KeyValues key={name} title={name} values={cfg} />
           ))}
           <KeyValues title="notify rules" values={data.notify_rules} />
+          <KeyValues title="settle (after boot / rebuild)" values={data.settle} />
           <KeyValues title="retention" values={data.retention} />
           <KeyValues
             title="apps"

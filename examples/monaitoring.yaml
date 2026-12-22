@@ -72,6 +72,15 @@ detectors:
   #   ignore: ["*-backup"]
   # tls:       { warn_days: 14 }
 
+# After a host boot or a NixOS rebuild (switch or test): incidents open as usual, but nothing
+# is sent and no model runs for this long; then one summary lists what is still failing.
+# settle:
+#   boot_s: 900            # 15 min after the kernel booted (a restart of monaitoring is not a boot)
+#   rebuild_s: 300         # 5 min after /run/current-system changed
+#   attribute_s: 1800      # tag incidents opened this long after a boot or rebuild
+#   notify_critical: false # true: critical incidents notify and page at once
+#   # enabled: false       # turn it all off
+
 # Probe every route of your reverse proxy, without listing them here.
 # discovery:
 #   caddy: { enabled: true, paths: { llama: /health } }   # admin API on 127.0.0.1:2019

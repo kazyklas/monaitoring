@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ConfidenceMeter } from "@/components/charts";
 import { CopyLine } from "@/components/copy";
+import { HostEventBadge, hostEventText, isForever } from "@/components/settle";
 import { SeverityBadge, StateBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -100,8 +101,15 @@ export function IncidentPage() {
           <SeverityBadge severity={inc.severity} />
           <StateBadge state={inc.state} muted={inc.muted} />
           {inc.flapping && <span className="text-xs text-warn">flapping</span>}
+          {inc.host_event && <HostEventBadge ev={inc.host_event} openedAt={inc.opened_at} />}
         </div>
         <p className="text-sm text-fg-2">{inc.title}</p>
+        {inc.host_event && (
+          <p className="text-sm text-warn">
+            {hostEventText(inc.host_event, inc.opened_at, true)}. It may be part of that; the diagnosis
+            is told about it.
+          </p>
+        )}
         <div className="flex flex-wrap gap-x-4 text-xs text-fg-2">
           <span title={full(inc.opened_at)}>opened {clock(inc.opened_at)}</span>
           <span>
@@ -111,7 +119,9 @@ export function IncidentPage() {
           {inc.recovered_at && <span>recovered {clock(inc.recovered_at)}</span>}
           {inc.resolved_at && <span>resolved {clock(inc.resolved_at)}</span>}
           {inc.ack_by && <span>acknowledged by {inc.ack_by}</span>}
-          {inc.muted_until && inc.muted && <span>muted until {clock(inc.muted_until)}</span>}
+          {inc.muted_until && inc.muted && (
+            <span>{isForever(inc.muted_until) ? "muted forever" : `muted until ${clock(inc.muted_until)}`}</span>
+          )}
         </div>
         <div className="flex flex-wrap gap-2 pt-1">
           <Button
@@ -147,14 +157,28 @@ export function IncidentPage() {
                 <Bell /> Unmute
               </Button>
             ) : (
-              <Button
-                disabled={busy != null}
-                onClick={() =>
-                  act("mute", () => api.post(`/api/incidents/${inc.id}/mute`, { hours: 24 }))
-                }
-              >
-                <BellOff /> Mute 24 h
-              </Button>
+              <>
+                <Button
+                  disabled={busy != null}
+                  onClick={() =>
+                    act("mute", () => api.post(`/api/incidents/${inc.id}/mute`, { hours: 24 }))
+                  }
+                >
+                  <BellOff /> Mute 24 h
+                </Button>
+                <Button
+                  disabled={busy != null}
+                  title={`Never notify about ${inc.affected.join(", ")} again, also for later incidents. Undo with Unmute here or in Settings.`}
+                  onClick={() => {
+                    if (!window.confirm(`Never notify about ${inc.affected.join(", ")} again?`)) return;
+                    void act("mute-forever", () =>
+                      api.post(`/api/incidents/${inc.id}/mute`, { forever: true }),
+                    );
+                  }}
+                >
+                  <BellOff /> Mute forever
+                </Button>
+              </>
             ))}
         </div>
         {actionError && (

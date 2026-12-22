@@ -79,6 +79,7 @@
           <li><a href="#cfg-detectors">detectors</a></li>
           <li><a href="#cfg-discovery">discovery</a></li>
           <li><a href="#cfg-notify">notify &amp; notify_rules</a></li>
+          <li><a href="#cfg-settle">settle</a></li>
           <li><a href="#cfg-models">models &amp; diagnosis</a></li>
           <li><a href="#cfg-apps">apps</a></li>
           <li><a href="#cfg-nixos">nixos</a></li>
@@ -89,6 +90,8 @@
           <li><a href="#detectors">Detectors</a></li>
           <li><a href="#images">Container images</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
+          <li><a href="#settle">After a boot or rebuild</a></li>
+          <li><a href="#silence">Silencing known problems</a></li>
           <li><a href="#ai">AI diagnosis</a></li>
           <li><a href="#tools">Read-only tools</a></li>
           <li><a href="#providers">Model providers</a></li>
@@ -583,6 +586,19 @@ links:
             </tbody>
           </table></div>
 
+          <h3 id="cfg-settle">settle</h3>
+          <p>The quiet period after a host boot or a NixOS rebuild (<a href="#settle">how it works</a>).</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch for boots and NixOS activations and hold notifications after them. <code>false</code> turns off detection, the quiet period and the incident tags.</td></tr>
+              <tr><td><code>boot_s</code></td><td><code>900</code></td><td>Quiet period after the host booted (0 to 21600; <code>0</code>: none). Counted from the kernel's boot time, so a restart of monaitoring alone starts nothing.</td></tr>
+              <tr><td><code>rebuild_s</code></td><td><code>300</code></td><td>Quiet period after <code>nixos-rebuild switch</code> or <code>test</code> (0 to 21600). A switch restarts only the changed units, and most are back within seconds.</td></tr>
+              <tr><td><code>attribute_s</code></td><td><code>1800</code></td><td>Incidents that open this long after a boot or rebuild are tagged with it (dashboard, evidence for the model), also after the quiet period (0 to 86400).</td></tr>
+              <tr><td><code>notify_critical</code></td><td><code>false</code></td><td>Send critical incidents (and page for them) during the quiet period as usual.</td></tr>
+            </tbody>
+          </table></div>
+
           <h3 id="cfg-models">models</h3>
           <p><code>models.default</code> is tier 1 (every incident). <code>models.escalation</code> is tier 2, off unless configured. Any provider can serve either tier, and each tier can list <code>fallbacks</code> (see <a href="#providers">Model providers</a>).</p>
           <div class="table-wrap"><table>
@@ -761,9 +777,32 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Nothing is lost.</b> Pushes go through a database outbox, retried with backoff for up to 24 hours, so a down ntfy delays an alert instead of losing it. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
             <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone.</li>
             <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
-            <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one.</li>
+            <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours or forever, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one. See <a href="#silence">Silencing known problems</a>.</li>
+            <li><b>Quiet after a boot or rebuild.</b> For 15 minutes after a boot and 5 minutes after a NixOS switch, incidents open but nothing is sent; then one summary lists what is still failing. See <a href="#settle">After a boot or rebuild</a>.</li>
             <li>Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed quietly after <code>expire_after_s</code>. That is not a recovery, so nobody is told it recovered; only an open page in an on-call tool is resolved.</li>
           </ul>
+
+          <h2 id="settle">After a boot or rebuild</h2>
+          <p>Right after a boot, services take minutes to start, and <code>nixos-rebuild switch</code> restarts every changed unit. Both turn the dashboard red without anything for you to do. monaitoring notices these <i>host events</i> and holds back while the host settles:</p>
+          <ul>
+            <li><b>What counts.</b> A <b>boot</b>: the kernel's boot time (<code>btime</code> in <code>/proc/stat</code>) and boot id. A restart of monaitoring itself is not a boot: on a host that has been up for days, starting monaitoring starts no quiet period (units that were already failed are still summed up in one start-up message, as before). A <b>NixOS rebuild</b>: a change of the <code>/run/current-system</code> link, checked every 15 seconds with one <code>readlink</code>. <code>nixos-rebuild switch</code> names the new generation from <code>/nix/var/nix/profiles</code>; <code>nixos-rebuild test</code> moves the link without a new generation and counts too. <code>nixos-rebuild boot</code> restarts nothing and does not count, nor does a switch that activates the same system again. Other distributions get boot detection only.</li>
+            <li><b>During the quiet period</b> (<code>settle.boot_s</code>, 900 s; <code>settle.rebuild_s</code>, 300 s), detectors keep running and incidents open as usual, red on the dashboard. No chat message, no on-call page and no AI diagnosis. A banner on every dashboard page says why and when notifications resume. "Investigate deeper" still works by hand.</li>
+            <li><b>When it ends</b>, what recovered meanwhile stays silent. What is still failing is announced in <b>one</b> summary ("2 problems still failing after the host boot at 09:12": jellyfin, immich). On-call tools, which never take summaries, get one page per still-failing incident, and the diagnosis of each starts now. From then on every incident behaves normally. A "Recovered" push for an incident you were told about before the boot or rebuild still goes out: it is good news and closes an open page.</li>
+            <li><b>Critical incidents</b> wait too by default: right after a boot the main site is often down for a minute, and that is exactly the page you do not want. Set <code>settle.notify_critical: true</code> to send them at once.</li>
+            <li><b>Attribution.</b> An incident that opens up to <code>settle.attribute_s</code> (30 minutes) after a boot or rebuild is tagged "after boot" or "after rebuild" in the incident list and page ("opened 3 min after the NixOS rebuild to generation 42 at 09:12"). The same line goes into the evidence, and the model is asked to say whether the incident is part of it. Boots and rebuilds are stored, listed by <code>GET /api/host-events</code> and in the daily digest.</li>
+            <li>The quiet period is stored with the host event, so a restart of monaitoring in the middle of it (a switch often restarts monaitoring too) keeps it and still sends the summary at its end.</li>
+          </ul>
+          <p>Access: boot detection reads <code>/proc</code>, which works everywhere, also in a container. Rebuild detection reads <code>/run/current-system</code> and <code>/nix/var/nix/profiles</code>; the NixOS module and the hardened unit can read both. In a container on NixOS, mount <code>/nix/var/nix/profiles</code> read-only (see <code>packaging/container/compose.yaml</code>). A bind mount cannot keep <code>/run/current-system</code> a link, so there the <code>system</code> profile link stands in; it cannot tell <code>switch</code> from <code>boot</code>, so every new generation counts. Without the mount only boots are noticed.</p>
+
+          <h3 id="silence">Silencing known problems</h3>
+          <p>To stop hearing about something that already happened, from the lightest to the most permanent:</p>
+          <ul>
+            <li><b>Mute 24 h</b> on the incident page (<code>POST /api/incidents/{id}/mute</code> with <code>{"hours": 24}</code>): quiet for the life of this incident. A later, separate failure opens a new incident that notifies.</li>
+            <li><b>Mute 24 h</b> on a service page (<code>POST /api/mutes</code> with <code>{"key": "source:subject", "hours": 24}</code>, up to 30 days): the watched thing stays quiet for that long, whatever incident it is in.</li>
+            <li><b>Mute forever</b> on the incident or service page (<code>{"forever": true}</code> in either call): the watched things of the incident never notify or page again, not when the incident reopens or flaps, and not for later incidents. Incidents still open on the dashboard, so you can see them. Retention never removes a permanent mute. Settings &rarr; <b>Mutes</b> lists every mute with a <b>Clear</b> button; <b>Unmute</b> on the incident page lifts a permanent mute set there; <code>DELETE /api/mutes/{key}</code> does the same over the API.</li>
+            <li><b>In the config</b>, for things that should not even appear: <code>detectors.systemd.ignore_units</code> and <code>detectors.journal.ignore_units</code> (fnmatch patterns), <code>detectors.containers.ignore</code>, or remove the probe.</li>
+          </ul>
+          <p>A recovery of a muted incident still resolves a page that was raised before the mute, so nothing stays open in an on-call tool.</p>
 
           <h2 id="ai">AI diagnosis</h2>
           <p>With <code>models.default</code> set, every new incident gets a diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
@@ -1342,12 +1381,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/ack</code></td><td>admin</td><td>Acknowledge.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/resolve</code></td><td>admin</td><td>Resolve (409 while a unit is still failed). Also resolves the alert in on-call notifiers.</td></tr>
-              <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident. <code>DELETE</code> unmutes.</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident: <code>{"hours": 24}</code>. <code>{"forever": true}</code> mutes the incident's watched things with no end, also for later incidents. <code>DELETE</code> unmutes (and lifts a permanent mute set this way).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
               <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history; each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
               <tr><td><code>GET /api/mutes</code></td><td>open</td><td>Active mutes.</td></tr>
-              <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days).</td></tr>
+              <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days), or <code>{"key": "...", "forever": true}</code>. Mutes carry <code>forever: true</code> when they have no end.</td></tr>
+              <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical}</code>.</td></tr>
+              <tr><td><code>GET /api/host-events</code></td><td>open</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
               <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
@@ -1455,6 +1496,10 @@ auth:
           <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
           <h4>No pushes arrive</h4>
           <p>Use <b>Send test notification</b>, then check <code>GET /api/health</code>: <code>degraded</code> means deliveries were dropped after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
+          <h4>No push after a reboot or <code>nixos-rebuild switch</code></h4>
+          <p>That is the <a href="#settle">settle period</a>: 15 minutes after a boot, 5 after a switch. The dashboard banner says when notifications resume; what is still failing then arrives in one summary. Shorten it with <code>settle.boot_s</code> / <code>rebuild_s</code>, send critical incidents at once with <code>settle.notify_critical</code>, or turn it off with <code>settle.enabled: false</code>.</p>
+          <h4>Rebuilds are not noticed (only boots)</h4>
+          <p>The service cannot read <code>/run/current-system</code> or <code>/nix/var/nix/profiles</code>: in a container, mount <code>/nix/var/nix/profiles</code> read-only. <code>GET /api/host-events</code> lists what was seen. <code>nixos-rebuild boot</code> is deliberately not an event.</p>
           <h4>A notifier test fails</h4>
           <p>The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
           <h4>A page stays open in PagerDuty or another on-call tool</h4>
