@@ -106,7 +106,7 @@ export interface DiagnosisResult {
   suggested_fix: string[];
   verify: string[];
   affected: string[];
-  /** A pull request with a proposed fix on the linked NixOS repository (tier 2). */
+  /** A pull request with a proposed fix on the linked NixOS repository (any tier in nixos.pr_tiers; one per incident). */
   pull_request?: string | null;
 }
 
@@ -253,6 +253,8 @@ export interface NixosRepoStatus {
   fetched_at: string | null;
   error: string | null;
   pr_enabled: boolean;
+  /** Tiers whose models may open a pull request (with pr_enabled). */
+  pr_tiers: number[];
   forge: "github" | "gitlab" | "gitea" | null;
   prs_today: number;
   max_prs_per_day: number;

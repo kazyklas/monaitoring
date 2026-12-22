@@ -237,8 +237,9 @@
               <h3>Knows your NixOS config</h3>
               <p>
                 Link the repository your host is built from, and the model reads how the failing service is actually
-                configured. Opt in, and it opens a pull request on GitHub, GitLab, Gitea or Forgejo with the fix for you
-                to review: a new branch, never your main branch, never the host.
+                configured. Opt in, and any model, a small local one included, opens a pull request on GitHub, GitLab,
+                Gitea or Forgejo with the fix for you to review: one per incident, a new branch, never your main branch,
+                never the host.
               </p>
             </article>
           </div>
@@ -488,7 +489,8 @@ nixos:                               # the repo this host is built from
   enabled: true
   repo: https://github.com/me/nixos-config
   path: hosts/beast
-  # pr_enabled: true                 # tier 2 may open a PR (GitHub, GitLab, Gitea)
+  # pr_enabled: true                 # the models may open a PR (GitHub, GitLab, Gitea)
+  # pr_tiers: [1, 2]                 # which tiers; [2] keeps it to tier 2
 
 digest:
   enabled: true

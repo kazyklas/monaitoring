@@ -41,6 +41,7 @@ let
       inherit (repo) branch path;
       token_file = if repo.tokenFile != null then repoTokenPath else null;
       pr_enabled = repo.pullRequests;
+      pr_tiers = repo.pullRequestTiers;
       inherit (repo) forge;
       api_url = repo.apiUrl;
     };
@@ -203,11 +204,30 @@ in
       };
 
       pullRequests = lib.mkEnableOption ''
-        pull requests: the tier 2 model may push a proposed fix to a new branch
-        (monaitoring/<host>/incident-<id>, never the default branch, never forced) and open a
-        pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) for you to review.
-        Needs `tokenFile` and an https:// URL
+        pull requests: the models of the tiers in `pullRequestTiers` may push a proposed fix
+        to a new branch (monaitoring/<host>/incident-<id>, never the default branch, never
+        forced) and open a pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) for
+        you to review, one per incident across tiers. Needs `tokenFile` and an https:// URL
       '';
+
+      pullRequestTiers = lib.mkOption {
+        type = lib.types.nonEmptyListOf (
+          lib.types.enum [
+            1
+            2
+          ]
+        );
+        default = [
+          1
+          2
+        ];
+        example = [ 2 ];
+        description = ''
+          Which tiers may open pull requests (with `pullRequests`): 1 (the default model) and
+          2 (the escalation model), each with its fallbacks. Tier 1 on `tools: auto` then gets
+          the repository tools (and only those).
+        '';
+      };
 
       forge = lib.mkOption {
         type = lib.types.nullOr (

@@ -1,4 +1,5 @@
-"""Read-only tools for the diagnosis model (tier 2, follow-ups, the claude-code provider).
+"""Read-only tools for the diagnosis model (tier 2, tier 1 when it may propose NixOS fixes,
+follow-ups, the claude-code provider).
 
 The model never gets a shell. Each tool is one fixed operation, and every argument is
 validated here, in code, against what monaitoring already knows: units it can see, probe
@@ -224,8 +225,12 @@ class ToolSession:
     max_calls: int
     calls: list[ToolCall] = field(default_factory=list)
     incident_id: int | None = None
-    # May this run propose a fix to the NixOS repository (tier 2 only, nixos.pr_enabled)?
+    # May this run propose a fix to the NixOS repository (nixos.pr_enabled, a tier in
+    # nixos.pr_tiers, and no request for this incident yet)?
     write: bool = False
+    # Only the nixos_* tools: tier 1 on `tools: auto` when it may propose a fix, so a small
+    # model gets the repository without the host tools it was not configured for.
+    nixos_only: bool = False
     pull_request: str | None = None  # set when a fix was proposed in this run
 
     @property
@@ -233,7 +238,7 @@ class ToolSession:
         return len(self.calls) >= self.max_calls
 
     def specs(self) -> list[ToolSpec]:
-        return self.toolbox.specs(write=self.write)
+        return self.toolbox.specs(write=self.write, nixos_only=self.nixos_only)
 
     async def call(self, name: str, arguments: Any) -> tuple[str, bool]:
         """Run one tool; returns (text for the model, ok). Never raises."""
@@ -308,8 +313,8 @@ class ToolBox:
         self.public_resolvers = public_resolvers
         self.nix_profiles = nix_profiles
 
-    def specs(self, *, write: bool = False) -> list[ToolSpec]:
-        out = list(SPECS)
+    def specs(self, *, write: bool = False, nixos_only: bool = False) -> list[ToolSpec]:
+        out = [] if nixos_only else list(SPECS)
         if self.containers is None or not self.containers.available:
             out = [s for s in out if s.name != "container_info"]
         if self.journal is None or not self.journal.available:
@@ -323,9 +328,16 @@ class ToolBox:
         return out
 
     def session(
-        self, max_calls: int, *, incident_id: int | None = None, write: bool = False
+        self,
+        max_calls: int,
+        *,
+        incident_id: int | None = None,
+        write: bool = False,
+        nixos_only: bool = False,
     ) -> ToolSession:
-        return ToolSession(self, max_calls, incident_id=incident_id, write=write)
+        return ToolSession(
+            self, max_calls, incident_id=incident_id, write=write, nixos_only=nixos_only
+        )
 
     async def call(
         self, name: str, args: dict[str, Any], *, session: ToolSession | None = None
@@ -338,7 +350,8 @@ class ToolBox:
             if session.incident_id is not None and (
                 known := self.nixos.pull_request_for(session.incident_id)
             ):
-                # A fallback provider (or a follow-up) of the same incident: never a second one.
+                # Another tier, a fallback provider or a follow-up of the same incident (whose
+                # session began before the request existed): never a second one.
                 session.pull_request = known
                 return f"already proposed for this incident: {known}"
             url = await self.nixos.propose_fix(

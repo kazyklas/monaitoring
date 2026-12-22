@@ -1,8 +1,10 @@
 """Issue #6: a linked NixOS configuration repository, read by the model, and pull requests
-with proposed fixes (tier 2, nixos.pr_enabled)."""
+with proposed fixes (nixos.pr_enabled). Issue #15: every tier in nixos.pr_tiers may propose,
+one request per incident across tiers."""
 
 import base64
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -27,7 +29,7 @@ from monaitoring.diagnosis import Diagnoser
 from monaitoring.host import VitalsReader
 from monaitoring.models import Incident, IncidentState, Severity, utcnow
 from monaitoring.nixos_repo import NixosRepo, RepoError
-from monaitoring.providers import Completion
+from monaitoring.providers import Completion, OpenAIProvider, ProviderError
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
 from monaitoring.tools import ToolBox, ToolError
@@ -141,6 +143,49 @@ def toolbox(repo: NixosRepo | None) -> ToolBox:
 def test_off_by_default() -> None:
     cfg = Config()
     assert not cfg.nixos.enabled and not cfg.nixos.pr_enabled
+    assert cfg.nixos.pr_tiers == [1, 2]  # once pull requests are on, every tier may propose
+    assert not cfg.nixos.may_propose(1) and not cfg.nixos.may_propose(2)
+
+
+def _pr_config(tmp_path: Path, **nixos: Any) -> dict[str, Any]:
+    token = tmp_path / "t"
+    token.write_text(TOKEN)
+    return {
+        "enabled": True,
+        "repo": "https://github.com/a/b",
+        "pr_enabled": True,
+        "token_file": str(token),
+    } | nixos
+
+
+def test_pr_tiers(tmp_path: Path) -> None:
+    cfg = parse_config({"nixos": _pr_config(tmp_path)})
+    assert cfg.nixos.may_propose(1) and cfg.nixos.may_propose(2)
+    cfg = parse_config({"nixos": _pr_config(tmp_path, pr_tiers=[2, 2])})
+    assert cfg.nixos.pr_tiers == [2]
+    assert not cfg.nixos.may_propose(1) and cfg.nixos.may_propose(2)
+    assert parse_config({"nixos": _pr_config(tmp_path, pr_tiers=[2, 1])}).nixos.pr_tiers == [1, 2]
+    for bad in ([], [3], ["one"]):
+        with pytest.raises(ConfigError) as exc:
+            parse_config({"nixos": _pr_config(tmp_path, pr_tiers=bad)})
+        assert "nixos.pr_tiers" in str(exc.value)
+
+
+def test_pr_tier_whose_models_have_no_tools_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="monaitoring.config")
+    parse_config({"nixos": _pr_config(tmp_path), "models": {"default": {"tools": False}}})
+    assert "pr_tiers includes tier 1, but models.default has tools: false" in caplog.text
+    caplog.clear()
+    # A fallback that can call tools, `tools: auto`, or tier 1 left out of pr_tiers: fine.
+    for models, nixos in [
+        ({"default": {"tools": False, "fallbacks": [{"tools": "auto"}]}}, {}),
+        ({"default": {}}, {}),
+        ({"default": {"tools": False}}, {"pr_tiers": [2]}),
+    ]:
+        parse_config({"nixos": _pr_config(tmp_path, **nixos), "models": models})
+    assert "pr_tiers" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -315,7 +360,7 @@ async def test_propose_fix_pushes_a_branch_and_opens_a_pull_request(
     assert again == "https://github.com/owner/nixos-config/pull/9" and len(seen) == 1
 
 
-async def test_tier1_and_disabled_sessions_cannot_propose(tmp_path: Path, remote: Path) -> None:
+async def test_sessions_without_write_cannot_propose(tmp_path: Path, remote: Path) -> None:
     repo = make_repo(tmp_path, remote, pr=True)
     box = toolbox(repo)
     assert "nixos_propose_fix" not in {s.name for s in box.session(5, write=False).specs()}
@@ -481,21 +526,198 @@ async def test_tier2_diagnosis_reads_the_repo_and_records_the_pull_request(
     assert rec.result["pull_request"] == "https://github.com/owner/nixos-config/pull/9"
 
 
-async def test_tier1_with_tools_reads_but_never_proposes(tmp_path: Path, remote: Path) -> None:
-    seen: list[httpx.Request] = []
-    repo = make_repo(tmp_path, remote, pr=True, handler=github(seen))
-    await repo.refresh()
+class RecordingProvider:
+    """Records what it was given; calls no tools."""
+
+    name = "openai"
+    model = "small"
+
+    def __init__(self) -> None:
+        self.systems: list[str] = []
+        self.tools: list[list[str] | None] = []
+
+    async def complete(
+        self, system: str, messages: list[dict[str, str]], *, json_output: bool, tools: Any = None
+    ) -> Completion:
+        self.systems.append(system)
+        self.tools.append([s.name for s in tools.specs()] if tools is not None else None)
+        return Completion(json.dumps({"summary": "s", "probable_cause": "c"}), 5)
+
+
+def _diagnoser(
+    tmp_path: Path,
+    repo: NixosRepo,
+    tier1: Any,
+    tier2: Any = None,
+    *,
+    default: dict[str, Any] | None = None,
+    escalation: dict[str, Any] | None = None,
+    fallbacks: dict[int, list[Any]] | None = None,
+) -> tuple[Diagnoser, Store]:
     store = Store(":memory:")
     cfg = Config(
         server=ServerConfig(state_dir=tmp_path),
-        models=ModelsConfig(default=ModelConfig(provider="anthropic", tools=True)),
+        models=ModelsConfig(
+            default=ModelConfig(**(default or {})),
+            escalation=EscalationConfig(**escalation) if escalation is not None else None,
+        ),
     )
+    d = Diagnoser(cfg, store, tier1, tier2, toolbox=toolbox(repo), fallbacks=fallbacks)
+    return d, store
+
+
+async def test_tier1_proposes_a_fix_with_only_the_repository_tools(
+    tmp_path: Path, remote: Path
+) -> None:
+    """Tier 1 on `tools: auto` (a small local model) gets the nixos_* tools when it may
+    propose a fix, and none of the host tools."""
+    seen: list[httpx.Request] = []
+    repo = make_repo(tmp_path, remote, pr=True, handler=github(seen))
+    await repo.refresh()
     provider = ProposingProvider()
-    d = Diagnoser(cfg, store, provider, None, toolbox=toolbox(repo))  # type: ignore[arg-type]
+    d, store = _diagnoser(tmp_path, repo, provider)
+    session = d.tool_session(1, d.model_config(1), provider, 1)  # type: ignore[arg-type]
+    assert session is not None and session.nixos_only
+    assert {s.name for s in session.specs()} == {
+        "nixos_list_files",
+        "nixos_read_file",
+        "nixos_search",
+        "nixos_propose_fix",
+    }
+    result = await d.diagnose(_incident(store), {"signals": "nginx failed"}, 1, utcnow())
+    assert result is not None
+    system = provider.systems[0]
+    assert "nixos_propose_fix ONCE" in system and "sure of the change" in system
+    assert "JSON object only" in system
+    assert "a journal search" not in system  # the host tools are neither offered nor described
+    assert len(seen) == 1
+    rec = store.latest_diagnosis(1)
+    assert rec is not None and rec.result is not None
+    assert rec.result["pull_request"] == "https://github.com/owner/nixos-config/pull/9"
+
+
+@pytest.mark.parametrize(
+    ("pr", "nixos", "default"),
+    [
+        (True, {"pr_tiers": [2]}, {}),  # tier 1 left out of pr_tiers
+        (False, {}, {}),  # pull requests off: tier 1 on auto stays tool-free
+        (True, {}, {"tools": False}),  # tools: false means no tools at all
+    ],
+)
+async def test_tier1_gets_no_tools_unless_it_may_propose(
+    tmp_path: Path, remote: Path, pr: bool, nixos: dict[str, Any], default: dict[str, Any]
+) -> None:
+    seen: list[httpx.Request] = []
+    repo = make_repo(tmp_path, remote, pr=pr, handler=github(seen), **nixos)
+    await repo.refresh()
+    provider = RecordingProvider()
+    d, store = _diagnoser(tmp_path, repo, provider, default=default)
+    await d.diagnose(_incident(store), {"signals": "nginx failed"}, 1, utcnow())
+    assert provider.tools == [None]
+    assert "nixos_propose_fix" not in provider.systems[0] and not seen
+
+
+async def test_tier1_with_all_tools_but_not_in_pr_tiers_never_proposes(
+    tmp_path: Path, remote: Path
+) -> None:
+    seen: list[httpx.Request] = []
+    repo = make_repo(tmp_path, remote, pr=True, handler=github(seen), pr_tiers=[2])
+    await repo.refresh()
+    provider = ProposingProvider()
+    d, store = _diagnoser(tmp_path, repo, provider, default={"tools": True})
     await d.diagnose(_incident(store), {"signals": "nginx failed"}, 1, utcnow())
     assert "nixos_propose_fix" not in provider.systems[0] and not seen
     rec = store.latest_diagnosis(1)
     assert rec is not None and rec.result is not None and "pull_request" not in rec.result
+
+
+async def test_one_pull_request_per_incident_across_tiers(tmp_path: Path, remote: Path) -> None:
+    """Tier 1 opens the request; tier 2 then escalates and is told the link instead of
+    getting the tool, also after a restart (the link comes from the stored diagnosis)."""
+    seen: list[httpx.Request] = []
+    repo = make_repo(tmp_path, remote, pr=True, handler=github(seen))
+    await repo.refresh()
+    tier1, tier2 = ProposingProvider(), ProposingProvider()
+    d, store = _diagnoser(tmp_path, repo, tier1, tier2, escalation={"provider": "anthropic"})
+    incident = _incident(store)
+    await d.diagnose(incident, {"signals": "nginx failed"}, 1, utcnow())
+    assert len(seen) == 1
+    url = "https://github.com/owner/nixos-config/pull/9"
+
+    repo._prs.clear()  # a restart: only the stored diagnosis remembers the request
+    result = await d.diagnose(incident, {"signals": "nginx failed"}, 2, utcnow())
+    assert result is not None
+    assert "nixos_propose_fix ONCE" not in tier2.systems[0]
+    assert f"already opened for this incident: {url}" in tier2.systems[0]
+    assert len(seen) == 1  # tier 2 opened nothing
+    rec = store.latest_diagnosis(1)
+    assert rec is not None and rec.tier == 2 and rec.result is not None
+    assert rec.result["pull_request"] == url  # the link stays on the newest diagnosis
+
+    # A follow-up question is told about it too, and asked for plain text.
+    chat = RecordingProvider()
+    d.tiers[2] = chat  # type: ignore[assignment]
+    await d.answer(incident, "what now?")
+    assert f"already opened for this incident: {url}" in chat.systems[0]
+    assert "JSON object only" not in chat.systems[0]
+
+
+async def test_a_tier1_fallback_may_propose(tmp_path: Path, remote: Path) -> None:
+    class Down:
+        name = "openai"
+        model = "down"
+
+        async def complete(
+            self,
+            system: str,
+            messages: list[dict[str, str]],
+            *,
+            json_output: bool,
+            tools: Any = None,
+        ) -> Completion:
+            raise ProviderError("HTTP 503")
+
+    seen: list[httpx.Request] = []
+    repo = make_repo(tmp_path, remote, pr=True, handler=github(seen))
+    await repo.refresh()
+    fallback = ProposingProvider()
+    d, store = _diagnoser(
+        tmp_path,
+        repo,
+        Down(),
+        default={"fallbacks": [{"provider": "anthropic"}]},
+        fallbacks={1: [fallback]},
+    )
+    result = await d.diagnose(_incident(store), {"signals": "nginx failed"}, 1, utcnow())
+    assert result is not None and "nixos_propose_fix ONCE" in fallback.systems[0]
+    assert len(seen) == 1
+
+
+async def test_tier1_server_without_tool_calling_still_diagnoses(
+    tmp_path: Path, remote: Path
+) -> None:
+    """A small local model whose server rejects `tools` gets one pass over the evidence:
+    the diagnosis still lands, without a pull request."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        bodies.append(body)
+        if "tools" in body:
+            return httpx.Response(400)
+        reply = json.dumps({"summary": "nginx crashes", "probable_cause": "c", "confidence": 0.7})
+        return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
+
+    seen: list[httpx.Request] = []
+    repo = make_repo(tmp_path, remote, pr=True, handler=github(seen))
+    await repo.refresh()
+    cfg = ModelConfig(url="http://llm.invalid/v1")
+    provider = OpenAIProvider(cfg, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    d, store = _diagnoser(tmp_path, repo, provider)
+    result = await d.diagnose(_incident(store), {"signals": "nginx failed"}, 1, utcnow())
+    assert result is not None and result.summary == "nginx crashes"
+    assert "nixos_propose_fix" in {t["function"]["name"] for t in bodies[0]["tools"]}
+    assert "tools" not in bodies[-1] and not seen
 
 
 # -- app wiring ----------------------------------------------------------------------------
@@ -523,7 +745,7 @@ async def test_settings_and_evidence_through_the_app(tmp_path: Path, remote: Pat
             text = (await c.get(f"{live.url}/api/settings")).text
         data = json.loads(text)
         assert data["nixos"]["commit"] == nixos.commit and data["nixos"]["branch"] == "main"
-        assert data["nixos"]["pr_enabled"] is False
+        assert data["nixos"]["pr_enabled"] is False and data["nixos"]["pr_tiers"] == [1, 2]
         assert TOKEN not in text and "gh-token" not in text
         assert {"nixos_read_file", "nixos_search"} <= set(data["tools"])
         ctx = await live.monitor.collector._nixos_config(["nginx.service"])
@@ -531,8 +753,8 @@ async def test_settings_and_evidence_through_the_app(tmp_path: Path, remote: Pat
 
 
 async def test_a_fallback_never_opens_a_second_pull_request(tmp_path: Path, remote: Path) -> None:
-    """Tier 2's first provider opens the request, then fails; the fallback gets the tools and
-    the prompt too, but is told about the existing request instead of opening another."""
+    """Tier 2's first provider opens the request, then fails; the fallback is told the
+    existing link instead of getting the tool, and a stray call is refused."""
 
     class ProposesThenFails(ProposingProvider):
         async def complete(
@@ -591,11 +813,9 @@ async def test_a_fallback_never_opens_a_second_pull_request(tmp_path: Path, remo
     )
     result = await d.diagnose(_incident(store), {"signals": "nginx failed"}, 2, utcnow())
     assert result is not None
-    assert "nixos_propose_fix ONCE" in fallback.systems[0]  # the fallback has the tool too
-    assert fallback.replies[0].startswith("already proposed for this incident: https://"), (
-        fallback.replies,
-        store.latest_diagnosis(1),
-    )
+    assert "nixos_propose_fix ONCE" not in fallback.systems[0]
+    assert "already opened for this incident: https://" in fallback.systems[0]
+    assert "unknown tool" in fallback.replies[0], fallback.replies
     assert len(seen) == 1  # one request for the incident, whichever provider answered
     rec = store.latest_diagnosis(1)
     assert rec is not None and rec.result is not None
