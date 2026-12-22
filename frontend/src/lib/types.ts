@@ -120,7 +120,7 @@ export interface Diagnosis {
   status: "running" | "done" | "failed";
   error: string | null;
   result: DiagnosisResult | null;
-  tool_calls: Record<string, unknown>[];
+  tool_calls: ToolCall[];
   quote_check: {
     checked: number;
     missing: string[];
@@ -193,6 +193,22 @@ export interface Mute {
   by: string | null;
 }
 
+export interface ToolCall {
+  name: string;
+  arguments: Record<string, string>;
+  result: string;
+  ok: boolean;
+  duration_ms: number;
+}
+
+export interface Digest {
+  id: number;
+  ts: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+}
+
 export interface Settings {
   version: string;
   detectors: Record<string, Record<string, unknown>>;
@@ -206,4 +222,10 @@ export interface Settings {
   tier2_used_today: number;
   mutes: Mute[];
   site_notes: boolean;
+  discovered_probes: number;
+  discovery_errors: Record<string, string>;
+  digest: { enabled: boolean; at: string; when_quiet: boolean };
+  heartbeat: boolean;
+  tools: string[];
+  containers: string | null;
 }

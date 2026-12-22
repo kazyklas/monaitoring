@@ -17,16 +17,22 @@ from typing import Annotated, Any
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__, dashboard
+from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
-from .config import AppConfig, Config
+from .config import AppConfig, Config, ProbeConfig
+from .containers import ContainerClient
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
+from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
 from .detectors.http_probe import HttpProbeDetector
+from .detectors.journal import JournalDetector
+from .detectors.network import NetworkDetector
+from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
 from .detectors.systemd import (
     DbusUnits,
     UnitRecoveryDetector,
@@ -34,7 +40,9 @@ from .detectors.systemd import (
     UnitSource,
     is_ignored,
 )
+from .detectors.tls import TlsDetector
 from .diagnosis import Diagnoser
+from .discovery import Discovery
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
@@ -51,8 +59,9 @@ from .models import (
     utcnow,
 )
 from .notifiers import Outbox, build_notifiers
-from .providers import ProviderError, build_provider
+from .providers import McpSessions, ProviderError, build_provider
 from .store import Store
+from .tools import ToolBox
 
 log = logging.getLogger(__name__)
 
@@ -90,46 +99,123 @@ class Monitor:
         self.outbox = Outbox(store, build_notifiers(config.notify, client), config.notify_rules)
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
-        self.detectors: list[Detector] = []
-        self.unit_scan: UnitScanDetector | None = None
-        self._build_detectors()
         self.bus = EventBus()
         self.journal = Journal()
-        self.vitals_reader = VitalsReader([str(config.server.state_dir), "/"])
+        self.disk_paths = list(
+            dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
+        )
+        self.vitals_reader = VitalsReader(self.disk_paths)
         self.vitals: Vitals | None = None
+        cont = config.detectors.containers
+        self.containers: ContainerClient | None = (
+            ContainerClient(cont.sockets) if cont.enabled else None
+        )
+        self.discovery = Discovery(config.discovery, client)
+        self.detectors: list[Detector] = []
+        self.unit_scan: UnitScanDetector | None = None
+        self.probe_detector: HttpProbeDetector | None = None
+        self.tls: TlsDetector | None = None
+        self._build_detectors()
+        unit_props = units if hasattr(units, "unit_properties") else None
         self.collector = Collector(
             config,
             store,
             journal=self.journal,
-            units=units if hasattr(units, "unit_properties") else None,  # type: ignore[arg-type]
+            units=unit_props,  # type: ignore[arg-type]
             vitals=self.vitals_reader,
+            containers=self.containers,
+        )
+        self.mcp = McpSessions()
+        self.toolbox = ToolBox(
+            journal=self.journal,
+            units=unit_props,
+            unit_names=self._unit_names if units is not None else None,
+            containers=self.containers,
+            probe_urls=lambda: [str(p.url) for p in self.all_probes()],
+            http=client,
+            vitals=VitalsReader(self.disk_paths),
+            redact=self.collector.redactor,
+            public_resolvers=config.detectors.dns.public_resolvers,
         )
         models = config.models
+
+        def provider(cfg: Any) -> Any:
+            return build_provider(cfg, client, server=config.server, mcp=self.mcp)
+
         self.diagnoser = Diagnoser(
             config,
             store,
-            build_provider(models.default, client) if models.default else None,
-            build_provider(models.escalation, client) if models.escalation else None,
+            provider(models.default) if models.default else None,
+            provider(models.escalation) if models.escalation else None,
+            toolbox=self.toolbox,
         )
         # "Opened" pushes held back until the diagnosis is ready (or notify_wait_s passed).
         self._held: dict[int, Event] = {}
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
 
+    async def _unit_names(self) -> list[str]:
+        assert self.units is not None
+        return [u.name for u in await self.units.list_services()]
+
+    def all_probes(self) -> list[ProbeConfig]:
+        """Probes from the config, then those discovered from a reverse proxy."""
+        return [*self.config.probes, *self.discovery.probes]
+
+    async def refresh_discovery(self) -> None:
+        if not self.discovery.enabled:
+            return
+        before = {p.name for p in self.discovery.probes}
+        await self.discovery.refresh(self.config.probes)
+        if self.probe_detector is not None:
+            self.probe_detector.probes = self.all_probes()
+        after = {p.name for p in self.discovery.probes}
+        if after != before:
+            log.info("discovery: %d probe targets from the proxy", len(after))
+            self.bus.publish("services", {})
+
+    async def discovery_forever(self) -> None:
+        while True:
+            await asyncio.sleep(self.config.discovery.interval_s)
+            try:
+                await self.refresh_discovery()
+            except Exception:
+                log.exception("discovery failed")
+
     def _build_detectors(self) -> None:
         det = self.config.detectors
-        if det.probes.enabled and self.config.probes:
-            self.detectors.append(
-                HttpProbeDetector(
-                    self.config.probes,
-                    self.client,
-                    self.store,
-                    interval_s=det.probes.interval_s,
-                    failures_to_open=det.probes.failures_to_open,
-                )
+        if det.probes.enabled and (self.config.probes or self.discovery.enabled):
+            self.probe_detector = HttpProbeDetector(
+                self.all_probes(),
+                self.client,
+                self.store,
+                interval_s=det.probes.interval_s,
+                failures_to_open=det.probes.failures_to_open,
             )
+            self.detectors.append(self.probe_detector)
+        if det.tls.enabled and (self.config.probes or self.discovery.enabled):
+            self.tls = TlsDetector(
+                det.tls,
+                lambda: (
+                    [str(p.url) for p in self.all_probes()]
+                    + [f"https://{h}/" for h in self.discovery.hosts]
+                ),
+            )
+            self.detectors.append(self.tls)
         if det.dns.enabled and det.dns.names:
             self.detectors.append(DnsDetector(det.dns))
+        if det.resources.enabled:
+            self.detectors.append(
+                ResourcesDetector(det.resources, self.disk_paths, journal=self.journal)
+            )
+            self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
+        if det.network.enabled:
+            self.detectors.append(NetworkDetector(det.network))
+        if det.journal.enabled and self.journal.available:
+            self.detectors.append(JournalDetector(det.journal, self.journal, self.store))
+        if self.containers is not None and self.containers.available:
+            log.info("containers: watching %s", self.containers.endpoint)
+            self.detectors.append(ContainerDetector(det.containers, self.containers, self.store))
         if det.systemd.enabled and self.units is not None:
             self.detectors.append(UnitRecoveryDetector(self.units, self.store, det.systemd))
             self.unit_scan = UnitScanDetector(self.units, self.store, det.systemd)
@@ -318,6 +404,86 @@ class Monitor:
                 log.exception("reading vitals failed")
             await asyncio.sleep(interval_s)
 
+    def send_digest(self, now: datetime) -> int:
+        cfg = self.config
+        title, body, data = digest_mod.build(
+            self.store,
+            now,
+            vitals=self.vitals,
+            certs=self.tls.status if self.tls else {},
+            cert_warn_days=cfg.detectors.tls.warn_days,
+            disk_warn_percent=cfg.detectors.resources.disk_percent,
+        )
+        digest_id = self.store.add_digest(now, title, body, data)
+        quiet = not data["incidents"] and not data["open"] and not data["warnings"]
+        if not quiet or cfg.digest.when_quiet:
+            self.outbox.enqueue_message(
+                kind="digest",
+                title=title,
+                body=body,
+                priority="low",
+                payload={"digest_id": digest_id} | data,
+                now=now,
+            )
+        self.bus.publish("digest", {"id": digest_id})
+        return digest_id
+
+    async def digest_forever(self) -> None:
+        at = self.config.digest.at
+        # A digest missed while monaitoring was down is sent at start (if less than a day old).
+        last = self.store.last_digest_at()
+        due = digest_mod.last_run(utcnow(), at)
+        if last is None or last < due:
+            if last is not None or utcnow() - due < timedelta(hours=1):
+                await asyncio.sleep(60)  # let the first checks and vitals come in
+                self._safe_digest()
+        while True:
+            wait = (digest_mod.next_run(utcnow(), at) - utcnow()).total_seconds()
+            await asyncio.sleep(max(1.0, wait))
+            self._safe_digest()
+            await asyncio.sleep(61)  # never twice in the same minute
+
+    def _safe_digest(self) -> None:
+        try:
+            self.send_digest(utcnow())
+        except Exception:
+            log.exception("daily digest failed")
+
+    def heartbeat_url(self) -> str | None:
+        hb = self.config.heartbeat
+        if hb.url_file is not None:
+            try:
+                return hb.url_file.read_text().strip() or None
+            except OSError as exc:
+                log.warning("heartbeat: cannot read url_file (%s)", type(exc).__name__)
+                return None
+        return str(hb.url) if hb.url else None
+
+    async def heartbeat_once(self) -> bool:
+        """Ping while healthy. When notifications are being dropped, stay silent instead,
+        so the outside dead-man's switch raises the alarm through its own channel."""
+        url = self.heartbeat_url()
+        if url is None:
+            return False
+        _pending, failed = self.store.notification_counts()
+        if failed:
+            log.warning("heartbeat skipped: %d notifications could not be delivered", failed)
+            return False
+        try:
+            resp = await self.client.get(url, timeout=10)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            from .notifiers import describe_error
+
+            log.warning("heartbeat failed: %s", describe_error(exc))  # never the URL
+            return False
+        return True
+
+    async def heartbeat_forever(self) -> None:
+        while True:
+            await self.heartbeat_once()
+            await asyncio.sleep(self.config.heartbeat.interval_s)
+
     async def sweep_forever(self) -> None:
         while True:
             await asyncio.sleep(SWEEP_INTERVAL_S)
@@ -394,6 +560,20 @@ class Settings(BaseModel):
     tier2_used_today: int
     mutes: list[MuteRecord]
     site_notes: bool
+    discovered_probes: int = 0
+    discovery_errors: dict[str, str] = {}
+    digest: dict[str, Any] = {}
+    heartbeat: bool = False
+    tools: list[str] = []
+    containers: str | None = None
+
+
+class Digest(BaseModel):
+    id: int
+    ts: datetime
+    title: str
+    body: str
+    data: dict[str, Any]
 
 
 class TestResult(BaseModel):
@@ -452,6 +632,10 @@ def create_app(
         app.state.monitor = monitor
         tasks: list[asyncio.Task[None]] = []
         if start_background:
+            try:  # before the probes start, so discovered targets are checked right away
+                await asyncio.wait_for(monitor.refresh_discovery(), 15)
+            except Exception as exc:
+                log.warning("discovery at start failed: %s", type(exc).__name__)
             tasks = [asyncio.create_task(run_periodic(d, monitor.emit)) for d in monitor.detectors]
             tasks += [
                 asyncio.create_task(monitor.outbox.run_forever()),
@@ -459,6 +643,12 @@ def create_app(
                 asyncio.create_task(monitor.prune_forever()),
                 asyncio.create_task(monitor.vitals_forever()),
             ]
+            if monitor.discovery.enabled:
+                tasks.append(asyncio.create_task(monitor.discovery_forever()))
+            if config.digest.enabled:
+                tasks.append(asyncio.create_task(monitor.digest_forever()))
+            if config.heartbeat.url or config.heartbeat.url_file:
+                tasks.append(asyncio.create_task(monitor.heartbeat_forever()))
         if db.interrupted_diagnoses():
             log.info("marked diagnoses interrupted by the last restart as failed")
         try:
@@ -476,6 +666,8 @@ def create_app(
                     await t
             if http_client is None:
                 await client.aclose()
+            if monitor.containers is not None:
+                await monitor.containers.aclose()
             db.close()
 
     app = FastAPI(title="monaitoring", version=__version__, lifespan=lifespan)
@@ -617,7 +809,7 @@ def create_app(
             retention=cfg.retention.model_dump(mode="json"),
             probes=[
                 {"name": p.name, "severity": p.severity, "expect_status": p.expect_status}
-                for p in cfg.probes
+                for p in monitor.all_probes()
             ],
             notifiers=[
                 NotifierInfo(name=f"{n.type}:{i}", type=n.type, min_severity=n.min_severity)
@@ -641,6 +833,14 @@ def create_app(
             else 0,
             mutes=monitor.store.list_mutes(utcnow()),
             site_notes=cfg.site_notes is not None,
+            discovered_probes=len(monitor.discovery.probes),
+            discovery_errors=dict(monitor.discovery.errors),
+            digest=cfg.digest.model_dump(mode="json"),
+            heartbeat=bool(cfg.heartbeat.url or cfg.heartbeat.url_file),
+            tools=[t.name for t in monitor.toolbox.specs()],
+            containers="connected"
+            if monitor.containers is not None and monitor.containers.available
+            else None,
         )
 
     @app.post("/api/notify/test")
@@ -664,6 +864,37 @@ def create_app(
             else:
                 out.append(TestResult(notifier=notifier.name, ok=True))
         return out
+
+    @app.get("/api/digests")
+    async def list_digests(monitor: MonitorDep) -> list[Digest]:
+        return [Digest(**d) for d in monitor.store.list_digests()]
+
+    @app.post("/api/digest/send", status_code=202)
+    async def digest_now(monitor: MonitorDep, actor: ActorDep) -> Accepted:
+        """Build and send the digest now (to try the notifiers, or after a change)."""
+        monitor.send_digest(utcnow())
+        return Accepted()
+
+    @app.post("/internal/mcp", include_in_schema=False)
+    async def mcp(request: Request, monitor: MonitorDep) -> Response:
+        """Read-only tools for the claude-code provider, as an MCP server (streamable HTTP,
+        JSON responses). Only a token of a running diagnosis gets in."""
+        session = monitor.mcp.get(bearer(request))
+        if session is None:
+            raise HTTPException(401, "unknown session")
+        try:
+            msg = await request.json()
+        except ValueError:
+            return JSONResponse(_rpc_error(None, -32700, "parse error"), status_code=400)
+        if isinstance(msg, list):
+            replies = [r for m in msg if (r := await _mcp_handle(session, m)) is not None]
+            return JSONResponse(replies) if replies else Response(status_code=202)
+        reply = await _mcp_handle(session, msg)
+        return JSONResponse(reply) if reply is not None else Response(status_code=202)
+
+    @app.api_route("/internal/mcp", methods=["GET", "DELETE"], include_in_schema=False)
+    async def mcp_other() -> Response:
+        return Response(status_code=405, headers={"Allow": "POST"})
 
     @app.get("/api/stream")
     async def stream(monitor: MonitorDep) -> StreamingResponse:
@@ -787,6 +1018,47 @@ def create_app(
     return app
 
 
+MCP_PROTOCOL = "2025-06-18"
+
+
+def _rpc_error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
+
+
+async def _mcp_handle(session: Any, msg: Any) -> dict[str, Any] | None:
+    """One JSON-RPC message. Notifications (no id) get no reply."""
+    if not isinstance(msg, dict):
+        return _rpc_error(None, -32600, "invalid request")
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    raw_params = msg.get("params")
+    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+    if msg_id is None:
+        return None
+    if method == "initialize":
+        result: dict[str, Any] = {
+            "protocolVersion": str(params.get("protocolVersion") or MCP_PROTOCOL),
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "monaitoring", "version": __version__},
+            "instructions": "Read-only tools for diagnosing this host. They never change it.",
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {
+            "tools": [
+                {"name": s.name, "description": s.description, "inputSchema": s.parameters}
+                for s in session.toolbox.specs()
+            ]
+        }
+    elif method == "tools/call":
+        text, ok = await session.call(str(params.get("name", "")), params.get("arguments") or {})
+        result = {"content": [{"type": "text", "text": text}], "isError": not ok}
+    else:
+        return _rpc_error(msg_id, -32601, f"method not found: {method}")
+    return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+
 UI_DIR = Path(__file__).parent / "web"
 
 
@@ -816,7 +1088,7 @@ def _mount_ui(app: FastAPI) -> None:
 
 
 def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:
-    return [(p.name, str(p.url)) for p in monitor.config.probes]
+    return [(p.name, str(p.url)) for p in monitor.all_probes()]
 
 
 _UNIT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-_.\\@")

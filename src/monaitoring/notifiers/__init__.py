@@ -8,6 +8,7 @@ instead of lost.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -23,6 +24,7 @@ from ..store import OutboxRow, Store
 log = logging.getLogger(__name__)
 
 NTFY_PRIORITY = {"urgent": 5, "default": 3, "low": 2}
+GOTIFY_PRIORITY = {"urgent": 8, "default": 5, "low": 2}
 BASELINE_LISTED = 20  # units named in the start-up summary; the rest are counted
 
 
@@ -109,6 +111,18 @@ def _diagnosis_body(event: Event, affected: str) -> str:
     return "\n".join(lines)[:1500]
 
 
+def click_url(base_url: str | None, message: Message) -> str | None:
+    """Where tapping the notification goes: the incident, or the digest page."""
+    if not base_url:
+        return None
+    base = base_url.rstrip("/")
+    if message.kind == "digest":
+        return f"{base}/digest"
+    if message.incident_id:
+        return f"{base}/incidents/{message.incident_id}"
+    return base
+
+
 class NtfyNotifier:
     """Publishes as JSON so titles and messages are UTF-8 safe."""
 
@@ -118,7 +132,7 @@ class NtfyNotifier:
         self.name = name
         self.min_severity = cfg.min_severity
         self.base_url = cfg.base_url
-        self.token = cfg.token
+        self.cfg = cfg
         self.client = client
         url = str(cfg.url).rstrip("/")
         self.server, _, self.topic = url.rpartition("/")
@@ -129,13 +143,83 @@ class NtfyNotifier:
             "title": message.title,
             "message": message.body,
             "priority": NTFY_PRIORITY.get(message.priority, 3),
-            "tags": ["white_check_mark" if message.kind == "recovered" else "rotating_light"],
+            "tags": [_TAGS.get(message.kind, "rotating_light")],
         }
-        if self.base_url:
-            body["click"] = f"{self.base_url.rstrip('/')}/incidents/{message.incident_id}"
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        click = click_url(self.base_url, message)
+        if click:
+            body["click"] = click
+        token = self.cfg.secret_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
         resp = await self.client.post(self.server + "/", json=body, headers=headers)
         resp.raise_for_status()
+
+
+_TAGS = {"recovered": "white_check_mark", "digest": "newspaper", "test": "bell"}
+
+
+class GotifyNotifier:
+    """Gotify: POST /message with the application token in a header (not the URL)."""
+
+    coalesce = True
+
+    def __init__(self, name: str, cfg: NotifierConfig, client: httpx.AsyncClient) -> None:
+        self.name = name
+        self.min_severity = cfg.min_severity
+        self.cfg = cfg
+        self.client = client
+        self.url = str(cfg.url).rstrip("/") + "/message"
+
+    async def send(self, message: Message) -> None:
+        body: dict[str, Any] = {
+            "title": message.title,
+            "message": message.body,
+            "priority": GOTIFY_PRIORITY.get(message.priority, 5),
+        }
+        click = click_url(self.cfg.base_url, message)
+        if click:
+            body["extras"] = {"client::notification": {"click": {"url": click}}}
+        resp = await self.client.post(
+            self.url, json=body, headers={"X-Gotify-Key": self.cfg.secret_token() or ""}
+        )
+        resp.raise_for_status()
+
+
+class AppriseError(Exception):
+    """Apprise reported that no service took the message (it gives no detail)."""
+
+    def __init__(self, message: str, *, permanent: bool = False) -> None:
+        super().__init__(message)
+        self.permanent = permanent
+
+
+class AppriseNotifier:
+    """Apprise (Telegram, Discord, Slack, Matrix, email, ...): `pip install
+    monaitoring[apprise]`. Its URLs hold credentials, so they are never logged."""
+
+    coalesce = True
+
+    def __init__(self, name: str, cfg: NotifierConfig) -> None:
+        self.name = name
+        self.min_severity = cfg.min_severity
+        self.cfg = cfg
+
+    async def send(self, message: Message) -> None:
+        try:
+            apprise: Any = importlib.import_module("apprise")
+        except ImportError:
+            raise AppriseError(
+                "apprise is not installed: monaitoring[apprise]", permanent=True
+            ) from None
+        obj = apprise.Apprise()
+        for url in self.cfg.urls:
+            obj.add(url)
+        body = message.body
+        click = click_url(self.cfg.base_url, message)
+        if click:
+            body += f"\n{click}"
+        ok = await obj.async_notify(body=body, title=message.title)
+        if not ok:
+            raise AppriseError("delivery failed")
 
 
 class WebhookNotifier:
@@ -170,11 +254,16 @@ def build_notifiers(cfgs: list[NotifierConfig], client: httpx.AsyncClient) -> li
     out: list[Notifier] = []
     for i, cfg in enumerate(cfgs):
         name = f"{cfg.type}:{i}"
-        out.append(
-            NtfyNotifier(name, cfg, client)
-            if cfg.type == "ntfy"
-            else WebhookNotifier(name, cfg, client)
-        )
+        notifier: Notifier
+        if cfg.type == "ntfy":
+            notifier = NtfyNotifier(name, cfg, client)
+        elif cfg.type == "gotify":
+            notifier = GotifyNotifier(name, cfg, client)
+        elif cfg.type == "apprise":
+            notifier = AppriseNotifier(name, cfg)
+        else:
+            notifier = WebhookNotifier(name, cfg, client)
+        out.append(notifier)
     return out
 
 
@@ -193,6 +282,8 @@ def describe_error(exc: BaseException) -> str:
 
 def is_permanent(exc: BaseException) -> bool:
     """A client error (bad URL, bad credentials) will not fix itself by retrying."""
+    if getattr(exc, "permanent", False):
+        return True
     return (
         isinstance(exc, httpx.HTTPStatusError)
         and exc.response.status_code in PERMANENT_STATUSES
@@ -231,6 +322,31 @@ class Outbox:
             )
             queued += 1
         return queued
+
+    def enqueue_message(
+        self,
+        *,
+        kind: str,
+        title: str,
+        body: str,
+        priority: str,
+        payload: dict[str, Any],
+        now: datetime | None = None,
+    ) -> int:
+        """A notification about no single incident (the daily digest), to every notifier."""
+        now = now or utcnow()
+        for notifier in self.notifiers.values():
+            self.store.enqueue_notification(
+                incident_id=None,
+                ts=now,
+                kind=kind,
+                priority=priority,
+                notifier=notifier.name,
+                title=title,
+                body=body,
+                payload=payload,
+            )
+        return len(self.notifiers)
 
     async def deliver_pending(self, now: datetime | None = None) -> int:
         """Deliver everything that is due. Returns how many notifications were sent."""
@@ -286,6 +402,6 @@ def _message(row: OutboxRow) -> Message:
         title=row.title,
         body=row.body,
         priority=row.priority,
-        incident_id=row.incident_id,
+        incident_id=row.incident_id or 0,
         payload=row.payload,
     )

@@ -1,0 +1,117 @@
+"""The daily digest: what happened in the last 24 h, what is still open, disks, certificates."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+from .detectors.tls import CertStatus
+from .host import Vitals
+from .models import IncidentState, Severity
+from .store import Store
+
+LISTED = 10
+
+
+def next_run(now: datetime, at: str) -> datetime:
+    """The next local time `at` (HH:MM) after `now` (aware)."""
+    local = now.astimezone()
+    hour, minute = (int(x) for x in at.split(":"))
+    run = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if run <= local:
+        run += timedelta(days=1)
+    return run
+
+
+def last_run(now: datetime, at: str) -> datetime:
+    return next_run(now, at) - timedelta(days=1)
+
+
+def build(
+    store: Store,
+    now: datetime,
+    *,
+    vitals: Vitals | None,
+    certs: dict[str, CertStatus],
+    cert_warn_days: int,
+    disk_warn_percent: float,
+) -> tuple[str, str, dict[str, Any]]:
+    """(title, body, data) of the digest for the 24 h before `now`."""
+    since = now - timedelta(hours=24)
+    incidents = store.incidents_opened_since(since)
+    open_now = [
+        i for i in store.list_incidents([IncidentState.OPEN, IncidentState.DIAGNOSED], limit=200)
+    ]
+    critical = sum(1 for i in incidents if i.severity is Severity.CRITICAL)
+    lines: list[str] = []
+    if incidents:
+        head = f"{len(incidents)} incident{'s' if len(incidents) != 1 else ''} in 24 h"
+        if critical:
+            head += f" ({critical} critical)"
+        lines.append(head + ":")
+        for inc in incidents[-LISTED:]:
+            if inc.recovered_at:
+                mins = max(1, round((inc.recovered_at - inc.down_since).total_seconds() / 60))
+                state = f"recovered after {mins} min"
+            else:
+                state = inc.state.value
+            lines.append(f"- #{inc.id} {inc.title} ({inc.severity}, {state})")
+        if len(incidents) > LISTED:
+            lines.append(f"- and {len(incidents) - LISTED} more")
+    else:
+        lines.append("No incidents in the last 24 h.")
+    older_open = [i for i in open_now if i.opened_at < since]
+    if older_open:
+        lines.append(
+            "Still open from before: " + ", ".join(f"#{i.id} {i.title}" for i in older_open[:5])
+        )
+
+    warnings: list[str] = []
+    disks: list[dict[str, Any]] = []
+    if vitals is not None:
+        for d in vitals.disks:
+            disks.append({"path": d.path, "percent": d.percent})
+            if d.percent > disk_warn_percent - 10:
+                warnings.append(f"disk {d.path} is {d.percent:.0f}% full")
+        lines.append("Disks: " + ", ".join(f"{d.path} {d.percent:.0f}%" for d in vitals.disks))
+    cert_rows: list[dict[str, Any]] = []
+    soonest: tuple[float, str] | None = None
+    for target, c in sorted(certs.items()):
+        days = c.days_left(now)
+        cert_rows.append({"target": target, "days_left": days, "error": c.error})
+        if c.error and "rejected" in c.error:
+            warnings.append(f"certificate of {target}: {c.error}")
+        elif days is not None:
+            if days < cert_warn_days * 2:
+                warnings.append(f"certificate of {target} expires in {max(0, days):.0f} days")
+            if soonest is None or days < soonest[0]:
+                soonest = (days, target)
+    if soonest is not None:
+        lines.append(
+            f"Certificates: {len(cert_rows)} checked, next expiry in {soonest[0]:.0f} days"
+        )
+    _pending, failed = store.notification_counts()
+    if failed:
+        warnings.append(f"{failed} notification{'s' if failed != 1 else ''} could not be delivered")
+    if warnings:
+        lines.append("Warnings:")
+        lines += [f"- {w}" for w in warnings]
+
+    if not incidents and not open_now and not warnings:
+        title = "Daily digest: all good"
+    else:
+        parts = [f"{len(incidents)} incident{'s' if len(incidents) != 1 else ''}"]
+        if open_now:
+            parts.append(f"{len(open_now)} open")
+        if warnings:
+            parts.append(f"{len(warnings)} warning{'s' if len(warnings) != 1 else ''}")
+        title = "Daily digest: " + ", ".join(parts)
+    data = {
+        "incidents": [i.id for i in incidents],
+        "open": [i.id for i in open_now],
+        "critical": critical,
+        "warnings": warnings,
+        "disks": disks,
+        "certificates": cert_rows,
+    }
+    return title, "\n".join(lines)[:3000], data

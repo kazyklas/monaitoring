@@ -52,7 +52,11 @@ class HttpProbeDetector:
         try:
             resp = await self.client.get(url, follow_redirects=True)
             status = resp.status_code
-            ok = status == probe.expect_status if probe.expect_status else status < 400
+            ok = (
+                status == probe.expect_status
+                if probe.expect_status
+                else status <= probe.max_ok_status
+            )
             if not ok:
                 error = f"HTTP {status}"
         except httpx.HTTPError as exc:

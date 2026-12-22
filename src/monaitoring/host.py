@@ -8,6 +8,7 @@ unit names), which works with the `systemd-journal` group and needs no native bi
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -277,9 +278,148 @@ class Journal:
             return None
         return [ln for ln in out.splitlines() if ln and not ln.startswith("-- ")]
 
+    async def entries(
+        self,
+        *,
+        since: datetime,
+        until: datetime | None = None,
+        priority: int | None = None,
+        grep: str | None = None,
+        lines: int = 2000,
+    ) -> list[dict[str, str]] | None:
+        """Journal entries as dicts (unit, identifier, message, realtime usec), or None."""
+        if self.exe is None:
+            return None
+        argv = [
+            self.exe,
+            "--no-pager",
+            "--quiet",
+            "--output=json",
+            "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT",
+            f"--since=@{int(since.timestamp())}",
+            f"--lines={max(1, min(lines, 5000))}",
+        ]
+        if until is not None:
+            argv.append(f"--until=@{int(until.timestamp()) + 1}")
+        if priority is not None:
+            argv.append(f"--priority={max(0, min(priority, 7))}")
+        if grep is not None:
+            if not 0 < len(grep) <= 2000 or "\n" in grep:
+                raise ValueError("invalid pattern")
+            argv += ["--case-sensitive=false", f"--grep={grep}"]
+        out = await _run(argv, self.timeout_s)
+        if out is None:
+            return None
+        entries: list[dict[str, str]] = []
+        for line in out.splitlines():
+            try:
+                raw = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            message = raw.get("MESSAGE", "")
+            if isinstance(message, list):  # binary message: a list of byte values
+                message = bytes(v for v in message if isinstance(v, int) and 0 <= v < 256).decode(
+                    errors="replace"
+                )
+            entries.append(
+                {
+                    "unit": str(raw.get("_SYSTEMD_UNIT") or ""),
+                    "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
+                    "transport": str(raw.get("_TRANSPORT") or ""),
+                    "message": str(message),
+                    "ts": str(raw.get("__REALTIME_TIMESTAMP") or "0"),
+                }
+            )
+        return entries
+
 
 def describe(obj: Any) -> str:
     """Compact `key=value` lines for a mapping (used for unit properties)."""
     if isinstance(obj, dict):
         return "\n".join(f"{k}={v}" for k, v in obj.items())
     return str(obj)
+
+
+# -- recorded system changes ------------------------------------------------------------
+
+PACKAGE_LOGS = {
+    "apt": Path("/var/log/apt/history.log"),
+    "dnf": Path("/var/log/dnf.rpm.log"),
+    "pacman": Path("/var/log/pacman.log"),
+}
+_LOG_TAIL_BYTES = 512 * 1024
+_PACMAN_TS = re.compile(r"^\[(?P<ts>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{4}|Z)?)\]")
+_DNF_TS = re.compile(r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z)?)\s")
+
+
+def _tail(path: Path) -> str:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - _LOG_TAIL_BYTES))
+            return f.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def _parse_ts(text: str) -> datetime | None:
+    text = text.replace(" ", "T", 1)
+    if re.search(r"[+-]\d{4}$", text):
+        text = text[:-2] + ":" + text[-2:]
+    try:
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value if value.tzinfo else value.astimezone()  # naive = host local time
+
+
+def package_changes(since: datetime, logs: dict[str, Path] | None = None) -> list[str]:
+    """Package manager history since `since`: one line per transaction or package action."""
+    out: list[str] = []
+    for kind, path in (logs or PACKAGE_LOGS).items():
+        text = _tail(path)
+        if not text:
+            continue
+        if kind == "apt":
+            for block in text.split("\n\n"):
+                fields = dict(ln.split(": ", 1) for ln in block.strip().splitlines() if ": " in ln)
+                when = _parse_ts(re.sub(r"\s+", " ", fields.get("Start-Date", "")).strip())
+                if when is None or when < since:
+                    continue
+                for action in ("Install", "Upgrade", "Remove", "Purge"):
+                    if action in fields:
+                        pkgs = fields[action]
+                        out.append(f"apt {when.isoformat(timespec='seconds')} {action}: {pkgs}")
+            continue
+        pattern = _PACMAN_TS if kind == "pacman" else _DNF_TS
+        for line in text.splitlines():
+            m = pattern.match(line)
+            if not m:
+                continue
+            when = _parse_ts(m.group("ts"))
+            if when is None or when < since:
+                continue
+            rest = line[m.end() :].strip()
+            if kind == "pacman" and not rest.startswith("[ALPM]"):
+                continue
+            if kind == "dnf" and not re.search(
+                r"\b(Upgrade|Upgraded|Install|Erase|Reinstall|Downgrade)\b", rest
+            ):
+                continue
+            out.append(f"{kind} {when.isoformat(timespec='seconds')} {rest}")
+    return out
+
+
+def recent_changes(
+    since: datetime, profiles: Path = NIX_PROFILES, logs: dict[str, Path] | None = None
+) -> list[str]:
+    """NixOS switches and package manager history since `since`, oldest first per source."""
+    lines = [
+        f"NixOS generation {n} switched at {t.isoformat(timespec='seconds')} -> {p}"
+        for n, t, p in nixos_generations(profiles)
+        if t >= since
+    ]
+    return lines + package_changes(since, logs)

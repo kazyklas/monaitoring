@@ -1,9 +1,15 @@
 """Model providers. Each one turns (system, messages) into text; diagnosis parses it.
 
 - `openai`: any OpenAI-compatible chat completions API (Ollama, llama.cpp server, vLLM,
-  LM Studio, OpenAI, OpenRouter), over plain HTTP.
+  LM Studio, OpenAI, OpenRouter), over plain HTTP. Function calling when the server
+  supports it; a server that refuses `tools` gets one pass over the evidence instead.
 - `anthropic`: the Anthropic API through the official SDK (`pip install
   monaitoring[anthropic]`), imported only when configured.
+- `claude-code`: the Claude Code CLI in headless mode (`claude -p`), with no built-in
+  tools at all and monaitoring's read-only tools served to it over MCP.
+
+With a ToolSession, a provider lets the model call monaitoring's read-only tools (see
+tools.py); the session enforces the call budget and records every call.
 
 API keys are read from `api_key_file` at call time, so they never sit in the config file
 and a rotated key needs no restart. Errors carry status codes and class names only.
@@ -11,15 +17,23 @@ and a rotated key needs no restart. Errors carry status codes and class names on
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import os
+import secrets
+import shutil
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
 
-from .config import ModelConfig
+from .config import ModelConfig, ServerConfig
+from .tools import ToolSession
 
 log = logging.getLogger(__name__)
+
+MAX_ROUNDS_EXTRA = 3  # model turns allowed beyond one per tool call
 
 
 class ProviderError(Exception):
@@ -50,6 +64,12 @@ def _read_key(cfg: ModelConfig) -> str | None:
         raise ProviderError(f"cannot read api_key_file ({type(exc).__name__})") from None
 
 
+def _add(total: int | None, more: Any) -> int | None:
+    if more is None:
+        return total
+    return (total or 0) + int(more)
+
+
 class OpenAIProvider:
     name = "openai"
 
@@ -58,49 +78,104 @@ class OpenAIProvider:
         self.model = cfg.model or ""
         self.client = client
         self.url = str(cfg.url).rstrip("/") + "/chat/completions"
-        # Some servers reject `response_format`; remember that after the first refusal.
+        # Some servers reject `response_format` or `tools`; remember the first refusal.
         self._json_mode = True
+        self._tools_ok = True
+
+    async def _post(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+        try:
+            return await self.client.post(
+                self.url, json=body, headers=headers, timeout=self.cfg.timeout_s
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(type(exc).__name__) from None
 
     async def complete(
-        self, system: str, messages: list[dict[str, str]], *, json_output: bool
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        *,
+        json_output: bool,
+        tools: ToolSession | None = None,
     ) -> Completion:
-        body: dict[str, Any] = {
-            "model": self.model,
-            "messages": [{"role": "system", "content": system}, *messages],
-            "temperature": 0.2,
-            "max_tokens": self.cfg.max_tokens,
-            "stream": False,
-        }
+        msgs: list[dict[str, Any]] = [{"role": "system", "content": system}, *messages]
         headers = {}
         key = _read_key(self.cfg)
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        use_json = json_output and self._json_mode
-        if use_json:
-            body["response_format"] = {"type": "json_object"}
-        try:
-            resp = await self.client.post(
-                self.url, json=body, headers=headers, timeout=self.cfg.timeout_s
-            )
-            if use_json and resp.status_code in (400, 422):
-                self._json_mode = False
-                body.pop("response_format")
-                resp = await self.client.post(
-                    self.url, json=body, headers=headers, timeout=self.cfg.timeout_s
-                )
-            resp.raise_for_status()
-            data = resp.json()
-        except httpx.HTTPStatusError as exc:
-            raise ProviderError(f"HTTP {exc.response.status_code}") from None
-        except (httpx.HTTPError, ValueError) as exc:
-            raise ProviderError(type(exc).__name__) from None
-        try:
-            text = data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError):
-            raise ProviderError("unexpected response shape") from None
-        usage = data.get("usage") or {}
-        tokens = usage.get("total_tokens")
-        return Completion(text=str(text), tokens=int(tokens) if tokens is not None else None)
+        use_tools = tools is not None and self._tools_ok and bool(tools.toolbox.specs())
+        tokens: int | None = None
+        rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
+        for _ in range(rounds):
+            body: dict[str, Any] = {
+                "model": self.model,
+                "messages": msgs,
+                "temperature": 0.2,
+                "max_tokens": self.cfg.max_tokens,
+                "stream": False,
+            }
+            if use_tools:
+                assert tools is not None
+                body["tools"] = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": s.name,
+                            "description": s.description,
+                            "parameters": s.parameters,
+                        },
+                    }
+                    for s in tools.toolbox.specs()
+                ]
+                body["tool_choice"] = "none" if tools.exhausted else "auto"
+            use_json = json_output and self._json_mode and not use_tools
+            if use_json:
+                body["response_format"] = {"type": "json_object"}
+            resp = await self._post(body, headers)
+            if resp.status_code in (400, 422) and (use_json or (use_tools and not tools.calls)):  # type: ignore[union-attr]
+                # Drop what the server may not support, once, and retry.
+                if use_tools:
+                    log.info("model server refused tools; using one pass without them")
+                    self._tools_ok = use_tools = False
+                    body.pop("tools", None)
+                    body.pop("tool_choice", None)
+                    if json_output and self._json_mode:
+                        body["response_format"] = {"type": "json_object"}
+                        use_json = True
+                    resp = await self._post(body, headers)
+                if use_json and resp.status_code in (400, 422):
+                    self._json_mode = False
+                    body.pop("response_format", None)
+                    resp = await self._post(body, headers)
+            try:
+                resp.raise_for_status()
+                data = resp.json()
+            except httpx.HTTPStatusError as exc:
+                raise ProviderError(f"HTTP {exc.response.status_code}") from None
+            except ValueError as exc:
+                raise ProviderError(type(exc).__name__) from None
+            try:
+                message = data["choices"][0]["message"]
+                text = message.get("content") or ""
+                calls = message.get("tool_calls") or []
+            except (KeyError, IndexError, TypeError, AttributeError):
+                raise ProviderError("unexpected response shape") from None
+            tokens = _add(tokens, (data.get("usage") or {}).get("total_tokens"))
+            if not calls or not use_tools or tools is None:
+                return Completion(text=str(text), tokens=tokens)
+            msgs.append({"role": "assistant", "content": text or None, "tool_calls": calls})
+            for call in calls:
+                fn = call.get("function") or {}
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except (TypeError, ValueError):
+                    args = None
+                if not isinstance(args, dict):
+                    result = "error: arguments must be a JSON object"
+                else:
+                    result, _ok = await tools.call(str(fn.get("name", "")), args)
+                msgs.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
+        raise ProviderError("model kept calling tools without answering")
 
 
 class AnthropicProvider:
@@ -120,7 +195,12 @@ class AnthropicProvider:
         return anthropic
 
     async def complete(
-        self, system: str, messages: list[dict[str, str]], *, json_output: bool
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        *,
+        json_output: bool,
+        tools: ToolSession | None = None,
     ) -> Completion:
         anthropic = self._sdk()
         key = _read_key(self.cfg)
@@ -129,31 +209,224 @@ class AnthropicProvider:
             base_url=str(self.cfg.url) if self.cfg.url else None,
             timeout=self.cfg.timeout_s,
         )
+        specs = tools.toolbox.specs() if tools is not None else []
+        tool_defs = [
+            {"name": s.name, "description": s.description, "input_schema": s.parameters}
+            for s in specs
+        ]
+        msgs: list[dict[str, Any]] = list(messages)
+        tokens = 0
+        rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
         try:
-            response = await client.beta.messages.create(
-                model=self.model,
-                max_tokens=max(self.cfg.max_tokens, 16000),
-                system=system,
-                messages=messages,
-                output_config={"effort": "high"},
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
-            )
-        except anthropic.APIStatusError as exc:
-            raise ProviderError(f"HTTP {exc.status_code}") from None
-        except anthropic.APIError as exc:  # connection, timeout, response validation
-            raise ProviderError(type(exc).__name__) from None
+            for _ in range(rounds):
+                kwargs: dict[str, Any] = {
+                    "model": self.model,
+                    "max_tokens": max(self.cfg.max_tokens, 16000),
+                    "system": system,
+                    "messages": msgs,
+                    "output_config": {"effort": "high"},
+                    "betas": ["server-side-fallback-2026-07-01"],
+                    "fallbacks": "default",
+                }
+                if tool_defs:
+                    kwargs["tools"] = tool_defs
+                    if tools is not None and tools.exhausted:
+                        kwargs["tool_choice"] = {"type": "none"}
+                try:
+                    response = await client.beta.messages.create(**kwargs)
+                except anthropic.APIStatusError as exc:
+                    raise ProviderError(f"HTTP {exc.status_code}") from None
+                except anthropic.APIError as exc:  # connection, timeout, response validation
+                    raise ProviderError(type(exc).__name__) from None
+                usage = response.usage
+                tokens += (usage.input_tokens or 0) + (usage.output_tokens or 0)
+                if response.stop_reason == "refusal":
+                    raise ProviderError("model declined the request")
+                if response.stop_reason == "pause_turn":
+                    msgs.append({"role": "assistant", "content": response.content})
+                    continue
+                uses = [b for b in response.content if b.type == "tool_use"]
+                if response.stop_reason != "tool_use" or not uses or tools is None:
+                    text = "".join(b.text for b in response.content if b.type == "text")
+                    return Completion(text=text, tokens=tokens)
+                # Append the turn unchanged (thinking blocks included), then all results in
+                # one user message.
+                msgs.append({"role": "assistant", "content": response.content})
+                results = []
+                for block in uses:
+                    result, ok = await tools.call(block.name, block.input)
+                    results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": result,
+                            "is_error": not ok,
+                        }
+                    )
+                msgs.append({"role": "user", "content": results})
         finally:
             await client.close()
-        if response.stop_reason == "refusal":
-            raise ProviderError("model declined the request")
-        text = "".join(b.text for b in response.content if b.type == "text")
-        usage = response.usage
-        tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
-        return Completion(text=text, tokens=tokens)
+        raise ProviderError("model kept calling tools without answering")
 
 
-def build_provider(cfg: ModelConfig, client: httpx.AsyncClient) -> Provider:
+class McpSessions:
+    """Tool sessions reachable over monaitoring's MCP endpoint, one random token each.
+
+    The token exists for the length of one claude-code run and is the only way in; the
+    endpoint serves nothing without it."""
+
+    def __init__(self) -> None:
+        self._by_token: dict[str, ToolSession] = {}
+
+    def open(self, session: ToolSession) -> str:
+        token = secrets.token_urlsafe(32)
+        self._by_token[token] = session
+        return token
+
+    def close(self, token: str) -> None:
+        self._by_token.pop(token, None)
+
+    def get(self, token: str) -> ToolSession | None:
+        for known, session in self._by_token.items():
+            if secrets.compare_digest(known, token):
+                return session
+        return None
+
+
+def local_base_url(server: ServerConfig) -> str:
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(server.listen, server.listen)
+    host = f"[{host}]" if ":" in host else host
+    return f"http://{host}:{server.port}"
+
+
+def _transcript(messages: list[dict[str, str]]) -> str:
+    """claude -p takes one prompt; a follow-up chat is replayed as a transcript."""
+    if len(messages) == 1:
+        return messages[0]["content"]
+    parts = []
+    for m in messages:
+        who = "Assistant" if m["role"] == "assistant" else "User"
+        parts.append(f"## {who}\n{m['content']}")
+    parts.append("## Assistant\n(answer the last user message)")
+    return "\n\n".join(parts)
+
+
+class ClaudeCodeProvider:
+    """Runs `claude -p` with no built-in tools (no shell, no file access, no web) and only
+    monaitoring's read-only tools, over MCP on the local API. The prompt goes on stdin.
+
+    Credentials: the CLI's own login for the user monaitoring runs as, or `api_key_file`
+    holding an API key (sk-ant-api...) or a long-lived token from `claude setup-token`."""
+
+    name = "claude-code"
+
+    def __init__(self, cfg: ModelConfig, server: ServerConfig, mcp: McpSessions) -> None:
+        self.cfg = cfg
+        self.model = cfg.model or "default"
+        self.server = server
+        self.mcp = mcp
+
+    def _env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        key = _read_key(self.cfg)
+        if key:
+            var = "CLAUDE_CODE_OAUTH_TOKEN" if key.startswith("sk-ant-oat") else "ANTHROPIC_API_KEY"
+            env[var] = key
+        return env
+
+    async def complete(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        *,
+        json_output: bool,
+        tools: ToolSession | None = None,
+    ) -> Completion:
+        exe = self.cfg.command or shutil.which("claude")
+        if not exe:
+            raise ProviderError("claude-code: the `claude` CLI is not installed or not on PATH")
+        token = self.mcp.open(tools) if tools is not None else None
+        try:
+            argv = [
+                exe,
+                "-p",
+                "--output-format",
+                "json",
+                "--no-session-persistence",
+                "--tools",
+                "",  # no built-in tools: no Bash, no file edits, no web
+                "--strict-mcp-config",
+                "--system-prompt",
+                system,
+                "--max-turns",
+                str((tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA),
+            ]
+            if self.cfg.model:
+                argv += ["--model", self.cfg.model]
+            if token is not None:
+                config = {
+                    "mcpServers": {
+                        "monaitoring": {
+                            "type": "http",
+                            "url": f"{local_base_url(self.server)}/internal/mcp",
+                            "headers": {"Authorization": f"Bearer {token}"},
+                        }
+                    }
+                }
+                argv += ["--mcp-config", json.dumps(config), "--allowedTools", "mcp__monaitoring"]
+            out = await self._run(argv, _transcript(messages))
+        finally:
+            if token is not None:
+                self.mcp.close(token)
+        try:
+            data = json.loads(out)
+        except ValueError:
+            raise ProviderError("claude-code: output is not JSON") from None
+        if not isinstance(data, dict):
+            raise ProviderError("claude-code: unexpected output")
+        if data.get("is_error"):
+            raise ProviderError(f"claude-code: {str(data.get('subtype') or 'error')[:80]}")
+        usage = data.get("usage") or {}
+        tokens = sum(
+            int(usage.get(k) or 0)
+            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
+        )
+        return Completion(text=str(data.get("result") or ""), tokens=tokens or None)
+
+    async def _run(self, argv: list[str], prompt: str) -> str:
+        cwd = self.server.state_dir if self.server.state_dir.is_dir() else None  # noqa: ASYNC240
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=self._env(),
+                cwd=cwd,
+            )
+        except OSError as exc:
+            raise ProviderError(f"claude-code: cannot start ({type(exc).__name__})") from None
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), self.cfg.timeout_s)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise ProviderError("claude-code: timed out") from None
+        if proc.returncode != 0 and not out.strip():
+            log.warning("claude-code exited %s: %s", proc.returncode, err.decode()[-300:])
+            raise ProviderError(f"claude-code: exit status {proc.returncode}")
+        return out.decode(errors="replace")
+
+
+def build_provider(
+    cfg: ModelConfig,
+    client: httpx.AsyncClient,
+    *,
+    server: ServerConfig | None = None,
+    mcp: McpSessions | None = None,
+) -> Provider:
     if cfg.provider == "anthropic":
         return AnthropicProvider(cfg)
+    if cfg.provider == "claude-code":
+        return ClaudeCodeProvider(cfg, server or ServerConfig(), mcp or McpSessions())
     return OpenAIProvider(cfg, client)

@@ -3,10 +3,58 @@
 AI monitoring for Linux hosts: detects failures, explains them, and notifies once per
 problem. See the [design doc](<monaitoring AI monitoring for Linux hosts — design doc.md>).
 
-**Status:** M0 (alerts), M1 (AI diagnosis) and M2 (dashboard) are in. Not yet: the
-read-only tools for tier 2 and the `claude-code` provider (M3), the journal/container/disk/
-TLS detectors, route discovery, Gotify/Apprise, the daily digest push, the heartbeat and
-the container image, PyPI release and Nix flake (M4).
+**Status:** all milestones of the design are implemented: alerts (M0), AI diagnosis (M1),
+the dashboard (M2), tier 2 with read-only tools, the `claude-code` provider and follow-up
+chat with tools (M3), and the release pieces (M4): journal, container, disk/memory/GPU/OOM,
+TLS and network detectors, Caddy/Traefik route discovery, Gotify and Apprise, the daily
+digest, the outside heartbeat, the container image, the PyPI release workflow and the Nix
+flake with a NixOS module. No release is tagged yet.
+
+## Install
+
+| How | Command |
+| --- | --- |
+| Container | `podman compose -f packaging/container/compose.yaml up -d` (image `ghcr.io/kazyklas/monaitoring`, from the first tagged release) |
+| Python package | `uv tool install monaitoring` (from the first tagged release), then see "Install as a systemd service" |
+| NixOS | the flake's `nixosModules.default`, see below |
+
+### NixOS
+
+```nix
+# flake.nix
+inputs.monaitoring.url = "github:kazyklas/monaitoring";
+
+# configuration.nix
+imports = [ inputs.monaitoring.nixosModules.default ];
+services.monaitoring = {
+  enable = true;
+  settings = {
+    models.default = { provider = "openai"; url = "http://127.0.0.1:8081/v1"; model = "qwen4"; };
+    discovery.caddy = { enabled = true; paths.llama = "/health"; };
+    detectors.network.vpn_interfaces = [ "tailscale0" ];
+    notify = [ { type = "ntfy"; url = "https://ntfy.sh/topic"; token_file = "/run/agenix/ntfy"; } ];
+  };
+  extraGroups = [ "podman" ];        # to read the container API socket
+  path = [ pkgs.claude-code ];       # for the claude-code provider
+};
+```
+
+The module creates the `monaitoring` user (in `systemd-journal`), the hardened service, the
+`monaitoring-report@` unit and the `OnFailure=` drop-in for every service (with the masks
+for monaitoring's own units). `settings` lands in the world-readable Nix store, and a ntfy
+topic URL is a secret: either accept that on a single-user host, or write the whole config
+with agenix/sops-nix and set `services.monaitoring.configFile` instead. `nix flake check`
+runs a VM test that fails a unit and expects the incident.
+
+### Container
+
+`packaging/container/compose.yaml` runs the image with host networking (required: DNS
+checks must use the host's resolver, and probes must reach loopback services), the journal,
+`/etc/machine-id` and the D-Bus socket mounted read-only, and a `/data` volume for state.
+Set `JOURNAL_GID` to the host's `systemd-journal` group id. The Podman/Docker socket is
+never mounted into monaitoring: the compose file runs a read-only socket proxy instead
+(`detectors.containers.sockets: ["http://127.0.0.1:2375"]`). The `OnFailure=` hook stays
+on the host (install `monaitoring` there too, or use the units in `packaging/systemd`).
 
 ## Develop
 
@@ -80,8 +128,43 @@ suggested fix and commands to verify it.
 
 Providers: `openai` is any OpenAI-compatible server (Ollama, llama.cpp, vLLM, LM Studio, or a
 hosted one). `anthropic` uses the official SDK (`pip install monaitoring[anthropic]`) and
-defaults to `claude-opus-5-5`. Keys are read from `api_key_file` at call time (or, for
-`anthropic`, from `ANTHROPIC_API_KEY` / an `ant auth login` profile), never from the config.
+defaults to `claude-opus-5-5`. `claude-code` runs the Claude Code CLI headless (see below).
+Keys are read from `api_key_file` at call time (or, for `anthropic`, from
+`ANTHROPIC_API_KEY` / an `ant auth login` profile), never from the config.
+
+### Read-only tools (tier 2, follow-ups)
+
+Tier 2 can look further than the bundle with eight tools: `unit_status`, `unit_logs`,
+`search_logs`, `http_check`, `dns_check`, `container_info`, `recent_changes` and
+`resource_snapshot`. The model never gets a shell. Each tool is one fixed operation and
+monaitoring checks every argument in code: units must exist on this host, `http_check` only
+reaches hosts monaitoring already probes (or loopback) and never follows a redirect,
+containers must be ones the container API lists. Results are redacted and size-limited, and
+quotes from them pass the quote check like evidence does. A run is limited to
+`max_tool_calls` (15) and `timeout_s` (300 s for tier 2). Every call, with its arguments and
+result, is stored with the diagnosis and shown in the incident's **Tool calls** tab.
+
+`tools: auto` (the default) turns tools on for tier 2 and off for tier 1, where small local
+models do better with one pass; set `tools: true` on `models.default` to give tier 1 the
+tools too. An OpenAI-compatible server that rejects function calling gets one pass instead,
+automatically. Follow-up questions use the tools of the tier that diagnosed.
+
+### The `claude-code` provider
+
+```yaml
+models:
+  escalation:
+    provider: claude-code
+    # model: claude-opus-5-5        # default: the CLI's own default
+    # api_key_file: /etc/monaitoring/claude-token   # else the CLI's login (see below)
+```
+
+monaitoring runs `claude -p` with **no built-in tools** (`--tools ""`: no shell, no file
+access, no web), only monaitoring's read-only tools, served over MCP by monaitoring itself
+at `/internal/mcp`. That endpoint answers only to a random token that exists for the length
+of one run. The evidence goes in on stdin. The CLI needs a login for the user monaitoring
+runs as: run `claude setup-token` anywhere and put the token in `api_key_file` (an API key
+works too), or log in once as that user with `HOME=/var/lib/monaitoring`.
 
 ## Dashboard
 
@@ -211,11 +294,84 @@ monaitoring.example.org {
 
 Apps report events with their own token (`apps:` in the config; `monaitoring gen-token`).
 
+## Detectors
+
+Everything below is on by default and switches itself off when its source is missing.
+
+| Detector | Opens an incident when | Clears when |
+| --- | --- | --- |
+| `probes` | 2 failed GETs in a row (configured and discovered URLs) | the next success |
+| `dns` | a name fails through the system resolver (malformed replies are named) | it resolves |
+| `systemd` | a unit fails (hook or scan), or restarts 3 times in 10 min | the unit is healthy |
+| `journal` | a unit logs 10 errors (priority <= err) in 5 min, or a pattern from `patterns` (`Name or service not known`, `Out of memory`, `I/O error`) | 15 min without errors |
+| `containers` | a container seen running exits with an error or is OOM-killed, is unhealthy, or restarts 3 times in 10 min | it runs again, or is removed |
+| `resources` | a disk is over 90 %, memory over 95 %, a GPU over 85 °C, or the kernel OOM-kills a process | back under the threshold (OOM: after 30 min) |
+| `tls` | a probed certificate has under 14 days left, or is rejected | renewed |
+| `network` | there is no default route, or a `vpn_interfaces` entry is down | back |
+
+Journal patterns about DNS and memory carry the same cause marker as the DNS detector and
+OOM kills, so "finance can't resolve its bank" and "DNS is broken" become one incident.
+A container that was already stopped when monaitoring started is not reported: only one it
+saw running. Containers come from the Docker-compatible API of Podman or Docker
+(`detectors.containers.sockets`); monaitoring only sends GET requests, and a read-only
+socket proxy is the safe way to give it access.
+
+## Route discovery
+
+```yaml
+discovery:
+  caddy: { enabled: true, paths: { llama: /health } }     # admin API on 127.0.0.1:2019
+  # traefik: { enabled: true, api_url: http://127.0.0.1:8080 }
+```
+
+Every route with a host name and an upstream becomes a probe of the upstream itself
+(`http://127.0.0.1:8096/`), named after the host's first label. Any answer below 500 counts
+as up, since many apps answer `/` with 401 or 404; use `paths` for apps whose `/` errors.
+A configured probe of the same upstream wins. The public host names are checked by the TLS
+detector. Discovery runs at start and every 5 minutes; when the proxy is unreachable, the
+last result is kept.
+
 ## Notifiers
 
-`ntfy` and `webhook`. For a self-hosted ntfy with locked-down access, set `token:` to an
-access token (sent as a Bearer header). Webhook and ntfy URLs are secrets: they are never
-stored in error text, logs or the public API.
+`ntfy`, `gotify`, `apprise` and `webhook`; several at once, each with a `min_severity`.
+
+```yaml
+notify:
+  - type: ntfy
+    url: https://ntfy.example.org/my-topic
+    token_file: /etc/monaitoring/ntfy-token     # or token: tk_..., for deny-all servers
+  - type: gotify
+    url: https://gotify.example.org
+    token_file: /etc/monaitoring/gotify-token   # an application token (sent as a header)
+  - type: apprise                               # pip install monaitoring[apprise]
+    urls: ["tgram://bottoken/chatid", "mailto://user:pass@example.org"]
+  - type: webhook
+    url: https://n8n.example.org/webhook/abc
+```
+
+Webhook, ntfy and Apprise URLs are secrets: they are never stored in error text, logs or the
+public API.
+
+## Daily digest and heartbeat
+
+```yaml
+digest:
+  enabled: true
+  at: "08:00"          # host local time
+heartbeat:
+  url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/<uuid>
+```
+
+The digest lists the last 24 h of incidents, what is still open, disk use, the next
+certificate expiry and warnings (a nearly full disk, a certificate under 28 days, dropped
+notifications). It goes to every notifier, whatever its `min_severity`, is kept on the
+Digest page, and a digest missed while monaitoring was down is sent at the next start.
+`POST /api/digest/send` sends one now. On a quiet day it says "all good"
+(`when_quiet: false` skips it).
+
+The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every
+minute while monaitoring is healthy, and stops while notifications are being dropped, so
+the outside service raises the alarm when monaitoring cannot.
 
 ## License
 

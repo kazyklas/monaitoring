@@ -21,6 +21,18 @@ detectors:
   systemd:
     # Units that are known to be broken: never reported, by the scan or the OnFailure hook.
     ignore_units: []   # e.g. ["sshd-keygen@*.service"]
+  # journal:   { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
+  # resources: { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
+  # network:   { vpn_interfaces: [tailscale0] }
+  # containers:
+  #   sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
+  #   ignore: ["*-backup"]
+  # tls:       { warn_days: 14 }
+
+# Probe every route of your reverse proxy, without listing them here.
+# discovery:
+#   caddy: { enabled: true, paths: { llama: /health } }   # admin API on 127.0.0.1:2019
+#   traefik: { enabled: true, api_url: http://127.0.0.1:8080 }
 
 # Apps that report their own errors over POST /api/events. Generate a token with
 # `monaitoring gen-token` (at least 16 characters is enforced).
@@ -46,7 +58,7 @@ models:
     model: qwen4
   # Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
   # within 24 h, or "Investigate deeper". Needs `pip install monaitoring[anthropic]`.
-  # escalation:
+  # escalation:                     # or provider: claude-code (the Claude Code CLI, headless)
   #   provider: anthropic
   #   api_key_file: /etc/monaitoring/anthropic-key   # or ANTHROPIC_API_KEY in the environment
   #   min_confidence: 0.6
@@ -62,3 +74,10 @@ models:
 # the database or the dashboard. Token, password and private-key patterns are always caught.
 # redact:
 #   files: [/run/secrets/finance.env]
+
+# A daily summary push, and a ping to an outside dead-man's switch while all is well.
+# digest:
+#   enabled: true
+#   at: "08:00"
+# heartbeat:
+#   url_file: /etc/monaitoring/heartbeat-url   # e.g. https://hc-ping.com/<uuid> (a secret)

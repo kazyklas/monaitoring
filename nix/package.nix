@@ -1,0 +1,86 @@
+{
+  lib,
+  python3Packages,
+  buildNpmPackage,
+  nodejs_22,
+}:
+let
+  pyproject = lib.importTOML ../pyproject.toml;
+  version = pyproject.project.version;
+
+  dashboard = buildNpmPackage {
+    pname = "monaitoring-dashboard";
+    inherit version;
+    src = lib.cleanSource ../frontend;
+    nodejs = nodejs_22;
+    # Update with: nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json
+    npmDepsHash = "sha256-SVthrJxjn2lN+/thhA8OKGa4IIcBhLUUq4pNcraV0p4=";
+    buildPhase = ''
+      runHook preBuild
+      npx tsc -b
+      npx vite build --outDir dist --emptyOutDir
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      cp -r dist $out
+      runHook postInstall
+    '';
+  };
+in
+python3Packages.buildPythonApplication {
+  pname = "monaitoring";
+  inherit version;
+  pyproject = true;
+
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../pyproject.toml
+      ../README.md
+      ../LICENSE
+      ../src
+    ];
+  };
+
+  postPatch = ''
+    # nixpkgs' uv-build may trail the pinned range; any 0.x with the same layout works.
+    substituteInPlace pyproject.toml --replace-fail 'uv_build>=0.13.10,<0.14.0' 'uv_build'
+    rm -rf src/monaitoring/web
+    cp -r ${dashboard} src/monaitoring/web
+    chmod -R u+w src/monaitoring/web
+  '';
+
+  build-system = [ python3Packages.uv-build ];
+
+  dependencies = with python3Packages; [
+    fastapi
+    uvicorn
+    pydantic
+    pyyaml
+    httpx
+    certifi
+    dnspython
+    dbus-fast
+  ];
+
+  optional-dependencies = with python3Packages; {
+    apprise = [ apprise ];
+    anthropic = [ anthropic ];
+  };
+
+  pythonImportsCheck = [
+    "monaitoring.app"
+    "monaitoring.cli"
+  ];
+
+  passthru = { inherit dashboard; };
+
+  meta = {
+    description = "AI monitoring for Linux hosts: detects failures, explains them, notifies once";
+    homepage = "https://github.com/kazyklas/monaitoring";
+    license = lib.licenses.asl20;
+    mainProgram = "monaitoring";
+    platforms = lib.platforms.linux;
+  };
+}

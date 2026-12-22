@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { IncidentItem } from "@/components/incident-list";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLiveQuery } from "@/lib/live";
-import type { IncidentRow } from "@/lib/types";
+import type { Digest, IncidentRow } from "@/lib/types";
 
 /** One card per day: what happened, newest day first. */
 export function DigestPage() {
@@ -11,6 +11,7 @@ export function DigestPage() {
     `/api/incidents?since=${encodeURIComponent(since)}`,
     ["incident"],
   );
+  const digests = useLiveQuery<Digest[]>("/api/digests", ["digest"]).data ?? [];
   if (error && !data) return <p className="text-bad">{error}</p>;
   if (!data) return <p className="text-fg-2">Loading...</p>;
   const days = new Map<string, IncidentRow[]>();
@@ -24,6 +25,27 @@ export function DigestPage() {
   }
   return (
     <div className="flex flex-col gap-4">
+      {digests.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Daily digests</CardTitle>
+            <span className="text-xs text-fg-2">as they were sent</span>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {digests.slice(0, 7).map((d) => (
+              <div key={d.id} className="border-b border-border pb-2 last:border-0">
+                <div className="flex justify-between gap-2 text-sm font-medium">
+                  <span>{d.title}</span>
+                  <span className="num text-xs text-fg-2">
+                    {new Date(d.ts).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
+                  </span>
+                </div>
+                <pre className="mt-1 text-xs whitespace-pre-wrap text-fg-2">{d.body}</pre>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
       <h1 className="text-lg font-semibold">Digest, last 14 days</h1>
       {days.size === 0 && <p className="text-fg-2">A quiet two weeks: no incidents.</p>}
       {[...days.entries()].map(([day, incs]) => {
