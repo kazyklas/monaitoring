@@ -27,6 +27,7 @@ import os
 import secrets
 import shutil
 import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -333,6 +334,26 @@ _CLI_CREDENTIAL_VARS = (
 )
 
 
+# Only the login is taken from the CLI's config folder, nothing else in it: a real
+# ~/.claude has hooks (shell commands the CLI runs on SessionStart, UserPromptSubmit, ...),
+# plugins, skills, an apiKeyHelper, a CLAUDE.md and auto-memory. Hooks would run commands
+# on the host from monaitoring's process; CLAUDE.md and memory would leak into the
+# diagnosis prompt. Checked against CLI 2.1.337 with a hostile folder and project:
+# --restricted alone and --setting-sources "" alone each stop the hooks, CLAUDE.md and
+# memory while the OAuth login is still read; both are passed, plus an explicit
+# disableAllHooks and no slash commands, so one regression upstream does not undo it.
+# Not --safe-mode (it also drops --mcp-config servers, i.e. monaitoring's tools) and not
+# --bare (it never reads the OAuth login, so a subscription would not work).
+ISOLATION_FLAGS = (
+    "--restricted",
+    "--setting-sources",
+    "",
+    "--settings",
+    '{"disableAllHooks": true}',
+    "--disable-slash-commands",
+)
+
+
 def check_config_dir(path: Path) -> None:
     """Refuse a Claude Code config folder the CLI cannot use safely, before running it.
 
@@ -440,6 +461,7 @@ class ClaudeCodeProvider:
                 "--tools",
                 "",  # no built-in tools: no Bash, no file edits, no web
                 "--strict-mcp-config",
+                *ISOLATION_FLAGS,
                 "--system-prompt",
                 system,
                 "--max-turns",
@@ -469,7 +491,11 @@ class ClaudeCodeProvider:
         if not isinstance(data, dict):
             raise ProviderError("claude-code: unexpected output")
         if data.get("is_error"):
-            raise ProviderError(f"claude-code: {str(data.get('subtype') or 'error')[:80]}")
+            # A failed login reports subtype "success" with the reason in `result` (e.g.
+            # "Not logged in", "OAuth session expired"): the CLI's own message, no secret.
+            subtype = str(data.get("subtype") or "error")
+            reason = str(data.get("result") or "") if subtype == "success" else subtype
+            raise ProviderError(f"claude-code: {(reason or 'error')[:120]}")
         usage = data.get("usage") or {}
         tokens = sum(
             int(usage.get(k) or 0)
@@ -477,8 +503,21 @@ class ClaudeCodeProvider:
         )
         return Completion(text=str(data.get("result") or ""), tokens=tokens or None)
 
+    def _cwd(self) -> str:
+        """An empty working directory of its own, so the CLI finds no project `.claude/`
+        or CLAUDE.md where it starts (it also walks up to /, which the flags cover). Stable,
+        so a shared config folder does not collect one project entry per run."""
+        if self.server.state_dir.is_dir():
+            cwd = self.server.state_dir / "claude-cwd"
+            try:
+                cwd.mkdir(mode=0o700, exist_ok=True)
+                return str(cwd)
+            except OSError:
+                pass
+        return tempfile.gettempdir()
+
     async def _run(self, argv: list[str], prompt: str) -> str:
-        cwd = self.server.state_dir if self.server.state_dir.is_dir() else None  # noqa: ASYNC240
+        cwd = self._cwd()
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv,

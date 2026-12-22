@@ -267,7 +267,7 @@ services.monaitoring = {
                 <tr><td><code>reportFailures</code></td><td><code>true</code></td><td>Add <code>OnFailure=monaitoring-report@%n.service</code> to every service. Without it the D-Bus scan still catches failures within 30 s.</td></tr>
                 <tr><td><code>extraGroups</code></td><td><code>[ ]</code></td><td>Extra groups for the service, for example <code>podman</code> to read a container socket.</td></tr>
                 <tr><td><code>path</code></td><td><code>[ ]</code></td><td>Extra programs on the service's PATH: <code>pkgs.claude-code</code>, <code>nvidia-smi</code>.</td></tr>
-                <tr><td><code>claudeConfigDir</code></td><td><code>null</code></td><td>A Claude Code config folder with a subscription login for the <code>claude-code</code> provider (set <code>config_dir</code> to the same path). Made writable for the service, because the CLI saves refreshed logins there. Must belong to the <code>monaitoring</code> user; a string, so it never lands in the Nix store. See <a href="#claude-subscription">Claude subscription</a>.</td></tr>
+                <tr><td><code>claudeConfigDir</code></td><td><code>null</code></td><td>A Claude Code config folder with a subscription login for the <code>claude-code</code> provider (set <code>config_dir</code> to the same path). Made writable for the service, because the CLI saves refreshed logins there. Must belong to the <code>monaitoring</code> user and not be under <code>/home</code>, <code>/root</code> or <code>/run/user</code>; a string, so it never lands in the Nix store. See <a href="#claude-subscription">Claude subscription</a>.</td></tr>
                 <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section and puts git on the service's PATH). See <a href="#nixos-repo">NixOS repository</a>.</td></tr>
                 <tr><td><code>nixosRepo.url</code></td><td>required</td><td><code>https://</code> (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code>. No credentials in the URL.</td></tr>
                 <tr><td><code>nixosRepo.branch</code></td><td><code>null</code></td><td>The branch this host is built from; default: the remote's default branch.</td></tr>
@@ -772,6 +772,14 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             access, no web), only monaitoring's read-only tools, served over MCP by monaitoring itself at
             <code>/internal/mcp</code>. That endpoint answers only to a random token that lives for one run.
           </p>
+          <p>
+            monaitoring ignores the CLI's settings, hooks, plugins, skills, slash commands and CLAUDE.md / auto-memory,
+            whatever config folder it uses: <b>only the login is used</b>. The CLI runs with <code>--restricted
+            --setting-sources "" --settings '{"disableAllHooks": true}' --disable-slash-commands</code>, in an empty working
+            directory of its own (<code>&lt;state_dir&gt;/claude-cwd</code>), so no hook from a shared <code>~/.claude</code>
+            runs on the host and no personal notes reach the prompt. <code>--bare</code> is not used: it never reads a
+            subscription login.
+          </p>
 
           <h4 id="claude-subscription">Using a Claude subscription</h4>
           <p>No API access is needed. The CLI needs a login, found in this order:</p>
@@ -830,7 +838,8 @@ sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude \
           <p>
             The service runs as <code>monaitoring</code>, not as you, so it cannot share your personal <code>~/.claude</code>.
             Outside <code>/var/lib/monaitoring</code>, <code>claudeConfigDir</code> is what makes the folder writable for the
-            hardened service. You can also log in on another machine into a fresh folder
+            hardened service. The module refuses a folder under <code>/home</code>, <code>/root</code> or
+            <code>/run/user</code>: <code>ProtectHome</code> keeps those read-only for the service. You can also log in on another machine into a fresh folder
             (<code>CLAUDE_CONFIG_DIR=~/claude-for-monaitoring claude auth login</code>), move it to the host,
             <code>chown -R monaitoring:monaitoring</code> it and never use it yourself.
           </p>

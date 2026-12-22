@@ -322,6 +322,45 @@ async def test_claude_code_runs_headless_with_only_mcp_tools(tmp_path: Path) -> 
     token = server["headers"]["Authorization"].removeprefix("Bearer ")
     assert mcp.get(token) is None  # closed after the run
     assert (tmp_path / "prompt").read_text() == "the evidence"
+    # Only the login comes from the CLI's config folder: no settings files (hooks,
+    # plugins, apiKeyHelper), no CLAUDE.md or memory, no slash commands. Never --bare
+    # (no OAuth) or --safe-mode (drops --mcp-config servers).
+    assert "--restricted" in args and "--disable-slash-commands" in args
+    assert args[args.index("--setting-sources") + 1] == ""
+    assert json.loads(args[args.index("--settings") + 1]) == {"disableAllHooks": True}
+    assert "--bare" not in args and "--safe-mode" not in args
+
+
+async def test_claude_code_runs_in_an_empty_directory_of_its_own(tmp_path: Path) -> None:
+    script = tmp_path / "claude"
+    script.write_text(
+        f'#!/bin/sh\npwd > "{tmp_path}/cwd"\nls -A > "{tmp_path}/ls"\n'
+        f"cat > /dev/null\necho '{_OK}'\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    (tmp_path / "CLAUDE.md").write_text("not for the model")
+    p = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(script)),
+        ServerConfig(state_dir=tmp_path),
+        McpSessions(),
+    )
+    await _ask(p)
+    assert (tmp_path / "cwd").read_text().strip() == str(tmp_path / "claude-cwd")
+    assert (tmp_path / "ls").read_text() == ""
+    assert stat.S_IMODE((tmp_path / "claude-cwd").stat().st_mode) == 0o700
+
+
+async def test_claude_code_login_errors_carry_the_cli_reason(tmp_path: Path) -> None:
+    out = json.dumps(
+        {"is_error": True, "subtype": "success", "result": "Not logged in · Please run /login"}
+    )
+    p = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(_fake_cli(tmp_path, out))),
+        ServerConfig(state_dir=tmp_path),
+        McpSessions(),
+    )
+    with pytest.raises(ProviderError, match="Not logged in"):
+        await _ask(p)
 
 
 async def test_claude_code_errors_are_provider_errors(tmp_path: Path) -> None:

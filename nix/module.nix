@@ -175,8 +175,10 @@ in
         path, so the login never lands in the Nix store. The folder and its
         `.credentials.json` must belong to the `monaitoring` user: give the service a login
         of its own, e.g. `sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude
-        claude auth login`. Do not point it at your own `~/.claude`: the service runs as
-        another user, and monaitoring refuses a login it does not own. A long-lived token
+        claude auth login`. Not under `/home`, `/root` or `/run/user` (asserted): the
+        service runs as another user, ProtectHome keeps those read-only, and monaitoring
+        refuses a login it does not own. Only the login is used from the folder; its
+        settings, hooks, plugins and CLAUDE.md are ignored. A long-lived token
         from `claude setup-token` in `api_key_file` is the alternative that never needs
         refreshing.
       '';
@@ -293,6 +295,18 @@ in
           cfg.claudeConfigDir == null
           || (lib.hasPrefix "/" cfg.claudeConfigDir && !lib.hasPrefix "/nix/store" cfg.claudeConfigDir);
         message = "services.monaitoring.claudeConfigDir must be an absolute path outside the Nix store";
+      }
+      {
+        # ProtectHome=read-only keeps these read-only for the service whatever
+        # ReadWritePaths says, and a folder there belongs to a person, not to the service.
+        assertion =
+          cfg.claudeConfigDir == null
+          || !lib.any (p: cfg.claudeConfigDir == p || lib.hasPrefix "${p}/" cfg.claudeConfigDir) [
+            "/home"
+            "/root"
+            "/run/user"
+          ];
+        message = "services.monaitoring.claudeConfigDir must not be under /home, /root or /run/user (the service cannot write there, and it needs a login of its own): use e.g. /var/lib/monaitoring/claude";
       }
     ];
     warnings = lib.optional (repo.enable && cfg.configFile != null) ''

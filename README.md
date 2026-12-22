@@ -237,6 +237,14 @@ access, no web), only monaitoring's read-only tools, served over MCP by monaitor
 at `/internal/mcp`. That endpoint answers only to a random token that exists for the length
 of one run. The evidence goes in on stdin.
 
+monaitoring ignores the CLI's settings, hooks, plugins, skills, slash commands and
+CLAUDE.md / auto-memory, whatever config folder it uses: only the login is used. The CLI
+runs with `--restricted --setting-sources "" --settings '{"disableAllHooks": true}'
+--disable-slash-commands`, in an empty working directory of its own
+(`<state_dir>/claude-cwd`), so no hook from a shared `~/.claude` runs on the host and no
+personal notes reach the prompt. (`--bare` is not used: it never reads a subscription
+login.)
+
 #### Using a Claude subscription (no API access needed)
 
 The CLI needs a login. There are three ways, checked in this order:
@@ -314,7 +322,8 @@ sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude \
 service runs as `monaitoring`, not as you, so it cannot share your personal `~/.claude`;
 `claudeConfigDir` is a string, so the login never lands in the Nix store. Under
 `/var/lib/monaitoring` the option is not strictly needed; elsewhere it is, because the
-service's file system is read-only except for its state. Alternatively log in on another
+service's file system is read-only except for its state. The module refuses a folder under
+`/home`, `/root` or `/run/user`: `ProtectHome` keeps those read-only for the service. Alternatively log in on another
 machine into a fresh folder (`CLAUDE_CONFIG_DIR=~/claude-for-monaitoring claude auth
 login`), move it to the host, `chown -R monaitoring:monaitoring` it and never use it
 yourself.
