@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>monaitoring: AI monitoring for Linux hosts</title>
+    <meta
+      name="description"
+      content="Open-source monitoring for your Linux servers and homelab. Detects failures, explains them with AI from the host's own evidence, and notifies once per problem."
+    />
+    <meta property="og:title" content="monaitoring: AI monitoring for Linux hosts" />
+    <meta
+      property="og:description"
+      content="Detects failures, explains them with AI from the host's own evidence, and notifies once per problem. Self-hosted, local models first, Apache-2.0."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/">Docs</a>
+            <a href="/docs/#configuration">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- Hero -->
+      <section class="hero">
+        <div class="wrap hero-grid">
+          <div>
+            <span class="pill pill-ok"><span class="dot pulse"></span>Open source · Apache-2.0</span>
+            <h1>Your servers tell you <span class="grad">what broke, and why.</span></h1>
+            <p class="lead">
+              monaitoring watches your Linux hosts, detects failures, explains each one with AI from the host's own
+              logs and state, and notifies you <b>once per problem</b>. Self-hosted, local models first, and it never
+              touches your system.
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="#install"
+                >Quick install <svg class="icon"><use href="/assets/icons.svg#arrow-right" /></svg
+              ></a>
+              <a class="btn" href="/docs/"><svg class="icon"><use href="/assets/icons.svg#book" /></svg>Read the docs</a>
+            </div>
+            <div class="hero-install glass" data-copy="git clone https://github.com/kazyklas/monaitoring.git">
+              <span class="prompt">$</span><code>git clone https://github.com/kazyklas/monaitoring.git</code>
+            </div>
+            <div class="hero-meta">
+              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>systemd, journal, containers</span>
+              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>Ollama, llama.cpp, vLLM, Claude</span>
+              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>ntfy, Gotify, Apprise, webhooks</span>
+            </div>
+          </div>
+
+          <!-- Dashboard mockup (illustration, not a screenshot) -->
+          <div class="mock glass" role="img" aria-label="The monaitoring dashboard: one incident open, vitals and service uptime">
+            <div class="mock-chrome" aria-hidden="true">
+              <i></i><i></i><i></i><span class="url">127.0.0.1:9130</span>
+            </div>
+            <div class="mock-body" aria-hidden="true">
+              <div class="mock-side glass">
+                <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+                <span class="mock-nav on"><svg class="icon"><use href="/assets/icons.svg#grid" /></svg>Overview</span>
+                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#siren" /></svg>Incidents</span>
+                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#file" /></svg>Digest</span>
+                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#sliders" /></svg>Settings</span>
+              </div>
+              <div class="mock-main">
+                <div class="mock-banner glass">
+                  <span class="ic"><svg class="icon"><use href="/assets/icons.svg#alert" /></svg></span>
+                  <div>
+                    <b>1 problem: nextcloud is down</b>
+                    <small>postgresql.service was OOM-killed · diagnosed, 82 % confidence</small>
+                  </div>
+                </div>
+                <div class="mock-row">
+                  <div class="mock-gauge glass">
+                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round" stroke-dasharray="46 113" transform="rotate(-90 22 22)" /></svg>
+                    <div><b>41%</b><small>CPU</small></div>
+                  </div>
+                  <div class="mock-gauge glass">
+                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--warn)" stroke-width="5" stroke-linecap="round" stroke-dasharray="99 113" transform="rotate(-90 22 22)" /></svg>
+                    <div><b>88%</b><small>Memory</small></div>
+                  </div>
+                  <div class="mock-gauge glass">
+                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--accent-2)" stroke-width="5" stroke-linecap="round" stroke-dasharray="72 113" transform="rotate(-90 22 22)" /></svg>
+                    <div><b>64%</b><small>Disk /</small></div>
+                  </div>
+                </div>
+                <div class="mock-services glass">
+                  <div class="mock-svc"><span class="dot" style="color: var(--bad)"></span><span>nextcloud</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="w"></i><i class="b"></i><i class="b"></i><i class="b"></i></span><span class="num">97.1%</span></div>
+                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>jellyfin</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">100%</span></div>
+                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>llama</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i class="w"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">99.8%</span></div>
+                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>DNS</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">100%</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Strip -->
+      <div class="strip">
+        <div class="wrap">
+          <p>Watches what your host already runs</p>
+          <div class="strip-items">
+            <span class="pill">systemd units</span><span class="pill">journald</span><span class="pill">HTTP probes</span>
+            <span class="pill">DNS</span><span class="pill">Podman &amp; Docker</span><span class="pill">Disks &amp; memory</span>
+            <span class="pill">GPU temperature</span><span class="pill">OOM kills</span><span class="pill">TLS certificates</span>
+            <span class="pill">VPN interfaces</span><span class="pill">Caddy &amp; Traefik routes</span><span class="pill">Your own apps</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Features -->
+      <section id="features">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">Features</span>
+            <h2>Monitoring that ends with an answer, not a graph</h2>
+            <p>
+              Most monitoring tells you something is red. monaitoring tells you what failed, the likely cause, the log
+              lines that prove it, and the commands to fix and verify it.
+            </p>
+          </div>
+          <div class="grid grid-3">
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#search" /></svg></span>
+              <h3>Detects failures out of the box</h3>
+              <p>
+                Eight detectors switch on by themselves: failed and crash-looping units, journal error bursts, probes,
+                DNS, containers, disks, memory, GPU, OOM kills, certificates and the network.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#sparkles" /></svg></span>
+              <h3>AI diagnosis from real evidence</h3>
+              <p>
+                Before any model runs, monaitoring collects the unit's logs, its dependencies, probe history, resources
+                and recent changes. Each diagnosis quotes that evidence, and monaitoring checks every quote.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#bell" /></svg></span>
+              <h3>One push per problem</h3>
+              <p>
+                One incident for each thing it watches, symptoms that share a cause folded together, flapping detected,
+                and a "recovered" that waits until it is true. No alert storms.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#cpu" /></svg></span>
+              <h3>Local models first</h3>
+              <p>
+                Any OpenAI-compatible server: Ollama, llama.cpp, vLLM, LM Studio. Escalate to Claude via the Anthropic API or
+                the Claude Code CLI only when the local model is unsure.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#shield" /></svg></span>
+              <h3>Read-only, by design</h3>
+              <p>
+                The model never gets a shell. Tier 2 gets eight read-only tools, and monaitoring checks every argument in code. Secrets
+                are redacted before anything is stored or sent.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#grid" /></svg></span>
+              <h3>A live dashboard</h3>
+              <p>
+                Services with 24 h uptime, open incidents and vitals, updated live over SSE. Each incident shows the
+                diagnosis first, then the evidence, tool calls, timeline and a follow-up chat.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#route" /></svg></span>
+              <h3>Finds your services</h3>
+              <p>
+                Reads your Caddy or Traefik routes and probes every upstream, without a hand-written list. The public
+                host names get a TLS expiry check for free.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#message" /></svg></span>
+              <h3>Notifies where you are</h3>
+              <p>
+                ntfy, Gotify, Apprise (Telegram, Discord, email and 100+ more) and webhooks, each with its own minimum
+                severity. A database outbox retries a failed push for up to 24 hours.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#heart" /></svg></span>
+              <h3>Daily digest &amp; heartbeat</h3>
+              <p>
+                A morning summary of the last 24 h, and a ping to an outside dead-man's switch so you hear about it
+                even when monaitoring itself cannot reach you.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Alert explained -->
+      <section>
+        <div class="wrap split">
+          <div>
+            <span class="eyebrow">An alert that explains itself</span>
+            <h2 style="font-size: clamp(28px, 4vw, 40px); margin-bottom: 14px">From "it's down" to "here's why" in one push</h2>
+            <p style="color: var(--text-2); font-size: 17px">
+              The "opened" push waits up to 90 seconds for the diagnosis and carries it. If the model is slow, you get
+              the plain alert, so the diagnosis never holds you up.
+            </p>
+            <ul class="checks">
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Evidence first.</b> The same fixed bundle every time, shown in the dashboard exactly as the model saw it.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Quotes are checked.</b> Each quote that is not in the evidence lowers the confidence, and the dashboard marks it.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Escalates when unsure.</b> Tier 2 runs on low confidence, critical incidents or repeats, within a daily budget.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Never acts.</b> The suggested fixes are text for a person to read. Nothing runs on its own.</span></li>
+            </ul>
+          </div>
+          <div>
+            <div class="push glass">
+              <span class="app"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+              <div style="min-width: 0">
+                <div class="push-head"><span>ntfy · monaitoring</span><span>now</span></div>
+                <b>🔴 nextcloud is down (major)</b>
+                <p>postgresql.service was killed by the kernel OOM killer at 03:12; nextcloud lost its database. Fix: raise MemoryMax= or…</p>
+              </div>
+            </div>
+            <div class="diag glass">
+              <div class="diag-head">
+                <h4>Diagnosis</h4>
+                <span class="conf">confidence <span class="conf-track"><i></i></span> 0.82</span>
+              </div>
+              <dl>
+                <dt>What broke</dt>
+                <dd>nextcloud returns 502; php-fpm cannot reach PostgreSQL.</dd>
+                <dt>Cause</dt>
+                <dd>The kernel OOM-killed <code>postgresql.service</code> while a backup job was using 6 GB of memory.</dd>
+              </dl>
+              <div class="quote">Out of memory: Killed process 1841 (postgres) total-vm:2.1G
+php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
+              <div class="cmd"><span>systemctl restart postgresql &amp;&amp; journalctl -u restic-backup -n 50</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- How it works -->
+      <section id="how">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">How it works</span>
+            <h2>Detect, collect, diagnose, notify</h2>
+            <p>One small Python service with one SQLite file. No agents to deploy, no time-series database, no cloud account needed.</p>
+          </div>
+          <div class="grid grid-4 steps">
+            <div class="step glass">
+              <h3>Detect</h3>
+              <p>
+                Detectors poll systemd over D-Bus, the journal, probes, DNS, containers and resources. An
+                <code>OnFailure=</code> hook reports a failed unit the moment it fails.
+              </p>
+            </div>
+            <div class="step glass">
+              <h3>Collect</h3>
+              <p>A fixed evidence bundle: site notes, signals, unit state, journal, probe history, network, resources and recent changes. Secrets are redacted.</p>
+            </div>
+            <div class="step glass">
+              <h3>Diagnose</h3>
+              <p>A local model gives what broke, the cause, a confidence, quotes, a fix and verify commands. Tier 2 can look further with read-only tools.</p>
+            </div>
+            <div class="step glass">
+              <h3>Notify</h3>
+              <p>One push per incident, through a retrying outbox. Acknowledge, mute, resolve or ask follow-up questions in the dashboard.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Install -->
+      <section id="install">
+        <div class="wrap">
+          <div class="section-head">
+            <span class="eyebrow">Quick install</span>
+            <h2>Running in five minutes</h2>
+            <p>
+              Pick how you run your hosts. The dashboard and API answer on <code>http://127.0.0.1:9130</code>. The
+              <a href="/docs/#install">install guide</a> covers every step in detail.
+            </p>
+          </div>
+
+          <div class="note">
+            <svg class="icon"><use href="/assets/icons.svg#info" /></svg>
+            <p>
+              <b>Before the first tagged release</b>, the container image and the PyPI package are not published yet.
+              The NixOS flake and the from-source install work today.
+            </p>
+          </div>
+
+          <div class="tabs glass">
+            <div class="tablist" role="tablist" aria-label="Install method">
+              <button role="tab" id="t-nix" aria-controls="p-nix" aria-selected="true">
+                <svg class="icon"><use href="/assets/icons.svg#hexagon" /></svg>NixOS
+              </button>
+              <button role="tab" id="t-ctr" aria-controls="p-ctr" aria-selected="false" tabindex="-1">
+                <svg class="icon"><use href="/assets/icons.svg#box" /></svg>Container
+              </button>
+              <button role="tab" id="t-pip" aria-controls="p-pip" aria-selected="false" tabindex="-1">
+                <svg class="icon"><use href="/assets/icons.svg#server" /></svg>systemd service
+              </button>
+              <button role="tab" id="t-src" aria-controls="p-src" aria-selected="false" tabindex="-1">
+                <svg class="icon"><use href="/assets/icons.svg#code" /></svg>From source
+              </button>
+            </div>
+
+            <div class="tabpanel" role="tabpanel" id="p-nix" aria-labelledby="t-nix">
+              <p>Add the flake and enable the module. It creates the user, the hardened service and the <code>OnFailure=</code> hook for every unit.</p>
+              <div class="code">
+                <div class="code-head"><span>flake.nix + configuration.nix</span></div>
+<pre data-lang="nix"># flake.nix
+inputs.monaitoring.url = "github:kazyklas/monaitoring";
+
+# configuration.nix
+imports = [ inputs.monaitoring.nixosModules.default ];
+services.monaitoring = {
+  enable = true;
+  settings = {
+    models.default = { provider = "openai"; url = "http://127.0.0.1:11434/v1"; model = "qwen4"; };
+    discovery.caddy.enabled = true;
+    notify = [ { type = "ntfy"; url = "https://ntfy.sh/my-topic"; token_file = "/run/agenix/ntfy"; } ];
+  };
+};</pre>
+              </div>
+            </div>
+
+            <div class="tabpanel" role="tabpanel" id="p-ctr" aria-labelledby="t-ctr" hidden>
+              <p>Host networking, read-only journal and D-Bus, and a read-only socket proxy for the container API. Put your <code>config.yaml</code> in <code>./config</code>.</p>
+              <div class="code">
+                <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
+cd monaitoring/packaging/container
+mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
+$EDITOR config/config.yaml            # set state_dir: /data, your probes and notifier
+export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
+podman compose up -d                  # or: docker compose up -d</pre>
+              </div>
+            </div>
+
+            <div class="tabpanel" role="tabpanel" id="p-pip" aria-labelledby="t-pip" hidden>
+              <p>Install system-wide, create the user, drop in the config and the hardened unit.</p>
+              <div class="code">
+                <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring
+git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/systemd
+sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
+sudo systemd-sysusers
+sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
+sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
+sudo mkdir -p /etc/systemd/system/monaitoring.service.d
+sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf
+sudo systemctl daemon-reload && sudo systemctl enable --now monaitoring</pre>
+              </div>
+            </div>
+
+            <div class="tabpanel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden>
+              <p>Needs Python 3.12+, <a href="https://docs.astral.sh/uv/">uv</a> and Node 22 (for the dashboard).</p>
+              <div class="code">
+                <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+(cd frontend && npm ci && npm run build)     # builds the dashboard into the package
+uv sync
+uv run monaitoring check-config examples/monaitoring.yaml
+uv run monaitoring run --config examples/monaitoring.yaml
+# open http://127.0.0.1:9130</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Example config -->
+      <section id="config">
+        <div class="wrap split" style="align-items: start">
+          <div>
+            <span class="eyebrow">Example configuration</span>
+            <h2 style="font-size: clamp(28px, 4vw, 40px); margin-bottom: 14px">One YAML file. Everything has a default.</h2>
+            <p style="color: var(--text-2); font-size: 17px">
+              With no config at all, monaitoring watches systemd, the journal, resources, containers, the network and
+              TLS. Add a notifier to get pushes, a model to get diagnoses, and probes for the services you care about.
+            </p>
+            <ul class="checks">
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Validate it with <code>monaitoring check-config</code> before you restart.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Unknown keys are warned about, not rejected, so a rollback still starts.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Keep secrets in files: <code>token_file</code>, <code>api_key_file</code>, <code>url_file</code>.</span></li>
+            </ul>
+            <p style="margin-top: 24px">
+              <a class="btn" href="/docs/#configuration"><svg class="icon"><use href="/assets/icons.svg#sliders" /></svg>Full configuration reference</a>
+            </p>
+          </div>
+          <div class="code">
+            <div class="code-head"><span>/etc/monaitoring/config.yaml</span></div>
+<pre data-lang="yaml">server:
+  state_dir: /var/lib/monaitoring
+  # port: 9130
+
+probes:
+  - name: jellyfin
+    url: http://127.0.0.1:8096/health
+
+notify:
+  - type: ntfy
+    url: https://ntfy.sh/my-long-random-topic
+    base_url: https://monaitoring.example.org   # pushes open the incident
+
+detectors:
+  dns:
+    names: [example.com]
+  resources: { disks: ["/", "/srv"], disk_percent: 90 }
+  network: { vpn_interfaces: [tailscale0] }
+
+discovery:
+  caddy: { enabled: true, paths: { llama: /health } }
+
+models:
+  default:
+    provider: openai                 # Ollama, llama.cpp, vLLM, LM Studio
+    url: http://127.0.0.1:11434/v1
+    model: qwen4
+  escalation:                        # tier 2, only when tier 1 is unsure
+    provider: anthropic
+    api_key_file: /etc/monaitoring/anthropic-key
+    daily_budget: 20
+
+digest:
+  enabled: true
+  at: "08:00"</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Principles -->
+      <section>
+        <div class="wrap">
+          <div class="section-head center">
+            <span class="eyebrow">Built to be trusted on your hosts</span>
+            <h2>Safe defaults, no surprises</h2>
+          </div>
+          <div class="grid grid-4">
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#lock" /></svg></span>
+              <h3>Loopback by default</h3>
+              <p>Reading is open on 127.0.0.1. Every action needs the admin token or an identity from a trusted proxy.</p>
+            </div>
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#shield" /></svg></span>
+              <h3>Hardened service</h3>
+              <p>Its own system user, a sandboxed unit, no write access to the container socket. The container image runs read-only with all capabilities dropped.</p>
+            </div>
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#mute" /></svg></span>
+              <h3>Redaction everywhere</h3>
+              <p>Tokens, passwords and private keys, and every value from your secret files, are replaced before anything is stored, shown or sent.</p>
+            </div>
+            <div class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#globe" /></svg></span>
+              <h3>Works offline</h3>
+              <p>With a local model nothing leaves the host. A hosted model is optional, opt-in, and has a daily budget.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CTA -->
+      <section>
+        <div class="wrap">
+          <div class="cta glass">
+            <span class="eyebrow">Open source</span>
+            <h2>Built in the open. Contributions welcome.</h2>
+            <p>
+              monaitoring is Apache-2.0 licensed. Star the repository, open an issue with the failure it missed, add a
+              detector or a notifier, or improve the docs.
+            </p>
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="https://github.com/kazyklas/monaitoring"><svg class="icon"><use href="/assets/icons.svg#github" /></svg>View on GitHub</a>
+              <a class="btn" href="https://github.com/kazyklas/monaitoring/issues"><svg class="icon"><use href="/assets/icons.svg#message" /></svg>Open an issue</a>
+              <a class="btn" href="/docs/#contributing"><svg class="icon"><use href="/assets/icons.svg#users" /></svg>Contributing</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-grid glass">
+          <div>
+            <a class="logo" href="/">
+              <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+              <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+            </a>
+            <p>Open-source AI monitoring for Linux hosts. It detects failures, explains them, and notifies you once per problem.</p>
+          </div>
+          <div>
+            <h4>Product</h4>
+            <ul>
+              <li><a href="/#features">Features</a></li>
+              <li><a href="/#how">How it works</a></li>
+              <li><a href="/#install">Quick install</a></li>
+              <li><a href="/#config">Example config</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Docs</h4>
+            <ul>
+              <li><a href="/docs/#install">Installation</a></li>
+              <li><a href="/docs/#configuration">Configuration</a></li>
+              <li><a href="/docs/#ai">AI diagnosis</a></li>
+              <li><a href="/docs/#api">API</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Project</h4>
+            <ul>
+              <li><a href="https://github.com/kazyklas/monaitoring">GitHub</a></li>
+              <li><a href="https://github.com/kazyklas/monaitoring/issues">Issues</a></li>
+              <li><a href="https://github.com/kazyklas/monaitoring/releases">Releases</a></li>
+              <li><a href="https://github.com/kazyklas/monaitoring/blob/main/LICENSE">License</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors</span>
+          <span>No cookies, no trackers.</span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

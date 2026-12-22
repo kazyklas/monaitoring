@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Not found · monaitoring</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <main class="wrap" style="min-height: 100dvh; display: grid; place-items: center">
+      <div class="cta glass" style="max-width: 560px">
+        <span class="pill pill-bad"><span class="dot pulse"></span>404 · page is down</span>
+        <h2 style="margin-top: 18px">This page never came back up</h2>
+        <p>We looked for it in the evidence and found no matching lines.</p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="/">Home</a>
+          <a class="btn" href="/docs/">Docs</a>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>
