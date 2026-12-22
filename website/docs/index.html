@@ -886,6 +886,7 @@ cd frontend && npm ci && npm run build    # then open http://127.0.0.1:9130
 npm run dev                               # hot reload; proxies /api to :9130</pre>
           </div>
           <ul>
+            <li>Read <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a> first: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key also updates the README, these docs and the landing page in the same pull request.</li>
             <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/monaitoring%20AI%20monitoring%20for%20Linux%20hosts%20%E2%80%94%20design%20doc.md">design doc</a>.</li>
             <li>This website lives in <code>website/</code> and deploys to Azure Static Web Apps on every push to <code>main</code>.</li>
             <li>Releases: a <code>v*</code> tag builds the wheel with the dashboard, publishes to PyPI and pushes the container image to GHCR.</li>
