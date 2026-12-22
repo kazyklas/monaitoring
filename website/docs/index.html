@@ -678,6 +678,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>images.interval_s</code></td><td><code>300</code></td><td>How often the local image list is read (at least 30).</td></tr>
               <tr><td><code>images.registry_check</code></td><td><code>false</code></td><td>Opt-in: ask each tag's registry (HEAD request) whether it has a newer image. The only part that talks to registries.</td></tr>
               <tr><td><code>images.check_interval_s</code></td><td><code>43200</code></td><td>Between two registry checks of one tag (1 h to 7 days). A failed check is retried after 1 h.</td></tr>
+              <tr><td><code>images.majors</code></td><td><code>true</code></td><td>With <code>registry_check</code>: also show the newest version in a higher major (<code>17.2</code> for <code>16.4</code>). <code>false</code> shows same-major versions only.</td></tr>
               <tr><td><code>images.ignore</code></td><td><code>[]</code></td><td>Image references to hide, fnmatch patterns (<code>localhost/*</code>, <code>docker.io/library/*</code>).</td></tr>
               <tr><td><code>retention.probe_days</code></td><td><code>7</code></td><td>Raw probe results kept.</td></tr>
               <tr><td><code>retention.probe_hourly_days</code></td><td><code>90</code></td><td>Hourly probe rollups kept.</td></tr>
@@ -718,13 +719,14 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <ul>
             <li><b>Recreate needed</b>: a container still runs an older image than its tag now points to (pulled again, never recreated). No network needed.</li>
             <li><b>Update available</b>, with <code>images.registry_check</code>: the registry has a different image for the tag. One HEAD request for the tag's manifest (Docker Hub, GHCR, Quay, MCR and other registries with anonymous pull tokens), compared with the image's local repo digests. Nothing is pulled. Each tag is checked at most every 12 h, a failed check is retried after 1 h, at most 20 checks run per pass, 1 s apart, and the results survive a restart. Docker Hub does not count HEAD requests against its pull limit.</li>
+            <li><b>Newer version</b>, with <code>images.registry_check</code>: a version tag never moves, so <code>postgres:16.4</code> is up to date by digest forever. For a version tag, monaitoring also reads the repository's tag list (once per repository per pass; pages followed on the same host only) and shows the newest version in the same major (<code>16.6</code>) and, separately, in a higher major (<code>17.2</code>, usually a migration; <code>images.majors: false</code> hides it). Only tags of the same kind are compared (prefix, number of parts, variant): <code>16-alpine</code> goes to <code>18-alpine</code>, never <code>16.6-bookworm</code>; <code>3.12-slim</code> to <code>3.14-slim</code>, not <code>3.13.1-slim</code>. Pre-releases and tags that are no version (<code>latest</code>, a commit hash) are skipped. A major-only tag gets new majors only: it follows its own minors through the digest check.</li>
           </ul>
           <div class="table-wrap"><table>
             <thead><tr><th>Status</th><th>Means</th></tr></thead>
             <tbody>
               <tr><td><code>up_to_date</code></td><td>the registry's digest is one of the image's local digests for that repository (multi-arch: Docker keeps the index digest, Podman the index and the platform one; either matches)</td></tr>
-              <tr><td><code>update_available</code></td><td>the registry has another image for the tag</td></tr>
-              <tr><td><code>pinned</code></td><td>referenced by digest (<code>image@sha256:...</code>): never changes</td></tr>
+              <tr><td><code>update_available</code></td><td>"Newer image": the registry has another image for the tag (for a tag-and-digest pin, <code>nginx:1.27@sha256:...</code>: the tag has moved off the pinned digest)</td></tr>
+              <tr><td><code>pinned</code></td><td>referenced by digest (<code>image@sha256:...</code>); with a tag as well, the tag still points to the pinned digest</td></tr>
               <tr><td><code>local</code></td><td>built or loaded here (Podman's <code>localhost/...</code>), or from a registry on this host: nothing to compare with</td></tr>
               <tr><td><code>unchecked</code></td><td>the registry check is off, or has not reached this tag yet</td></tr>
               <tr><td><code>unknown</code></td><td>the check failed (private image, rate limit, unreachable registry); the reason is shown</td></tr>
@@ -732,7 +734,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           </table></div>
           <p>
             Neither status opens an incident: an outdated image is not an outage. They show on the Images page, in a card on
-            the overview, through <code>GET /api/images</code> and as the metrics <code>monaitoring_images</code> and
+            the overview, through <code>GET /api/images</code> (<code>newer</code> and <code>newer_major</code> per image) and as the
+            metrics <code>monaitoring_images</code>, <code>monaitoring_images_newer_version</code> and
             <code>monaitoring_containers_recreate_needed</code>. With a socket proxy, set <code>IMAGES=1</code> next to
             <code>CONTAINERS=1</code>. Private registries show as <code>unknown</code> for now.
           </p>
@@ -1192,6 +1195,7 @@ scrape_configs:
               <tr><td><code>monaitoring_heartbeat_last_success_timestamp_seconds</code></td><td>gauge</td><td></td><td>Last successful dead-man's-switch ping (after the first one).</td></tr>
               <tr><td><code>monaitoring_digest_last_sent_timestamp_seconds</code></td><td>gauge</td><td></td><td>Last daily digest (only with <code>digest.enabled</code>).</td></tr>
               <tr><td><code>monaitoring_images</code></td><td>gauge</td><td><code>status</code> (up_to_date, update_available, pinned, local, unchecked, unknown)</td><td>Container images by status (only with <code>images.enabled</code>).</td></tr>
+              <tr><td><code>monaitoring_images_newer_version</code></td><td>gauge</td><td><code>scope</code> (same_major, new_major)</td><td>Images whose version tag has a newer version (only with <code>images.registry_check</code>).</td></tr>
               <tr><td><code>monaitoring_containers_recreate_needed</code></td><td>gauge</td><td></td><td>Containers running an older image than their tag points to (only with <code>images.enabled</code>).</td></tr>
             </tbody>
           </table></div>
@@ -1309,7 +1313,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
               <tr><td><code>GET /api/stream</code></td><td>open</td><td>Server-Sent Events for live updates.</td></tr>
               <tr><td><code>POST /api/events</code></td><td>app token</td><td>Report an event from your app (below).</td></tr>
-              <tr><td><code>GET /api/images</code></td><td>open</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code> and counts per status (<code>enabled: false</code> when <code>images.enabled</code> is off).</td></tr>
+              <tr><td><code>GET /api/images</code></td><td>open</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code>, <code>newer</code>, <code>newer_major</code> and counts per status (<code>enabled: false</code> when <code>images.enabled</code> is off).</td></tr>
               <tr><td><code>GET /metrics</code></td><td>open, or <code>metrics.token_file</code></td><td>Prometheus / OpenMetrics exposition, when <code>metrics.enabled</code> (<a href="#metrics">catalogue</a>).</td></tr>
             </tbody>
           </table></div>

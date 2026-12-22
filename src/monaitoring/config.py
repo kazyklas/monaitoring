@@ -729,7 +729,8 @@ class ImagesConfig(_Section):
     """The Images page: the container images on this host (through the sockets of
     `detectors.containers`), the containers using each, containers still running an older
     image than their tag points to, and, opt-in, whether the registry has a newer image for
-    the tag. Nothing is pulled or changed; the registry check sends HEAD requests only."""
+    the tag or a newer version tag. Nothing is pulled or changed; the registry check sends
+    HEAD requests for manifests and reads tag lists."""
 
     enabled: bool = False
     interval_s: float = Field(default=300, ge=30)  # local image list refresh
@@ -738,6 +739,10 @@ class ImagesConfig(_Section):
     registry_check: bool = False
     # Between two registry checks of one image tag (12 h by default).
     check_interval_s: float = Field(default=43200, ge=3600, le=7 * 86400)
+    # With registry_check, a version tag (postgres:16.4) also gets the newest version in its
+    # major (16.6) and in a higher one (17.2). False hides the new majors: they usually need
+    # a migration, a bump in the same major usually does not.
+    majors: bool = True
     ignore: list[str] = Field(default_factory=list)  # image references, fnmatch patterns
 
 
