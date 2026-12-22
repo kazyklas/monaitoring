@@ -24,6 +24,7 @@ from monaitoring.host import VitalsReader
 from monaitoring.models import Incident, IncidentState, Severity, utcnow
 from monaitoring.providers import (
     SEED_HASH_FILE,
+    SEED_MAX_BYTES,
     ClaudeCodeProvider,
     Completion,
     McpSessions,
@@ -555,12 +556,19 @@ async def test_claude_code_seed_problems_are_provider_errors(tmp_path: Path) -> 
         assert not (tmp_path / "env").exists()  # the CLI never ran
         assert p.last_error is not None and match.split()[0] in p.last_error
 
-    await refused(tmp_path / "nope.json", "cannot read credentials_seed_file")
+    await refused(tmp_path / "nope.json", "credentials_seed_file cannot be read")
     await refused(_seed(tmp_path, '{"claudeAiOauth": {}}'), "no usable login")
+    # A link could point the copy at any file the service can read: refused.
+    link = tmp_path / "link.json"
+    link.symlink_to(_seed(tmp_path))
+    await refused(link, "credentials_seed_file is a symlink")
+    await refused(tmp_path, "credentials_seed_file is not a regular file")
+    big = '{"claudeAiOauth": {"refreshToken": "r", "pad": "' + "x" * SEED_MAX_BYTES + '"}}'
+    await refused(_seed(tmp_path, big), "credentials_seed_file is larger than 64 KiB")
     if os.geteuid() != 0:
         seed = _seed(tmp_path)
         seed.chmod(0o000)
-        await refused(seed, "cannot read credentials_seed_file")
+        await refused(seed, "credentials_seed_file cannot be read")
 
 
 def test_a_seed_without_config_dir_keeps_its_copy_in_the_state_dir(tmp_path: Path) -> None:

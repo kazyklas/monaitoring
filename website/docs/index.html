@@ -268,6 +268,7 @@ services.monaitoring = {
                 <tr><td><code>extraGroups</code></td><td><code>[ ]</code></td><td>Extra groups for the service, for example <code>podman</code> to read a container socket.</td></tr>
                 <tr><td><code>path</code></td><td><code>[ ]</code></td><td>Extra programs on the service's PATH: <code>pkgs.claude-code</code>, <code>nvidia-smi</code>.</td></tr>
                 <tr><td><code>claudeCredentialsFile</code></td><td><code>null</code></td><td>Your own Claude login (<code>~/.claude/.credentials.json</code>), copied in for the <code>claude-code</code> provider with nothing else to wire: root copies it to <code>/var/lib/monaitoring/claude-seed.json</code> at boot and when it changes, the module sets <code>config_dir</code> and <code>credentials_seed_file</code> on every claude-code provider in <code>settings</code>, and puts <code>pkgs.claude-code</code> on the PATH. A string, never copied to the Nix store. See <a href="#claude-subscription">Claude subscription</a>.</td></tr>
+                <tr><td><code>claudeCredentialsOwner</code></td><td>derived from the path</td><td>The user whose login <code>claudeCredentialsFile</code> is: <code>&lt;user&gt;</code> for <code>/home/&lt;user&gt;/...</code>, <code>root</code> for <code>/root/...</code>; required for any other path. The copy is refused if the file has another owner, and the file is read as this user, never as root.</td></tr>
                 <tr><td><code>claudeConfigDir</code></td><td><code>null</code> (<code>/var/lib/monaitoring/claude</code> with <code>claudeCredentialsFile</code>)</td><td>The service's own Claude Code config folder: created 0700 for <code>monaitoring</code>, made writable, and set as <code>config_dir</code> on claude-code providers that have none. Not under <code>/home</code>, <code>/root</code> or <code>/run/user</code>.</td></tr>
                 <tr><td><code>claudePackage</code></td><td><code>pkgs.claude-code</code></td><td>The CLI put on the PATH when Claude is configured, unless <code>path</code> has one or a provider sets <code>command</code>. Unfree: allow it with <code>nixpkgs.config.allowUnfreePredicate</code>. <code>null</code> adds nothing.</td></tr>
                 <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section and puts git on the service's PATH). See <a href="#nixos-repo">NixOS repository</a>.</td></tr>
@@ -820,7 +821,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             up: before every run monaitoring compares the seed with the one it copied last (it keeps only a SHA-256, in
             <code>config_dir/.monaitoring-seed.sha256</code>) and copies it, atomically and 0600, when its folder has no login
             or the seed holds a different one. While the seed is unchanged, the copy the CLI refreshed itself is kept. A seed
-            whose login the CLI blanked (found dead) never replaces a working copy, and the seed is never written to. One
+            whose login the CLI blanked (found dead) never replaces a working copy. The seed must be a regular file (a symlink is
+            refused) of at most 64 KiB, and it is never written to. One
             small read per run means a new login on your side reaches the service at its next run, without a restart.
           </p>
           <div class="note warn">
@@ -857,7 +859,15 @@ services.monaitoring = {
             <code>monaitoring-claude-seed</code> service with a path unit that copies your file to
             <code>/var/lib/monaitoring/claude-seed.json</code> (0600) at boot and whenever it changes. Your file stays 0600 in
             your home; the service keeps running as <code>monaitoring</code>. Check with
-            <code>journalctl -u monaitoring | grep claude-code</code> or the Settings page.
+            <code>journalctl -u monaitoring           <p>
+            The path unit fires on every change, so the service also follows your own CLI's refreshes and is only logged out
+            when it refreshes first; Settings then shows the error with the hint to log in again on your machine. The copy
+            runs as root but <b>reads your file as you</b>: it refuses a symlink, a file not owned by
+            <code>claudeCredentialsOwner</code> (derived from <code>/home/&lt;user&gt;/...</code> or <code>/root/...</code>; set it for
+            any other path), a non-regular file and anything over 64 KiB, then reads it with <code>setpriv</code> under your uid.
+            Whoever can write in that folder can only hand over what you can read yourself.
+          </p>
+| grep claude-code</code> or the Settings page.
           </p>
           <p>
             Without allowing the unfree package, evaluation stops with an assertion that says how. With

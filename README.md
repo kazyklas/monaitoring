@@ -281,7 +281,8 @@ copied last (it keeps only a SHA-256 of it, in `config_dir/.monaitoring-seed.sha
 copies it (atomically, 0600) when its folder has no login yet or the seed holds a
 different one. While the seed is unchanged, the copy the CLI refreshed itself is kept. A
 seed whose login the CLI has blanked (found dead) never replaces a working copy. The seed
-is never written to. Checking on every run costs one small file read, and it means a new
+must be a regular file (a symlink is refused, so it cannot point the copy at another
+file) of at most 64 KiB, and it is never written to. Checking on every run costs one small file read, and it means a new
 login on your side reaches the service at its next run, without a restart.
 
 The trade-off: **the copy and your own login share one refresh token.** When one side
@@ -331,8 +332,17 @@ expired") and a hint. Never a secret.
    and adds a root-run `monaitoring-claude-seed` service with a path unit: it copies your
    file to `/var/lib/monaitoring/claude-seed.json` (0600, `monaitoring`) at boot and
    whenever it changes, so your file can stay 0600 in your home. The service keeps running
-   as `monaitoring`.
+   as `monaitoring`. Because the path unit fires on every change, the service also follows
+   your own CLI's refreshes, so it is only logged out when it refreshes first; then
+   Settings shows the error ("OAuth session expired") with the hint to log in again on
+   your machine, and the next run after that picks the new login up.
 3. Check: `journalctl -u monaitoring | grep claude-code`, or the Settings page.
+
+The copy runs as root but **reads your file as you**: it refuses a symlink, a file not
+owned by `claudeCredentialsOwner` (derived from `/home/<user>/...` or `/root/...`; set it
+for any other path), a non-regular file and anything over 64 KiB, and then reads it with
+`setpriv` under your uid and gid. So whoever can write in that folder can only ever hand
+over what you can read yourself, never `/etc/shadow` or monaitoring's own secrets.
 
 Without allowing the unfree package, evaluation stops with an assertion that says how to
 allow it. With `configFile`, settings are not generated: the module warns and lists the

@@ -48,6 +48,10 @@ let
     nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
   };
   refused = eval { };
+  noOwner = eval {
+    nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
+    services.monaitoring.claudeCredentialsFile = lib.mkForce "/srv/claude/.credentials.json";
+  };
   c = allowed.config;
   svc = c.systemd.services.monaitoring;
   failed = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
@@ -70,10 +74,34 @@ assert check "seed watched" (
 assert check "unfree refused with a clear message" (
   lib.any (lib.hasInfix "allowUnfreePredicate") (failed refused.config)
 );
-pkgs.runCommand "monaitoring-module-eval" { yaml = builtins.head svc.restartTriggers; } ''
-  cat "$yaml"
-  test "$(grep -c 'credentials_seed_file: /var/lib/monaitoring/claude-seed.json' "$yaml")" = 3
-  test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$yaml")" = 3
-  grep -q 'api_key_file: /run/token' "$yaml"
-  touch $out
-''
+assert check "an owner is required outside /home and /root" (
+  lib.any (lib.hasInfix "claudeCredentialsOwner must be set") (failed noOwner.config)
+);
+pkgs.runCommand "monaitoring-module-eval"
+  {
+    yaml = builtins.head svc.restartTriggers;
+    seed = c.systemd.services.monaitoring-claude-seed.serviceConfig.ExecStart;
+  }
+  ''
+    # The seed copy runs as root: it must refuse links and other owners, and read as the owner.
+    bash -n "$seed"
+    grep -qF '[ -L "$src" ] && keep' "$seed"
+    grep -qF "owner=alice" "$seed"
+    # Run its refusals for real (they stop before anything is read or written).
+    t=$(mktemp -d)
+    echo '{}' > "$t/real"
+    ln -s "$t/real" "$t/link"
+    run() { sed -e "s|^src=.*|src=$1|" -e "s|^owner=.*|owner=$2|" "$seed" > "$t/s.sh"; bash "$t/s.sh" 2>&1; }
+    run "$t/link" root | grep -q "is a symlink, refused"
+    run "$t/real" root | grep -q "not by root, refused"
+    run "$t/missing" root | grep -q "does not exist"
+    run "$t" root | grep -q "is not a regular file, refused"
+    grep -qF '[ "$uid" = "$want" ] || keep' "$seed"
+    grep -qF 'setpriv --reuid="$uid" --regid="$gid" --clear-groups -- head -c' "$seed"
+    if grep -q "install .*\$src\|cp .*\$src\|cat .*\$src" "$seed"; then echo "root reads the source"; exit 1; fi
+    cat "$yaml"
+    test "$(grep -c 'credentials_seed_file: /var/lib/monaitoring/claude-seed.json' "$yaml")" = 3
+    test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$yaml")" = 3
+    grep -q 'api_key_file: /run/token' "$yaml"
+    touch $out
+  ''

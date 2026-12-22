@@ -309,7 +309,8 @@ class ProviderConfig(_Section):
     # writable and owned by the user monaitoring runs as. Not with api_key_file/api_key_env.
     config_dir: Path | None = None
     # claude-code only: a `.credentials.json` to copy into config_dir (e.g. your own login,
-    # mounted read-only, or delivered by the NixOS module). Copied when the folder has none,
+    # mounted read-only, or delivered by the NixOS module; a regular file, not a symlink,
+    # at most 64 KiB). Copied when the folder has none,
     # or when this file holds a new login; never written to. Without config_dir, the copy
     # goes to <server.state_dir>/claude.
     credentials_seed_file: Path | None = None

@@ -21,6 +21,7 @@ A tier can list `fallbacks`; the Diagnoser tries them in order when a provider f
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -395,6 +396,40 @@ def _write_private(path: Path, data: bytes) -> None:
         raise
 
 
+SEED_MAX_BYTES = 64 * 1024  # a login is about 0.5 KiB; anything far bigger is not one
+# systemd hands credentials over under this path; they may be links into its own store.
+_SYSTEMD_CREDENTIALS = "/run/credentials/"
+
+
+def _read_seed(seed: Path) -> bytes:
+    """The seed's bytes: a regular file, not a symlink (so a link cannot point the copy at
+    some other file), at most SEED_MAX_BYTES. Errors name the problem, never the contents."""
+
+    def refuse(why: str) -> ProviderError:
+        return ProviderError(f"claude-code: credentials_seed_file {why}")
+
+    flags = os.O_RDONLY
+    if not str(seed).startswith(_SYSTEMD_CREDENTIALS):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(seed, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise refuse("is a symlink") from None
+        raise refuse(f"cannot be read ({type(exc).__name__})") from None
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise refuse("is not a regular file")
+    with os.fdopen(fd, "rb") as f:
+        if st.st_size > SEED_MAX_BYTES:
+            raise refuse(f"is larger than {SEED_MAX_BYTES // 1024} KiB")
+        raw = f.read(SEED_MAX_BYTES + 1)
+    if len(raw) > SEED_MAX_BYTES:  # grew between fstat and read
+        raise refuse(f"is larger than {SEED_MAX_BYTES // 1024} KiB")
+    return raw
+
+
 def seed_credentials(config_dir: Path, seed: Path) -> bool:
     """Copy the login in `seed` to `config_dir/.credentials.json` when the folder has none,
     or when the seed holds a different login than the one last copied. Returns whether it
@@ -406,12 +441,7 @@ def seed_credentials(config_dir: Path, seed: Path) -> bool:
     refreshed itself is kept while the seed is unchanged. Only a SHA-256 of the seed is
     kept (in SEED_HASH_FILE), and the seed is never written to. Errors name the problem,
     never the contents."""
-    try:
-        raw = seed.read_bytes()
-    except OSError as exc:
-        raise ProviderError(
-            f"claude-code: cannot read credentials_seed_file ({type(exc).__name__})"
-        ) from None
+    raw = _read_seed(seed)
     digest = hashlib.sha256(raw).hexdigest()
     cred = config_dir / ".credentials.json"
     marker = config_dir / SEED_HASH_FILE

@@ -110,18 +110,57 @@ let
   generated = yaml.generate "monaitoring.yaml" (
     lib.recursiveUpdate (lib.recursiveUpdate { server.state_dir = stateDir; } repoSettings) settings
   );
-  # Runs as root, so the user's 0600 file can be read; writes an atomic 0600 copy owned by
-  # monaitoring. Never writes to the source. A missing source (logged out) changes nothing.
+  # Whose login claudeCredentialsFile is: set, or derived from /home/<user>/... or /root/...
+  claudeOwner =
+    let
+      file = toString cfg.claudeCredentialsFile;
+      home = lib.match "/home/([^/]+)/.+" file;
+    in
+    if cfg.claudeCredentialsOwner != null then
+      cfg.claudeCredentialsOwner
+    else if home != null then
+      lib.head home
+    else if lib.hasPrefix "/root/" file then
+      "root"
+    else
+      null;
+  # Root starts it (to reach a 0600 file in a home and write into the state directory), but
+  # the file is read AS ITS OWNER (setpriv), after refusing symlinks, other owners and big
+  # files. So whoever controls the home can only ever hand over what they can read
+  # themselves, never /etc/shadow or monaitoring's own secrets through a planted link.
+  # Writes an atomic 0600 copy owned by monaitoring; never writes to the source. A missing
+  # or refused source keeps the current copy.
   claudeSeedScript = pkgs.writeShellScript "monaitoring-claude-seed" ''
     set -eu
+    umask 077
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.util-linux
+        pkgs.getent
+      ]
+    }
     src=${lib.escapeShellArg (toString cfg.claudeCredentialsFile)}
-    if [ ! -f "$src" ]; then
-      echo "$src does not exist; keeping the current copy" >&2
-      exit 0
-    fi
+    owner=${lib.escapeShellArg (toString claudeOwner)}
+    max=${toString (64 * 1024)}
+    keep() { echo "$src: $1; keeping the current copy" >&2; exit 0; }
+    [ -L "$src" ] && keep "is a symlink, refused"
+    [ -e "$src" ] || keep "does not exist"
+    [ -f "$src" ] || keep "is not a regular file, refused"
+    want=$(getent passwd "$owner" | cut -d: -f3)
+    [ -n "$want" ] || keep "user $owner does not exist"
+    uid=$(stat -c %u -- "$src")
+    gid=$(stat -c %g -- "$src")
+    [ "$uid" = "$want" ] || keep "is owned by uid $uid, not by $owner, refused"
     tmp=$(mktemp ${stateDir}/.claude-seed.XXXXXX)
     trap 'rm -f "$tmp"' EXIT
-    install -m 0600 -o monaitoring -g monaitoring "$src" "$tmp"
+    # Opened by the owner, not by root: a link swapped in after the checks above still only
+    # reaches what the owner may read. head caps the size during the read.
+    setpriv --reuid="$uid" --regid="$gid" --clear-groups -- head -c $((max + 1)) -- "$src" > "$tmp" \
+      || keep "cannot be read by $owner"
+    [ "$(stat -c %s -- "$tmp")" -le "$max" ] || keep "is larger than 64 KiB, refused"
+    chown monaitoring:monaitoring "$tmp"
+    chmod 0600 "$tmp"
     mv -f "$tmp" ${claudeSeedPath}
     trap - EXIT
   '';
@@ -261,9 +300,10 @@ in
       description = ''
         Your own Claude subscription login (`~/.claude/.credentials.json`) for the
         `claude-code` provider, with nothing else to wire: the service keeps running as
-        `monaitoring` and gets its own copy in `claudeConfigDir`. Root copies this file to
-        ${claudeSeedPath} at boot and whenever it changes (a path unit), so it may stay
-        0600 in your home; the service copies that into its folder when it holds a new login,
+        `monaitoring` and gets its own copy in `claudeConfigDir`. A root-started unit copies
+        this file to ${claudeSeedPath} at boot and whenever it changes (a path unit),
+        reading it as `claudeCredentialsOwner` (never as root) after refusing symlinks, other
+        owners and files over 64 KiB, so it may stay 0600 in your home; the service copies that into its folder when it holds a new login,
         and never writes back. `config_dir` and `credentials_seed_file` are set on every
         claude-code provider in `settings`, and `pkgs.claude-code` is put on the service's
         PATH. A string, never copied to the Nix store.
@@ -271,6 +311,19 @@ in
         Trade-off: the copy and your own login share one refresh token, so a refresh on one
         side can log the other out. Logging in again on your side heals the service at its
         next run. A `claude setup-token` token in `api_key_file` never has this problem.
+      '';
+    };
+
+    claudeCredentialsOwner = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "alice";
+      defaultText = lib.literalMD "`<user>` for `/home/<user>/...`, `root` for `/root/...`";
+      description = ''
+        The user whose login `claudeCredentialsFile` is. The copy is refused unless the file
+        belongs to this user, and the file is read as this user (never as root), so a symlink
+        or a swapped file can only hand over what this user can read anyway. Required when
+        the path is not under `/home/<user>/` or `/root/`.
       '';
     };
 
@@ -420,6 +473,10 @@ in
         message = "services.monaitoring.claudeCredentialsFile must be an absolute path outside the Nix store, e.g. /home/alice/.claude/.credentials.json";
       }
       {
+        assertion = cfg.claudeCredentialsFile == null || claudeOwner != null;
+        message = "services.monaitoring.claudeCredentialsOwner must be set (the user whose login claudeCredentialsFile is): it cannot be derived from a path outside /home/<user>/ and /root/";
+      }
+      {
         assertion = !addClaude || claudeEvaluates;
         message = ''
           services.monaitoring: the claude-code provider needs the Claude Code CLI, and
@@ -531,6 +588,8 @@ in
           "CAP_DAC_READ_SEARCH"
           "CAP_DAC_OVERRIDE"
           "CAP_FOWNER"
+          "CAP_SETUID" # setpriv: read the file as its owner
+          "CAP_SETGID"
         ];
       };
     };

@@ -198,7 +198,9 @@ Observed in the code; follow them.
   (`credential_source` in `providers.py`), never what they are. NixOS module options that
   point at secrets are `types.str`, never `types.path`, so nothing is copied to the store.
   A seed (`credentials_seed_file`) is read, hashed and copied, never logged or written to;
-  only its SHA-256 is kept.
+  only its SHA-256 is kept. Anything that runs as root and reads a user's file (the
+  `monaitoring-claude-seed` unit) refuses symlinks and other owners and reads it as that
+  user (`setpriv`), so it can never be turned into a way to read other files.
 - Detectors implement the `Detector` protocol (`name`, `interval_s`, `async check()`), and
   report `ok` for healthy subjects, not only `failing` ones (see
   `detectors/__init__.py`). A detector switches itself off when its source is missing; it
