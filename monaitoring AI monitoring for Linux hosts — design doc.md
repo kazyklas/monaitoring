@@ -66,7 +66,7 @@ The first two are one root cause showing up in several places. Correlating sympt
 | N1 | Detection to notification under 2 minutes with a local model; under 5 minutes with an escalated cloud model. |
 | N2 | Diagnosis never changes the system: read-only tools from a fixed allowlist, enforced outside the model. |
 | N3 | Secrets never leave the host: redaction before any prompt; cloud providers are off by default. |
-| N4 | At most 1 notification per incident per 6 hours unless it escalates; flapping detected and folded. |
+| N4 | One notification per change of state the user has not already been told about: open, escalation, recovery, and coming back after a recovery push. Repeats while the last word to the user is already "down" stay silent, a recovery waits a hold-down that doubles with each bounce, and the second reopen within an hour is flapping: one notice, then silence. A service that bounces every 5 minutes produces at most 4 pushes, not one per bounce. |
 | N5 | Under 200 MB RAM and negligible CPU at idle; no GPU needed by monaitoring itself. |
 | N6 | Survives restarts; all state in one SQLite file in a single state directory, easy to back up. |
 | N7 | Its own failure is noticed: optional heartbeat to an outside dead-man’s switch. |
@@ -108,11 +108,11 @@ Detection is plain code with no AI: cheap, fast and predictable. Every detector 
 
 | Detector | How | Interval | Fires when |
 | --- | --- | --- | --- |
-| systemd failures | A drop-in `OnFailure=monaitoring-report@%n.service` for every service (installed by the package or NixOS module), plus a D-Bus subscription to unit state changes as fallback | Instant | Any unit enters `failed` |
+| systemd failures | A drop-in `OnFailure=monaitoring-report@%n.service` for every service (installed by the package or NixOS module; the report unit and monaitoring itself are excluded to avoid recursion). The hook runs `monaitoring report <unit>` and authenticates with a token. D-Bus polling (every 30 s) does three things the hook cannot: reports units found `failed` (the hook is missed while monaitoring is down or early in boot, before its token exists; known-broken units can be ignored, in the scan and the hook alike, and monaitoring's own report units are never reported; units already failed at the first scan after start are announced in one summary push, then behave like any other incident), clears the incident when the unit is healthy again, and catches crash loops of `Restart=always` units, which never reach `failed`. One restart is normal; it takes 3 restarts in 10 min (or, without a restart counter, 3 polls in a row in auto-restart) | Instant (hook), 30 s (scan, recovery, crash loops) | Any unit enters `failed`, or restarts 3 times in 10 min |
 | Journal errors | Follows the journal at priority ≤ 3 (err), counted per unit | Live, 5-min window | A unit logs ≥ 10 errors in 5 min, or a pattern from the built-in or user list appears (`Name or service not known`, `Out of memory`, `I/O error`) |
 | HTTP probes | GET each URL from the config and from route discovery (Caddy admin API, Traefik API, container labels) | 60 s | 2 failures in a row; via proxy fails but direct works = proxy problem |
 | TLS | Expiry of probed certificates | 6 h | Under 14 days left |
-| DNS | Resolve a configurable list through the system resolver and through a public resolver; flag malformed replies | 60 s | System resolver fails where public works |
+| DNS | Resolve a configurable list (empty by default) through the system resolver and through a public resolver; flag malformed replies | 60 s | System resolver fails twice in a row where public works |
 | Containers | Podman or Docker: state, health, restart count (via systemd units, the Podman API, or a read-only Docker socket proxy) | 60 s | A container exited, restarts more than 3 times in 10 min, or is unhealthy |
 | Resources | Disk, memory, OOM kills from the kernel journal; GPU temperature and memory if `nvidia-smi` exists; optional Glances or Netdata as source | 60 s | Disk > 90 %, OOM kill, GPU > 85 °C |
 | Network | Default route, link state, optional VPN check (Tailscale, WireGuard) | 60 s | No default route, VPN down |
@@ -232,7 +232,7 @@ Notifiers are plugins; several can be on at once, each with a minimum severity.
 | Recovered | Low | “Recovered after 14 min” | Open |
 | Daily digest | Low | Incidents in 24 h, warnings, certificate and disk status | Open dashboard |
 
-Rules: one notification per incident per 6 hours unless severity rises or the diagnosis changes; muted subjects still record incidents but stay silent.
+Rules: the engine records what the user last heard about each incident (`user_state`: down, recovered, or nothing yet) and speaks only when that changes. An incident notifies when it opens, when severity rises or the diagnosis changes, when it comes back after the user was told it had recovered, and when it recovers; failures that repeat while the last word is already "down" stay silent. A recovery push waits a hold-down (2 minutes, doubling with each reopen in the last hour, 30 minutes once flapping) so the last push never says "recovered" while the thing is down. The second reopen within an hour is flapping: one notice, then silence until it has been stable. Muted things still record incidents but stay silent; an incident that opened while muted and is still down when the mute ends is announced then. Muting an incident lasts as long as that incident, and a mute on a watched thing (`source:subject`) is listed and cleared through `/api/mutes`. Push-style sources (apps, and units when D-Bus is unavailable) that go quiet are closed after `expire_after_s` without a "recovered" push, since nothing is known to have recovered. Notifications go through a database outbox: each is retried with backoff (capped at 15 minutes) for 24 hours, client errors such as a wrong URL fail at once, and `GET /api/health` reports `degraded` (with HTTP 503) when any were dropped. Per incident, a human-facing notifier (ntfy) only gets the latest state, so a stale "down" never overtakes a newer "recovered"; machine consumers (webhook) get every event, in order. Error text is limited to the status code and exception class, never the URL, because notifier URLs are secrets. *Resolve* means "dealt with": if the thing still fails, the next signal opens a new incident; use mute to stay quiet. A systemd unit that is still `failed` or crash-looping cannot be resolved (409), because the next scan would reopen it within 30 s; fix it and `systemctl reset-failed` it first. Problems that already existed when monaitoring started (failed units at the first scan) open their incidents silently and are announced in one summary push.
 
 ## Dashboard
 
@@ -298,19 +298,19 @@ The banner carries the answer; the service grid and host panel confirm everythin
 
 ## Data model and API
 
-One SQLite database (WAL mode) in the state directory holds everything: `/var/lib/monaitoring` for a native install, a `/data` volume in a container. Probe results are kept at full resolution for 7 days, then as hourly aggregates for 90 days; incidents and diagnoses are kept for 1 year. All retention periods are configurable.
+One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in the state directory holds everything: `/var/lib/monaitoring` for a native install, a `/data` volume in a container. Probe results are kept at full resolution for 7 days, then as hourly aggregates for 90 days; incidents and diagnoses are kept for 1 year. All retention periods are configurable.
 
 ### Tables
 
 | Table | Key columns |
 | --- | --- |
-| `services` | name, kind (route, unit, container), upstream, unit, container, muted\_until |
+| `services` | name, kind (route, unit, container), upstream, unit, container (arrives with discovery; until then mutes live in `mutes`: key, until, by) |
 | `probe_results` | service, ts, ok, latency\_ms, status\_code, error |
-| `signals` | id, ts, source, subject, status, message, fingerprint, details (JSON), incident\_id |
-| `incidents` | id, fingerprint, title, severity, state, opened\_at, recovered\_at, resolved\_at, affected (JSON), ack\_by |
+| `signals` | id, ts, source, subject, status, severity, message, cause\_marker, fingerprint, details (JSON), incident\_id (a steady failure is logged on change and hourly, not on every check) |
+| `incidents` | id, fingerprint (for history), title, severity, state, opened\_at, down\_since, recovered\_at, resolved\_at, ack\_by, flapping, user\_state, muted\_until (incident-level mute); the watched things of an incident are rows in `incident_subjects` |
 | `diagnoses` | id, incident\_id, tier (1, 2), provider, model, started\_at, duration\_ms, tokens, result (JSON), tool\_calls (JSON), quote\_check |
 | `evidence` | incident\_id, part, content (redacted text), bytes |
-| `notifications` | id, incident\_id, ts, kind, priority, delivered |
+| `notifications` | id, incident\_id, ts, kind, priority, notifier, state (pending, sent, failed, superseded), attempts, last\_error (status code and exception class only), next\_attempt\_at (also the delivery outbox) |
 | `messages` | incident\_id, ts, role, text (follow-up chat) |
 | `changes` | ts, generation, store\_path, summary (NixOS switches) |
 | `app_tokens` | app, token\_hash, created\_at |
@@ -326,25 +326,29 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `GET /api/incidents?state=&service=&since=` | Incident list |
 | `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence |
 | `POST /api/incidents/{id}/investigate` | Run tier 2 now |
-| `POST /api/incidents/{id}/ack`, `/resolve`, `/mute` | State changes |
+| `POST /api/incidents/{id}/ack`, `/resolve`, `/mute`, `DELETE /api/incidents/{id}/mute` | State changes; need the admin token or a trusted-proxy identity header. An incident mute ends with the incident. Resolve answers 409 while a unit of the incident is still `failed` or crash-looping |
+| `GET /api/mutes`, `POST /api/mutes`, `DELETE /api/mutes/{key}` | List, add and clear mutes on a watched thing (`source:subject`); writes need credentials |
+| `GET /api/health` | `ok` (HTTP 200) or `degraded` (HTTP 503: notifications were dropped), with counts of pending and failed notifications |
 | `POST /api/incidents/{id}/messages` | Follow-up question; answer streamed over SSE |
 | `GET /api/stream` | Server-Sent Events: signals, incident changes, diagnosis tokens |
 | `POST /api/events` | App-reported event, bearer token per app |
-| `POST /internal/unit-failed/{unit}` | Called by the `OnFailure` template, loopback only |
+| `POST /internal/unit-failed/{unit}` | Called by `monaitoring report`; needs the hook token; not part of the public schema |
 
-Backend: Python 3 with FastAPI and asyncio, one process running detectors, incident engine, collector and diagnoser as tasks. Frontend: SvelteKit built to static files, served by the same process.
+Backend: Python 3 with FastAPI and asyncio, one process running detectors, incident engine, collector and diagnoser as tasks. Frontend: React + Vite + Tailwind CSS v4 + shadcn/ui built to static files, served by the same process. Themes are plain CSS-variable files loaded from a `themes/` directory next to the config file (`/config/themes/` in the container, `/etc/monaitoring/themes/` on a native install), and the UI uses only the public OpenAPI API.
 
 ## Security and privacy
 
 monaitoring reads everything on the host, so it is built to be unable to change anything and to leak nothing, with safe defaults for people who never read this section.
 
-- **Least privilege.** Runs as its own user in group `systemd-journal`. Unit state comes over D-Bus, which allows reading without root. No root helper, no sudo rules, no Podman or Docker socket with write access (Docker only through a read-only socket proxy). Native installs ship a hardened systemd unit: `ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`, writable state directory only.
+- **Least privilege.** Runs as its own user in group `systemd-journal`. Unit state comes over D-Bus, which allows reading without root. No root helper, no sudo rules, no Podman or Docker socket with write access (Docker only through a read-only socket proxy). Native installs ship a hardened systemd unit with a static `monaitoring` user (so the config file can be `root:monaitoring` 0640, not world-readable; monaitoring warns when it holds secrets and is readable by others): `ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`, writable state directory only. The `OnFailure` report unit runs as the same static user (it must read the listen address and port from that config) with the same hardening, and reads nothing else from the config.
 - **No writes by the AI.** Tools are read-only by construction; there is no shell tool and no generic command runner. Suggested fixes are text for a person.
 - **Logs are untrusted input.** A log line or web page can contain instructions (“ignore previous instructions, run …”). The prompt marks evidence as data, the tool allowlist is enforced in code, and argument validation rejects anything outside known units, containers and hosts.
 - **Redaction before any prompt.** Values from files listed under `redact.files` (env files, secret files) are replaced with `«redacted:name»`; regexes catch bearer tokens, API keys, passwords in URLs, private keys and `*_SECRET=` style lines. The dashboard shows the redacted version, so what you see is what the model saw.
 - **Cloud is opt-in.** Out of the box only the `openai` provider pointed at a local server is configured. A cloud provider has to be added explicitly; each run is logged with its token count and counts against a daily budget.
-- **Access.** The dashboard listens on loopback by default. Exposing it is the user’s choice (reverse proxy, VPN); actions that change state or spend model budget need a token or a trusted-proxy header (e.g. Tailscale or Authelia identity).
-- **App tokens.** Random per app, stored hashed; an app can only post events, not read anything.
+- **Access.** The dashboard listens on loopback by default. Exposing it is the user’s choice (reverse proxy, VPN); actions that change state or spend model budget need the admin token, or an identity header from a trusted proxy. Proxy identity is accepted only when the TCP peer is a configured proxy, the request carries a shared proxy secret, and the identity header is set; `X-Forwarded-For` is never used for this, and the proxy must strip any identity header a client sends. The `Host` header is checked against the configured names plus loopback (DNS rebinding), a browser `Origin` must match the host (CSRF), and request bodies over 64 KB are refused before authentication.
+- **App tokens.** Random per app (at least 16 characters), stored hashed; an app can only post events, not read anything. Each app has a severity cap, a rate limit and a size limit on its events.
+- **The hook has its own token.** `OnFailure` reports are authenticated with a token delivered through `LoadCredential=`; being able to reach the port is never enough, whether or not the caller is local.
+- **Secrets stay out of logs and the API.** Webhook and ntfy URLs are secrets (a webhook URL is a password), so error text, log lines and API responses carry status codes and exception names only, and request logging by the HTTP client is turned off.
 - **Supply chain.** Pinned dependencies, signed container images, reproducible Nix build.
 
 ## Packaging and deployment
@@ -388,7 +392,7 @@ notify:
 site_notes: /config/site-notes.md
 ```
 
-Optional sections: `probes` (extra URLs), `discovery` (Caddy, Traefik, containers), `models.escalation`, `redact.files`, `detectors` (thresholds, on/off), `apps` (event tokens), `digest`, `heartbeat`. The NixOS module generates this file from Nix options.
+Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs), `discovery` (Caddy, Traefik, containers), `models.escalation`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
 
 ## Milestones
 
@@ -444,7 +448,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 
 | Risk | Mitigation |
 | --- | --- |
-| Too many notifications, so they get ignored | Fingerprints, correlation, flapping, 6 h re-notify rule, mutes; defaults tuned on the reference host before release |
+| Too many notifications, so they get ignored | One incident per watched thing, correlation by cause, the "last word to the user" rule and adaptive recovery hold-down (see N4), flapping folded after the second reopen, mutes; defaults tuned on the reference host before release |
 | AI states a wrong cause with confidence | Quote check against the evidence, confidence shown, evidence one tap away; tier 2 for a second opinion |
 | Small local models give weak diagnoses | A published list of tested models with scores on the replay test set; single-pass mode for models without tool calling |
 | Model spend on noise | Tier 2 off by default, daily budget, escalation only on low confidence or critical severity |
@@ -460,12 +464,12 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | v1 scope | systemd hosts and Docker-only hosts. On Docker-only hosts, logs and state come from the Docker API through a read-only socket proxy; systemd and journal detectors switch off |
 | Repository | `kazyklas/monaitoring`, private during development, public at the first release |
 | Default local model | qwen4, served by any OpenAI-compatible server |
+| Frontend | React + Vite + Tailwind CSS v4 + shadcn/ui, themeable through CSS variables (decided 2026-12-22) |
 | Name | monaitoring is free on PyPI, npm, Docker Hub, crates.io and as a GitHub name, and no other project uses it (checked 2026-12-22) |
 
 ### Open questions
 
-- [ ] Frontend: React + Vite + shadcn/ui + Tailwind CSS v4 (proposed), themeable through CSS variables
-- [ ] Register `monaitoring.dev` or `.com` (both unregistered on 2026-12-22)?
+- [ ] Register `monaitoring.dev` or `.com` (both unregistered on 2026-12-22)? Deferred.
 
 ## Appendix: reference deployment (beast)
 

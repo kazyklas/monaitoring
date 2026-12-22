@@ -1,0 +1,776 @@
+"""SQLite store (WAL). One file in the state directory holds everything.
+
+Timestamps are stored as fixed-width UTC strings, so comparing them as text is correct.
+The schema is versioned with `PRAGMA user_version`; add new steps to MIGRATIONS.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .models import (
+    Incident,
+    IncidentState,
+    MuteRecord,
+    NotificationRecord,
+    Severity,
+    Signal,
+    SignalRecord,
+    SignalStatus,
+    UserState,
+    utcnow,
+)
+
+MIGRATIONS: list[str] = [
+    # v1
+    """
+    CREATE TABLE incidents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fingerprint TEXT NOT NULL,
+        title TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        state TEXT NOT NULL,
+        opened_at TEXT NOT NULL,
+        down_since TEXT NOT NULL,
+        recovered_at TEXT,
+        resolved_at TEXT,
+        cause_marker TEXT,
+        ack_by TEXT,
+        flapping INTEGER NOT NULL DEFAULT 0,
+        user_state TEXT,
+        last_signal_at TEXT NOT NULL,
+        reopen_times TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX incidents_state ON incidents(state);
+    CREATE INDEX incidents_fp ON incidents(fingerprint);
+
+    CREATE TABLE incident_subjects (
+        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        failing INTEGER NOT NULL,
+        last_seen TEXT NOT NULL,
+        last_message TEXT NOT NULL,
+        last_logged_at TEXT NOT NULL,
+        PRIMARY KEY (incident_id, key)
+    );
+    CREATE INDEX subjects_key ON incident_subjects(key);
+
+    CREATE TABLE signals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        source TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        status TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        message TEXT NOT NULL,
+        cause_marker TEXT,
+        fingerprint TEXT NOT NULL,
+        details TEXT NOT NULL,
+        incident_id INTEGER REFERENCES incidents(id) ON DELETE CASCADE
+    );
+    CREATE INDEX signals_incident ON signals(incident_id);
+
+    CREATE TABLE probe_results (
+        service TEXT NOT NULL,
+        ts TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        latency_ms REAL,
+        status_code INTEGER,
+        error TEXT
+    );
+    CREATE INDEX probe_service_ts ON probe_results(service, ts);
+
+    CREATE TABLE probe_hourly (
+        service TEXT NOT NULL,
+        hour TEXT NOT NULL,
+        n INTEGER NOT NULL,
+        ok_n INTEGER NOT NULL,
+        avg_latency_ms REAL,
+        max_latency_ms REAL,
+        PRIMARY KEY (service, hour)
+    );
+
+    -- Mutes are per watched thing (source:subject), as in the design's services.muted_until.
+    CREATE TABLE mutes (
+        key TEXT PRIMARY KEY,
+        until TEXT NOT NULL,
+        by TEXT
+    );
+
+    -- Doubles as the delivery outbox: one row per notification per notifier.
+    CREATE TABLE notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        ts TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        notifier TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT
+    );
+    CREATE INDEX notifications_due ON notifications(state, next_attempt_at);
+    """,
+    # v2: a mute started from an incident belongs to that incident, not to its subjects.
+    """
+    ALTER TABLE incidents ADD COLUMN muted_until TEXT;
+    """,
+]
+
+SIGNAL_LOG_REFRESH = timedelta(hours=1)
+
+
+def _ts(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+
+
+def _dt(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+@dataclass(frozen=True)
+class SubjectTouch:
+    is_new: bool
+    was_failing: bool
+
+
+@dataclass(frozen=True)
+class OutboxRow:
+    id: int
+    incident_id: int
+    kind: str
+    priority: str
+    notifier: str
+    title: str
+    body: str
+    payload: dict[str, Any]
+    attempts: int
+    created_at: datetime
+
+
+class Store:
+    def __init__(self, path: Path | str) -> None:
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._migrate()
+
+    def _migrate(self) -> None:
+        version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        if (
+            version == 0
+            and self._conn.execute("SELECT 1 FROM sqlite_master WHERE name='incidents'").fetchone()
+        ):
+            raise RuntimeError(
+                "this database comes from a pre-release version without a schema version; "
+                "delete it (or the whole state directory) and start again"
+            )
+        if version > len(MIGRATIONS):
+            raise RuntimeError(
+                f"database schema v{version} is newer than this version of monaitoring "
+                f"(v{len(MIGRATIONS)}); refusing to open it"
+            )
+        for step in range(version, len(MIGRATIONS)):
+            self._conn.execute("BEGIN")
+            try:
+                for statement in _split(MIGRATIONS[step]):
+                    self._conn.execute(statement)
+                self._conn.execute(f"PRAGMA user_version={step + 1}")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def schema_version(self) -> int:
+        with self._lock:
+            return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    def close(self) -> None:
+        self._conn.close()
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            self._conn.execute("BEGIN")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            else:
+                self._conn.execute("COMMIT")
+
+    def _all(self, query: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(query, params).fetchall()
+
+    def _one(self, query: str, params: tuple[Any, ...] = ()) -> sqlite3.Row | None:
+        with self._lock:
+            row: sqlite3.Row | None = self._conn.execute(query, params).fetchone()
+        return row
+
+    # -- incidents -----------------------------------------------------------------------
+
+    def _incident(self, row: sqlite3.Row, now: datetime | None = None) -> Incident:
+        subjects = self._all(
+            "SELECT subject FROM incident_subjects WHERE incident_id=? ORDER BY rowid", (row["id"],)
+        )
+        return Incident(
+            id=row["id"],
+            fingerprint=row["fingerprint"],
+            title=row["title"],
+            severity=Severity(row["severity"]),
+            state=IncidentState(row["state"]),
+            opened_at=datetime.fromisoformat(row["opened_at"]),
+            down_since=datetime.fromisoformat(row["down_since"]),
+            recovered_at=_dt(row["recovered_at"]),
+            resolved_at=_dt(row["resolved_at"]),
+            affected=[s["subject"] for s in subjects],
+            cause_marker=row["cause_marker"],
+            ack_by=row["ack_by"],
+            flapping=bool(row["flapping"]),
+            muted_until=_dt(row["muted_until"]),
+            user_state=UserState(row["user_state"]) if row["user_state"] else None,
+            muted=self.is_muted(row["id"], now or utcnow()),
+        )
+
+    def create_incident(
+        self,
+        *,
+        fingerprint: str,
+        title: str,
+        severity: Severity,
+        opened_at: datetime,
+        key: str,
+        subject: str,
+        message: str,
+        cause_marker: str | None,
+        user_state: UserState | None,
+    ) -> Incident:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO incidents(fingerprint, title, severity, state, opened_at, down_since,"
+                " cause_marker, user_state, last_signal_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    fingerprint,
+                    title,
+                    severity.value,
+                    IncidentState.OPEN.value,
+                    _ts(opened_at),
+                    _ts(opened_at),
+                    cause_marker,
+                    user_state.value if user_state else None,
+                    _ts(opened_at),
+                ),
+            )
+            incident_id = int(cur.lastrowid or 0)
+            c.execute(
+                "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?)",
+                (incident_id, key, subject, _ts(opened_at), message, _ts(opened_at)),
+            )
+        return self.get_incident(incident_id, opened_at)
+
+    def get_incident(self, incident_id: int, now: datetime | None = None) -> Incident:
+        row = self._one("SELECT * FROM incidents WHERE id=?", (incident_id,))
+        if row is None:
+            raise KeyError(incident_id)
+        return self._incident(row, now)
+
+    def list_incidents(
+        self,
+        states: list[IncidentState] | None = None,
+        *,
+        service: str | None = None,
+        since: datetime | None = None,
+        limit: int = 200,
+    ) -> list[Incident]:
+        where: list[str] = []
+        params: list[Any] = []
+        if states:
+            where.append(f"state IN ({','.join('?' * len(states))})")
+            params += [s.value for s in states]
+        if service:
+            where.append(
+                "id IN (SELECT incident_id FROM incident_subjects WHERE subject=? OR key=?)"
+            )
+            params += [service, service]
+        if since:
+            where.append("opened_at>=?")
+            params.append(_ts(since))
+        query = "SELECT * FROM incidents"
+        if where:
+            query += " WHERE " + " AND ".join(where)
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        return [self._incident(r) for r in self._all(query, tuple(params))]
+
+    def find_active_by_key(self, key: str) -> Incident | None:
+        row = self._one(
+            "SELECT i.* FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE s.key=? AND i.state IN ('open','diagnosed') ORDER BY i.id DESC LIMIT 1",
+            (key,),
+        )
+        return self._incident(row) if row else None
+
+    def find_active_by_marker(self, marker: str, since: datetime) -> Incident | None:
+        row = self._one(
+            "SELECT * FROM incidents WHERE cause_marker=? AND state IN ('open','diagnosed')"
+            " AND last_signal_at>=? ORDER BY id DESC LIMIT 1",
+            (marker, _ts(since)),
+        )
+        return self._incident(row) if row else None
+
+    def find_recovered_by_key(self, key: str, since: datetime) -> Incident | None:
+        row = self._one(
+            "SELECT i.* FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE s.key=? AND i.state='recovered' AND i.recovered_at>=?"
+            " ORDER BY i.id DESC LIMIT 1",
+            (key, _ts(since)),
+        )
+        return self._incident(row) if row else None
+
+    def active_failing_keys(self, prefix: str) -> list[tuple[int, str, str]]:
+        """(incident_id, key, subject) for failing subjects whose key starts with `prefix`."""
+        rows = self._all(
+            "SELECT s.incident_id, s.key, s.subject FROM incident_subjects s"
+            " JOIN incidents i ON i.id=s.incident_id"
+            " WHERE s.failing=1 AND i.state IN ('open','diagnosed') AND substr(s.key,1,?)=?",
+            (len(prefix), prefix),
+        )
+        return [(r["incident_id"], r["key"], r["subject"]) for r in rows]
+
+    def failing_keys(self, incident_id: int) -> list[str]:
+        rows = self._all(
+            "SELECT key FROM incident_subjects WHERE incident_id=? AND failing=1", (incident_id,)
+        )
+        return [r["key"] for r in rows]
+
+    def stale_failing(self, prefixes: list[str], before: datetime) -> list[tuple[int, str, str]]:
+        """Failing subjects of push-style sources that have been silent since `before`."""
+        out: list[tuple[int, str, str]] = []
+        for prefix in prefixes:
+            rows = self._all(
+                "SELECT s.incident_id, s.key, s.subject FROM incident_subjects s"
+                " JOIN incidents i ON i.id=s.incident_id"
+                " WHERE s.failing=1 AND i.state IN ('open','diagnosed')"
+                " AND substr(s.key,1,?)=? AND s.last_seen<?",
+                (len(prefix), prefix, _ts(before)),
+            )
+            out += [(r["incident_id"], r["key"], r["subject"]) for r in rows]
+        return out
+
+    def touch_subject(
+        self, incident_id: int, key: str, subject: str, signal: Signal
+    ) -> SubjectTouch:
+        """Record that `key` is failing in this incident. Also bumps the incident activity."""
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT failing FROM incident_subjects WHERE incident_id=? AND key=?",
+                (incident_id, key),
+            ).fetchone()
+            if row is None:
+                c.execute(
+                    "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?)",
+                    (incident_id, key, subject, _ts(signal.ts), signal.message, _ts(signal.ts)),
+                )
+            else:
+                c.execute(
+                    "UPDATE incident_subjects SET failing=1, last_seen=? WHERE incident_id=?"
+                    " AND key=?",
+                    (_ts(signal.ts), incident_id, key),
+                )
+            c.execute(
+                "UPDATE incidents SET last_signal_at=? WHERE id=?", (_ts(signal.ts), incident_id)
+            )
+        return SubjectTouch(is_new=row is None, was_failing=bool(row and row["failing"]))
+
+    def should_log_signal(self, incident_id: int, key: str, signal: Signal) -> bool:
+        """A steady failure is logged on change and hourly, not on every probe cycle."""
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT last_message, last_logged_at FROM incident_subjects"
+                " WHERE incident_id=? AND key=?",
+                (incident_id, key),
+            ).fetchone()
+            if row is None:
+                return True
+            changed = row["last_message"] != signal.message
+            stale = signal.ts - datetime.fromisoformat(row["last_logged_at"]) >= SIGNAL_LOG_REFRESH
+            if changed or stale:
+                c.execute(
+                    "UPDATE incident_subjects SET last_message=?, last_logged_at=?"
+                    " WHERE incident_id=? AND key=?",
+                    (signal.message, _ts(signal.ts), incident_id, key),
+                )
+                return True
+        return False
+
+    def clear_subject(self, incident_id: int, key: str, when: datetime) -> int:
+        """Mark `key` healthy. Returns how many subjects of the incident still fail."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE incident_subjects SET failing=0, last_seen=? WHERE incident_id=? AND key=?",
+                (_ts(when), incident_id, key),
+            )
+            c.execute("UPDATE incidents SET last_signal_at=? WHERE id=?", (_ts(when), incident_id))
+            row = c.execute(
+                "SELECT COUNT(*) FROM incident_subjects WHERE incident_id=? AND failing=1",
+                (incident_id,),
+            ).fetchone()
+        return int(row[0])
+
+    def set_state(
+        self, incident_id: int, state: IncidentState, when: datetime | None = None
+    ) -> None:
+        when = when or utcnow()
+        with self._tx() as c:
+            if state is IncidentState.RECOVERED:
+                c.execute(
+                    "UPDATE incidents SET state=?, recovered_at=? WHERE id=?",
+                    (state.value, _ts(when), incident_id),
+                )
+            elif state is IncidentState.RESOLVED:
+                c.execute(
+                    "UPDATE incidents SET state=?, resolved_at=? WHERE id=?",
+                    (state.value, _ts(when), incident_id),
+                )
+            else:  # reopening: a new outage period starts now
+                c.execute(
+                    "UPDATE incidents SET state=?, recovered_at=NULL, down_since=? WHERE id=?",
+                    (state.value, _ts(when), incident_id),
+                )
+
+    def raise_severity(self, incident_id: int, severity: Severity) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET severity=? WHERE id=?", (severity.value, incident_id))
+
+    def set_user_state(self, incident_id: int, state: UserState) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET user_state=? WHERE id=?", (state.value, incident_id))
+
+    def set_flapping(self, incident_id: int, flapping: bool) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET flapping=? WHERE id=?", (int(flapping), incident_id))
+
+    def set_ack(self, incident_id: int, by: str | None) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET ack_by=? WHERE id=?", (by, incident_id))
+
+    def record_reopen(self, incident_id: int, when: datetime, window_s: int) -> int:
+        """Record a reopen and return how many happened within the flap window."""
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT reopen_times FROM incidents WHERE id=?", (incident_id,)
+            ).fetchone()
+            times = [datetime.fromisoformat(t) for t in json.loads(row["reopen_times"])]
+            times.append(when)
+            recent = [t for t in times if (when - t).total_seconds() <= window_s]
+            c.execute(
+                "UPDATE incidents SET reopen_times=? WHERE id=?",
+                (json.dumps([_ts(t) for t in recent]), incident_id),
+            )
+        return len(recent)
+
+    def reopen_count(self, incident_id: int, now: datetime, window_s: int) -> int:
+        row = self._one("SELECT reopen_times FROM incidents WHERE id=?", (incident_id,))
+        if row is None:
+            return 0
+        times = (datetime.fromisoformat(t) for t in json.loads(row["reopen_times"]))
+        return sum(1 for t in times if (now - t).total_seconds() <= window_s)
+
+    def recovered_incidents(self) -> list[Incident]:
+        rows = self._all("SELECT * FROM incidents WHERE state='recovered'")
+        return [self._incident(r) for r in rows]
+
+    # -- signals -------------------------------------------------------------------------
+
+    def add_signal(self, signal: Signal, incident_id: int | None) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO signals(ts, source, subject, status, severity, message, cause_marker,"
+                " fingerprint, details, incident_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    _ts(signal.ts),
+                    signal.source,
+                    signal.subject,
+                    signal.status.value,
+                    signal.severity.value,
+                    signal.message,
+                    signal.cause_marker,
+                    signal.fingerprint,
+                    json.dumps(signal.details, default=str),
+                    incident_id,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def signals_for(self, incident_id: int) -> list[SignalRecord]:
+        rows = self._all("SELECT * FROM signals WHERE incident_id=? ORDER BY id", (incident_id,))
+        return [
+            SignalRecord(
+                id=r["id"],
+                ts=datetime.fromisoformat(r["ts"]),
+                source=r["source"],
+                subject=r["subject"],
+                status=SignalStatus(r["status"]),
+                severity=Severity(r["severity"]),
+                message=r["message"],
+                cause_marker=r["cause_marker"],
+                details=json.loads(r["details"]),
+            )
+            for r in rows
+        ]
+
+    # -- mutes ---------------------------------------------------------------------------
+
+    def set_mute(self, key: str, until: datetime, by: str | None = None) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO mutes(key, until, by) VALUES (?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET until=excluded.until, by=excluded.by",
+                (key, _ts(until), by),
+            )
+
+    def mute_incident(self, incident_id: int, until: datetime, by: str | None = None) -> None:
+        """Mute one incident. It ends with the incident: a later, unrelated failure of the same
+        thing opens a new incident that is not muted."""
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET muted_until=? WHERE id=?", (_ts(until), incident_id))
+
+    def unmute_incident(self, incident_id: int) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET muted_until=NULL WHERE id=?", (incident_id,))
+
+    def clear_mute(self, key: str) -> bool:
+        with self._tx() as c:
+            return c.execute("DELETE FROM mutes WHERE key=?", (key,)).rowcount > 0
+
+    def list_mutes(self, now: datetime) -> list[MuteRecord]:
+        rows = self._all("SELECT key, until, by FROM mutes WHERE until>? ORDER BY key", (_ts(now),))
+        return [
+            MuteRecord(key=r["key"], until=datetime.fromisoformat(r["until"]), by=r["by"])
+            for r in rows
+        ]
+
+    def muted_keys(self, now: datetime) -> dict[str, datetime]:
+        rows = self._all("SELECT key, until FROM mutes WHERE until>?", (_ts(now),))
+        return {r["key"]: datetime.fromisoformat(r["until"]) for r in rows}
+
+    def is_muted(self, incident_id: int, now: datetime) -> bool:
+        """Muted by an incident-level mute, or because every subject is muted as a service."""
+        row = self._one(
+            "SELECT i.muted_until>? AS incident_muted,"
+            " (SELECT COUNT(*) FROM incident_subjects WHERE incident_id=i.id) AS total,"
+            " (SELECT COUNT(*) FROM incident_subjects s JOIN mutes m ON m.key=s.key AND m.until>?"
+            "  WHERE s.incident_id=i.id) AS muted FROM incidents i WHERE i.id=?",
+            (_ts(now), _ts(now), incident_id),
+        )
+        if row is None:
+            return False
+        return bool(row["incident_muted"]) or bool(row["total"] and row["muted"] == row["total"])
+
+    def unannounced_incidents(self) -> list[Incident]:
+        """Active incidents the user was never told about (opened while muted)."""
+        rows = self._all(
+            "SELECT * FROM incidents WHERE state IN ('open','diagnosed') AND user_state IS NULL"
+        )
+        return [self._incident(r) for r in rows]
+
+    # -- probes --------------------------------------------------------------------------
+
+    def add_probe_result(
+        self,
+        service: str,
+        ts: datetime,
+        ok: bool,
+        latency_ms: float | None,
+        status_code: int | None,
+        error: str | None,
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO probe_results VALUES (?,?,?,?,?,?)",
+                (service, _ts(ts), int(ok), latency_ms, status_code, error),
+            )
+
+    # -- notifications / outbox -----------------------------------------------------------
+
+    def enqueue_notification(
+        self,
+        *,
+        incident_id: int,
+        ts: datetime,
+        kind: str,
+        priority: str,
+        notifier: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any],
+    ) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO notifications(incident_id, ts, kind, priority, notifier, title, body,"
+                " payload, next_attempt_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    incident_id,
+                    _ts(ts),
+                    kind,
+                    priority,
+                    notifier,
+                    title,
+                    body,
+                    json.dumps(payload, default=str),
+                    _ts(ts),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def supersede_pending(self, incident_id: int, notifier: str) -> int:
+        """A newer state message makes older pending ones for the same incident pointless.
+        Not the start-up summary: it is about other incidents too."""
+        with self._tx() as c:
+            return c.execute(
+                "UPDATE notifications SET state='superseded' WHERE incident_id=? AND notifier=?"
+                " AND state='pending' AND kind!='baseline'",
+                (incident_id, notifier),
+            ).rowcount
+
+    def due_notifications(self, now: datetime, limit: int = 50) -> list[OutboxRow]:
+        """The oldest pending row per (notifier, incident), if it is due.
+
+        A newer row never overtakes an older one that is still waiting for its retry, so
+        the last message a notifier delivers for an incident is always the latest one.
+        """
+        rows = self._all(
+            "SELECT n.* FROM notifications n WHERE n.state='pending' AND n.next_attempt_at<=?"
+            " AND n.id=(SELECT MIN(m.id) FROM notifications m WHERE m.state='pending'"
+            " AND m.notifier=n.notifier AND m.incident_id=n.incident_id)"
+            " ORDER BY n.id LIMIT ?",
+            (_ts(now), limit),
+        )
+        return [
+            OutboxRow(
+                id=r["id"],
+                incident_id=r["incident_id"],
+                kind=r["kind"],
+                priority=r["priority"],
+                notifier=r["notifier"],
+                title=r["title"],
+                body=r["body"],
+                payload=json.loads(r["payload"]),
+                attempts=r["attempts"],
+                created_at=datetime.fromisoformat(r["ts"]),
+            )
+            for r in rows
+        ]
+
+    def notification_counts(self) -> tuple[int, int]:
+        """(pending, failed). Failed counts only rows newer than that notifier's last success,
+        so it shows a current problem and clears itself once delivery works again."""
+        pending = self._one("SELECT COUNT(*) FROM notifications WHERE state='pending'")
+        failed = self._one(
+            "SELECT COUNT(*) FROM notifications f WHERE f.state='failed' AND f.id>"
+            " COALESCE((SELECT MAX(s.id) FROM notifications s"
+            " WHERE s.state='sent' AND s.notifier=f.notifier), 0)"
+        )
+        return int(pending[0]) if pending else 0, int(failed[0]) if failed else 0
+
+    def mark_sent(self, notification_id: int, now: datetime) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE notifications SET state='sent', attempts=attempts+1, last_error=NULL,"
+                " next_attempt_at=? WHERE id=?",
+                (_ts(now), notification_id),
+            )
+
+    def mark_failed_attempt(
+        self, notification_id: int, error: str, retry_at: datetime | None
+    ) -> None:
+        """Schedule a retry, or give up for good when `retry_at` is None."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE notifications SET attempts=attempts+1, last_error=?, state=?,"
+                " next_attempt_at=COALESCE(?, next_attempt_at) WHERE id=?",
+                (
+                    error[:500],
+                    "pending" if retry_at else "failed",
+                    _ts(retry_at) if retry_at else None,
+                    notification_id,
+                ),
+            )
+
+    def notifications_for(self, incident_id: int) -> list[NotificationRecord]:
+        rows = self._all(
+            "SELECT * FROM notifications WHERE incident_id=? ORDER BY id", (incident_id,)
+        )
+        return [
+            NotificationRecord(
+                id=r["id"],
+                incident_id=r["incident_id"],
+                ts=datetime.fromisoformat(r["ts"]),
+                kind=r["kind"],
+                priority=r["priority"],
+                notifier=r["notifier"],
+                state=r["state"],
+                attempts=r["attempts"],
+                last_error=r["last_error"],
+            )
+            for r in rows
+        ]
+
+    # -- retention -----------------------------------------------------------------------
+
+    def prune(
+        self, now: datetime, *, probe_days: int, probe_hourly_days: int, incident_days: int
+    ) -> dict[str, int]:
+        """Roll old probe results into hourly aggregates, then delete what has aged out."""
+        raw_cutoff = _ts(now - timedelta(days=probe_days))
+        hourly_cutoff = _ts(now - timedelta(days=probe_hourly_days))
+        incident_cutoff = _ts(now - timedelta(days=incident_days))
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO probe_hourly(service, hour, n, ok_n, avg_latency_ms, max_latency_ms)"
+                " SELECT service, substr(ts,1,13)||':00:00+00:00', COUNT(*), SUM(ok),"
+                " AVG(latency_ms), MAX(latency_ms) FROM probe_results WHERE ts<?"
+                " GROUP BY service, substr(ts,1,13)"
+                " ON CONFLICT(service, hour) DO UPDATE SET"
+                " avg_latency_ms=(COALESCE(avg_latency_ms,0)*n"
+                " + COALESCE(excluded.avg_latency_ms,0)*excluded.n) / (n+excluded.n),"
+                " n=n+excluded.n, ok_n=ok_n+excluded.ok_n,"
+                " max_latency_ms=MAX(max_latency_ms, excluded.max_latency_ms)",
+                (raw_cutoff,),
+            )
+            raw = c.execute("DELETE FROM probe_results WHERE ts<?", (raw_cutoff,)).rowcount
+            hourly = c.execute("DELETE FROM probe_hourly WHERE hour<?", (hourly_cutoff,)).rowcount
+            incidents = c.execute(
+                "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?", (incident_cutoff,)
+            ).rowcount
+            c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
+            # Sent notifications of live incidents are history too; keep a year like incidents.
+            c.execute(
+                "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
+            )
+        return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
+
+
+def _split(script: str) -> list[str]:
+    """Split a migration script into statements (our DDL has no semicolons inside strings)."""
+    return [s.strip() for s in script.split(";") if s.strip()]

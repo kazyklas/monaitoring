@@ -1,0 +1,154 @@
+"""Command line: `monaitoring run|check-config|report|gen-token`."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import secrets
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .config import Config, ConfigError, load_config, load_server_address
+
+DEFAULT_URL = "http://127.0.0.1:9130"
+
+
+def server_config(app: Any, config: Config, *, port: int | None = None) -> Any:
+    """The one place that decides how uvicorn is run, so tests exercise the real settings."""
+    import uvicorn
+
+    return uvicorn.Config(
+        app,
+        host=config.server.listen,
+        port=config.server.port if port is None else port,
+        log_level="info",
+        # Never let X-Forwarded-For replace the peer address: auth.trusted_proxies must be
+        # checked against the real TCP peer (see auth.py).
+        proxy_headers=False,
+    )
+
+
+def configure_logging() -> None:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    from .notifiers import silence_http_request_logs  # lazy: `report` must stay light
+
+    silence_http_request_logs()
+
+
+def _run(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from .app import create_app
+
+    configure_logging()
+    config = load_config(args.config)
+    uvicorn.Server(server_config(create_app(config), config)).run()
+    return 0
+
+
+def _check_config(args: argparse.Namespace) -> int:
+    load_config(args.config)
+    print("config ok")
+    return 0
+
+
+def _read_hook_token(args: argparse.Namespace) -> str:
+    if args.token_file:
+        return Path(args.token_file).read_text().strip()
+    credentials = os.environ.get("CREDENTIALS_DIRECTORY")
+    if credentials:
+        return (Path(credentials) / "monaitoring-hook").read_text().strip()
+    raise ConfigError("no hook token: pass --token-file or run under LoadCredential=")
+
+
+def _base_url(args: argparse.Namespace) -> str:
+    """Where to reach monaitoring: --url, $MONAITORING_URL, config listen/port, or default.
+
+    Only `server.listen` and `server.port` are read. A config that cannot be read or has a
+    bad `server:` section is not fatal: the report still goes to the default address, with
+    a warning, because a lost failure report is worse than a wrong guess (which fails loudly).
+    """
+    if args.url:
+        return str(args.url)
+    if os.environ.get("MONAITORING_URL"):
+        return os.environ["MONAITORING_URL"]
+    if args.config:
+        try:
+            server = load_server_address(Path(args.config))
+        except ConfigError as exc:
+            print(f"monaitoring report: {exc}; trying {DEFAULT_URL}", file=sys.stderr)
+            return DEFAULT_URL
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(
+            server.listen, server.listen
+        )
+        host = f"[{host}]" if ":" in host else host
+        return f"http://{host}:{server.port}"
+    return DEFAULT_URL
+
+
+def _report(args: argparse.Namespace) -> int:
+    """Called by `OnFailure=`: tell the running monaitoring that a unit failed.
+
+    Standard library only, so it works on hosts without curl (NixOS, minimal images).
+    """
+    token = _read_hook_token(args)
+    base = _base_url(args).rstrip("/")
+    unit = urllib.parse.quote(args.unit, safe="")
+    request = urllib.request.Request(
+        f"{base}/internal/unit-failed/{unit}",
+        method="POST",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:  # noqa: S310 (http, by design)
+            return 0 if resp.status < 300 else 1
+    except (urllib.error.URLError, OSError) as exc:
+        print(f"monaitoring report: {exc}", file=sys.stderr)
+        return 1
+
+
+def _gen_token(_args: argparse.Namespace) -> int:
+    print(secrets.token_urlsafe(32))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="monaitoring")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    run = sub.add_parser("run", help="run the monitor")
+    run.add_argument("--config", type=Path, default=None, help="path to the YAML config")
+    run.set_defaults(func=_run)
+
+    check = sub.add_parser("check-config", help="validate a config file and exit")
+    check.add_argument("config", type=Path)
+    check.set_defaults(func=_check_config)
+
+    report = sub.add_parser("report", help="report a failed unit (used by OnFailure=)")
+    report.add_argument("unit")
+    report.add_argument("--url", default=None, help=f"monaitoring base URL (default {DEFAULT_URL})")
+    report.add_argument("--config", default=None, help="monaitoring config (for listen/port)")
+    report.add_argument("--token-file", default=None, help="file holding the hook token")
+    report.set_defaults(func=_report)
+
+    token = sub.add_parser("gen-token", help="print a random token for an app")
+    token.set_defaults(func=_gen_token)
+
+    args = parser.parse_args(argv)
+    try:
+        code = args.func(args)
+    except ConfigError as exc:
+        print(f"monaitoring: {exc}", file=sys.stderr)
+        code = 2
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
