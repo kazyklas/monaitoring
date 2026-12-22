@@ -36,6 +36,7 @@
       checks = forAll (pkgs: {
         package = self.packages.${pkgs.stdenv.hostPlatform.system}.monaitoring;
         module = pkgs.testers.runNixOSTest (import ./nix/test.nix self);
+        module-eval = import ./nix/eval-test.nix { inherit self nixpkgs pkgs; };
       });
     };
 }

@@ -113,6 +113,22 @@ export interface DiagnosisResult {
 export interface ProviderInfo {
   provider: string;
   model: string | null;
+  /** Where its credentials come from (a config folder, a key file, a variable); never the secret. */
+  credentials?: string;
+  /** claude-code only: what the provider needs and has. No secrets. */
+  status?: ClaudeCodeStatus;
+}
+
+export interface ClaudeCodeStatus {
+  cli: string | null;
+  version: string | null;
+  config_dir: string | null;
+  /** "readable", "unreadable" or "missing"; null when no seed is configured. */
+  seed: string | null;
+  copy: string | null;
+  last_error: string | null;
+  problems: string[];
+  hint: string | null;
 }
 
 export interface ModelInfo extends ProviderInfo {

@@ -187,8 +187,8 @@
               <h3>Local models first</h3>
               <p>
                 Any OpenAI-compatible server: Ollama, llama.cpp, vLLM, LM Studio. Escalate only when the local model is unsure,
-                to your Claude subscription, the Anthropic API, OpenAI, OpenRouter or any OpenAI-compatible API, with
-                fallbacks tried in order.
+                to your Claude subscription (no API access needed: a <code>claude setup-token</code> token, or your own login
+                copied in: on NixOS one option, <code>claudeCredentialsFile</code>), the Anthropic API, OpenAI, OpenRouter or any OpenAI-compatible API, with fallbacks tried in order.
               </p>
             </article>
             <article class="card glass">
@@ -377,6 +377,8 @@ services.monaitoring = {
   };
   # Optional: the repository this host is built from, as context for the model.
   nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
+  # Optional: your Claude subscription for a claude-code provider (allow the unfree CLI).
+  # claudeCredentialsFile = "/home/me/.claude/.credentials.json";
 };</pre>
               </div>
             </div>
@@ -476,6 +478,7 @@ models:
     model: qwen4
   escalation:                        # tier 2, only when tier 1 is unsure
     provider: claude-code            # your Claude subscription...
+    credentials_seed_file: /run/secrets/claude-credentials   # your login, copied in
     daily_budget: 20
     fallbacks:                       # ...or these, in order, if it fails
       - provider: openai

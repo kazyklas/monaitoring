@@ -67,6 +67,13 @@ models:
   # take timeout_s/max_tokens/tools/max_tool_calls from the tier and do not use up budget.
   # escalation:
   #   provider: claude-code
+  #   # Credentials, pick one (else the CLI's own login for the user monaitoring runs as):
+  #   # api_key_file: /etc/monaitoring/claude-token   # `claude setup-token`: 1 year, no refresh
+  #   # credentials_seed_file: /run/secrets/claude-credentials  # your own login, copied into
+  #   #   config_dir (default <state_dir>/claude) when new; shares its refresh token with yours
+  #   # config_dir: /var/lib/monaitoring/claude       # a Claude Code config folder with a
+  #   #   subscription login; writable and owned by monaitoring's user (never :ro)
+  #   # command: /usr/local/bin/claude                # the CLI, if not on PATH
   #   min_confidence: 0.6
   #   daily_budget: 20
   #   fallbacks:

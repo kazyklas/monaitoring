@@ -303,9 +303,37 @@ class ProviderConfig(_Section):
     max_tool_calls: int = Field(default=15, ge=0)
     # claude-code only: the CLI to run (default: `claude` on PATH).
     command: str | None = None
+    # claude-code only: a Claude Code config folder holding a subscription login
+    # (`.credentials.json`, made with `claude auth login`). The CLI runs with
+    # CLAUDE_CONFIG_DIR set to it and refreshes the login in place, so the folder must be
+    # writable and owned by the user monaitoring runs as. Not with api_key_file/api_key_env.
+    config_dir: Path | None = None
+    # claude-code only: a `.credentials.json` to copy into config_dir (e.g. your own login,
+    # mounted read-only, or delivered by the NixOS module; a regular file, not a symlink,
+    # at most 64 KiB). Copied when the folder has none,
+    # or when this file holds a new login; never written to. Without config_dir, the copy
+    # goes to <server.state_dir>/claude.
+    credentials_seed_file: Path | None = None
 
     @model_validator(mode="after")
     def _provider_defaults(self) -> ProviderConfig:
+        if self.credentials_seed_file is not None:
+            if self.provider != "claude-code":
+                raise ValueError("credentials_seed_file is for the claude-code provider only")
+            if not self.credentials_seed_file.is_absolute():
+                raise ValueError("credentials_seed_file must be an absolute path")
+            if self.api_key_file is not None or self.api_key_env is not None:
+                raise ValueError(
+                    "credentials_seed_file cannot be combined with api_key_file or api_key_env"
+                )
+        if self.config_dir is not None:
+            if self.provider != "claude-code":
+                raise ValueError("config_dir is for the claude-code provider only")
+            if not self.config_dir.is_absolute():
+                raise ValueError("config_dir must be an absolute path")
+            if self.api_key_file is not None or self.api_key_env is not None:
+                # Both set is ambiguous: the CLI would prefer the key over the folder's login.
+                raise ValueError("config_dir cannot be combined with api_key_file or api_key_env")
         if self.provider == "openai":
             self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
             self.model = self.model or "qwen4"
@@ -622,6 +650,20 @@ class Config(_Section):
                     tier,
                 )
         return self
+
+    @model_validator(mode="after")
+    def _default_claude_config_dir(self) -> Config:
+        """A claude-code provider with a seed file but no config_dir keeps its copy of the
+        login in <state_dir>/claude (an explicit config_dir wins)."""
+        for p in self.claude_code_providers():
+            if p.credentials_seed_file is not None and p.config_dir is None:
+                p.config_dir = (self.server.state_dir / "claude").absolute()
+        return self
+
+    def claude_code_providers(self) -> list[ProviderConfig]:
+        """Every claude-code provider in both tiers, fallbacks included."""
+        tiers = [self.models.default, self.models.escalation]
+        return [p for t in tiers if t for p in t.chain() if p.provider == "claude-code"]
 
     @model_validator(mode="after")
     def _redact_repo_token(self) -> Config:

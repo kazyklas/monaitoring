@@ -212,8 +212,15 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
     cfg = config(tmp_path, escalation=True)
     cfg.models.escalation = EscalationConfig(
         provider="claude-code",
+        config_dir=tmp_path / "claude",
+        command=str(tmp_path / "no-claude"),
         fallbacks=[
-            {"provider": "openai", "url": "https://api.openai.com/v1", "model": "gpt-5"},
+            {
+                "provider": "openai",
+                "url": "https://api.openai.com/v1",
+                "model": "gpt-5",
+                "api_key_env": "OPENAI_API_KEY",
+            },
             {"provider": "anthropic"},
         ],
     )
@@ -230,11 +237,28 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
         assert 1 not in d.fallbacks
         async with client(app) as c:
             data = (await c.get("/api/settings")).json()
+    status = data["models"]["escalation"].pop("status")
+    assert status["cli"] is None and status["copy"] == "missing" and status["seed"] is None
+    assert status["problems"] == [
+        "the `claude` CLI is not installed or not on PATH",
+        "config_dir has no login yet",
+    ]
+    assert "install Claude Code" in status["hint"]
+    assert "status" not in data["models"]["escalation"]["fallbacks"][0]  # claude-code only
     assert data["models"]["escalation"] == {
         "provider": "claude-code",
         "model": None,
+        "credentials": f"config folder {tmp_path / 'claude'}",  # where, never what
         "fallbacks": [
-            {"provider": "openai", "model": "gpt-5"},
-            {"provider": "anthropic", "model": "claude-opus-5-5"},
+            {
+                "provider": "openai",
+                "model": "gpt-5",
+                "credentials": "environment variable OPENAI_API_KEY",
+            },
+            {
+                "provider": "anthropic",
+                "model": "claude-opus-5-5",
+                "credentials": "ANTHROPIC_API_KEY or an ant profile",
+            },
         ],
     }

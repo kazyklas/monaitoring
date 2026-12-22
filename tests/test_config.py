@@ -131,3 +131,53 @@ def test_nixos_repo_is_off_by_default_and_typos_warn(caplog: pytest.LogCaptureFi
     assert "nixos.pr_enable" in caplog.text
     with pytest.raises(ConfigError, match="forge"):
         parse_config({"nixos": {"forge": "bitbucket"}})
+
+
+def test_claude_code_config_dir_is_validated() -> None:
+    cfg = parse_config(
+        {"models": {"escalation": {"provider": "claude-code", "config_dir": "/srv/claude"}}}
+    )
+    assert cfg.models.escalation is not None
+    assert str(cfg.models.escalation.config_dir) == "/srv/claude"
+    assert parse_config({"models": {"default": {"provider": "claude-code"}}}).models.default
+    assert Config().models.default is None
+    with pytest.raises(ConfigError, match="claude-code provider only"):
+        parse_config({"models": {"default": {"provider": "openai", "config_dir": "/srv/claude"}}})
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config({"models": {"default": {"provider": "claude-code", "config_dir": "claude"}}})
+    for key in ({"api_key_file": "/etc/key"}, {"api_key_env": "ANTHROPIC_API_KEY"}):
+        with pytest.raises(ConfigError, match="cannot be combined"):
+            parse_config(
+                {
+                    "models": {
+                        "default": {"provider": "claude-code", "config_dir": "/srv/claude", **key}
+                    }
+                }
+            )
+    # A fallback is checked on its own, like any provider.
+    with pytest.raises(ConfigError, match="claude-code provider only"):
+        parse_config(
+            {
+                "models": {
+                    "default": {
+                        "provider": "claude-code",
+                        "fallbacks": [{"provider": "anthropic", "config_dir": "/srv/claude"}],
+                    }
+                }
+            }
+        )
+
+
+def test_credentials_seed_file_is_validated() -> None:
+    def tier(**kw: object) -> dict[str, object]:
+        return {"models": {"default": {"provider": "claude-code", **kw}}}
+
+    with pytest.raises(ConfigError, match="claude-code provider only"):
+        parse_config({"models": {"default": {"credentials_seed_file": "/run/seed"}}})
+    with pytest.raises(ConfigError, match="absolute"):
+        parse_config(tier(credentials_seed_file="seed.json"))
+    with pytest.raises(ConfigError, match="cannot be combined"):
+        parse_config(tier(credentials_seed_file="/run/seed", api_key_env="X"))
+    cfg = parse_config(tier(credentials_seed_file="/run/seed"))
+    assert cfg.models.default is not None
+    assert cfg.models.default.config_dir == (cfg.server.state_dir / "claude").absolute()

@@ -51,7 +51,7 @@ Read the relevant section before changing behaviour.
 | `packaging/systemd/` | Hardened units, the `OnFailure=` drop-in with its masks, sysusers file. |
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy) and the image's default `config.yaml`. |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
-| `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix` | Nix package, NixOS module (`services.monaitoring`) and its VM test. |
+| `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, nix build), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | User-facing documentation (install, behaviour, every feature). |
@@ -117,12 +117,15 @@ or Prettier config: **do not run Prettier** (or any formatter) over `frontend/` 
 ```sh
 nix build .#monaitoring -L                       # the package, dashboard included (CI runs this)
 nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident
-nix flake check                                  # both checks
+nix build .#checks.x86_64-linux.module-eval -L   # module evaluation only (seconds): claude-code wiring
+nix flake check                                  # all checks
 ```
 
 - Nix only sees files that git knows about. After creating a file, run `git add -N <file>`
   (or `git add`) before any `nix build`, or the build will not find it.
-- After touching `nix/module.nix` or `nix/test.nix`, run the VM test.
+- After touching `nix/module.nix` or `nix/test.nix`, run the VM test and `module-eval`.
+  Anything the module derives from options (injected settings keys, PATH, units) gets an
+  assertion in `nix/eval-test.nix`.
 - After changing `frontend/package-lock.json`, update `npmDepsHash` in `nix/package.nix`:
   `nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`. CI's `nix` job fails
   otherwise.
@@ -190,13 +193,23 @@ Observed in the code; follow them.
 - Secrets never live in the config if avoidable: use a `*_file` key (`token_file`,
   `api_key_file`, `url_file`) read at use time. Secrets never appear in logs, error text,
   the database or the public API (`/api/settings` strips them). Notifier and webhook URLs
-  count as secrets.
+  count as secrets. A credential folder (claude-code's `config_dir`) is only checked by
+  metadata, never read by monaitoring; Settings may say *where* credentials come from
+  (`credential_source` in `providers.py`), never what they are. NixOS module options that
+  point at secrets are `types.str`, never `types.path`, so nothing is copied to the store.
+  A seed (`credentials_seed_file`) is read, hashed and copied, never logged or written to;
+  only its SHA-256 is kept. Anything that runs as root and reads a user's file (the
+  `monaitoring-claude-seed` unit) refuses symlinks and other owners and reads it as that
+  user (`setpriv`), so it can never be turned into a way to read other files.
 - Detectors implement the `Detector` protocol (`name`, `interval_s`, `async check()`), and
   report `ok` for healthy subjects, not only `failing` ones (see
   `detectors/__init__.py`). A detector switches itself off when its source is missing; it
   must never crash the monitor.
 - Everything is read-only towards the host. The model never gets a shell; tools are fixed
   operations with every argument checked in code. Never add anything that acts on the host.
+  The `claude` CLI runs with `ISOLATION_FLAGS` (`providers.py`: no settings files, hooks,
+  plugins, slash commands, CLAUDE.md or memory) in an empty working directory; keep them,
+  and re-check them with a hostile config folder when the CLI changes.
   The one write, `nixos_propose_fix`, is opt-in (`nixos.pr_enabled`, for the tiers in
   `nixos.pr_tiers`), and only pushes a new branch and opens a pull/merge request for
   review; keep it that way (never the base branch, never a force push, one per incident
