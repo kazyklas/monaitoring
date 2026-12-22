@@ -16,6 +16,21 @@ def test_check_config_prints_ok(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert "config ok" in capsys.readouterr().out
 
 
+def test_check_config_warns_when_the_nixos_repo_needs_git(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #23: nixos.enabled without git passed check-config silently."""
+    path = tmp_path / "c.yaml"
+    path.write_text("nixos:\n  enabled: true\n  repo: https://github.com/o/r\n")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(SystemExit) as exc:
+        main(["check-config", str(path)])
+    out = capsys.readouterr()
+    assert exc.value.code == 0  # valid config; the service may run with another PATH
+    assert "config ok" in out.out
+    assert "nixos.enabled" in out.err and "git is not on the service's PATH" in out.err
+
+
 def test_check_config_error_is_clean_and_hides_secrets(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

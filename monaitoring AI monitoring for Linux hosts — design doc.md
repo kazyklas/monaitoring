@@ -386,6 +386,8 @@ The same code runs natively or in a container, because it reaches the host only 
 | Python package | `pip install monaitoring` / `uv tool install monaitoring` + a systemd unit and the `OnFailure` drop-in | Plain distros, no containers |
 | Nix flake | Package, NixOS module (`services.monaitoring`), dev shell | NixOS users |
 
+Programs monaitoring runs itself travel with the install, not with the way it is configured. git (for the linked NixOS repository) is in the container image and in the Nix package's wrapper; the NixOS module does not add it per option, because it cannot see a `nixos:` section in a `configFile` that only exists at runtime (#23). The Python package relies on the distribution's git. When git is missing, startup logs an error and `check-config` warns, so it shows before the first incident.
+
 ### Container: what to mount
 
 | Needs | Mount or setting | Access |
@@ -492,6 +494,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | Frontend | React + Vite + Tailwind CSS v4 + shadcn/ui, themeable through CSS variables (decided 2026-12-22) |
 | NixOS repository (#6) | Off by default. Read access for every tier; proposing a fix as a pull/merge request on a new branch for review, on GitHub, GitLab or Gitea/Forgejo. Never applied to the host (decided 2026-12-22) |
 | Pull requests from every tier (#15) | With `pr_enabled`, tiers 1 and 2 may both propose (`nixos.pr_tiers`, default `[1, 2]`; `[2]` restores tier-2-only), one request per incident across tiers. Tier 1 on `tools: auto` gets only the `nixos_*` tools then, rather than requiring `tools: true` (decided 2026-12-22) |
+| git for the NixOS repository (#23) | Shipped with the Nix package (`makeWrapperArgs --suffix PATH`) and the image instead of added by the module when it sees `nixos:` in `settings` or `nixosRepo`, which missed `configFile`. A missing git is reported at startup and by `check-config` (decided 2026-12-22) |
 | Name | monaitoring is free on PyPI, npm, Docker Hub, crates.io and as a GitHub name, and no other project uses it (checked 2026-12-22) |
 
 ### Open questions

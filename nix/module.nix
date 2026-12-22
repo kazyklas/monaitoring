@@ -164,7 +164,6 @@ let
     mv -f "$tmp" ${claudeSeedPath}
     trap - EXIT
   '';
-  needsGit = repo.enable || (cfg.settings.nixos.enabled or false);
   configPath = if cfg.configFile != null then cfg.configFile else generated;
   exe = lib.getExe cfg.package;
 
@@ -531,7 +530,6 @@ in
       path = [
         config.systemd.package
       ] # journalctl
-      ++ lib.optional needsGit pkgs.git
       ++ lib.optional (addClaude && claudeEvaluates) cfg.claudePackage
       ++ cfg.path;
       environment.HOME = stateDir; # claude-code keeps its login here

@@ -166,6 +166,7 @@
             <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module.</li>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
+            <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
             <li>Node 22 only if you build the dashboard yourself (from source).</li>
           </ul>
         </section>
@@ -273,7 +274,7 @@ services.monaitoring = {
                 <tr><td><code>claudeCredentialsOwner</code></td><td>derived from the path</td><td>The user whose login <code>claudeCredentialsFile</code> is: <code>&lt;user&gt;</code> for <code>/home/&lt;user&gt;/...</code>, <code>root</code> for <code>/root/...</code>; required for any other path. The copy is refused if the file has another owner, and the file is read as this user, never as root.</td></tr>
                 <tr><td><code>claudeConfigDir</code></td><td><code>null</code> (<code>/var/lib/monaitoring/claude</code> with <code>claudeCredentialsFile</code>)</td><td>The service's own Claude Code config folder: created 0700 for <code>monaitoring</code>, made writable, and set as <code>config_dir</code> on claude-code providers that have none. Not under <code>/home</code>, <code>/root</code> or <code>/run/user</code>.</td></tr>
                 <tr><td><code>claudePackage</code></td><td><code>pkgs.claude-code</code></td><td>The CLI put on the PATH when Claude is configured, unless <code>path</code> has one or a provider sets <code>command</code>. Unfree: allow it with <code>nixpkgs.config.allowUnfreePredicate</code>. <code>null</code> adds nothing.</td></tr>
-                <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section and puts git on the service's PATH). See <a href="#nixos-repo">NixOS repository</a>.</td></tr>
+                <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section; git comes with the package). With <code>configFile</code>, put the <code>nixos:</code> section in that file instead. See <a href="#nixos-repo">NixOS repository</a>.</td></tr>
                 <tr><td><code>nixosRepo.url</code></td><td>required</td><td><code>https://</code> (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code>. No credentials in the URL.</td></tr>
                 <tr><td><code>nixosRepo.branch</code></td><td><code>null</code></td><td>The branch this host is built from; default: the remote's default branch.</td></tr>
                 <tr><td><code>nixosRepo.path</code></td><td><code>null</code></td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code> (a hint for the model).</td></tr>
@@ -350,7 +351,8 @@ sudo systemctl enable --now monaitoring</pre>
             Edit <code>/etc/monaitoring/config.yaml</code> first (set <code>server.state_dir: /var/lib/monaitoring</code>).
             monaitoring warns at startup if the config holds secrets but is readable by other users.
             Optional extras: <code>uv tool install 'monaitoring[anthropic]'</code> for the Anthropic provider,
-            <code>'monaitoring[apprise]'</code> for Apprise.
+            <code>'monaitoring[apprise]'</code> for Apprise. Install <code>git</code> from your distribution
+            (<code>apt install git</code>, <code>dnf install git</code>) if you link a <a href="#nixos-repo">NixOS repository</a>.
           </p>
 
           <h3 id="onfailure">Report failed units (<code>OnFailure=</code>)</h3>
@@ -637,7 +639,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>enabled</code></td><td><code>false</code></td><td>Check out the repository and give it to the model as context.</td></tr>
+              <tr><td><code>enabled</code></td><td><code>false</code></td><td>Check out the repository and give it to the model as context. Needs <code>git</code> on the service's PATH (the Nix package and the image include it); <code>check-config</code> warns without it.</td></tr>
               <tr><td><code>repo</code></td><td>required when enabled</td><td><code>https://</code> URL (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code> for a repository on this host. Credentials in the URL are rejected.</td></tr>
               <tr><td><code>branch</code></td><td>the remote's default</td><td>The branch this host is built from, and the base of pull requests.</td></tr>
               <tr><td><code>path</code></td><td>none</td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code>. A hint; the whole repository stays readable.</td></tr>
@@ -941,6 +943,15 @@ services.monaitoring = {
   pullRequests = true;
   # pullRequestTiers = [ 2 ];   # default [ 1 2 ]: every tier may open one
 };</pre></div>
+          <p>
+            <b>git</b> does the checkout and the pushes. The Nix package carries its own (a <code>git</code> in
+            <code>services.monaitoring.path</code> comes first), so a <code>nixos:</code> section works the same in
+            <code>settings</code>, through <code>nixosRepo</code> or in a <code>configFile</code>. With <code>configFile</code> the
+            module cannot read the file: write the <code>nixos:</code> section there yourself (with the token at
+            <code>token_file</code>). The container image includes git; for the Python package install it from your
+            distribution. Without git the repository is never fetched: startup logs an error, <code>check-config</code>
+            warns, and Settings and the evidence say "git is not on the service's PATH".
+          </p>
           <ul>
             <li><b>Read access.</b> A shallow checkout in <code>&lt;state_dir&gt;/nixos-repo</code>, fetched at start and every <code>refresh_s</code>. Every incident's evidence gets a <b>NixOS config</b> part: repository, branch, commit, and the <code>.nix</code> lines that mention the affected services, so even a tier 1 model without tools sees them.</li>
             <li><b>Three read tools</b> for models with tools: <code>nixos_list_files</code>, <code>nixos_read_file</code> (with line numbers) and <code>nixos_search</code> (plain text, not a regular expression). Paths are checked in code: nothing outside the checkout, nothing under <code>.git</code>, no symlinks out. Results are redacted like every tool result.</li>
@@ -1317,7 +1328,7 @@ auth:
             <thead><tr><th>Command</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
-              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors).</td></tr>
+              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
               <tr><td><code>monaitoring gen-token</code></td><td>Print a random token for an app.</td></tr>
             </tbody>
@@ -1359,6 +1370,8 @@ auth:
           <p>monaitoring resolves it when the incident recovers, is resolved by hand, recovers while muted, or is closed after <code>expire_after_s</code> of silence. Check the notifier's last error on the incident page (a resolve that failed with a 4xx is not retried), and that the page came from this host: pages raised by another host have another <code>source</code> in their key. An incident below the notifier's <code>min_severity</code> is neither paged nor resolved.</p>
           <h4>The diagnosis is missing or low-confidence</h4>
           <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
+          <h4>NixOS config evidence: "git is not on the service's PATH" or "cannot run git (FileNotFoundError)"</h4>
+          <p>The service cannot find <code>git</code>, so the repository is never checked out ("commit none, fetched never") and no pull request can be opened. The Nix package and the container image carry git; for the Python package install it from your distribution. On NixOS this happened on flake revisions up to <code>86e53a3</code> when the <code>nixos:</code> section was in <code>configFile</code> (the module only added git for <code>settings</code> and <code>nixosRepo</code>): update the flake input, or add <code>services.monaitoring.path = [ pkgs.git ];</code>. A custom <code>services.monaitoring.package</code> needs git on its PATH the same way. The service log says so at startup: <code>journalctl -u monaitoring | grep "nixos repository"</code>.</p>
           <h4>Tier 1 never opens a pull request</h4>
           <p>Check that <code>nixos.pr_enabled</code> is on and <code>nixos.pr_tiers</code> includes <code>1</code>, that <code>models.default.tools</code> is not <code>false</code> (startup logs a warning if it is), and that the model server supports function calling: a server that rejects <code>tools</code> gets one pass over the evidence and cannot propose. The model is also told to propose only when it is sure the cause is in the configuration, and an incident that already has a request gets no second one from any tier.</p>
           <h4>claude-code: "not installed", "cannot read credentials_seed_file", "Not logged in", "OAuth session expired"</h4>

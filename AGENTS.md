@@ -130,6 +130,10 @@ nix flake check                                  # all checks
 - After changing `frontend/package-lock.json`, update `npmDepsHash` in `nix/package.nix`:
   `nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`. CI's `nix` job fails
   otherwise.
+- Programs monaitoring itself runs (git, for `nixos:`) go into `makeWrapperArgs` in
+  `nix/package.nix` (and the `Containerfile`), not onto the unit's PATH by module option:
+  the module cannot see what a `configFile` holds. Optional host tools the user brings
+  (claude-code, nvidia-smi) stay on `services.monaitoring.path`.
 - `nix/package.nix` lists the Python dependencies by hand. A new dependency in
   `pyproject.toml` must be added there too (`dependencies` or `optional-dependencies`).
 - The package's source is a fileset of `pyproject.toml`, `README.md`, `LICENSE` and `src/`.

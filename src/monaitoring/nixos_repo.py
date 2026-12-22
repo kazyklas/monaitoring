@@ -51,6 +51,12 @@ CONTEXT_MATCHES = 40
 MAX_EDITS = 20
 MAX_EDIT_BYTES = 200 * 1024
 REDACTED_MARK = "«redacted:"
+# Shown in the evidence, on Settings and by check-config when git cannot be found. Without
+# it the only trace was a FileNotFoundError per refresh, seen first inside an incident.
+NO_GIT = (
+    "git is not on the service's PATH, so the repository cannot be checked out "
+    "(install git; NixOS module: services.monaitoring.path = [ pkgs.git ])"
+)
 # Variables git may need from the service environment (CA bundle, proxy).
 _PASS_ENV = (
     "PATH",
@@ -72,6 +78,11 @@ class RepoError(ToolError):
 def _host_label() -> str:
     name = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().split(".")[0].lower()).strip("-")
     return name[:40] or "host"
+
+
+def git_available() -> bool:
+    """Whether `git` can be found on PATH, which is where `_git` looks for it."""
+    return shutil.which("git") is not None
 
 
 class NixosRepo:
@@ -104,6 +115,10 @@ class NixosRepo:
         # The user name sent with the token over HTTPS; any works on GitHub for a read-only
         # checkout of an unknown host.
         self.git_username = self.forge.git_username if self.forge else "x-access-token"
+        if not git_available():
+            # Said once at startup, loudly; every refresh then repeats it as a warning.
+            self.error = NO_GIT
+            log.error("nixos repository: %s", NO_GIT)
 
     # -- git ----------------------------------------------------------------------------
 
@@ -165,6 +180,8 @@ class NixosRepo:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
+        except FileNotFoundError:
+            raise RepoError(NO_GIT) from None
         except OSError as exc:
             raise RepoError(f"cannot run git ({type(exc).__name__}); is git installed?") from None
         try:
