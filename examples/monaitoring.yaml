@@ -1,4 +1,4 @@
-# Minimal M0 setup: plain alerts, no AI yet. Everything here has a default.
+# A small setup: probes, ntfy, and a local model for diagnoses. Everything has a default.
 server:
   state_dir: ./state   # use /var/lib/monaitoring for a real install
   # listen: 127.0.0.1
@@ -37,3 +37,28 @@ detectors:
 # auth:
 #   trusted_proxies: [127.0.0.1]
 #   identity_header: Remote-User
+
+# AI diagnosis. Without `models.default` you get plain alerts (as in M0).
+models:
+  default:
+    provider: openai                 # any OpenAI-compatible server: Ollama, llama.cpp, vLLM
+    url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
+    model: qwen4
+  # Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
+  # within 24 h, or "Investigate deeper". Needs `pip install monaitoring[anthropic]`.
+  # escalation:
+  #   provider: anthropic
+  #   api_key_file: /etc/monaitoring/anthropic-key   # or ANTHROPIC_API_KEY in the environment
+  #   min_confidence: 0.6
+  #   daily_budget: 20
+
+# diagnosis:
+#   notify_wait_s: 90   # hold the "opened" push this long for the diagnosis, then send it plain
+
+# Free text about this host (setup, known quirks); the model reads it with every incident.
+# site_notes: /etc/monaitoring/site-notes.md
+
+# Values in these files are replaced by «redacted:NAME» before anything reaches a model,
+# the database or the dashboard. Token, password and private-key patterns are always caught.
+# redact:
+#   files: [/run/secrets/finance.env]

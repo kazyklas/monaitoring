@@ -76,6 +76,8 @@ def render(event: Event) -> tuple[str, str, str]:
                 urgent,
             )
         case EventKind.REOPENED:
+            if event.diagnosis:
+                return f"Down again: {inc.title}", _diagnosis_body(event, affected), urgent
             return f"Down again: {inc.title}", f"{inc.severity} · affected: {affected}", urgent
         case EventKind.FLAPPING:
             body = (
@@ -83,8 +85,28 @@ def render(event: Event) -> tuple[str, str, str]:
                 "incident and stay silent until it is stable."
             )
             return f"Flapping: {inc.title}", body, "default"
+        case EventKind.IMPROVED:
+            return f"New diagnosis: {inc.title}", _diagnosis_body(event, affected), "default"
         case _:
+            if event.diagnosis:
+                return inc.title, _diagnosis_body(event, affected), urgent
             return inc.title, f"{inc.severity} · affected: {affected}", urgent
+
+
+def _diagnosis_body(event: Event, affected: str) -> str:
+    d = event.diagnosis or {}
+    lines = [str(d.get("summary") or event.incident.title)]
+    if d.get("probable_cause"):
+        lines.append(f"Cause: {d['probable_cause']}")
+    fixes = d.get("suggested_fix") or []
+    if fixes:
+        lines.append(f"Fix: {fixes[0]}")
+    conf = d.get("confidence")
+    tail = f"{event.incident.severity} · affected: {affected}"
+    if isinstance(conf, int | float):
+        tail += f" · confidence {conf:.2f}"
+    lines.append(tail)
+    return "\n".join(lines)[:1500]
 
 
 class NtfyNotifier:
@@ -205,7 +227,7 @@ class Outbox:
                 notifier=notifier.name,
                 title=title,
                 body=body,
-                payload=inc.model_dump(mode="json"),
+                payload=inc.model_dump(mode="json") | {"diagnosis": event.diagnosis},
             )
             queued += 1
         return queued

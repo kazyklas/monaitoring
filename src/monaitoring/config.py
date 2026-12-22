@@ -27,7 +27,7 @@ from .models import Severity
 log = logging.getLogger(__name__)
 
 # Sections the design describes but this version does not implement yet. Accepted silently.
-RESERVED_KEYS = {"models", "site_notes", "discovery", "redact", "digest", "heartbeat"}
+RESERVED_KEYS = {"discovery", "digest", "heartbeat"}
 
 Token = Annotated[str, StringConstraints(min_length=16, max_length=256)]
 
@@ -49,6 +49,9 @@ class ServerConfig(ServerAddress):
     # Extra Host headers the API answers to, e.g. a reverse proxy's public name (defeats DNS
     # rebinding). Loopback names are always allowed. Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Dashboard themes: CSS-variable files; `theme.css` in here is loaded on every page
+    # (/etc/monaitoring/themes on a native install, /config/themes in the container).
+    themes_dir: Path | None = None
 
     def effective_allowed_hosts(self) -> list[str]:
         """Loopback names are always allowed: the OnFailure hook and local tools reach the API
@@ -158,6 +161,53 @@ class NotifyRules(_Section):
     delivery_ttl_s: int = 24 * 3600
 
 
+class ModelConfig(_Section):
+    """One model endpoint. `openai` covers any OpenAI-compatible server (Ollama, llama.cpp,
+    vLLM, LM Studio) and hosted ones; `anthropic` is the Anthropic Messages API."""
+
+    provider: Literal["openai", "anthropic"] = "openai"
+    # openai: the server's /v1 base (default: Ollama on loopback). anthropic: leave unset.
+    url: HttpUrl | None = None
+    # Defaults: qwen4 (openai), claude-opus-5-5 (anthropic).
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    api_key_file: Path | None = None  # read at call time; never stored in the config itself
+    timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
+    max_tokens: int = Field(default=1500, ge=100)
+
+    @model_validator(mode="after")
+    def _provider_defaults(self) -> ModelConfig:
+        if self.provider == "openai":
+            self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
+            self.model = self.model or "qwen4"
+        else:
+            self.model = self.model or "claude-opus-5-5"
+        return self
+
+
+class EscalationConfig(ModelConfig):
+    """Tier 2: off unless configured. Runs on low confidence, critical severity, a repeat of
+    the same fingerprint within 24 h, or on request."""
+
+    min_confidence: float = Field(default=0.6, ge=0, le=1)
+    daily_budget: int = Field(default=20, ge=0)  # runs per UTC day
+
+
+class ModelsConfig(_Section):
+    default: ModelConfig | None = None
+    escalation: EscalationConfig | None = None
+
+
+class DiagnosisConfig(_Section):
+    # Hold the "opened" push this long for the diagnosis, then send it plain.
+    notify_wait_s: float = Field(default=90, ge=0)
+
+
+class RedactConfig(_Section):
+    # Every value in these files (KEY=value env files, or whole secret files) is replaced by
+    # «redacted:name» before any prompt, and in the evidence the dashboard shows.
+    files: list[Path] = Field(default_factory=list)
+
+
 class RetentionConfig(_Section):
     probe_days: int = 7
     probe_hourly_days: int = 90
@@ -173,6 +223,10 @@ class Config(_Section):
     notify_rules: NotifyRules = Field(default_factory=NotifyRules)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     apps: list[AppConfig] = Field(default_factory=list)
+    models: ModelsConfig = Field(default_factory=ModelsConfig)
+    diagnosis: DiagnosisConfig = Field(default_factory=DiagnosisConfig)
+    redact: RedactConfig = Field(default_factory=RedactConfig)
+    site_notes: Path | None = None  # free text about this host, given to the model
 
     @field_validator("probes")
     @classmethod

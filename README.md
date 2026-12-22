@@ -3,8 +3,10 @@
 AI monitoring for Linux hosts: detects failures, explains them, and notifies once per
 problem. See the [design doc](<monaitoring AI monitoring for Linux hosts — design doc.md>).
 
-**Status:** M0 (alerts first). Detection, the incident engine, ntfy and webhook
-notifiers, and the systemd hook are in. AI diagnosis and the dashboard come in M1 and M2.
+**Status:** M0 (alerts), M1 (AI diagnosis) and M2 (dashboard) are in. Not yet: the
+read-only tools for tier 2 and the `claude-code` provider (M3), the journal/container/disk/
+TLS detectors, route discovery, Gotify/Apprise, the daily digest push, the heartbeat and
+the container image, PyPI release and Nix flake (M4).
 
 ## Develop
 
@@ -14,6 +16,16 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run monaitoring run --config examples/monaitoring.yaml
 ```
+
+The dashboard is a React app in `frontend/`, built into `src/monaitoring/web/` (not in git)
+and served by monaitoring itself on the API port:
+
+```sh
+cd frontend && npm ci && npm run build      # then open http://127.0.0.1:9130
+npm run dev                                 # hot reload; proxies /api to :9130
+```
+
+Without a build, `/` answers 503 with that hint; the API works either way.
 
 The state directory is a development artifact until the first release: if a build fails
 with "pre-release version", delete the state directory (`./state` in the example config).
@@ -40,6 +52,50 @@ with "pre-release version", delete the state directory (`./state` in the example
   `DELETE /api/mutes/{key}` clears one.
 - Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed
   quietly after `expire_after_s`. That is not a recovery, so nobody is told it recovered.
+
+## AI diagnosis
+
+With `models.default` set (see `examples/monaitoring.yaml`), every new incident gets a
+diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a
+suggested fix and commands to verify it.
+
+- **Evidence first.** Before any model runs, monaitoring collects a fixed bundle: your site
+  notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min
+  before the failure and host-wide errors around it (repeated lines folded), probe history,
+  network, resources, NixOS switches in the last 24 h and past incidents of the same kind.
+  The dashboard shows the bundle exactly as the model saw it.
+- **Redacted.** Values from `redact.files` and anything shaped like a token, password,
+  password-in-URL or private key are replaced before the bundle is stored or sent.
+- **Checked.** Every evidence quote must appear in the bundle; each one that does not
+  lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.
+- **One push.** The "opened" push waits up to `diagnosis.notify_wait_s` (90 s) for the
+  diagnosis and carries it; if the model is slow or fails, the plain alert goes out. Anything
+  else about that incident (a recovery, say) releases the held push first, so order is kept.
+- **Tier 2** (`models.escalation`, off by default) runs when tier 1 is unsure
+  (`min_confidence`), the incident is critical, the same problem came back within 24 h, or
+  someone presses *Investigate deeper*. It has a daily budget. If it finds a different cause
+  while you are still being told the thing is down, you get one "New diagnosis" push.
+- **Never acts.** The model only reads; suggested fixes are text for a person. Logs are
+  fenced as data in the prompt, and a log line cannot close that fence.
+
+Providers: `openai` is any OpenAI-compatible server (Ollama, llama.cpp, vLLM, LM Studio, or a
+hosted one). `anthropic` uses the official SDK (`pip install monaitoring[anthropic]`) and
+defaults to `claude-opus-5-5`. Keys are read from `api_key_file` at call time (or, for
+`anthropic`, from `ANTHROPIC_API_KEY` / an `ant auth login` profile), never from the config.
+
+## Dashboard
+
+`http://127.0.0.1:9130/` (same port as the API): the overview banner says whether anything
+is wrong and why; below it are every watched service with its 24 h uptime, the open incidents
+and the host's vitals. The incident page puts the diagnosis first, with copyable fix and
+verify commands, then the evidence tabs, a timeline and a follow-up chat that sees the same
+evidence. Everything updates live over Server-Sent Events (`GET /api/stream`).
+
+Reading is open on the listen address. Actions (acknowledge, resolve, mute, investigate,
+ask, test notification) need the admin token: paste it once under Settings (it stays in that
+browser), or put monaitoring behind a trusted proxy (see below). Themes: set
+`server.themes_dir` and drop a `theme.css` there that overrides the CSS variables in
+`frontend/src/index.css`.
 
 ## Install as a systemd service
 

@@ -1,0 +1,137 @@
+import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
+import { IncidentItem } from "@/components/incident-list";
+import { Button } from "@/components/ui/button";
+import { api, ApiError } from "@/lib/api";
+import { useLiveQuery } from "@/lib/live";
+import type { IncidentRow, Severity } from "@/lib/types";
+
+const STATES = ["", "open", "diagnosed", "recovered", "resolved"] as const;
+const RANGES: Record<string, number | null> = { "24h": 1, "7d": 7, "30d": 30, all: null };
+
+export function IncidentsPage() {
+  const [params, setParams] = useSearchParams();
+  const state = params.get("state") ?? "";
+  const service = params.get("service") ?? "";
+  const severity = (params.get("severity") ?? "") as Severity | "";
+  const range = params.get("range") ?? "7d";
+  const since = useMemo(() => {
+    const days = RANGES[range];
+    return days ? new Date(Date.now() - days * 86400e3).toISOString() : null;
+  }, [range]);
+  const query = new URLSearchParams();
+  if (state) query.set("state", state);
+  if (service) query.set("service", service);
+  if (since) query.set("since", since);
+  const { data, error, reload } = useLiveQuery<IncidentRow[]>(`/api/incidents?${query}`, [
+    "incident",
+    "diagnosis",
+  ]);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const rows = (data ?? []).filter((r) => !severity || r.severity === severity);
+
+  function set(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next, { replace: true });
+  }
+
+  async function bulk(action: "resolve" | "mute") {
+    const failures: string[] = [];
+    for (const id of selected) {
+      try {
+        if (action === "resolve") await api.post(`/api/incidents/${id}/resolve`);
+        else await api.post(`/api/incidents/${id}/mute`, { hours: 24 });
+      } catch (e) {
+        failures.push(`#${id}: ${e instanceof ApiError ? e.message : e}`);
+      }
+    }
+    setMsg(failures.length ? failures.join("\n") : `${action === "resolve" ? "Resolved" : "Muted"} ${selected.size}.`);
+    setSelected(new Set());
+    await reload();
+  }
+
+  const select = "h-8 rounded-md border border-border bg-surface px-2 text-sm";
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="mr-2 text-lg font-semibold">Incidents</h1>
+        <select className={select} value={state} onChange={(e) => set("state", e.target.value)} aria-label="State">
+          {STATES.map((s) => (
+            <option key={s} value={s}>
+              {s || "any state"}
+            </option>
+          ))}
+        </select>
+        <select className={select} value={severity} onChange={(e) => set("severity", e.target.value)} aria-label="Severity">
+          <option value="">any severity</option>
+          <option value="critical">critical</option>
+          <option value="major">major</option>
+          <option value="minor">minor</option>
+        </select>
+        <input
+          className={`${select} w-40`}
+          placeholder="service"
+          defaultValue={service}
+          onKeyDown={(e) => e.key === "Enter" && set("service", e.currentTarget.value.trim())}
+          onBlur={(e) => set("service", e.currentTarget.value.trim())}
+          aria-label="Service"
+        />
+        <div className="flex rounded-md border border-border" role="group" aria-label="Time range">
+          {Object.keys(RANGES).map((r) => (
+            <button
+              key={r}
+              onClick={() => set("range", r)}
+              className={`px-2.5 py-1 text-sm ${range === r ? "bg-surface-2 text-fg" : "text-fg-2"}`}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+        {selected.size > 0 && (
+          <div className="ml-auto flex gap-2">
+            <Button size="sm" onClick={() => void bulk("resolve")}>
+              Resolve {selected.size}
+            </Button>
+            <Button size="sm" onClick={() => void bulk("mute")}>
+              Mute {selected.size} for 24 h
+            </Button>
+          </div>
+        )}
+      </div>
+      {msg && <pre className="text-xs whitespace-pre-wrap text-fg-2">{msg}</pre>}
+      {error && <p className="text-bad">{error}</p>}
+      {!data ? (
+        <p className="text-fg-2">Loading...</p>
+      ) : rows.length === 0 ? (
+        <p className="text-fg-2">No incidents match.</p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {rows.map((inc) => (
+            <li key={inc.id} className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-3 accent-[var(--accent)]"
+                aria-label={`Select incident ${inc.id}`}
+                checked={selected.has(inc.id)}
+                disabled={inc.state === "resolved"}
+                onChange={(e) => {
+                  const next = new Set(selected);
+                  if (e.target.checked) next.add(inc.id);
+                  else next.delete(inc.id);
+                  setSelected(next);
+                }}
+              />
+              <div className="min-w-0 flex-1">
+                <IncidentItem inc={inc} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

@@ -118,6 +118,37 @@ class NotificationRecord(BaseModel):
     last_error: str | None
 
 
+class ProbeRow(BaseModel):
+    ts: AwareDatetime
+    ok: bool
+    latency_ms: float | None
+    status_code: int | None
+    error: str | None
+
+
+class DiagnosisRecord(BaseModel):
+    id: int
+    incident_id: int
+    tier: int
+    provider: str
+    model: str
+    started_at: AwareDatetime
+    duration_ms: int | None
+    tokens: int | None
+    status: str  # running, done, failed
+    error: str | None
+    result: dict[str, Any] | None
+    tool_calls: list[dict[str, Any]]
+    quote_check: dict[str, Any] | None
+
+
+class MessageRecord(BaseModel):
+    id: int
+    ts: AwareDatetime
+    role: str  # user, assistant
+    text: str
+
+
 _HEX = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b", re.IGNORECASE)
 _TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
 # Whole-number tokens only, so "eth0" and "eth1" stay distinct while "conn 4711" folds.

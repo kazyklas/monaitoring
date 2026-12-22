@@ -1,0 +1,209 @@
+// Mirrors the public API (see /docs for the OpenAPI schema).
+
+export type Severity = "minor" | "major" | "critical";
+export type IncidentState = "open" | "diagnosed" | "recovered" | "resolved";
+export type ServiceStatus = "ok" | "degraded" | "down" | "muted" | "unknown";
+
+export interface Incident {
+  id: number;
+  fingerprint: string;
+  title: string;
+  severity: Severity;
+  state: IncidentState;
+  opened_at: string;
+  down_since: string;
+  recovered_at: string | null;
+  resolved_at: string | null;
+  affected: string[];
+  cause_marker: string | null;
+  ack_by: string | null;
+  flapping: boolean;
+  user_state: "down" | "recovered" | null;
+  muted: boolean;
+  muted_until: string | null;
+}
+
+export interface IncidentRow extends Incident {
+  summary: string | null;
+  probable_cause: string | null;
+  confidence: number | null;
+  diagnosis_tier: number | null;
+}
+
+export interface UptimeBucket {
+  start: string;
+  checks: number;
+  ok: number;
+  avg_latency_ms: number | null;
+}
+
+export interface Service {
+  name: string;
+  key: string;
+  kind: string;
+  status: ServiceStatus;
+  url: string | null;
+  latency_ms: number | null;
+  uptime_24h: number | null;
+  buckets: UptimeBucket[];
+  open_incident: number | null;
+  last_checked: string | null;
+}
+
+export interface Disk {
+  path: string;
+  total_bytes: number;
+  used_bytes: number;
+  percent: number;
+}
+
+export interface Gpu {
+  name: string;
+  temperature_c: number | null;
+  memory_used_mb: number | null;
+  memory_total_mb: number | null;
+  utilization_percent: number | null;
+}
+
+export interface Vitals {
+  ts: string;
+  cpu_percent: number | null;
+  load: [number, number, number] | null;
+  cpu_count: number;
+  memory_total_bytes: number | null;
+  memory_used_bytes: number | null;
+  memory_percent: number | null;
+  disks: Disk[];
+  gpus: Gpu[];
+  uptime_s: number | null;
+  last_switch: string | null;
+}
+
+export interface Overview {
+  host: string;
+  version: string;
+  status: "ok" | "incidents";
+  open_count: number;
+  headline: string | null;
+  incidents: IncidentRow[];
+  services: Service[];
+  vitals: Vitals | null;
+  diagnosis_enabled: boolean;
+}
+
+export interface EvidenceItem {
+  source: string;
+  quote: string;
+}
+
+export interface DiagnosisResult {
+  summary: string;
+  probable_cause: string;
+  confidence: number;
+  severity: Severity;
+  evidence: EvidenceItem[];
+  related_change: string | null;
+  suggested_fix: string[];
+  verify: string[];
+  affected: string[];
+}
+
+export interface Diagnosis {
+  id: number;
+  incident_id: number;
+  tier: number;
+  provider: string;
+  model: string;
+  started_at: string;
+  duration_ms: number | null;
+  tokens: number | null;
+  status: "running" | "done" | "failed";
+  error: string | null;
+  result: DiagnosisResult | null;
+  tool_calls: Record<string, unknown>[];
+  quote_check: {
+    checked: number;
+    missing: string[];
+    original_confidence: number;
+    confidence: number;
+  } | null;
+}
+
+export interface SignalRecord {
+  id: number;
+  ts: string;
+  source: string;
+  subject: string;
+  status: "failing" | "ok";
+  severity: Severity;
+  message: string;
+  cause_marker: string | null;
+  details: Record<string, unknown>;
+}
+
+export interface NotificationRecord {
+  id: number;
+  incident_id: number;
+  ts: string;
+  kind: string;
+  priority: string;
+  notifier: string;
+  state: string;
+  attempts: number;
+  last_error: string | null;
+}
+
+export interface Message {
+  id: number;
+  ts: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface IncidentDetail {
+  incident: Incident;
+  signals: SignalRecord[];
+  notifications: NotificationRecord[];
+  diagnoses: Diagnosis[];
+  evidence: Record<string, string>;
+  messages: Message[];
+  investigating: boolean;
+  resolvable: boolean;
+}
+
+export interface ProbeRow {
+  ts: string;
+  ok: boolean;
+  latency_ms: number | null;
+  status_code: number | null;
+  error: string | null;
+}
+
+export interface ServiceDetail {
+  service: Service;
+  daily: UptimeBucket[];
+  probes: ProbeRow[];
+  incidents: IncidentRow[];
+  logs: string[] | null;
+}
+
+export interface Mute {
+  key: string;
+  until: string;
+  by: string | null;
+}
+
+export interface Settings {
+  version: string;
+  detectors: Record<string, Record<string, unknown>>;
+  notify_rules: Record<string, number>;
+  retention: Record<string, number>;
+  probes: { name: string; severity: Severity; expect_status: number | null }[];
+  notifiers: { name: string; type: string; min_severity: Severity }[];
+  apps: { name: string; max_severity: Severity; rate_limit_per_min: number }[];
+  models: Record<string, { provider: string; model: string } | null>;
+  tier2_budget: number | null;
+  tier2_used_today: number;
+  mutes: Mute[];
+  site_notes: boolean;
+}

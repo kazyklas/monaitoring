@@ -30,6 +30,9 @@ def server_config(app: Any, config: Config, *, port: int | None = None) -> Any:
         # Never let X-Forwarded-For replace the peer address: auth.trusted_proxies must be
         # checked against the real TCP peer (see auth.py).
         proxy_headers=False,
+        # Open dashboards hold a live-update stream (SSE) forever; without a limit a stop
+        # would wait for every browser tab to go away.
+        timeout_graceful_shutdown=3,
     )
 
 

@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+/*
+ * Theme tokens. Dark first; light follows the system setting. A theme file
+ * (/themes/theme.css, served from server.themes_dir) can override any of these.
+ * Colour carries status only: everything else is neutral plus one accent.
+ */
+:root {
+  color-scheme: dark;
+  --bg: #111111;
+  --surface: #191919;
+  --surface-2: #222222;
+  --border: #2e2e2e;
+  --text: #efefef;
+  --text-2: #9c9c9c;
+  --accent: #338ced;
+  --accent-soft: #1757ac;
+  --track: #2b2b2b;
+
+  /* Status palette (fixed): always paired with an icon and a word. */
+  --ok: #0aac23;
+  --warn: #fbb315;
+  --bad: #dc3c3d;
+  --muted: #7a7a7a;
+  --none: #3a3a3a;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --bg: #f6f6f6;
+    --surface: #ffffff;
+    --surface-2: #f0f0f0;
+    --border: #e2e2e2;
+    --text: #191919;
+    --text-2: #666666;
+    --accent: #257de0;
+    --accent-soft: #84b9f3;
+    --track: #e8e8e8;
+    --muted: #8a8a8a;
+    --none: #dcdcdc;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f6f6;
+  --surface: #ffffff;
+  --surface-2: #f0f0f0;
+  --border: #e2e2e2;
+  --text: #191919;
+  --text-2: #666666;
+  --accent: #257de0;
+  --accent-soft: #84b9f3;
+  --track: #e8e8e8;
+  --muted: #8a8a8a;
+  --none: #dcdcdc;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-fg: var(--text);
+  --color-fg-2: var(--text-2);
+  --color-accent: var(--accent);
+  --color-track: var(--track);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-muted: var(--muted);
+  --color-none: var(--none);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (forced-colors: active) {
+  .status-mark {
+    forced-color-adjust: none;
+  }
+}

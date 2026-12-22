@@ -1,0 +1,152 @@
+import { BellOff } from "lucide-react";
+import { useState } from "react";
+import { useParams } from "react-router";
+import { LatencyChart, UptimeBar } from "@/components/charts";
+import { IncidentItem } from "@/components/incident-list";
+import { StatusMark } from "@/components/status";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { api } from "@/lib/api";
+import { clock, full, ms, pct } from "@/lib/format";
+import { useLiveQuery } from "@/lib/live";
+import type { ServiceDetail } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+export function ServicePage() {
+  const params = useParams();
+  const key = decodeURIComponent(params["*"] ?? "");
+  const { data, error, reload } = useLiveQuery<ServiceDetail>(
+    `/api/services/${encodeURIComponent(key)}`,
+    ["signal", "incident"],
+  );
+  const [msg, setMsg] = useState<string | null>(null);
+  if (error && !data) return <p className="text-bad">{error}</p>;
+  if (!data) return <p className="text-fg-2">Loading...</p>;
+  const s = data.service;
+  const checks = data.daily.reduce((a, b) => a + b.checks, 0);
+  const ok = data.daily.reduce((a, b) => a + b.ok, 0);
+
+  async function mute() {
+    try {
+      await api.post("/api/mutes", { key: s.key, hours: 24 });
+      setMsg("Muted for 24 h.");
+      await reload();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="text-lg font-semibold">{s.name}</h1>
+        <StatusMark status={s.status} />
+        <span className="text-xs text-fg-2">
+          {s.kind} · <span className="num">{s.key}</span>
+        </span>
+        {s.url && <span className="num truncate text-xs text-fg-2">{s.url}</span>}
+        <Button size="sm" className="ml-auto" onClick={() => void mute()} disabled={s.status === "muted"}>
+          <BellOff /> Mute 24 h
+        </Button>
+      </div>
+      {msg && <p className="text-sm text-fg-2">{msg}</p>}
+
+      {s.kind === "probe" && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Last 30 days</CardTitle>
+            <span className="text-xs text-fg-2">
+              uptime <span className="num text-fg">{checks ? pct((100 * ok) / checks, 2) : "-"}</span>
+            </span>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div>
+              <div className="mb-1 text-xs text-fg-2">Uptime per day</div>
+              <UptimeBar buckets={data.daily} height={28} daily />
+            </div>
+            <div>
+              <div className="mb-1 text-xs text-fg-2">Average latency per day</div>
+              <LatencyChart
+                points={data.daily.map((b) => ({
+                  t: b.start,
+                  v: b.avg_latency_ms,
+                  label: new Date(b.start).toLocaleDateString([], { month: "short", day: "numeric" }),
+                }))}
+              />
+            </div>
+            <div>
+              <div className="mb-1 text-xs text-fg-2">Last 24 hours</div>
+              <UptimeBar buckets={s.buckets} height={20} />
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {s.kind === "probe" && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Recent checks</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <table className="w-full text-xs">
+                <thead className="text-left text-fg-2">
+                  <tr>
+                    <th className="py-1 font-normal">Time</th>
+                    <th className="font-normal">Result</th>
+                    <th className="font-normal">Status</th>
+                    <th className="text-right font-normal">Latency</th>
+                  </tr>
+                </thead>
+                <tbody className="num">
+                  {data.probes.slice(0, 30).map((p) => (
+                    <tr key={p.ts} className="border-t border-border">
+                      <td className="py-1" title={full(p.ts)}>
+                        {clock(p.ts)}
+                      </td>
+                      <td>
+                        <StatusMark status={p.ok ? "ok" : "down"} />
+                        {p.error && <span className="ml-1 text-fg-2">{p.error}</span>}
+                      </td>
+                      <td>{p.status_code ?? "-"}</td>
+                      <td className="text-right">{ms(p.latency_ms)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        )}
+        <Card>
+          <CardHeader>
+            <CardTitle>Incidents</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {data.incidents.length === 0 ? (
+              <p className="text-sm text-fg-2">None recorded.</p>
+            ) : (
+              data.incidents.map((inc) => <IncidentItem key={inc.id} inc={inc} />)
+            )}
+          </CardContent>
+        </Card>
+        {data.logs && (
+          <Card className="lg:col-span-2">
+            <CardHeader>
+              <CardTitle>Logs, last 200 lines</CardTitle>
+              <span className="text-xs text-fg-2">redacted</span>
+            </CardHeader>
+            <CardContent>
+              <pre className="num max-h-[480px] overflow-auto rounded-md bg-bg p-2 text-xs">
+                {data.logs.map((ln, i) => (
+                  <div key={i} className={cn("whitespace-pre-wrap break-all", /error|fail/i.test(ln) && "text-bad")}>
+                    {ln}
+                  </div>
+                ))}
+              </pre>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}

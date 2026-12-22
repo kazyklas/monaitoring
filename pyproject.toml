@@ -18,6 +18,11 @@ dependencies = [
 [project.scripts]
 monaitoring = "monaitoring.cli:main"
 
+[project.optional-dependencies]
+anthropic = [
+    "anthropic>=2.24.0",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.3",
@@ -25,6 +30,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "types-pyyaml",
+    "anthropic>=2.24.0",
 ]
 
 [build-system]
