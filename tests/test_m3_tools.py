@@ -1,0 +1,417 @@
+"""M3: read-only tools, tool-calling loops, the claude-code provider and its MCP endpoint."""
+
+import json
+import os
+import stat
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from monaitoring.config import Config, EscalationConfig, ModelConfig, ModelsConfig, ServerConfig
+from monaitoring.diagnosis import Diagnoser
+from monaitoring.host import VitalsReader
+from monaitoring.models import Incident, IncidentState, Severity, utcnow
+from monaitoring.providers import (
+    ClaudeCodeProvider,
+    Completion,
+    McpSessions,
+    OpenAIProvider,
+    ProviderError,
+)
+from monaitoring.redact import Redactor
+from monaitoring.store import Store
+from monaitoring.tools import ToolBox, ToolError
+
+from .conftest import live_server, raw_client
+
+
+class FakeJournal:
+    available = True
+
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+        self.calls: list[dict[str, Any]] = []
+
+    async def read(self, **kw: Any) -> list[str]:
+        self.calls.append(kw)
+        return self.lines
+
+
+class FakeUnits:
+    async def unit_properties(self, unit: str) -> dict[str, object]:
+        return {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": 1}
+
+
+def toolbox(
+    handler: Any = None,
+    *,
+    journal: Any = None,
+    probe_urls: list[str] | None = None,
+    secret: str = "hunter2-very-secret",
+) -> ToolBox:
+    async def names() -> list[str]:
+        return ["finance.service", "nginx.service"]
+
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler or (lambda r: httpx.Response(200)))
+    )
+    return ToolBox(
+        journal=journal
+        or FakeJournal([f"2026-12-22T11:42:00+0100 beast finance[1]: token={secret}"]),
+        units=FakeUnits(),
+        unit_names=names,
+        containers=None,
+        probe_urls=lambda: (
+            probe_urls or ["http://127.0.0.1:8096/health", "https://jf.example.org/"]
+        ),
+        http=http,
+        vitals=VitalsReader(["/"]),
+        redact=lambda: Redactor([("SECRET", secret)]),
+        public_resolvers=["1.1.1.1"],
+    )
+
+
+# -- tool validation --------------------------------------------------------------------
+
+
+async def test_unit_tools_accept_only_units_on_this_host() -> None:
+    tb = toolbox()
+    out = await tb.call("unit_status", {"unit": "finance.service"})
+    assert "ActiveState=failed" in out
+    with pytest.raises(ToolError, match="not a unit on this host"):
+        await tb.call("unit_status", {"unit": "evil.service"})
+    with pytest.raises(ToolError, match="full unit name"):
+        await tb.call("unit_logs", {"unit": "finance; rm -rf /"})
+
+
+async def test_tool_results_are_redacted() -> None:
+    out = await toolbox().call("unit_logs", {"unit": "finance.service"})
+    assert "hunter2-very-secret" not in out
+    assert "«redacted:" in out
+
+
+async def test_unit_logs_clamps_window_and_lines() -> None:
+    journal = FakeJournal(["x"])
+    tb = toolbox(journal=journal)
+    await tb.call("unit_logs", {"unit": "nginx.service", "since_minutes": 99999, "lines": 99999})
+    since: datetime = journal.calls[0]["since"]
+    assert (utcnow() - since).total_seconds() <= 24 * 3600 + 5
+    assert journal.calls[0]["lines"] <= 2000
+
+
+async def test_http_check_only_for_probe_targets_and_loopback() -> None:
+    seen: list[str] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        seen.append(str(r.url))
+        return httpx.Response(302, headers={"location": "http://evil.example/"}, text="moved")
+
+    tb = toolbox(handler)
+    out = await tb.call("http_check", {"url": "https://jf.example.org/web"})
+    assert out.startswith("HTTP 302")
+    await tb.call("http_check", {"url": "http://127.0.0.1:9999/x"})
+    await tb.call("http_check", {"url": "http://localhost:1/"})
+    assert len(seen) == 3  # redirects are not followed off the allowlist
+    for bad in ("http://evil.example/", "file:///etc/shadow", "http://u:p@127.0.0.1/"):
+        with pytest.raises(ToolError):
+            await tb.call("http_check", {"url": bad})
+    assert len(seen) == 3
+
+
+async def test_unknown_tool_and_call_budget() -> None:
+    session = toolbox().session(max_calls=2)
+    text, ok = await session.call("shell", {"cmd": "id"})
+    assert not ok and "unknown tool" in text
+    text, ok = await session.call("resource_snapshot", {})
+    assert ok
+    text, ok = await session.call("resource_snapshot", {})
+    assert not ok and "limit" in text
+    assert [c.name for c in session.calls] == ["shell", "resource_snapshot"]
+
+
+# -- the openai tool loop ---------------------------------------------------------------
+
+
+def _tool_reply(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "choices": [
+            {
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                }
+            }
+        ],
+        "usage": {"total_tokens": 10},
+    }
+
+
+async def test_openai_runs_tools_then_answers() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        bodies.append(body)
+        if len(bodies) == 1:
+            return httpx.Response(200, json=_tool_reply("unit_status", {"unit": "finance.service"}))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "{}"}}], "usage": {"total_tokens": 5}}
+        )
+
+    p = OpenAIProvider(ModelConfig(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    session = toolbox().session(5)
+    out = await p.complete(
+        "sys", [{"role": "user", "content": "go"}], json_output=True, tools=session
+    )
+    assert out == Completion("{}", 15)
+    assert bodies[0]["tools"] and "response_format" not in bodies[0]
+    tool_msg = bodies[1]["messages"][-1]
+    assert tool_msg["role"] == "tool" and "ActiveState=failed" in tool_msg["content"]
+    assert [c.name for c in session.calls] == ["unit_status"]
+
+
+async def test_openai_server_without_tools_gets_one_pass() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        bodies.append(body)
+        if "tools" in body:
+            return httpx.Response(400, json={"error": "tools not supported"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    p = OpenAIProvider(ModelConfig(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    out = await p.complete("s", [], json_output=True, tools=toolbox().session(5))
+    assert out.text == "{}"
+    assert "tools" not in bodies[-1] and bodies[-1].get("response_format")
+    await p.complete("s", [], json_output=True, tools=toolbox().session(5))
+    assert len(bodies) == 3  # remembered: no second refusal
+
+
+async def test_openai_tool_loop_ends_when_budget_is_spent() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        bodies.append(body)
+        if body.get("tool_choice") == "none":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+        return httpx.Response(200, json=_tool_reply("resource_snapshot", {}))
+
+    p = OpenAIProvider(ModelConfig(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    session = toolbox().session(2)
+    assert (await p.complete("s", [], json_output=True, tools=session)).text == "{}"
+    assert len(session.calls) == 2 and bodies[-1]["tool_choice"] == "none"
+
+
+# -- diagnosis with tools ---------------------------------------------------------------
+
+
+class ToolCallingProvider:
+    name = "anthropic"
+    model = "fake"
+
+    async def complete(
+        self, system: str, messages: list[dict[str, str]], *, json_output: bool, tools: Any = None
+    ) -> Completion:
+        assert tools is not None and "read-only tools" in system
+        text, ok = await tools.call("unit_status", {"unit": "finance.service"})
+        assert ok
+        return Completion(
+            json.dumps(
+                {
+                    "summary": "finance exits",
+                    "probable_cause": "exit code 1",
+                    "confidence": 0.8,
+                    "evidence": [{"source": "unit_status", "quote": "Result=exit-code"}],
+                }
+            ),
+            42,
+        )
+
+
+async def test_tier2_uses_tools_and_quotes_from_them_count(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        models=ModelsConfig(
+            default=ModelConfig(), escalation=EscalationConfig(provider="anthropic")
+        ),
+    )
+    now = utcnow()
+    inc = Incident(
+        id=1,
+        fingerprint="f",
+        title="finance.service failed",
+        severity=Severity.MAJOR,
+        state=IncidentState.OPEN,
+        opened_at=now,
+        down_since=now,
+    )
+    store._conn.execute(
+        "INSERT INTO incidents(id, fingerprint, title, severity, state, opened_at, down_since,"
+        " last_signal_at) VALUES (1,'f','t','major','open',?,?,?)",
+        (now.isoformat(), now.isoformat(), now.isoformat()),
+    )
+    d = Diagnoser(cfg, store, None, ToolCallingProvider(), toolbox=toolbox())  # type: ignore[arg-type]
+    result = await d.diagnose(inc, {"signals": "finance failed"}, 2, now)
+    assert result is not None and result.confidence == 0.8  # the quote was found in a tool result
+    rec = store.latest_diagnosis(1)
+    assert rec is not None and rec.tool_calls[0]["name"] == "unit_status"
+    assert rec.quote_check and rec.quote_check["missing"] == []
+
+
+def test_tools_default_on_for_tier2_only() -> None:
+    assert not ModelConfig().uses_tools(1)
+    assert ModelConfig().uses_tools(2)
+    assert ModelConfig(tools=True).uses_tools(1)
+    assert not EscalationConfig(tools=False).uses_tools(2)
+    assert ModelConfig(provider="claude-code", tools=False).uses_tools(1)
+
+
+# -- claude-code ------------------------------------------------------------------------
+
+
+def _fake_cli(tmp_path: Path, output: str, code: int = 0) -> Path:
+    script = tmp_path / "claude"
+    script.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$@" > "{tmp_path}/args"\n'
+        f'cat > "{tmp_path}/prompt"\n'
+        f"echo '{output}'\n"
+        f"exit {code}\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
+async def test_claude_code_runs_headless_with_only_mcp_tools(tmp_path: Path) -> None:
+    out = json.dumps(
+        {
+            "type": "result",
+            "result": "{}",
+            "is_error": False,
+            "usage": {"input_tokens": 7, "output_tokens": 3},
+        }
+    )
+    cli = _fake_cli(tmp_path, out)
+    mcp = McpSessions()
+    p = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(cli)), ServerConfig(state_dir=tmp_path), mcp
+    )
+    session = toolbox().session(3)
+    got = await p.complete(
+        "SYS", [{"role": "user", "content": "the evidence"}], json_output=True, tools=session
+    )
+    assert got == Completion("{}", 10)
+    args = (tmp_path / "args").read_text().split("\n")
+    assert args[args.index("--tools") + 1] == ""  # no Bash, no file tools
+    assert "--strict-mcp-config" in args
+    config = json.loads(args[args.index("--mcp-config") + 1])
+    server = config["mcpServers"]["monaitoring"]
+    assert server["url"] == "http://127.0.0.1:9130/internal/mcp"
+    token = server["headers"]["Authorization"].removeprefix("Bearer ")
+    assert mcp.get(token) is None  # closed after the run
+    assert (tmp_path / "prompt").read_text() == "the evidence"
+
+
+async def test_claude_code_errors_are_provider_errors(tmp_path: Path) -> None:
+    cli = _fake_cli(tmp_path, json.dumps({"is_error": True, "subtype": "error_max_turns"}))
+    p = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(cli)),
+        ServerConfig(state_dir=tmp_path),
+        McpSessions(),
+    )
+    with pytest.raises(ProviderError, match="error_max_turns"):
+        await p.complete("s", [{"role": "user", "content": "x"}], json_output=True)
+    missing = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(tmp_path / "nope")),
+        ServerConfig(),
+        McpSessions(),
+    )
+    with pytest.raises(ProviderError):
+        await missing.complete("s", [{"role": "user", "content": "x"}], json_output=True)
+
+
+async def test_mcp_endpoint_serves_tools_to_a_session_token(tmp_path: Path) -> None:
+    async with live_server(Config(server=ServerConfig(state_dir=tmp_path))) as live:
+        m = live.monitor
+        session = m.toolbox.session(5)
+        token = m.mcp.open(session)
+        url = f"{live.url}/internal/mcp"
+        async with raw_client() as c:
+            assert (
+                await c.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            ).status_code == 401
+            h = {"Authorization": f"Bearer {token}"}
+            init = await c.post(
+                url,
+                headers=h,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18"},
+                },
+            )
+            assert init.json()["result"]["serverInfo"]["name"] == "monaitoring"
+            note = await c.post(
+                url, headers=h, json={"jsonrpc": "2.0", "method": "notifications/initialized"}
+            )
+            assert note.status_code == 202
+            tools = (
+                await c.post(
+                    url, headers=h, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+                )
+            ).json()
+            names = {t["name"] for t in tools["result"]["tools"]}
+            assert "resource_snapshot" in names and "inputSchema" in tools["result"]["tools"][0]
+            call = await c.post(
+                url,
+                headers=h,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {"name": "resource_snapshot", "arguments": {}},
+                },
+            )
+            assert call.json()["result"]["isError"] is False
+            assert "cpu:" in call.json()["result"]["content"][0]["text"]
+            assert session.calls[0].name == "resource_snapshot"
+            m.mcp.close(token)
+            assert (
+                await c.post(url, headers=h, json={"jsonrpc": "2.0", "id": 4, "method": "ping"})
+            ).status_code == 401
+            assert (await c.get(url)).status_code == 405
+
+
+@pytest.mark.skipif(not os.environ.get("MONAITORING_LIVE_CLAUDE"), reason="spends model budget")
+async def test_claude_code_live(tmp_path: Path) -> None:  # pragma: no cover
+    """Opt-in: MONAITORING_LIVE_CLAUDE=1 runs the real CLI against the real MCP endpoint."""
+    async with live_server(Config(server=ServerConfig(state_dir=tmp_path))) as live:
+        port = int(live.url.rsplit(":", 1)[1])
+        m = live.monitor
+        p = ClaudeCodeProvider(
+            ModelConfig(provider="claude-code", timeout_s=180),
+            ServerConfig(state_dir=tmp_path, port=port),
+            m.mcp,
+        )
+        session = m.toolbox.session(3)
+        got = await p.complete(
+            "Call the resource_snapshot tool once, then reply with the word done.",
+            [{"role": "user", "content": "go"}],
+            json_output=False,
+            tools=session,
+        )
+        assert [c.name for c in session.calls] == ["resource_snapshot"]
+        assert "done" in got.text.lower()

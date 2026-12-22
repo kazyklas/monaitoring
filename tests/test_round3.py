@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -283,7 +284,7 @@ async def test_r3_4_units_already_failed_at_start_send_one_summary_push(tmp_path
     )
     async with app.router.lifespan_context(app):
         m: Monitor = app.state.monitor
-        for detector in m.detectors:
+        for detector in systemd_detectors(m):
             for signal in await detector.check():
                 await m.emit(signal)
         await m.outbox.deliver_pending()
@@ -293,7 +294,7 @@ async def test_r3_4_units_already_failed_at_start_send_one_summary_push(tmp_path
         await m.outbox.deliver_pending()
         # The next scans and sweeps stay quiet.
         for _ in range(3):
-            for detector in m.detectors:
+            for detector in systemd_detectors(m):
                 for signal in await detector.check():
                     await m.emit(signal)
             for event in m.engine.sweep(datetime.now(UTC)):
@@ -437,7 +438,7 @@ async def test_r3_5_resolving_a_unit_that_is_still_failed_is_refused(tmp_path: P
 
             # The next scans therefore do not open a new incident or push.
             pushes = []
-            for detector in m.detectors:
+            for detector in systemd_detectors(m):
                 for signal in await detector.check():
                     pushes += [e for e in m.engine.process(signal) if e.notify]
             assert pushes == []
@@ -555,3 +556,8 @@ def test_r3_nit_python_dash_m_monaitoring_works() -> None:
         )
         assert r.returncode == 0, (module, r.stderr)
         assert len(r.stdout.strip()) >= 32, module
+
+
+def systemd_detectors(m: Monitor) -> list[Any]:
+    """Only the systemd ones: the others (journal, disks, network) read this real host."""
+    return [d for d in m.detectors if d.name.startswith("systemd")]

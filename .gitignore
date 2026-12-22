@@ -13,3 +13,5 @@ state/
 src/monaitoring/web/
 frontend/node_modules/
 frontend/*.tsbuildinfo
+result
+result-*

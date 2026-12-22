@@ -8,7 +8,16 @@ let source: EventSource | null = null;
 let connected = false;
 const statusListeners = new Set<(up: boolean) => void>();
 
-const KINDS = ["signal", "incident", "diagnosis", "message", "vitals", "resync"];
+const KINDS = [
+  "signal",
+  "incident",
+  "diagnosis",
+  "message",
+  "vitals",
+  "digest",
+  "services",
+  "resync",
+];
 
 function ensureSource() {
   if (source) return;

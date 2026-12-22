@@ -169,6 +169,38 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX messages_incident ON messages(incident_id);
     """,
+    # v4: M4: notifications not tied to one incident (the daily digest), and the digests.
+    """
+    CREATE TABLE notifications_v4 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id INTEGER REFERENCES incidents(id) ON DELETE CASCADE,
+        ts TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        notifier TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_error TEXT
+    );
+    INSERT INTO notifications_v4 SELECT id, incident_id, ts, kind, priority, notifier, title,
+        body, payload, state, attempts, next_attempt_at, last_error FROM notifications;
+    DROP TABLE notifications;
+    ALTER TABLE notifications_v4 RENAME TO notifications;
+    CREATE INDEX notifications_due ON notifications(state, next_attempt_at);
+
+    CREATE TABLE digests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX digests_ts ON digests(ts);
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
@@ -191,7 +223,7 @@ class SubjectTouch:
 @dataclass(frozen=True)
 class OutboxRow:
     id: int
-    incident_id: int
+    incident_id: int | None  # None: not about one incident (the daily digest)
     kind: str
     priority: str
     notifier: str
@@ -844,7 +876,7 @@ class Store:
     def enqueue_notification(
         self,
         *,
-        incident_id: int,
+        incident_id: int | None,
         ts: datetime,
         kind: str,
         priority: str,
@@ -890,7 +922,7 @@ class Store:
         rows = self._all(
             "SELECT n.* FROM notifications n WHERE n.state='pending' AND n.next_attempt_at<=?"
             " AND n.id=(SELECT MIN(m.id) FROM notifications m WHERE m.state='pending'"
-            " AND m.notifier=n.notifier AND m.incident_id=n.incident_id)"
+            " AND m.notifier=n.notifier AND m.incident_id IS n.incident_id)"
             " ORDER BY n.id LIMIT ?",
             (_ts(now), limit),
         )
@@ -964,6 +996,37 @@ class Store:
             for r in rows
         ]
 
+    # -- digests -------------------------------------------------------------------------
+
+    def add_digest(self, ts: datetime, title: str, body: str, data: dict[str, Any]) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO digests(ts, title, body, data) VALUES (?,?,?,?)",
+                (_ts(ts), title, body, json.dumps(data, default=str)),
+            )
+        return int(cur.lastrowid or 0)
+
+    def last_digest_at(self) -> datetime | None:
+        row = self._one("SELECT MAX(ts) AS ts FROM digests")
+        return _dt(row["ts"]) if row else None
+
+    def list_digests(self, limit: int = 30) -> list[dict[str, Any]]:
+        rows = self._all("SELECT * FROM digests ORDER BY id DESC LIMIT ?", (limit,))
+        return [
+            {
+                "id": r["id"],
+                "ts": datetime.fromisoformat(r["ts"]),
+                "title": r["title"],
+                "body": r["body"],
+                "data": json.loads(r["data"]),
+            }
+            for r in rows
+        ]
+
+    def incidents_opened_since(self, since: datetime) -> list[Incident]:
+        rows = self._all("SELECT * FROM incidents WHERE opened_at>=? ORDER BY id", (_ts(since),))
+        return [self._incident(r) for r in rows]
+
     # -- retention -----------------------------------------------------------------------
 
     def prune(
@@ -996,6 +1059,7 @@ class Store:
             c.execute(
                 "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
             )
+            c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
 
 

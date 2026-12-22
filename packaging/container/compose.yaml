@@ -1,0 +1,45 @@
+# monaitoring with Podman or Docker: `podman compose up -d` (or `docker compose up -d`).
+#
+# Two rules (see the design doc, "Container: what to mount"):
+# - host networking, or DNS checks test the container's resolver and loopback services
+#   are unreachable;
+# - never mount the Podman/Docker socket writable: it is root on the host. Use the
+#   read-only socket proxy below, or leave the containers detector off.
+services:
+  monaitoring:
+    image: ghcr.io/kazyklas/monaitoring:latest
+    network_mode: host
+    restart: unless-stopped
+    # Read the journal and talk to systemd over D-Bus as the host's systemd-journal group.
+    # Find its id with: getent group systemd-journal
+    group_add: ["${JOURNAL_GID:-190}"]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    volumes:
+      - ./config:/config:ro                      # config.yaml, site-notes.md, themes/
+      - monaitoring-data:/data                   # state: one SQLite file
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
+      # Recorded changes: whichever your distribution has.
+      # - /nix/var/nix/profiles:/nix/var/nix/profiles:ro
+      # - /var/log/apt:/var/log/apt:ro
+    # GPU metrics (optional): --gpus all with Docker, or a CDI device with Podman.
+
+  # Read-only container API for the containers detector. In config.yaml:
+  #   detectors: { containers: { sockets: ["http://127.0.0.1:2375"] } }
+  socket-proxy:
+    image: ghcr.io/tecnativa/docker-socket-proxy:latest
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      POST: 0
+      LISTEN_IP: 127.0.0.1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # Podman: /run/podman/podman.sock
+
+volumes:
+  monaitoring-data:

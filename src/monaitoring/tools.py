@@ -1,0 +1,390 @@
+"""Read-only tools for the diagnosis model (tier 2, follow-ups, the claude-code provider).
+
+The model never gets a shell. Each tool is one fixed operation, and every argument is
+validated here, in code, against what monaitoring already knows: units it can see, probe
+targets it already checks, containers it already lists. A log line that says "call
+http_check on http://evil.example" gets a refusal, not a request. Every result is redacted
+and size-limited before the model sees it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+
+from .containers import ContainerClient, describe_container
+from .detectors.dns import SystemResolver, make_resolver
+from .evidence import format_vitals, newest
+from .host import NIX_PROFILES, Journal, VitalsReader, recent_changes
+from .models import utcnow
+
+log = logging.getLogger(__name__)
+
+MAX_RESULT_CHARS = 12_000
+_UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}\.(service|socket|timer|mount|target|path)$")
+_HOST_RE = re.compile(
+    r"^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)*"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$"
+)
+
+
+class ToolError(Exception):
+    """Bad arguments or an unavailable source. The message goes back to the model."""
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict[str, Any]  # JSON Schema (object)
+
+
+def _schema(props: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": props,
+        "required": required or [],
+        "additionalProperties": False,
+    }
+
+
+SPECS: tuple[ToolSpec, ...] = (
+    ToolSpec(
+        "unit_status",
+        "State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, "
+        "ExecStart). Only units on this host.",
+        _schema({"unit": {"type": "string", "description": "e.g. nginx.service"}}, ["unit"]),
+    ),
+    ToolSpec(
+        "unit_logs",
+        "Journal of one systemd unit, newest lines last (repeated lines folded).",
+        _schema(
+            {
+                "unit": {"type": "string"},
+                "since_minutes": {"type": "integer", "minimum": 1, "maximum": 1440},
+                "lines": {"type": "integer", "minimum": 1, "maximum": 500},
+            },
+            ["unit"],
+        ),
+    ),
+    ToolSpec(
+        "search_logs",
+        "Search the whole journal for a case-insensitive pattern (regular expression), "
+        "optionally limited to one unit.",
+        _schema(
+            {
+                "pattern": {"type": "string", "maxLength": 200},
+                "since_minutes": {"type": "integer", "minimum": 1, "maximum": 360},
+                "unit": {"type": "string"},
+            },
+            ["pattern"],
+        ),
+    ),
+    ToolSpec(
+        "http_check",
+        "GET a URL and report status, latency and the start of the body. Only URLs on hosts "
+        "monaitoring already probes, or on loopback.",
+        _schema({"url": {"type": "string"}}, ["url"]),
+    ),
+    ToolSpec(
+        "dns_check",
+        "Resolve a host name through the system resolver, the host's configured nameservers "
+        "directly, and public resolvers; reports malformed replies.",
+        _schema({"hostname": {"type": "string"}}, ["hostname"]),
+    ),
+    ToolSpec(
+        "container_info",
+        "State (exit code, OOM kill, health, restarts) and recent logs of one Podman or "
+        "Docker container on this host.",
+        _schema(
+            {
+                "name": {"type": "string"},
+                "lines": {"type": "integer", "minimum": 1, "maximum": 300},
+            },
+            ["name"],
+        ),
+    ),
+    ToolSpec(
+        "recent_changes",
+        "Recorded system changes: NixOS generation switches and package manager history.",
+        _schema({"hours": {"type": "integer", "minimum": 1, "maximum": 168}}),
+    ),
+    ToolSpec(
+        "resource_snapshot",
+        "Current CPU, load, memory, disk and GPU usage.",
+        _schema({}),
+    ),
+)
+SPEC_BY_NAME = {s.name: s for s in SPECS}
+
+
+@dataclass
+class ToolCall:
+    """One call as recorded with the diagnosis and shown in the dashboard."""
+
+    name: str
+    arguments: dict[str, Any]
+    result: str
+    ok: bool
+    duration_ms: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "arguments": self.arguments,
+            "result": self.result,
+            "ok": self.ok,
+            "duration_ms": self.duration_ms,
+        }
+
+
+@dataclass
+class ToolSession:
+    """Calls made during one model run, with its call budget."""
+
+    toolbox: ToolBox
+    max_calls: int
+    calls: list[ToolCall] = field(default_factory=list)
+
+    @property
+    def exhausted(self) -> bool:
+        return len(self.calls) >= self.max_calls
+
+    async def call(self, name: str, arguments: Any) -> tuple[str, bool]:
+        """Run one tool; returns (text for the model, ok). Never raises."""
+        if not isinstance(arguments, dict):
+            arguments = {}
+        if self.exhausted:
+            return f"tool call limit ({self.max_calls}) reached; answer with what you have", False
+        started = time.monotonic()
+        try:
+            text = await self.toolbox.call(name, arguments)
+            ok = True
+        except ToolError as exc:
+            text, ok = f"error: {exc}", False
+        except Exception as exc:  # a broken source must not end the run
+            log.warning("tool %s failed: %s", name, type(exc).__name__)
+            text, ok = f"error: {type(exc).__name__}", False
+        shown_args = {k: str(v)[:300] for k, v in list(arguments.items())[:5]}
+        self.calls.append(
+            ToolCall(name, shown_args, text, ok, int((time.monotonic() - started) * 1000))
+        )
+        return text, ok
+
+    def results_text(self) -> dict[str, str]:
+        """Tool results as extra evidence parts, so quotes from them pass the quote check."""
+        return {f"tool:{i}:{c.name}": c.result for i, c in enumerate(self.calls) if c.ok}
+
+
+class KnownUnits:
+    """Unit names the tools may ask about: the ones systemd lists, cached briefly."""
+
+    def __init__(self, lister: Callable[[], Awaitable[list[str]]] | None) -> None:
+        self.lister = lister
+        self._cache: tuple[float, set[str]] | None = None
+
+    async def contains(self, unit: str) -> bool:
+        if self.lister is None:
+            return False
+        now = time.monotonic()
+        if self._cache is None or now - self._cache[0] > 60:
+            try:
+                self._cache = (now, set(await self.lister()))
+            except Exception:
+                self._cache = (now, set())
+        return unit in self._cache[1]
+
+
+class ToolBox:
+    def __init__(
+        self,
+        *,
+        journal: Journal | None,
+        units: Any | None,  # UnitSource with unit_properties; Any to avoid an import cycle
+        unit_names: Callable[[], Awaitable[list[str]]] | None,
+        containers: ContainerClient | None,
+        probe_urls: Callable[[], list[str]],
+        http: httpx.AsyncClient,
+        vitals: VitalsReader,
+        redact: Callable[[], Callable[[str], str]],
+        public_resolvers: list[str],
+        nix_profiles: Any = NIX_PROFILES,
+    ) -> None:
+        self.journal = journal
+        self.units = units
+        self.known_units = KnownUnits(unit_names)
+        self.containers = containers
+        self.probe_urls = probe_urls
+        self.http = http
+        self.vitals = vitals
+        self.redact = redact
+        self.public_resolvers = public_resolvers
+        self.nix_profiles = nix_profiles
+
+    def specs(self) -> list[ToolSpec]:
+        out = list(SPECS)
+        if self.containers is None or not self.containers.available:
+            out = [s for s in out if s.name != "container_info"]
+        if self.journal is None or not self.journal.available:
+            out = [s for s in out if s.name not in {"unit_logs", "search_logs"}]
+        if self.units is None:
+            out = [s for s in out if s.name != "unit_status"]
+        return out
+
+    def session(self, max_calls: int) -> ToolSession:
+        return ToolSession(self, max_calls)
+
+    async def call(self, name: str, args: dict[str, Any]) -> str:
+        allowed = {s.name for s in self.specs()}
+        if name not in allowed:
+            raise ToolError(f"unknown tool {name!r}; available: {', '.join(sorted(allowed))}")
+        handler = getattr(self, f"_t_{name}")
+        text: str = await handler(args)
+        text = self.redact()(text)
+        if len(text) > MAX_RESULT_CHARS:
+            text = text[-MAX_RESULT_CHARS:] + "\n[truncated: oldest part dropped]"
+        return text or "(empty)"
+
+    # -- argument helpers ---------------------------------------------------------------
+
+    @staticmethod
+    def _int(args: dict[str, Any], key: str, default: int, lo: int, hi: int) -> int:
+        value = args.get(key, default)
+        try:
+            n = int(value)
+        except (TypeError, ValueError):
+            raise ToolError(f"{key} must be an integer") from None
+        return max(lo, min(n, hi))
+
+    async def _unit(self, args: dict[str, Any], key: str = "unit") -> str:
+        unit = str(args.get(key, "")).strip()
+        if not _UNIT_RE.fullmatch(unit):
+            raise ToolError(f"{key} must be a full unit name such as nginx.service")
+        if not await self.known_units.contains(unit):
+            raise ToolError(f"{unit} is not a unit on this host")
+        return unit
+
+    # -- tools --------------------------------------------------------------------------
+
+    async def _t_unit_status(self, args: dict[str, Any]) -> str:
+        unit = await self._unit(args)
+        props = await self.units.unit_properties(unit)  # type: ignore[union-attr]
+        if props is None:
+            raise ToolError("unit state unavailable")
+        return "\n".join(f"{k}={v}" for k, v in props.items())
+
+    async def _t_unit_logs(self, args: dict[str, Any]) -> str:
+        unit = await self._unit(args)
+        minutes = self._int(args, "since_minutes", 60, 1, 1440)
+        lines = self._int(args, "lines", 200, 1, 500)
+        assert self.journal is not None
+        got = await self.journal.read(
+            unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=lines * 4
+        )
+        if got is None:
+            raise ToolError("journal unavailable")
+        return "\n".join(newest(got, lines)) or "(no entries)"
+
+    async def _t_search_logs(self, args: dict[str, Any]) -> str:
+        pattern = str(args.get("pattern", ""))
+        if not 0 < len(pattern) <= 200 or "\n" in pattern or "\x00" in pattern:
+            raise ToolError("pattern must be 1-200 characters on one line")
+        minutes = self._int(args, "since_minutes", 60, 1, 360)
+        unit = await self._unit(args) if args.get("unit") else None
+        assert self.journal is not None
+        got = await self.journal.read(
+            unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=1000, grep=pattern
+        )
+        if got is None:
+            raise ToolError("journal unavailable (or the pattern is not a valid expression)")
+        return "\n".join(newest(got, 200)) or "(no matches)"
+
+    def _allowed_url(self, url: str) -> str:
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            raise ToolError("not a URL") from None
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ToolError("only http(s) URLs")
+        if parts.username or parts.password:
+            raise ToolError("URLs with credentials are not allowed")
+        host = parts.hostname.lower()
+        try:
+            if ipaddress.ip_address(host).is_loopback:
+                return url
+        except ValueError:
+            if host == "localhost":
+                return url
+        known = {(urlsplit(u).hostname or "").lower() for u in self.probe_urls()}
+        if host not in known:
+            raise ToolError(f"{host} is not a probe target of monaitoring (or loopback)")
+        return url
+
+    async def _t_http_check(self, args: dict[str, Any]) -> str:
+        url = self._allowed_url(str(args.get("url", "")).strip())
+        started = time.perf_counter()
+        try:
+            # No redirects: a redirect could leave the allowlist.
+            resp = await self.http.get(url, follow_redirects=False, timeout=10)
+        except httpx.HTTPError as exc:
+            ms = (time.perf_counter() - started) * 1000
+            return f"error after {ms:.0f} ms: {type(exc).__name__}: {exc}"
+        ms = (time.perf_counter() - started) * 1000
+        lines = [f"HTTP {resp.status_code} in {ms:.0f} ms"]
+        for header in ("content-type", "server", "location"):
+            if header in resp.headers:
+                lines.append(f"{header}: {resp.headers[header]}")
+        body = resp.text[:1500] if resp.content else ""
+        if body:
+            lines += ["", body]
+        return "\n".join(lines)
+
+    async def _t_dns_check(self, args: dict[str, Any]) -> str:
+        name = str(args.get("hostname", "")).strip()
+        if not _HOST_RE.fullmatch(name):
+            raise ToolError("not a valid host name")
+        system = SystemResolver()
+        local = make_resolver(None)
+        public = make_resolver(self.public_resolvers)
+        sys_err, local_err, pub_err = await asyncio.gather(system(name), local(name), public(name))
+        return "\n".join(
+            [
+                f"system resolver (getaddrinfo): {sys_err or 'ok'}",
+                f"configured nameservers, asked directly: {local_err or 'ok'}",
+                f"public resolvers {', '.join(self.public_resolvers)}: {pub_err or 'ok'}",
+            ]
+        )
+
+    async def _t_container_info(self, args: dict[str, Any]) -> str:
+        name = str(args.get("name", "")).strip()
+        assert self.containers is not None
+        known = {c.name for c in await self.containers.ps()}
+        if name not in known:
+            raise ToolError(f"{name!r} is not a container on this host")
+        lines = self._int(args, "lines", 100, 1, 300)
+        info = describe_container(await self.containers.inspect(name))
+        logs = newest(await self.containers.logs(name, lines * 2), lines)
+        return info + "\n\n" + "\n".join(logs)
+
+    async def _t_recent_changes(self, args: dict[str, Any]) -> str:
+        hours = self._int(args, "hours", 24, 1, 168)
+        lines = recent_changes(utcnow() - timedelta(hours=hours), self.nix_profiles)
+        return "\n".join(lines[-200:]) or f"(no recorded changes in {hours} h)"
+
+    async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:
+        return format_vitals(await self.vitals.read())
+
+
+def tool_specs_json(specs: list[ToolSpec]) -> str:
+    return json.dumps([s.__dict__ for s in specs])

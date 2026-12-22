@@ -27,7 +27,7 @@ from .models import Severity
 log = logging.getLogger(__name__)
 
 # Sections the design describes but this version does not implement yet. Accepted silently.
-RESERVED_KEYS = {"discovery", "digest", "heartbeat"}
+RESERVED_KEYS: set[str] = set()
 
 Token = Annotated[str, StringConstraints(min_length=16, max_length=256)]
 
@@ -88,7 +88,8 @@ class ProbeConfig(_Section):
     name: str = Field(min_length=1, max_length=100)
     url: HttpUrl
     severity: Severity = Severity.MAJOR
-    expect_status: int | None = None  # None = any status below 400
+    expect_status: int | None = None  # None = any status up to max_ok_status
+    max_ok_status: int = Field(default=399, ge=200, le=599)
 
 
 class ProbesDetector(_Section):
@@ -122,20 +123,134 @@ class SystemdDetector(_Section):
     ignore_units: list[str] = Field(default_factory=list)
 
 
+class ResourcesDetector(_Section):
+    """Disk, memory, GPU temperature and kernel OOM kills."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=1)
+    # Mount points to watch; the state directory is always added.
+    disks: list[str] = Field(default_factory=lambda: ["/"])
+    disk_percent: float = Field(default=90, gt=0, le=100)
+    memory_percent: float = Field(default=95, gt=0, le=100)
+    gpu_temp_c: float = Field(default=85, gt=0)
+    oom: bool = True  # report OOM kills from the kernel journal
+
+
+class TlsDetector(_Section):
+    """Certificate expiry of every https probe target."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=6 * 3600, ge=60)
+    warn_days: int = Field(default=14, ge=1)
+
+
+class NetworkDetector(_Section):
+    """Default route, and optionally that VPN interfaces are up."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=1)
+    # Interfaces that must exist and be up, e.g. tailscale0, wg0.
+    vpn_interfaces: list[str] = Field(default_factory=list)
+
+
+class JournalDetector(_Section):
+    """Error bursts and known-bad patterns in the journal (priority <= err)."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=5)
+    window_s: int = Field(default=300, ge=60)
+    errors_to_open: int = Field(default=10, ge=1)
+    # Case-insensitive substrings that open an incident on their own.
+    patterns: list[str] = Field(
+        default_factory=lambda: ["Name or service not known", "Out of memory", "I/O error"]
+    )
+    ignore_units: list[str] = Field(default_factory=list)  # fnmatch patterns
+    # An incident clears after this long without errors from that unit.
+    quiet_s: int = Field(default=900, ge=60)
+
+
+class ContainersDetector(_Section):
+    """Podman or Docker through their (docker-compatible) API on a unix socket. Mount the
+    socket read-only, or better, point this at a read-only socket proxy."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=1)
+    # Tried in order; missing sockets are skipped. An http(s) URL is used as-is (a proxy).
+    sockets: list[str] = Field(
+        default_factory=lambda: ["/run/podman/podman.sock", "/var/run/docker.sock"]
+    )
+    restarts_to_open: int = Field(default=3, ge=1)
+    restart_window_s: int = 600
+    ignore: list[str] = Field(default_factory=list)  # container names, fnmatch patterns
+
+
 class DetectorsConfig(_Section):
     probes: ProbesDetector = Field(default_factory=ProbesDetector)
     dns: DnsDetector = Field(default_factory=DnsDetector)
     systemd: SystemdDetector = Field(default_factory=SystemdDetector)
+    resources: ResourcesDetector = Field(default_factory=ResourcesDetector)
+    tls: TlsDetector = Field(default_factory=TlsDetector)
+    network: NetworkDetector = Field(default_factory=NetworkDetector)
+    journal: JournalDetector = Field(default_factory=JournalDetector)
+    containers: ContainersDetector = Field(default_factory=ContainersDetector)
+
+
+class ProxyDiscovery(_Section):
+    enabled: bool = False
+    # Path probed on each discovered host; per-host overrides for apps whose / errors.
+    path: str = Field(default="/", pattern=r"^/")
+    paths: dict[str, str] = Field(default_factory=dict)  # host -> path, e.g. llama: /health
+    ignore: list[str] = Field(default_factory=list)  # host names, fnmatch patterns
+    severity: Severity = Severity.MAJOR
+
+
+class CaddyDiscovery(ProxyDiscovery):
+    admin_url: HttpUrl = HttpUrl("http://127.0.0.1:2019")
+
+
+class TraefikDiscovery(ProxyDiscovery):
+    api_url: HttpUrl = HttpUrl("http://127.0.0.1:8080")
+
+
+class DiscoveryConfig(_Section):
+    """Probe targets found in a reverse proxy's routes, refreshed periodically."""
+
+    interval_s: float = Field(default=300, ge=10)
+    caddy: CaddyDiscovery = Field(default_factory=CaddyDiscovery)
+    traefik: TraefikDiscovery = Field(default_factory=TraefikDiscovery)
 
 
 class NotifierConfig(_Section):
-    type: Literal["ntfy", "webhook"]
-    url: HttpUrl
+    type: Literal["ntfy", "webhook", "gotify", "apprise"]
+    url: HttpUrl | None = None  # ntfy topic URL, webhook URL, Gotify server URL
     min_severity: Severity = Severity.MINOR
     base_url: str | None = None  # dashboard base URL for deep links
-    token: str | None = (
-        None  # ntfy access token (Authorization: Bearer ...), for locked-down servers
-    )
+    # ntfy: access token (Authorization: Bearer ...), for locked-down servers.
+    # gotify: the application token.
+    token: str | None = None
+    token_file: Path | None = None  # like `token`, read at send time
+    # apprise: notification URLs (tgram://..., discord://..., mailto://...).
+    urls: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _complete(self) -> NotifierConfig:
+        if self.type == "apprise":
+            if not self.urls:
+                raise ValueError("apprise needs `urls`")
+        elif self.url is None:
+            raise ValueError(f"{self.type} needs `url`")
+        if self.type == "gotify" and not (self.token or self.token_file):
+            raise ValueError("gotify needs `token` or `token_file` (an application token)")
+        return self
+
+    def secret_token(self) -> str | None:
+        """`token_file` wins over `token`; read on every send, so rotation needs no restart."""
+        if self.token_file is not None:
+            try:
+                return self.token_file.read_text().strip() or None
+            except OSError:
+                return None
+        return self.token
 
 
 class AppConfig(_Section):
@@ -163,9 +278,11 @@ class NotifyRules(_Section):
 
 class ModelConfig(_Section):
     """One model endpoint. `openai` covers any OpenAI-compatible server (Ollama, llama.cpp,
-    vLLM, LM Studio) and hosted ones; `anthropic` is the Anthropic Messages API."""
+    vLLM, LM Studio) and hosted ones; `anthropic` is the Anthropic Messages API;
+    `claude-code` runs the Claude Code CLI headless with monaitoring's read-only tools
+    served over MCP."""
 
-    provider: Literal["openai", "anthropic"] = "openai"
+    provider: Literal["openai", "anthropic", "claude-code"] = "openai"
     # openai: the server's /v1 base (default: Ollama on loopback). anthropic: leave unset.
     url: HttpUrl | None = None
     # Defaults: qwen4 (openai), claude-opus-5-5 (anthropic).
@@ -173,15 +290,26 @@ class ModelConfig(_Section):
     api_key_file: Path | None = None  # read at call time; never stored in the config itself
     timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
     max_tokens: int = Field(default=1500, ge=100)
+    # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
+    # where small local models do better with one pass over the evidence.
+    tools: bool | Literal["auto"] = "auto"
+    max_tool_calls: int = Field(default=15, ge=0)
+    # claude-code only: the CLI to run (default: `claude` on PATH).
+    command: str | None = None
 
     @model_validator(mode="after")
     def _provider_defaults(self) -> ModelConfig:
         if self.provider == "openai":
             self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
             self.model = self.model or "qwen4"
-        else:
+        elif self.provider == "anthropic":
             self.model = self.model or "claude-opus-5-5"
-        return self
+        return self  # claude-code: the CLI's default model unless `model` is set
+
+    def uses_tools(self, tier: int) -> bool:
+        if self.provider == "claude-code":
+            return True  # its whole point; it has no other way to see the host
+        return tier == 2 if self.tools == "auto" else bool(self.tools)
 
 
 class EscalationConfig(ModelConfig):
@@ -190,6 +318,7 @@ class EscalationConfig(ModelConfig):
 
     min_confidence: float = Field(default=0.6, ge=0, le=1)
     daily_budget: int = Field(default=20, ge=0)  # runs per UTC day
+    timeout_s: float = Field(default=300, gt=0)  # the whole run, tool calls included
 
 
 class ModelsConfig(_Section):
@@ -206,6 +335,25 @@ class RedactConfig(_Section):
     # Every value in these files (KEY=value env files, or whole secret files) is replaced by
     # «redacted:name» before any prompt, and in the evidence the dashboard shows.
     files: list[Path] = Field(default_factory=list)
+
+
+class DigestConfig(_Section):
+    """A daily summary push: incidents of the last 24 h, warnings, disks, certificates."""
+
+    enabled: bool = False
+    at: str = Field(default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")  # host local time
+    # Also send on a quiet day ("all good"), so a missing digest means something is wrong.
+    when_quiet: bool = True
+
+
+class HeartbeatConfig(_Section):
+    """Pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) while
+    monaitoring is healthy. When notifications are being dropped it stops pinging, so the
+    outside service raises the alarm. The URL is a secret, like a notifier URL."""
+
+    url: HttpUrl | None = None
+    url_file: Path | None = None  # file holding the URL, read at ping time
+    interval_s: float = Field(default=60, ge=10)
 
 
 class RetentionConfig(_Section):
@@ -227,6 +375,9 @@ class Config(_Section):
     diagnosis: DiagnosisConfig = Field(default_factory=DiagnosisConfig)
     redact: RedactConfig = Field(default_factory=RedactConfig)
     site_notes: Path | None = None  # free text about this host, given to the model
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
+    digest: DigestConfig = Field(default_factory=DigestConfig)
+    heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
 
     @field_validator("probes")
     @classmethod
@@ -331,7 +482,8 @@ def load_config(path: Path | None) -> Config:
         mode = path.stat().st_mode
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"cannot read {path}: {type(exc).__name__}") from None
-    if isinstance(data, dict) and (data.get("apps") or data.get("notify")) and mode & 0o007:
+    secrets = ("apps", "notify", "heartbeat")
+    if isinstance(data, dict) and any(data.get(k) for k in secrets) and mode & 0o007:
         log.warning(
             "config %s is readable by other users but holds secrets (app tokens, notifier "
             "URLs); run: chmod 0640 and give the service's group read access",

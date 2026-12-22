@@ -15,7 +15,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .config import Config
-from .host import Journal, Vitals, VitalsReader, nixos_generations
+from .containers import ContainerClient, describe_container
+from .host import NIX_PROFILES, Journal, Vitals, VitalsReader, recent_changes
 from .models import Incident
 from .redact import Redactor
 from .store import Store
@@ -26,9 +27,10 @@ SITE_NOTES_BYTES = 4 * 1024
 UNIT_LOG_LINES = 300
 HOST_ERROR_LINES = 150
 CHANGE_LINES = 200
+CONTAINER_LOG_LINES = 100
 PROBE_ROWS = 60
 HISTORY = 5
-UNIT_SOURCES = ("systemd", "systemd-restart")
+UNIT_SOURCES = ("systemd", "systemd-restart", "journal")
 
 # Order is the order the model (and the dashboard) sees.
 PARTS = (
@@ -39,6 +41,7 @@ PARTS = (
     "dependencies",
     "host_errors",
     "probe_history",
+    "containers",
     "network",
     "resources",
     "recent_changes",
@@ -143,13 +146,15 @@ class Collector:
         units: UnitProps | None = None,
         vitals: VitalsReader | None = None,
         nix_profiles: Path | None = None,
+        containers: ContainerClient | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.journal = journal or Journal()
         self.units = units
         self.vitals = vitals or VitalsReader([str(config.server.state_dir), "/"])
-        self.nix_profiles = nix_profiles
+        self.nix_profiles = nix_profiles or NIX_PROFILES
+        self.containers = containers
 
     def redactor(self) -> Redactor:
         return Redactor.from_files(self.config.redact.files)
@@ -170,6 +175,7 @@ class Collector:
         subjects = self.store.subjects_of(incident.id)
         units = [s for k, s, _ in subjects if k.split(":", 1)[0] in UNIT_SOURCES]
         probes = [s for k, s, _ in subjects if k.startswith("probe:")]
+        containers = [s for k, s, _ in subjects if k.startswith("container:")]
         start = incident.down_since
 
         steps: dict[str, Callable[[], Awaitable[str]]] = {
@@ -180,6 +186,7 @@ class Collector:
             "dependencies": lambda: self._dependencies(units),
             "host_errors": lambda: self._host_errors(start, now),
             "probe_history": self._async(lambda: self._probe_history(probes)),
+            "containers": lambda: self._containers(containers),
             "network": self._async(lambda: f"{default_route()}\n{resolvers()}"),
             "resources": self._resources,
             "recent_changes": self._async(lambda: self._recent_changes(now)),
@@ -293,10 +300,19 @@ class Collector:
         return format_vitals(await self.vitals.read())
 
     def _recent_changes(self, now: datetime) -> str:
-        gens = nixos_generations(self.nix_profiles) if self.nix_profiles else nixos_generations()
-        recent = [g for g in gens if g[1] >= now - timedelta(hours=24)]
-        lines = [f"NixOS generation {n} switched at {_fmt_ts(t)} -> {p}" for n, t, p in recent]
+        lines = recent_changes(now - timedelta(hours=24), self.nix_profiles)
         return "\n".join(lines[-CHANGE_LINES:])
+
+    async def _containers(self, names: list[str]) -> str:
+        client = self.containers
+        if not names or client is None or not client.available:
+            return ""
+        out: list[str] = []
+        for name in names[:3]:
+            info = describe_container(await client.inspect(name))
+            logs = newest(await client.logs(name, CONTAINER_LOG_LINES * 3), CONTAINER_LOG_LINES)
+            out.append(f"## {name}\n{info}\n\n" + "\n".join(logs))
+        return "\n\n".join(out)
 
     def _history(self, incident: Incident) -> str:
         past = self.store.recent_by_fingerprint(incident.fingerprint, incident.id, HISTORY)

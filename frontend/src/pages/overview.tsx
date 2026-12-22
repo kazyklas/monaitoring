@@ -15,6 +15,7 @@ export function OverviewPage() {
     "incident",
     "diagnosis",
     "vitals",
+    "services",
   ]);
   if (error && !data) return <p className="text-bad">Cannot reach monaitoring: {error}</p>;
   if (!data) return <p className="text-fg-2">Loading...</p>;

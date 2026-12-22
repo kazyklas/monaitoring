@@ -25,7 +25,24 @@ const PART_LABELS: Record<string, string> = {
   resources: "Resources",
   history: "History",
   site_notes: "Site notes",
+  containers: "Containers",
+  tool_calls: "Tool calls",
 };
+
+/** The tool calls of every diagnosis, as one more evidence tab ("what the model looked at"). */
+function toolCallsText(diagnoses: Diagnosis[]): string {
+  const out: string[] = [];
+  for (const d of diagnoses) {
+    for (const c of d.tool_calls) {
+      const args = Object.entries(c.arguments ?? {})
+        .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+        .join(", ");
+      const head = `## tier ${d.tier} · ${c.name}(${args}) · ${c.ok ? "ok" : "failed"}`;
+      out.push(`${head} · ${c.duration_ms} ms`, c.result, "");
+    }
+  }
+  return out.join("\n").trim();
+}
 
 export function IncidentPage() {
   const { id } = useParams();
@@ -149,7 +166,7 @@ export function IncidentPage() {
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="flex min-w-0 flex-col gap-4">
           <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />
-          <Evidence evidence={data.evidence} />
+          <Evidence evidence={withToolCalls(data)} />
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <Chat data={data} />
@@ -277,6 +294,11 @@ function DiagnosisCard({
 
 function looksLikeCommand(s: string): boolean {
   return /^`[^`]+`$/.test(s.trim()) || /^(sudo |systemctl |journalctl |curl |getent |nix|docker |podman |ip |dig |resolvectl )/.test(s.trim());
+}
+
+function withToolCalls(data: IncidentDetail): Record<string, string> {
+  const calls = toolCallsText(data.diagnoses);
+  return calls ? { ...data.evidence, tool_calls: calls } : data.evidence;
 }
 
 function stripTicks(s: string): string {

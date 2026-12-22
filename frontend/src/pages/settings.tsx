@@ -137,6 +137,33 @@ export function SettingsPage() {
             <span>Site notes</span>
             <span className="text-fg-2">{data.site_notes ? "configured" : "none"}</span>
           </div>
+          <div className={row}>
+            <span>Read-only tools</span>
+            <span className="num text-right text-xs text-fg-2">
+              {data.tools.join(", ") || "none"}
+            </span>
+          </div>
+          <div className={row}>
+            <span>Containers</span>
+            <span className="text-fg-2">{data.containers ?? "no socket found"}</span>
+          </div>
+          <div className={row}>
+            <span>Discovered probes</span>
+            <span className="num text-fg-2">
+              {data.discovered_probes}
+              {Object.entries(data.discovery_errors).map(([k, v]) => ` (${k}: ${v})`)}
+            </span>
+          </div>
+          <div className={row}>
+            <span>Daily digest</span>
+            <span className="num text-fg-2">
+              {data.digest.enabled ? `at ${data.digest.at}` : "off"}
+            </span>
+          </div>
+          <div className={row}>
+            <span>Heartbeat</span>
+            <span className="text-fg-2">{data.heartbeat ? "on" : "off"}</span>
+          </div>
         </CardContent>
       </Card>
 
