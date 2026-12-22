@@ -493,7 +493,8 @@ services.monaitoring.nixosRepo = {
 
 `http://127.0.0.1:9130/` (same port as the API): the overview banner says whether anything
 is wrong and why; below it are every watched service with its 24 h uptime, the open incidents
-and the host's vitals. A service with a link (see [Service links](#service-links)) has an
+and the host's vitals. The Images page lists the container images (see
+[Container images](#container-images)). A service with a link (see [Service links](#service-links)) has an
 open button that opens it in a new tab; the tile itself opens the service's page, which lists
 its links under **Open**. The incident page puts the diagnosis first, with copyable fix and
 verify commands, then the evidence tabs, a timeline and a follow-up chat that sees the same
@@ -652,6 +653,46 @@ A container that was already stopped when monaitoring started is not reported: o
 saw running. Containers come from the Docker-compatible API of Podman or Docker
 (`detectors.containers.sockets`); monaitoring only sends GET requests, and a read-only
 socket proxy is the safe way to give it access.
+
+## Container images
+
+```yaml
+images:
+  enabled: true          # off by default
+  registry_check: true   # opt-in: ask the registries whether a tag has a newer image
+  ignore: ["localhost/*"]
+```
+
+The **Images** page lists every Podman or Docker image on the host with its tag, image ID,
+age, size and the containers that use it. It reads the same sockets as the containers
+detector (`detectors.containers.sockets`), with GET requests only, every 5 min
+(`interval_s: 300`). Two things are flagged:
+
+- **Recreate needed**: a container still runs an older image than its tag now points to
+  (the image was pulled again, the container never recreated). This needs no network.
+- **Update available** (with `registry_check`): the registry has a different image for the
+  tag. monaitoring sends one HEAD request for the tag's manifest (Docker Hub, GHCR, Quay,
+  MCR and other registries that hand out anonymous pull tokens) and compares the digest
+  with the image's local repo digests. Nothing is pulled. Each tag is checked at most every
+  12 h (`check_interval_s: 43200`), a failed check is retried after 1 h, at most 20 checks
+  run per pass, 1 s apart, and the results are kept in the database, so a restart does not
+  ask every registry again. Docker Hub does not count HEAD requests against its pull limit.
+
+Every image gets one status: `up_to_date`, `update_available`, `pinned` (referenced by
+digest), `local` (built or loaded here, Podman's `localhost/...`, or a registry on this
+host: nothing to compare with), `unchecked` (the registry check is off, or has not run
+yet) or `unknown` (the check failed: a private image, a rate limit or an unreachable
+registry; the reason is shown). A multi-arch image counts as up to date when the
+registry's digest matches *any* of the image's local digests for that repository: Docker
+keeps the index digest, Podman the index and the platform one.
+
+Neither status opens an incident: an outdated image is not an outage. They show on the
+Images page, in a card on the overview, through `GET /api/images` and as metrics
+(`monaitoring_images`, `monaitoring_containers_recreate_needed`). The registry check is
+the only part of monaitoring that contacts registries, so it stays a separate opt-in. With
+a socket proxy, give it `IMAGES=1` next to `CONTAINERS=1`, or the page shows "refused
+the image list (HTTP 403)". Private registries show as `unknown` for now; `ignore`
+(fnmatch on the reference, e.g. `docker.io/library/*`) hides images.
 
 ## Route discovery
 
@@ -913,6 +954,8 @@ export it anywhere with OTLP; the names follow the
 | `monaitoring_discovered_probes` | gauge | | Probe targets found in the proxies' routes. |
 | `monaitoring_heartbeat_last_success_timestamp_seconds` | gauge | | Last successful dead-man's-switch ping (after the first one). |
 | `monaitoring_digest_last_sent_timestamp_seconds` | gauge | | Last daily digest (only with `digest.enabled`). |
+| `monaitoring_images` | gauge | `status` (up_to_date, update_available, pinned, local, unchecked, unknown) | Container images by status (only with `images.enabled`). |
+| `monaitoring_containers_recreate_needed` | gauge | | Containers running an older image than their tag points to (only with `images.enabled`). |
 
 Plus the standard `process_*` and `python_*` metrics. Labels only ever hold values that come
 from your config or from the code (probe, notifier, app and detector names, tiers, models,

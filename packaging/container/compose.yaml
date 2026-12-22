@@ -51,7 +51,7 @@ services:
     # and a read-only bind mount of ~/.claude/.credentials.json as the seed (README).
     # tmpfs: [/tmp]          # Docker: the CLI needs a writable /tmp on a read-only root
 
-  # Read-only container API for the containers detector. In config.yaml:
+  # Read-only container API for the containers detector and the Images page. In config.yaml:
   #   detectors: { containers: { sockets: ["http://127.0.0.1:2375"] } }
   socket-proxy:
     image: ghcr.io/tecnativa/docker-socket-proxy:latest
@@ -59,6 +59,7 @@ services:
     restart: unless-stopped
     environment:
       CONTAINERS: 1
+      IMAGES: 1            # the Images page (images.enabled)
       POST: 0
       LISTEN_IP: 127.0.0.1
     volumes:

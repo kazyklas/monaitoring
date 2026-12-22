@@ -363,6 +363,23 @@ class StateCollector(Collector):
                 value=len(m.discovery.probes),
             )
 
+        if m.images is not None:
+            report = m.images.report()
+            images = GaugeMetricFamily(
+                "monaitoring_images",
+                "Container images on the Images page, by status (up_to_date, "
+                "update_available, pinned, local, unchecked, unknown).",
+                labels=["status"],
+            )
+            for image_status, n in sorted(report.counts.items()):
+                images.add_metric([image_status], n)
+            yield images
+            yield GaugeMetricFamily(
+                "monaitoring_containers_recreate_needed",
+                "Containers still running an older image than their tag now points to.",
+                value=report.recreate_count,
+            )
+
         if self.metrics.heartbeat_last_success is not None:
             yield GaugeMetricFamily(
                 "monaitoring_heartbeat_last_success_timestamp_seconds",

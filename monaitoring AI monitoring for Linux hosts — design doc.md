@@ -58,6 +58,7 @@ The first two are one root cause showing up in several places. Correlating sympt
 | F10 | Accept events from apps over HTTP (a sync job failed, a backup finished). |
 | F11 | Discover what to watch: systemd units, Podman and Docker containers, and routes from Caddy or Traefik; anything else is listed in the config file. |
 | F12 | Read user-written site notes (free text about the setup, known quirks) and give them to the model with every incident. |
+| F13 | List the container images on the host, the containers using each, containers running an older image than their tag, and (opt-in) whether the registry has a newer image for a tag. |
 
 ### Non-functional
 
@@ -295,6 +296,7 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 | Incidents | Open and past incidents, newest first; filters by service, severity, state, date | Bulk resolve, mute |
 | Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
 | Service | Its links (where to open it), 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
+| Images | Every Podman/Docker image: reference, image ID, age, size, containers using it (marked when one runs an older image than the tag), status (`up_to_date`, `update_available`, `pinned`, `local`, `unchecked`, `unknown`) with the reason; filters all / updates / recreate / in use | None |
 | Digest | The daily digests as a feed | None |
 | Settings | Detectors and thresholds (read-only, from the config file), mutes, tier 2 budget used today, notifier test, app tokens | Test notification, clear mute |
 
@@ -330,6 +332,7 @@ One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in t
 | `messages` | incident\_id, ts, role, text (follow-up chat) |
 | `changes` | ts, generation, store\_path, summary (NixOS switches) |
 | `app_tokens` | app, token\_hash, created\_at |
+| `image_checks` | reference (registry/repository:tag), checked\_at, digest, error: the last registry check per tag, so a restart does not ask every registry again |
 
 ### HTTP API
 
@@ -349,6 +352,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `GET /api/stream` | Server-Sent Events: signals, incident changes, diagnosis tokens |
 | `POST /api/events` | App-reported event, bearer token per app |
 | `POST /internal/unit-failed/{unit}` | Called by `monaitoring report`; needs the hook token; not part of the public schema |
+| `GET /api/images` | Container images, their containers and status, counts per status (`enabled: false` when off) |
 | `GET /metrics` | Prometheus text / OpenMetrics exposition of monaitoring's own metrics; off unless `metrics.enabled`; optional bearer token (`metrics.token_file`) |
 
 Metrics are for people who already run Prometheus or OpenTelemetry: monaitoring stays the
@@ -419,7 +423,7 @@ notify:
 site_notes: /config/site-notes.md
 ```
 
-Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs, each with an optional dashboard `link`), `links` (dashboard links per service name), `discovery` (Caddy, Traefik, containers), `models.escalation` and per-tier `fallbacks`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
+Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs, each with an optional dashboard `link`), `links` (dashboard links per service name), `discovery` (Caddy, Traefik, containers), `models.escalation` and per-tier `fallbacks`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`, `metrics`, `images`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
 
 ## Milestones
 
@@ -496,6 +500,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | Pull requests from every tier (#15) | With `pr_enabled`, tiers 1 and 2 may both propose (`nixos.pr_tiers`, default `[1, 2]`; `[2]` restores tier-2-only), one request per incident across tiers. Tier 1 on `tools: auto` gets only the `nixos_*` tools then, rather than requiring `tools: true` (decided 2026-12-22) |
 | git for the NixOS repository (#23) | Shipped with the Nix package (`makeWrapperArgs --suffix PATH`) and the image instead of added by the module when it sees `nixos:` in `settings` or `nixosRepo`, which missed `configFile`. A missing git is reported at startup and by `check-config` (decided 2026-12-22) |
 | Container stderr in the journal | Podman's and Docker's journald drivers log all of a container's stderr at priority err, so health-check access logs opened incidents. Container lines count by the level in their text (`detectors.journal.container_stderr: level`, default; `count` and `ignore` too); lines without a level count only if they start a traceback or panic. Measured on beast: 32,726 container "errors" in 7 days became 224 (decided 2026-12-22) |
+| Container images | An Images page instead of a package inventory: on NixOS there is no package database and "up to date" means a `flake.lock` bump, while container images have one clear answer per tag. Local data (images, containers, recreate needed) comes over the existing GET-only container API; the registry check is a separate opt-in (`images.registry_check`), HEAD requests only, each tag at most every 12 h, compared with *any* local repo digest of the repository so multi-arch indexes match. No incidents: an outdated image is not an outage. Private registries are `unknown` for now (decided 2026-12-22) |
 | Name | monaitoring is free on PyPI, npm, Docker Hub, crates.io and as a GitHub name, and no other project uses it (checked 2026-12-22) |
 
 ### Open questions

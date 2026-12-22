@@ -82,11 +82,12 @@
           <li><a href="#cfg-models">models &amp; diagnosis</a></li>
           <li><a href="#cfg-apps">apps</a></li>
           <li><a href="#cfg-nixos">nixos</a></li>
-          <li><a href="#cfg-other">redact, digest, heartbeat, metrics, retention</a></li>
+          <li><a href="#cfg-other">redact, digest, heartbeat, metrics, images, retention</a></li>
         </ul>
         <h5>Concepts</h5>
         <ul>
           <li><a href="#detectors">Detectors</a></li>
+          <li><a href="#images">Container images</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
           <li><a href="#ai">AI diagnosis</a></li>
           <li><a href="#tools">Read-only tools</a></li>
@@ -661,7 +662,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
   pr_enabled: true
   # pr_tiers: [2]                             # default [1, 2]: every tier may open one</pre></div>
 
-          <h3 id="cfg-other">redact, digest, heartbeat, metrics, retention</h3>
+          <h3 id="cfg-other">redact, digest, heartbeat, metrics, images, retention</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -673,6 +674,11 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>heartbeat.interval_s</code></td><td><code>60</code></td><td>Ping interval while healthy.</td></tr>
               <tr><td><code>metrics.enabled</code></td><td><code>false</code></td><td>Serve Prometheus / OpenMetrics metrics on <code>GET /metrics</code> (<a href="#metrics">catalogue</a>).</td></tr>
               <tr><td><code>metrics.token_file</code></td><td>none</td><td>Bearer token scrapers must send. Unset: as open as the read-only API.</td></tr>
+              <tr><td><code>images.enabled</code></td><td><code>false</code></td><td>The <a href="#images">Images</a> page: container images through the sockets of <code>detectors.containers</code>.</td></tr>
+              <tr><td><code>images.interval_s</code></td><td><code>300</code></td><td>How often the local image list is read (at least 30).</td></tr>
+              <tr><td><code>images.registry_check</code></td><td><code>false</code></td><td>Opt-in: ask each tag's registry (HEAD request) whether it has a newer image. The only part that talks to registries.</td></tr>
+              <tr><td><code>images.check_interval_s</code></td><td><code>43200</code></td><td>Between two registry checks of one tag (1 h to 7 days). A failed check is retried after 1 h.</td></tr>
+              <tr><td><code>images.ignore</code></td><td><code>[]</code></td><td>Image references to hide, fnmatch patterns (<code>localhost/*</code>, <code>docker.io/library/*</code>).</td></tr>
               <tr><td><code>retention.probe_days</code></td><td><code>7</code></td><td>Raw probe results kept.</td></tr>
               <tr><td><code>retention.probe_hourly_days</code></td><td><code>90</code></td><td>Hourly probe rollups kept.</td></tr>
               <tr><td><code>retention.incident_days</code></td><td><code>365</code></td><td>Incidents kept.</td></tr>
@@ -702,6 +708,34 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>A container that was already stopped when monaitoring started is not reported: only one it saw running. monaitoring only sends GET requests to the container API.</li>
             <li>Units already <code>failed</code> at startup each get an incident, but you get <b>one</b> summary push naming them ("3 units were already failed when monaitoring started").</li>
           </ul>
+
+          <h2 id="images">Container images</h2>
+          <p>
+            With <code>images.enabled</code>, the <b>Images</b> page lists every Podman or Docker image on the host with its
+            tag, image ID, age, size and the containers that use it, read every 5 min over the same sockets as the
+            containers detector (GET requests only). Two things are flagged:
+          </p>
+          <ul>
+            <li><b>Recreate needed</b>: a container still runs an older image than its tag now points to (pulled again, never recreated). No network needed.</li>
+            <li><b>Update available</b>, with <code>images.registry_check</code>: the registry has a different image for the tag. One HEAD request for the tag's manifest (Docker Hub, GHCR, Quay, MCR and other registries with anonymous pull tokens), compared with the image's local repo digests. Nothing is pulled. Each tag is checked at most every 12 h, a failed check is retried after 1 h, at most 20 checks run per pass, 1 s apart, and the results survive a restart. Docker Hub does not count HEAD requests against its pull limit.</li>
+          </ul>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Status</th><th>Means</th></tr></thead>
+            <tbody>
+              <tr><td><code>up_to_date</code></td><td>the registry's digest is one of the image's local digests for that repository (multi-arch: Docker keeps the index digest, Podman the index and the platform one; either matches)</td></tr>
+              <tr><td><code>update_available</code></td><td>the registry has another image for the tag</td></tr>
+              <tr><td><code>pinned</code></td><td>referenced by digest (<code>image@sha256:...</code>): never changes</td></tr>
+              <tr><td><code>local</code></td><td>built or loaded here (Podman's <code>localhost/...</code>), or from a registry on this host: nothing to compare with</td></tr>
+              <tr><td><code>unchecked</code></td><td>the registry check is off, or has not reached this tag yet</td></tr>
+              <tr><td><code>unknown</code></td><td>the check failed (private image, rate limit, unreachable registry); the reason is shown</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Neither status opens an incident: an outdated image is not an outage. They show on the Images page, in a card on
+            the overview, through <code>GET /api/images</code> and as the metrics <code>monaitoring_images</code> and
+            <code>monaitoring_containers_recreate_needed</code>. With a socket proxy, set <code>IMAGES=1</code> next to
+            <code>CONTAINERS=1</code>. Private registries show as <code>unknown</code> for now.
+          </p>
 
           <h2 id="alerts">How alerts behave</h2>
           <ul>
@@ -1157,6 +1191,8 @@ scrape_configs:
               <tr><td><code>monaitoring_discovered_probes</code></td><td>gauge</td><td></td><td>Probe targets found in the proxies' routes.</td></tr>
               <tr><td><code>monaitoring_heartbeat_last_success_timestamp_seconds</code></td><td>gauge</td><td></td><td>Last successful dead-man's-switch ping (after the first one).</td></tr>
               <tr><td><code>monaitoring_digest_last_sent_timestamp_seconds</code></td><td>gauge</td><td></td><td>Last daily digest (only with <code>digest.enabled</code>).</td></tr>
+              <tr><td><code>monaitoring_images</code></td><td>gauge</td><td><code>status</code> (up_to_date, update_available, pinned, local, unchecked, unknown)</td><td>Container images by status (only with <code>images.enabled</code>).</td></tr>
+              <tr><td><code>monaitoring_containers_recreate_needed</code></td><td>gauge</td><td></td><td>Containers running an older image than their tag points to (only with <code>images.enabled</code>).</td></tr>
             </tbody>
           </table></div>
           <p>
@@ -1228,7 +1264,7 @@ scrape_configs:
             vitals. A service with a <a href="#links">link</a> has an open button that opens it in a new tab; the tile
             itself opens the service's page, which lists its links under <b>Open</b>. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
             evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
-            keeps past daily digests, and <b>Settings</b> shows the effective config, the notifiers and the admin token
+            keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers and the admin token
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
           </p>
           <p>
@@ -1273,6 +1309,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
               <tr><td><code>GET /api/stream</code></td><td>open</td><td>Server-Sent Events for live updates.</td></tr>
               <tr><td><code>POST /api/events</code></td><td>app token</td><td>Report an event from your app (below).</td></tr>
+              <tr><td><code>GET /api/images</code></td><td>open</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code> and counts per status (<code>enabled: false</code> when <code>images.enabled</code> is off).</td></tr>
               <tr><td><code>GET /metrics</code></td><td>open, or <code>metrics.token_file</code></td><td>Prometheus / OpenMetrics exposition, when <code>metrics.enabled</code> (<a href="#metrics">catalogue</a>).</td></tr>
             </tbody>
           </table></div>
@@ -1359,6 +1396,10 @@ auth:
           <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
           <h4>No container incidents</h4>
           <p>Check <code>detectors.containers.sockets</code> and that the service can read the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy.</p>
+          <h4>The Images page says "refused the image list (HTTP 403)"</h4>
+          <p>A socket proxy in front of the container API needs <code>IMAGES=1</code> next to <code>CONTAINERS=1</code> (see <code>packaging/container/compose.yaml</code>).</p>
+          <h4>Every image shows "unchecked" or "unknown"</h4>
+          <p><code>unchecked</code>: set <code>images.registry_check: true</code>; checks then run 20 per pass every <code>interval_s</code>. <code>unknown</code>: the reason is under the status; a private image needs credentials, which are not supported yet.</p>
           <h4>A service has no link, or the wrong scheme</h4>
           <p>Discovered links need <code>discovery.caddy</code> or <code>discovery.traefik</code> on, and go only to the probe of that upstream and to a unit or container with exactly the same name (<code>jellyfin.service</code>, container <code>jellyfin</code>). For other names, or when the proxy's scheme is judged wrong (for example TLS ended by another proxy in front), set <code>link:</code> on the probe or an entry in <code>links:</code>; it replaces the discovered links.</p>
           <h4>"N errors in 5 min" for a healthy container (<code>podman-*.service</code>, <code>docker.service</code>)</h4>

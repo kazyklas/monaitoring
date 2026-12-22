@@ -8,7 +8,7 @@ import { StatusMark } from "@/components/status";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ago, bytes, duration, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
-import type { Overview, Service, Vitals } from "@/lib/types";
+import type { ImagesReport, Overview, Service, Vitals } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function OverviewPage() {
@@ -70,6 +70,7 @@ export function OverviewPage() {
             </section>
           )}
           <HostPanel vitals={data.vitals} host={data.host} />
+          <ImagesCard />
           {!data.diagnosis_enabled && (
             <p className="px-1 text-xs text-fg-2">
               AI diagnosis is off: set <code className="num">models.default</code> in the config.
@@ -368,6 +369,46 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
               )}
             </dl>
           </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ImagesCard() {
+  const { data } = useLiveQuery<ImagesReport>("/api/images", ["images"]);
+  if (!data?.enabled) return null;
+  const updates = data.counts.update_available;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Images</CardTitle>
+        <Link to="/images" className="text-xs font-medium text-accent hover:underline">
+          View all
+        </Link>
+      </CardHeader>
+      <CardContent>
+        {data.error ? (
+          <p className="text-sm text-bad">{data.error}</p>
+        ) : (
+          <dl className="grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
+              <dt className="text-fg-2">Images</dt>
+              <dd className="num mt-0.5 text-sm text-fg">{data.images.length}</dd>
+            </div>
+            <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
+              <dt className="text-fg-2">Updates</dt>
+              <dd className={cn("num mt-0.5 text-sm", updates > 0 ? "text-warn" : "text-fg")}>
+                {data.registry_check ? updates : "-"}
+              </dd>
+            </div>
+            <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
+              <dt className="text-fg-2">Recreate</dt>
+              <dd className={cn("num mt-0.5 text-sm", data.recreate_count > 0 ? "text-warn" : "text-fg")}>
+                {data.recreate_count}
+              </dd>
+            </div>
+          </dl>
         )}
       </CardContent>
     </Card>

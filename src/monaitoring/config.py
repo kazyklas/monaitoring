@@ -725,6 +725,22 @@ class MetricsConfig(_Section):
             return ""
 
 
+class ImagesConfig(_Section):
+    """The Images page: the container images on this host (through the sockets of
+    `detectors.containers`), the containers using each, containers still running an older
+    image than their tag points to, and, opt-in, whether the registry has a newer image for
+    the tag. Nothing is pulled or changed; the registry check sends HEAD requests only."""
+
+    enabled: bool = False
+    interval_s: float = Field(default=300, ge=30)  # local image list refresh
+    # Opt-in: ask the registry (Docker Hub, GHCR, Quay, ...) for the tag's current digest.
+    # The only part of this feature that talks to the internet.
+    registry_check: bool = False
+    # Between two registry checks of one image tag (12 h by default).
+    check_interval_s: float = Field(default=43200, ge=3600, le=7 * 86400)
+    ignore: list[str] = Field(default_factory=list)  # image references, fnmatch patterns
+
+
 class RetentionConfig(_Section):
     probe_days: int = 7
     probe_hourly_days: int = 90
@@ -749,6 +765,7 @@ class Config(_Section):
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     nixos: NixosConfig = Field(default_factory=NixosConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
+    images: ImagesConfig = Field(default_factory=ImagesConfig)
     # Dashboard links per service name (`jellyfin`, `nas.service`, a container name): one URL
     # or a list. Replaces the links found by discovery for that service; [] hides them.
     links: dict[LinkName, list[HttpUrl]] = Field(default_factory=dict)
