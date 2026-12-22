@@ -28,11 +28,27 @@ self:
 }:
 let
   cfg = config.services.monaitoring;
+  repo = cfg.nixosRepo;
   yaml = pkgs.formats.yaml { };
   stateDir = "/var/lib/monaitoring";
+  # The repository token is handed over by systemd (LoadCredential), so its file may stay
+  # readable by root only (agenix, sops-nix).
+  repoTokenPath = "/run/credentials/monaitoring.service/nixos-token";
+  repoSettings = lib.optionalAttrs repo.enable {
+    nixos = lib.filterAttrs (_: v: v != null) {
+      enabled = true;
+      repo = repo.url;
+      inherit (repo) branch path;
+      token_file = if repo.tokenFile != null then repoTokenPath else null;
+      pr_enabled = repo.pullRequests;
+      inherit (repo) forge;
+      api_url = repo.apiUrl;
+    };
+  };
   generated = yaml.generate "monaitoring.yaml" (
-    lib.recursiveUpdate { server.state_dir = stateDir; } cfg.settings
+    lib.recursiveUpdate (lib.recursiveUpdate { server.state_dir = stateDir; } repoSettings) cfg.settings
   );
+  needsGit = repo.enable || (cfg.settings.nixos.enabled or false);
   configPath = if cfg.configFile != null then cfg.configFile else generated;
   exe = lib.getExe cfg.package;
 
@@ -141,9 +157,102 @@ in
       example = lib.literalExpression "[ pkgs.claude-code config.hardware.nvidia.package.bin ]";
       description = "Extra programs on the service's PATH (claude-code, nvidia-smi).";
     };
+
+    nixosRepo = {
+      enable = lib.mkEnableOption ''
+        linking the NixOS configuration repository this host is built from: the model reads
+        it (evidence and read-only tools) to see how the failing service is configured
+      '';
+
+      url = lib.mkOption {
+        type = lib.types.str;
+        example = "https://github.com/me/nixos-config";
+        description = ''
+          The repository: an https:// URL (GitHub, GitLab or Gitea/Forgejo for pull
+          requests), or file:// for a
+          repository on this host. No credentials in the URL: use `tokenFile`.
+        '';
+      };
+
+      branch = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "main";
+        description = "The branch this host is built from (default: the remote's default branch).";
+      };
+
+      path = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "hosts/beast";
+        description = "Where this host's configuration lives in the repository (a hint for the model).";
+      };
+
+      tokenFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/run/agenix/monaitoring-github-token";
+        description = ''
+          A file holding a token, for a private repository and for pull requests. GitHub: a
+          fine-grained token with Contents and Pull requests read/write on this repository.
+          GitLab: a project access token (Developer role) with the `api` scope. Gitea/Forgejo:
+          an access token with repository read/write. Passed to the service with
+          LoadCredential, so it may be readable by root only.
+          Never put the token in the URL or in `settings`.
+        '';
+      };
+
+      pullRequests = lib.mkEnableOption ''
+        pull requests: the tier 2 model may push a proposed fix to a new branch
+        (monaitoring/<host>/incident-<id>, never the default branch, never forced) and open a
+        pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) for you to review.
+        Needs `tokenFile` and an https:// URL
+      '';
+
+      forge = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.enum [
+            "github"
+            "gitlab"
+            "gitea"
+          ]
+        );
+        default = null;
+        example = "gitea";
+        description = ''
+          Where pull requests are opened (`gitea` covers Forgejo). Default: detected from the
+          URL's host (github.com; gitlab.com or a host with "gitlab" in it; codeberg.org or a
+          host with "gitea"/"forgejo" in it). Set it for any other self-hosted instance.
+        '';
+      };
+
+      apiUrl = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "https://git.example.org/api/v4";
+        description = ''
+          The forge's API root, for a self-hosted instance where it is not the usual one
+          (https://HOST/api/v3 for GitHub Enterprise, /api/v4 for GitLab, /api/v1 for
+          Gitea/Forgejo).
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !repo.pullRequests || (repo.enable && repo.tokenFile != null);
+        message = "services.monaitoring.nixosRepo.pullRequests needs nixosRepo.enable and nixosRepo.tokenFile";
+      }
+    ];
+    warnings = lib.optional (repo.enable && cfg.configFile != null) ''
+      services.monaitoring.nixosRepo is set together with configFile: settings are not generated,
+      so add the `nixos:` section to your config file yourself${
+        lib.optionalString (repo.tokenFile != null) " (token_file: ${repoTokenPath})"
+      }.
+    '';
+
     users.groups.monaitoring = { };
     users.users.monaitoring = {
       isSystemUser = true;
@@ -161,24 +270,29 @@ in
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       restartTriggers = [ configPath ];
-      path = [ config.systemd.package ] ++ cfg.path; # journalctl
+      path = [ config.systemd.package ] ++ lib.optional needsGit pkgs.git ++ cfg.path; # journalctl, git
       environment.HOME = stateDir; # claude-code keeps its login here
-      serviceConfig = hardening // {
-        ExecStart = "${exe} run --config ${configPath}";
-        EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
-        Restart = "on-failure";
-        RestartSec = 5;
-        User = "monaitoring";
-        Group = "monaitoring";
-        StateDirectory = "monaitoring";
-        StateDirectoryMode = "0700";
-        ProtectHome = "read-only";
-        RestrictAddressFamilies = [
-          "AF_INET"
-          "AF_INET6"
-          "AF_UNIX"
-        ];
-      };
+      serviceConfig =
+        hardening
+        // {
+          ExecStart = "${exe} run --config ${configPath}";
+          EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
+          Restart = "on-failure";
+          RestartSec = 5;
+          User = "monaitoring";
+          Group = "monaitoring";
+          StateDirectory = "monaitoring";
+          StateDirectoryMode = "0700";
+          ProtectHome = "read-only";
+          RestrictAddressFamilies = [
+            "AF_INET"
+            "AF_INET6"
+            "AF_UNIX"
+          ];
+        }
+        // lib.optionalAttrs (repo.enable && repo.tokenFile != null) {
+          LoadCredential = "nixos-token:${repo.tokenFile}";
+        };
     };
 
     systemd.services."monaitoring-report@" = lib.mkIf cfg.reportFailures {

@@ -59,8 +59,10 @@ from .models import (
     UserState,
     utcnow,
 )
+from .nixos_repo import NixosRepo
 from .notifiers import Outbox, build_notifiers
 from .providers import McpSessions, ProviderError, build_provider
+from .redact import Redactor
 from .store import Store
 from .tools import ToolBox
 
@@ -121,6 +123,16 @@ class Monitor:
         self.tls: TlsDetector | None = None
         self._build_detectors()
         unit_props = units if hasattr(units, "unit_properties") else None
+        self.nixos: NixosRepo | None = (
+            NixosRepo(
+                config.nixos,
+                config.server.state_dir,
+                client,
+                lambda: Redactor.from_files(config.redact.files),
+            )
+            if config.nixos.enabled
+            else None
+        )
         self.collector = Collector(
             config,
             store,
@@ -128,6 +140,7 @@ class Monitor:
             units=unit_props,  # type: ignore[arg-type]
             vitals=self.vitals_reader,
             containers=self.containers,
+            nixos=self.nixos,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -140,6 +153,7 @@ class Monitor:
             vitals=VitalsReader(self.disk_paths),
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
+            nixos=self.nixos,
         )
         models = config.models
 
@@ -590,6 +604,7 @@ class Settings(BaseModel):
     heartbeat: bool = False
     tools: list[str] = []
     containers: str | None = None
+    nixos: dict[str, Any] | None = None
 
 
 class Digest(BaseModel):
@@ -676,6 +691,8 @@ def create_app(
                 tasks.append(asyncio.create_task(monitor.digest_forever()))
             if config.heartbeat.url or config.heartbeat.url_file:
                 tasks.append(asyncio.create_task(monitor.heartbeat_forever()))
+            if monitor.nixos is not None:
+                tasks.append(asyncio.create_task(monitor.nixos.refresh_forever()))
         if db.interrupted_diagnoses():
             log.info("marked diagnoses interrupted by the last restart as failed")
         try:
@@ -874,6 +891,7 @@ def create_app(
             containers="connected"
             if monitor.containers is not None and monitor.containers.available
             else None,
+            nixos=monitor.nixos.status() if monitor.nixos is not None else None,
         )
 
     @app.post("/api/notify/test")
@@ -1099,7 +1117,7 @@ async def _mcp_handle(session: Any, msg: Any) -> dict[str, Any] | None:
         result = {
             "tools": [
                 {"name": s.name, "description": s.description, "inputSchema": s.parameters}
-                for s in session.toolbox.specs()
+                for s in session.specs()
             ]
         }
     elif method == "tools/call":

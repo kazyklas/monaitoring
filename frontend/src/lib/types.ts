@@ -106,6 +106,8 @@ export interface DiagnosisResult {
   suggested_fix: string[];
   verify: string[];
   affected: string[];
+  /** A pull request with a proposed fix on the linked NixOS repository (tier 2). */
+  pull_request?: string | null;
 }
 
 export interface ProviderInfo {
@@ -240,4 +242,18 @@ export interface Settings {
   heartbeat: boolean;
   tools: string[];
   containers: string | null;
+  nixos: NixosRepoStatus | null;
+}
+
+export interface NixosRepoStatus {
+  repo: string;
+  branch: string | null;
+  path: string | null;
+  commit: string | null;
+  fetched_at: string | null;
+  error: string | null;
+  pr_enabled: boolean;
+  forge: "github" | "gitlab" | "gitea" | null;
+  prs_today: number;
+  max_prs_per_day: number;
 }

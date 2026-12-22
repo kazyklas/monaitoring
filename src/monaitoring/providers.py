@@ -112,7 +112,7 @@ class OpenAIProvider:
         key = _read_key(self.cfg)
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        use_tools = tools is not None and self._tools_ok and bool(tools.toolbox.specs())
+        use_tools = tools is not None and self._tools_ok and bool(tools.specs())
         tokens: int | None = None
         rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
         for _ in range(rounds):
@@ -134,7 +134,7 @@ class OpenAIProvider:
                             "parameters": s.parameters,
                         },
                     }
-                    for s in tools.toolbox.specs()
+                    for s in tools.specs()
                 ]
                 body["tool_choice"] = "none" if tools.exhausted else "auto"
             use_json = json_output and self._json_mode and not use_tools
@@ -218,7 +218,7 @@ class AnthropicProvider:
             base_url=str(self.cfg.url) if self.cfg.url else None,
             timeout=self.cfg.timeout_s,
         )
-        specs = tools.toolbox.specs() if tools is not None else []
+        specs = tools.specs() if tools is not None else []
         tool_defs = [
             {"name": s.name, "description": s.description, "input_schema": s.parameters}
             for s in specs

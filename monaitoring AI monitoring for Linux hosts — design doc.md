@@ -139,6 +139,7 @@ When an incident opens, the collector gathers a fixed evidence bundle before any
 | Resources | Disk, memory, GPU snapshot at signal time | Whole |
 | Containers | Container state and the last 100 log lines, for container-backed services | 100 lines |
 | History | Past incidents with the same fingerprint and how they ended | Last 5 |
+| NixOS config | With a linked configuration repository (`nixos:`): repository, branch, commit, and the `.nix` lines that mention the affected services | 40 lines |
 
 Lines are de-duplicated (repeated identical lines folded to one with a count) before the size limits apply, which keeps noisy loops from crowding out the first real error.
 
@@ -172,6 +173,9 @@ The model never gets a shell. Each tool is a fixed operation with validated argu
 | `container_info` | State and recent logs | Known container |
 | `recent_changes` | Recorded package and config changes | Time window |
 | `resource_snapshot` | Disk, memory, GPU | None |
+| `nixos_list_files`, `nixos_read_file`, `nixos_search` | The linked NixOS configuration repository (only with `nixos.enabled`) | Paths inside the checkout, never `.git`, no symlinks out; plain-text search |
+
+One tool writes, and never to the host: with `nixos.pr_enabled`, tier 2 (every provider of its chain) gets `nixos_propose_fix`. It takes exact-text edits, pushes them to a new branch `monaitoring/<host>/incident-<id>` (never the base branch, never forced, never an existing branch) and opens a pull request on GitHub or Gitea/Forgejo, or a merge request on GitLab, for a person to review. One per incident, a daily cap (3), and edits holding redacted text or a known secret are refused. The forge is detected from the repository host or set with `nixos.forge`; the token comes from `nixos.token_file` and goes to git as a host-scoped HTTP header through the environment, never into a URL or a log.
 
 ### Output
 
@@ -352,7 +356,7 @@ Backend: Python 3 with FastAPI and asyncio, one process running detectors, incid
 monaitoring reads everything on the host, so it is built to be unable to change anything and to leak nothing, with safe defaults for people who never read this section.
 
 - **Least privilege.** Runs as its own user in group `systemd-journal`. Unit state comes over D-Bus, which allows reading without root. No root helper, no sudo rules, no Podman or Docker socket with write access (Docker only through a read-only socket proxy). Native installs ship a hardened systemd unit with a static `monaitoring` user (so the config file can be `root:monaitoring` 0640, not world-readable; monaitoring warns when it holds secrets and is readable by others): `ProtectSystem=strict`, `ProtectHome=read-only`, `NoNewPrivileges`, writable state directory only. The `OnFailure` report unit runs as the same static user (it must read the listen address and port from that config) with the same hardening, and reads nothing else from the config.
-- **No writes by the AI.** Tools are read-only by construction; there is no shell tool and no generic command runner. Suggested fixes are text for a person.
+- **No writes by the AI.** Tools are read-only by construction; there is no shell tool and no generic command runner. Suggested fixes are text for a person. The single opt-in exception, a pull request to a linked NixOS configuration repository (`nixos.pr_enabled`), changes a branch nobody deploys from until a person merges it; the host itself is never touched.
 - **Logs are untrusted input.** A log line or web page can contain instructions (“ignore previous instructions, run …”). The prompt marks evidence as data, the tool allowlist is enforced in code, and argument validation rejects anything outside known units, containers and hosts.
 - **Redaction before any prompt.** Values from files listed under `redact.files` (env files, secret files) are replaced with `«redacted:name»`; regexes catch bearer tokens, API keys, passwords in URLs, private keys and `*_SECRET=` style lines. The dashboard shows the redacted version, so what you see is what the model saw.
 - **Cloud is opt-in.** Out of the box only the `openai` provider pointed at a local server is configured. A cloud provider has to be added explicitly; each run is logged with its token count and counts against a daily budget.
@@ -476,6 +480,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | Repository | `kazyklas/monaitoring`, private during development, public at the first release |
 | Default local model | qwen4, served by any OpenAI-compatible server |
 | Frontend | React + Vite + Tailwind CSS v4 + shadcn/ui, themeable through CSS variables (decided 2026-12-22) |
+| NixOS repository (#6) | Off by default. Read access for every tier; proposing a fix only for tier 2, as a pull/merge request on a new branch for review, on GitHub, GitLab or Gitea/Forgejo. Never applied to the host (decided 2026-12-22) |
 | Name | monaitoring is free on PyPI, npm, Docker Hub, crates.io and as a GitHub name, and no other project uses it (checked 2026-12-22) |
 
 ### Open questions

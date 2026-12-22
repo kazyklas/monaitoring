@@ -18,7 +18,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -28,6 +28,9 @@ from .detectors.dns import SystemResolver, make_resolver
 from .evidence import format_vitals, newest
 from .host import NIX_PROFILES, Journal, VitalsReader, recent_changes
 from .models import utcnow
+
+if TYPE_CHECKING:
+    from .nixos_repo import NixosRepo
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +129,71 @@ SPECS: tuple[ToolSpec, ...] = (
         _schema({}),
     ),
 )
-SPEC_BY_NAME = {s.name: s for s in SPECS}
+# The NixOS configuration repository (nixos: in the config), when one is linked.
+NIXOS_SPECS: tuple[ToolSpec, ...] = (
+    ToolSpec(
+        "nixos_list_files",
+        "List files in the NixOS configuration repository this host is built from, "
+        "optionally under one directory.",
+        _schema({"path": {"type": "string", "description": "directory, relative to the root"}}),
+    ),
+    ToolSpec(
+        "nixos_read_file",
+        "Read a file of the NixOS configuration repository, with line numbers.",
+        _schema(
+            {
+                "path": {"type": "string"},
+                "start_line": {"type": "integer", "minimum": 1},
+                "lines": {"type": "integer", "minimum": 1, "maximum": 400},
+            },
+            ["path"],
+        ),
+    ),
+    ToolSpec(
+        "nixos_search",
+        "Case-insensitive plain-text search over the NixOS configuration repository "
+        "(not a regular expression), optionally under one path.",
+        _schema(
+            {"text": {"type": "string", "maxLength": 200}, "path": {"type": "string"}},
+            ["text"],
+        ),
+    ),
+)
+PROPOSE_SPEC = ToolSpec(
+    "nixos_propose_fix",
+    "Open a pull request (a merge request on GitLab) on the NixOS configuration repository "
+    "with a minimal fix for this "
+    "incident, on a new branch, for a person to review. At most once per incident. Each edit "
+    "replaces `old` (exact text that occurs once in the file) with `new`; an empty `old` "
+    "creates a new file.",
+    _schema(
+        {
+            "title": {"type": "string", "maxLength": 120},
+            "body": {
+                "type": "string",
+                "description": "what broke, the cause (with evidence), what the change does, "
+                "and how to verify it after deploying",
+            },
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 20,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old": {"type": "string"},
+                        "new": {"type": "string"},
+                    },
+                    "required": ["path", "old", "new"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        ["title", "body", "edits"],
+    ),
+)
+SPEC_BY_NAME = {s.name: s for s in (*SPECS, *NIXOS_SPECS, PROPOSE_SPEC)}
 
 
 @dataclass
@@ -156,10 +223,17 @@ class ToolSession:
     toolbox: ToolBox
     max_calls: int
     calls: list[ToolCall] = field(default_factory=list)
+    incident_id: int | None = None
+    # May this run propose a fix to the NixOS repository (tier 2 only, nixos.pr_enabled)?
+    write: bool = False
+    pull_request: str | None = None  # set when a fix was proposed in this run
 
     @property
     def exhausted(self) -> bool:
         return len(self.calls) >= self.max_calls
+
+    def specs(self) -> list[ToolSpec]:
+        return self.toolbox.specs(write=self.write)
 
     async def call(self, name: str, arguments: Any) -> tuple[str, bool]:
         """Run one tool; returns (text for the model, ok). Never raises."""
@@ -169,7 +243,7 @@ class ToolSession:
             return f"tool call limit ({self.max_calls}) reached; answer with what you have", False
         started = time.monotonic()
         try:
-            text = await self.toolbox.call(name, arguments)
+            text = await self.toolbox.call(name, arguments, session=self)
             ok = True
         except ToolError as exc:
             text, ok = f"error: {exc}", False
@@ -220,7 +294,9 @@ class ToolBox:
         redact: Callable[[], Callable[[str], str]],
         public_resolvers: list[str],
         nix_profiles: Any = NIX_PROFILES,
+        nixos: NixosRepo | None = None,
     ) -> None:
+        self.nixos = nixos
         self.journal = journal
         self.units = units
         self.known_units = KnownUnits(unit_names)
@@ -232,7 +308,7 @@ class ToolBox:
         self.public_resolvers = public_resolvers
         self.nix_profiles = nix_profiles
 
-    def specs(self) -> list[ToolSpec]:
+    def specs(self, *, write: bool = False) -> list[ToolSpec]:
         out = list(SPECS)
         if self.containers is None or not self.containers.available:
             out = [s for s in out if s.name != "container_info"]
@@ -240,15 +316,37 @@ class ToolBox:
             out = [s for s in out if s.name not in {"unit_logs", "search_logs"}]
         if self.units is None:
             out = [s for s in out if s.name != "unit_status"]
+        if self.nixos is not None:
+            out += NIXOS_SPECS
+            if write and self.nixos.cfg.pr_enabled:
+                out.append(PROPOSE_SPEC)
         return out
 
-    def session(self, max_calls: int) -> ToolSession:
-        return ToolSession(self, max_calls)
+    def session(
+        self, max_calls: int, *, incident_id: int | None = None, write: bool = False
+    ) -> ToolSession:
+        return ToolSession(self, max_calls, incident_id=incident_id, write=write)
 
-    async def call(self, name: str, args: dict[str, Any]) -> str:
-        allowed = {s.name for s in self.specs()}
+    async def call(
+        self, name: str, args: dict[str, Any], *, session: ToolSession | None = None
+    ) -> str:
+        allowed = {s.name for s in (session.specs() if session else self.specs())}
         if name not in allowed:
             raise ToolError(f"unknown tool {name!r}; available: {', '.join(sorted(allowed))}")
+        if name == PROPOSE_SPEC.name:
+            assert self.nixos is not None and session is not None
+            if session.incident_id is not None and (
+                known := self.nixos.pull_request_for(session.incident_id)
+            ):
+                # A fallback provider (or a follow-up) of the same incident: never a second one.
+                session.pull_request = known
+                return f"already proposed for this incident: {known}"
+            url = await self.nixos.propose_fix(
+                session.incident_id, args.get("title"), args.get("body"), args.get("edits")
+            )
+            if url.startswith("https://"):
+                session.pull_request = url
+            return f"opened: {url}"
         handler = getattr(self, f"_t_{name}")
         text: str = await handler(args)
         text = self.redact()(text)
@@ -384,6 +482,26 @@ class ToolBox:
 
     async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:
         return format_vitals(await self.vitals.read())
+
+    async def _t_nixos_list_files(self, args: dict[str, Any]) -> str:
+        assert self.nixos is not None
+        return await asyncio.to_thread(self.nixos.list_files, str(args.get("path") or ""))
+
+    async def _t_nixos_read_file(self, args: dict[str, Any]) -> str:
+        assert self.nixos is not None
+        start = self._int(args, "start_line", 1, 1, 10_000_000)
+        lines = self._int(args, "lines", 200, 1, 400)
+        return await asyncio.to_thread(
+            self.nixos.read_file, str(args.get("path") or ""), start, lines
+        )
+
+    async def _t_nixos_search(self, args: dict[str, Any]) -> str:
+        assert self.nixos is not None
+        text = str(args.get("text", ""))
+        if not 0 < len(text) <= 200 or "\n" in text or "\x00" in text:
+            raise ToolError("text must be 1-200 characters on one line")
+        found = await asyncio.to_thread(self.nixos.search, text, str(args.get("path") or ""))
+        return found or "(no matches)"
 
 
 def tool_specs_json(specs: list[ToolSpec]) -> str:

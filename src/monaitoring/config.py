@@ -7,8 +7,10 @@ version with a newer config still starts. Typos are caught by the warning.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -384,6 +386,132 @@ class HeartbeatConfig(_Section):
     interval_s: float = Field(default=60, ge=10)
 
 
+Forge = Literal["github", "gitlab", "gitea"]
+
+
+def detect_forge(host: str) -> Forge | None:
+    """The forge behind a repository host, when the name gives it away."""
+    host = host.lower()
+    if host == "github.com":
+        return "github"
+    if host == "gitlab.com" or "gitlab" in host:
+        return "gitlab"
+    if host == "codeberg.org" or "gitea" in host or "forgejo" in host:
+        return "gitea"
+    return None
+
+
+class NixosConfig(_Section):
+    """The NixOS configuration repository this host is built from. The model may read it
+    (as evidence and through read-only tools), and with `pr_enabled` the tier 2 model may
+    open a pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) with a proposed fix
+    on a new branch. Nothing is ever applied to the host, and the default branch is never
+    pushed to."""
+
+    enabled: bool = False
+    # https URL (GitHub, GitLab or Gitea/Forgejo for pull requests), or file:// for a
+    # repository on this host. Credentials never go in the URL: use token_file.
+    repo: str | None = Field(default=None, max_length=500)
+    branch: str | None = None  # default: the remote's default branch
+    # Where this host's configuration lives in the repository, e.g. hosts/beast. A hint for
+    # the model; the whole repository stays readable (shared modules live elsewhere).
+    path: str | None = Field(default=None, max_length=300)
+    # A token for a private repository and for pull requests, read at use time. GitHub: a
+    # fine-grained token with Contents and Pull requests read/write on this repository.
+    # GitLab: a project access token (Developer) with the `api` scope. Gitea/Forgejo: an
+    # access token with repository read/write.
+    token_file: Path | None = None
+    pr_enabled: bool = False
+    # Where pull requests are opened. Default: detected from the repository host
+    # (github.com, gitlab.com or a host with "gitlab" in it, codeberg.org or a host with
+    # "gitea"/"forgejo" in it); set it for any other self-hosted instance.
+    forge: Forge | None = None
+    # The forge's API root, for self-hosted instances where it is not the usual one:
+    # https://api.github.com (or https://HOST/api/v3), https://HOST/api/v4 (GitLab),
+    # https://HOST/api/v1 (Gitea/Forgejo).
+    api_url: HttpUrl | None = None
+    max_prs_per_day: int = Field(default=3, ge=1, le=50)
+    refresh_s: float = Field(default=900, ge=60)  # how often the checkout is fetched
+
+    @field_validator("repo")
+    @classmethod
+    def _repo_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+        except ValueError:
+            raise ValueError("repo must be an https:// or file:// URL") from None
+        if parts.scheme not in ("https", "file"):
+            raise ValueError("repo must be an https:// or file:// URL")
+        if parts.scheme == "https" and not parts.hostname:
+            raise ValueError("repo needs a host")
+        if parts.username or parts.password:
+            raise ValueError("no credentials in repo: put the token in token_file")
+        if parts.query or parts.fragment:
+            raise ValueError("repo must not have a query or fragment")
+        return value
+
+    @field_validator("branch")
+    @classmethod
+    def _branch_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if (
+            not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", value)
+            or value.startswith(("-", "/"))
+            or ".." in value
+        ):
+            raise ValueError("branch must be a plain branch name, e.g. main")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _relative(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip().strip("/")
+        if "\x00" in value or any(p in ("..", ".git") for p in value.split("/")):
+            raise ValueError("path must be relative to the repository root")
+        return value or None
+
+    @model_validator(mode="after")
+    def _complete(self) -> NixosConfig:
+        if self.enabled and not self.repo:
+            raise ValueError("nixos.enabled needs `repo`")
+        if self.pr_enabled:
+            if not self.enabled:
+                raise ValueError("nixos.pr_enabled needs nixos.enabled")
+            if not (self.repo or "").startswith("https://"):
+                raise ValueError("nixos.pr_enabled needs an https:// repo")
+            if self.token_file is None:
+                raise ValueError("nixos.pr_enabled needs token_file (a token that can push)")
+            forge = self.effective_forge()
+            if forge is None:
+                raise ValueError(
+                    "nixos.pr_enabled: cannot tell the forge from the repo host; "
+                    "set nixos.forge to github, gitlab or gitea"
+                )
+            segments = self.repo_segments()
+            if len(segments) < 2 or (forge != "gitlab" and len(segments) != 2):
+                raise ValueError(
+                    "nixos.repo must be https://HOST/OWNER/REPO"
+                    + (" (or HOST/GROUP/.../PROJECT)" if forge == "gitlab" else "")
+                )
+        if self.api_url is not None and self.api_url.scheme != "https":
+            raise ValueError("nixos.api_url must be https://")
+        return self
+
+    def repo_segments(self) -> list[str]:
+        """owner/repo (or GitLab group/subgroup/project) from the repository URL."""
+        path = urlsplit(self.repo or "").path.strip("/").removesuffix(".git")
+        return [seg for seg in path.split("/") if seg]
+
+    def effective_forge(self) -> Forge | None:
+        return self.forge or detect_forge(urlsplit(self.repo or "").hostname or "")
+
+
 class MetricsConfig(_Section):
     """Prometheus / OpenMetrics exposition on GET /metrics, for Prometheus, VictoriaMetrics,
     Grafana Alloy or an OpenTelemetry Collector (prometheus receiver) to scrape."""
@@ -426,6 +554,7 @@ class Config(_Section):
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
+    nixos: NixosConfig = Field(default_factory=NixosConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
 
     @field_validator("probes")
@@ -451,6 +580,14 @@ class Config(_Section):
         tokens = [a.token for a in self.apps]
         if len(set(tokens)) != len(tokens):
             raise ValueError("two apps share a token")
+        return self
+
+    @model_validator(mode="after")
+    def _redact_repo_token(self) -> Config:
+        """The repository token is redacted like any other secret file, everywhere."""
+        token = self.nixos.token_file
+        if token is not None and token not in self.redact.files:
+            self.redact.files.append(token)
         return self
 
 

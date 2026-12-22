@@ -120,3 +120,14 @@ def test_metrics_are_off_by_default_and_parse(tmp_path: Path) -> None:
     token.unlink()
     assert config.metrics.token() == ""
     assert parse_config({"metrics": {"enabled": True}}).metrics.token() is None
+
+
+def test_nixos_repo_is_off_by_default_and_typos_warn(caplog: pytest.LogCaptureFixture) -> None:
+    """More nixos: validation lives in tests/test_nixos_repo.py."""
+    cfg = Config()
+    assert not cfg.nixos.enabled and not cfg.nixos.pr_enabled and cfg.nixos.forge is None
+    with caplog.at_level(logging.WARNING):
+        parse_config({"nixos": {"enabled": False, "pr_enable": True}})
+    assert "nixos.pr_enable" in caplog.text
+    with pytest.raises(ConfigError, match="forge"):
+        parse_config({"nixos": {"forge": "bitbucket"}})

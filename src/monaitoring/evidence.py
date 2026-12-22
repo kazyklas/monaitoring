@@ -7,12 +7,13 @@ the first real error out of the window.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from .config import Config
 from .containers import ContainerClient, describe_container
@@ -20,6 +21,9 @@ from .host import NIX_PROFILES, Journal, Vitals, VitalsReader, recent_changes
 from .models import Incident
 from .redact import Redactor
 from .store import Store
+
+if TYPE_CHECKING:
+    from .nixos_repo import NixosRepo
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +39,7 @@ UNIT_SOURCES = ("systemd", "systemd-restart", "journal")
 # Order is the order the model (and the dashboard) sees.
 PARTS = (
     "site_notes",
+    "nixos_config",
     "signals",
     "unit_state",
     "unit_logs",
@@ -147,7 +152,9 @@ class Collector:
         vitals: VitalsReader | None = None,
         nix_profiles: Path | None = None,
         containers: ContainerClient | None = None,
+        nixos: NixosRepo | None = None,
     ) -> None:
+        self.nixos = nixos
         self.config = config
         self.store = store
         self.journal = journal or Journal()
@@ -180,6 +187,7 @@ class Collector:
 
         steps: dict[str, Callable[[], Awaitable[str]]] = {
             "site_notes": self._async(self.site_notes),
+            "nixos_config": lambda: self._nixos_config(units + containers + probes),
             "signals": self._async(lambda: self._signals(incident)),
             "unit_state": lambda: self._unit_state(units),
             "unit_logs": lambda: self._unit_logs(units, start, now),
@@ -203,6 +211,11 @@ class Collector:
             if text:
                 parts[name] = redact(text)
         return parts
+
+    async def _nixos_config(self, subjects: list[str]) -> str:
+        if self.nixos is None:
+            return ""
+        return await asyncio.to_thread(self.nixos.context, subjects)
 
     @staticmethod
     def _async(fn: Callable[[], str]) -> Callable[[], Awaitable[str]]:

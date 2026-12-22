@@ -195,7 +195,7 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#shield" /></svg></span>
               <h3>Read-only, by design</h3>
               <p>
-                The model never gets a shell. Tier 2 gets eight read-only tools, and monaitoring checks every argument in code. Secrets
+                The model never gets a shell. Tier 2 gets read-only tools, and monaitoring checks every argument in code. Secrets
                 are redacted before anything is stored or sent.
               </p>
             </article>
@@ -230,6 +230,15 @@
                 A morning summary of the last 24 h, a ping to an outside dead-man's switch, and opt-in
                 <a href="/docs/#metrics">Prometheus / OpenTelemetry metrics</a> on <code>/metrics</code> for the stack
                 you already run.
+              </p>
+            </article>
+            <article class="card glass">
+              <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#code" /></svg></span>
+              <h3>Knows your NixOS config</h3>
+              <p>
+                Link the repository your host is built from, and the model reads how the failing service is actually
+                configured. Opt in, and it opens a pull request on GitHub, GitLab, Gitea or Forgejo with the fix for you
+                to review: a new branch, never your main branch, never the host.
               </p>
             </article>
           </div>
@@ -365,6 +374,8 @@ services.monaitoring = {
     discovery.caddy.enabled = true;
     notify = [ { type = "ntfy"; url = "https://ntfy.sh/my-topic"; token_file = "/run/agenix/ntfy"; } ];
   };
+  # Optional: the repository this host is built from, as context for the model.
+  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
 };</pre>
               </div>
             </div>
@@ -472,6 +483,12 @@ models:
         api_key_env: OPENAI_API_KEY
       - provider: anthropic
         api_key_file: /etc/monaitoring/anthropic-key
+
+nixos:                               # the repo this host is built from
+  enabled: true
+  repo: https://github.com/me/nixos-config
+  path: hosts/beast
+  # pr_enabled: true                 # tier 2 may open a PR (GitHub, GitLab, Gitea)
 
 digest:
   enabled: true

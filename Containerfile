@@ -21,9 +21,10 @@ COPY --from=dashboard /dashboard src/monaitoring/web
 RUN uv sync --frozen --no-dev --no-editable --extra anthropic --extra apprise
 
 FROM docker.io/library/python:3.12-slim-bookworm
-# journalctl reads the host's journal from the mounted /var/log/journal.
+# journalctl reads the host's journal from the mounted /var/log/journal; git checks out a
+# linked NixOS configuration repository (nixos: in the config).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends systemd ca-certificates \
+ && apt-get install -y --no-install-recommends systemd ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 9130 --home-dir /data --shell /usr/sbin/nologin monaitoring \
  && mkdir -p /data /config && chown monaitoring /data

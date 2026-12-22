@@ -80,6 +80,7 @@
           <li><a href="#cfg-notify">notify &amp; notify_rules</a></li>
           <li><a href="#cfg-models">models &amp; diagnosis</a></li>
           <li><a href="#cfg-apps">apps</a></li>
+          <li><a href="#cfg-nixos">nixos</a></li>
           <li><a href="#cfg-other">redact, digest, heartbeat, metrics, retention</a></li>
         </ul>
         <h5>Concepts</h5>
@@ -90,6 +91,7 @@
           <li><a href="#tools">Read-only tools</a></li>
           <li><a href="#providers">Model providers</a></li>
           <li><a href="#fallbacks">Provider fallbacks</a></li>
+          <li><a href="#nixos-repo">NixOS repository &amp; PRs</a></li>
           <li><a href="#notifiers">Notifiers</a></li>
           <li><a href="#digest">Digest &amp; heartbeat</a></li>
           <li><a href="#metrics">Prometheus &amp; OTel metrics</a></li>
@@ -242,6 +244,8 @@ services.monaitoring = {
   };
   extraGroups = [ "podman" ];        # to read the container API socket
   path = [ pkgs.claude-code ];       # for the claude-code provider
+  # The repository this host is built from, as context for the model.
+  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
 };</pre>
           </div>
           <p>
@@ -262,6 +266,14 @@ services.monaitoring = {
                 <tr><td><code>reportFailures</code></td><td><code>true</code></td><td>Add <code>OnFailure=monaitoring-report@%n.service</code> to every service. Without it the D-Bus scan still catches failures within 30 s.</td></tr>
                 <tr><td><code>extraGroups</code></td><td><code>[ ]</code></td><td>Extra groups for the service, for example <code>podman</code> to read a container socket.</td></tr>
                 <tr><td><code>path</code></td><td><code>[ ]</code></td><td>Extra programs on the service's PATH: <code>pkgs.claude-code</code>, <code>nvidia-smi</code>.</td></tr>
+                <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section and puts git on the service's PATH). See <a href="#nixos-repo">NixOS repository</a>.</td></tr>
+                <tr><td><code>nixosRepo.url</code></td><td>required</td><td><code>https://</code> (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code>. No credentials in the URL.</td></tr>
+                <tr><td><code>nixosRepo.branch</code></td><td><code>null</code></td><td>The branch this host is built from; default: the remote's default branch.</td></tr>
+                <tr><td><code>nixosRepo.path</code></td><td><code>null</code></td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code> (a hint for the model).</td></tr>
+                <tr><td><code>nixosRepo.tokenFile</code></td><td><code>null</code></td><td>Token for a private repository and pull requests. Passed with <code>LoadCredential</code>, so the file may be root-only (agenix).</td></tr>
+                <tr><td><code>nixosRepo.pullRequests</code></td><td><code>false</code></td><td>Let tier 2 open pull requests (merge requests on GitLab) with a proposed fix. Needs <code>tokenFile</code>.</td></tr>
+                <tr><td><code>nixosRepo.forge</code></td><td><code>null</code></td><td><code>github</code>, <code>gitlab</code> or <code>gitea</code> (Forgejo too). Default: detected from the URL's host.</td></tr>
+                <tr><td><code>nixosRepo.apiUrl</code></td><td><code>null</code></td><td>The forge's API root, for a self-hosted instance where it is not the usual one.</td></tr>
               </tbody>
             </table>
           </div>
@@ -584,6 +596,33 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             </tbody>
           </table></div>
 
+          <h3 id="cfg-nixos">nixos</h3>
+          <p>
+            The NixOS configuration repository this host is built from. Off by default; see
+            <a href="#nixos-repo">NixOS repository &amp; pull requests</a> for what the model can do with it.
+          </p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>enabled</code></td><td><code>false</code></td><td>Check out the repository and give it to the model as context.</td></tr>
+              <tr><td><code>repo</code></td><td>required when enabled</td><td><code>https://</code> URL (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code> for a repository on this host. Credentials in the URL are rejected.</td></tr>
+              <tr><td><code>branch</code></td><td>the remote's default</td><td>The branch this host is built from, and the base of pull requests.</td></tr>
+              <tr><td><code>path</code></td><td>none</td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code>. A hint; the whole repository stays readable.</td></tr>
+              <tr><td><code>token_file</code></td><td>none</td><td>A token for a private repository and for pull requests, read at use time and redacted everywhere. See the token each forge needs in <a href="#nixos-repo">NixOS repository</a>.</td></tr>
+              <tr><td><code>pr_enabled</code></td><td><code>false</code></td><td>Let tier 2 open a pull request (a merge request on GitLab) with a proposed fix. Needs <code>token_file</code>, an <code>https://</code> URL and a known forge.</td></tr>
+              <tr><td><code>forge</code></td><td>detected</td><td><code>github</code> (github.com), <code>gitlab</code> (gitlab.com or a host with "gitlab" in it), <code>gitea</code> for Gitea and Forgejo (codeberg.org or a host with "gitea"/"forgejo" in it). Required with <code>pr_enabled</code> when the host gives nothing away.</td></tr>
+              <tr><td><code>api_url</code></td><td>the forge's usual root</td><td>API root for self-hosted instances: <code>https://HOST/api/v3</code> (GitHub Enterprise), <code>/api/v4</code> (GitLab), <code>/api/v1</code> (Gitea/Forgejo). Must be <code>https://</code>.</td></tr>
+              <tr><td><code>max_prs_per_day</code></td><td><code>3</code></td><td>Pull requests per 24 h, at most one per incident.</td></tr>
+              <tr><td><code>refresh_s</code></td><td><code>900</code></td><td>How often the checkout is fetched.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">nixos:
+  enabled: true
+  repo: https://github.com/me/nixos-config
+  path: hosts/beast
+  token_file: /etc/monaitoring/github-token   # private repository / pull requests
+  pr_enabled: true</pre></div>
+
           <h3 id="cfg-other">redact, digest, heartbeat, metrics, retention</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
@@ -642,13 +681,13 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h2 id="ai">AI diagnosis</h2>
           <p>With <code>models.default</code> set, every new incident gets a diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
           <ul>
-            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded), probe history, network, resources, NixOS switches in the last 24 h and past incidents of the same kind. The dashboard shows the bundle exactly as the model saw it.</li>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded), probe history, network, resources, NixOS switches in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the bundle exactly as the model saw it.</li>
             <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
             <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
             <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s) for the diagnosis and carries it; if the model is slow or fails, the plain alert goes out. Anything else about that incident releases the held push first, so order is kept.</li>
             <li><b>Tier 2</b> (<code>models.escalation</code>) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
             <li><b>Follow-up chat.</b> Ask questions on the incident page; the answers use the same evidence and the tools of the tier that diagnosed.</li>
-            <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence.</li>
+            <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="#nixos-repo">linked NixOS repository</a>, tier 2 may open a pull request for you to review.</li>
           </ul>
 
           <h3 id="tools">Read-only tools</h3>
@@ -670,7 +709,10 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             Results are redacted and size-limited, and quotes from them pass the quote check like evidence does. A run is
             limited to <code>max_tool_calls</code> (15) and <code>timeout_s</code>. Every call, with its arguments and
             result, is stored with the diagnosis and shown in the incident's <b>Tool calls</b> tab. An OpenAI-compatible
-            server that rejects function calling automatically gets one pass instead.
+            server that rejects function calling automatically gets one pass instead. With a
+            <a href="#nixos-repo">linked NixOS repository</a>, three more tools read it (<code>nixos_list_files</code>,
+            <code>nixos_read_file</code>, <code>nixos_search</code>), and with pull requests on, tier 2 gets a fourth,
+            <code>nixos_propose_fix</code>.
           </p>
 
           <h3 id="providers">Model providers</h3>
@@ -723,6 +765,42 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             a login for the user monaitoring runs as: run <code>claude setup-token</code> and put the token in
             <code>api_key_file</code>, or log in once as that user with <code>HOME=/var/lib/monaitoring</code>.
           </p>
+
+          <h3 id="nixos-repo">NixOS repository &amp; pull requests</h3>
+          <p>
+            If the host is built from a NixOS configuration repository, link it (<a href="#cfg-nixos"><code>nixos:</code></a>,
+            or <code>services.monaitoring.nixosRepo</code> on NixOS) so the model sees how the failing service is actually
+            configured. With <code>pr_enabled</code>, tier 2 may also propose a fix as a pull request (GitHub, Gitea/Forgejo) or a merge request (GitLab). Everything is off by
+            default.
+          </p>
+<div class="code"><pre data-lang="nix">services.monaitoring.nixosRepo = {
+  enable = true;
+  url = "https://github.com/me/nixos-config";
+  path = "hosts/beast";
+  tokenFile = config.age.secrets.monaitoring-github.path;   # private repos / pull requests
+  pullRequests = true;
+};</pre></div>
+          <ul>
+            <li><b>Read access.</b> A shallow checkout in <code>&lt;state_dir&gt;/nixos-repo</code>, fetched at start and every <code>refresh_s</code>. Every incident's evidence gets a <b>NixOS config</b> part: repository, branch, commit, and the <code>.nix</code> lines that mention the affected services, so even a tier 1 model without tools sees them.</li>
+            <li><b>Three read tools</b> for models with tools: <code>nixos_list_files</code>, <code>nixos_read_file</code> (with line numbers) and <code>nixos_search</code> (plain text, not a regular expression). Paths are checked in code: nothing outside the checkout, nothing under <code>.git</code>, no symlinks out. Results are redacted like every tool result.</li>
+            <li><b>Pull requests</b> (tier 2 only). <code>nixos_propose_fix</code> takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) per day. Every provider of the tier 2 chain gets the tool, fallbacks included; a fallback that tries again is told the existing link instead of opening a second request. The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
+            <li><b>The token</b> is read from <code>token_file</code> only when needed and handed to git as an HTTP Basic header scoped to the repository's host, through the environment: never in the URL, on a command line, in a git config file or in a log, scrubbed from error messages, and redacted from everything monaitoring stores or sends. Without pull requests, a read-only token is enough for a private repository.</li>
+          </ul>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Forge</th><th>Detected from</th><th>Request and API</th><th>Token</th></tr></thead>
+            <tbody>
+              <tr><td><code>github</code></td><td><code>github.com</code></td><td>Pull request through <code>https://api.github.com</code>, or <code>https://HOST/api/v3</code> for GitHub Enterprise (set <code>forge: github</code>). Git user <code>x-access-token</code>.</td><td>Fine-grained token for this repository: <b>Contents</b> and <b>Pull requests</b> read/write.</td></tr>
+              <tr><td><code>gitlab</code></td><td><code>gitlab.com</code>, or a host with <code>gitlab</code> in its name</td><td>Merge request through <code>https://HOST/api/v4</code>; nested groups work (<code>group/sub/project</code>). Git user <code>oauth2</code>.</td><td>Project (or personal) access token with the <b><code>api</code></b> scope and the Developer role.</td></tr>
+              <tr><td><code>gitea</code></td><td><code>codeberg.org</code>, or a host with <code>gitea</code> or <code>forgejo</code> in its name</td><td>Pull request through <code>https://HOST/api/v1</code>; Forgejo is the same API. The git user name is ignored.</td><td>Access token with <b>repository</b> read/write.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">nixos:                                  # self-hosted GitLab with its API behind a prefix
+  enabled: true
+  repo: https://git.example.org/infra/nixos/hosts
+  forge: gitlab
+  api_url: https://git.example.org/gitlab/api/v4
+  token_file: /etc/monaitoring/gitlab-token
+  pr_enabled: true</pre></div>
 
           <h2 id="notifiers">Notifiers</h2>
           <p><code>ntfy</code>, <code>gotify</code>, <code>apprise</code> and <code>webhook</code>; several at once, each with a <code>min_severity</code>.</p>
@@ -976,7 +1054,7 @@ auth:
             <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. Host headers are checked to defeat DNS rebinding.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
-            <li><b>The model only reads.</b> No shell, eight fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt.</li>
+            <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
             <li><b>Secrets stay secret.</b> Redaction before storage, display and prompts; notifier and heartbeat URLs are never logged; config warnings if the file is world-readable.</li>
           </ul>
           <p>Found a vulnerability? Please report it privately through <a href="https://github.com/kazyklas/monaitoring/security/advisories/new">GitHub security advisories</a> rather than a public issue.</p>

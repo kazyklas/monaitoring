@@ -37,6 +37,8 @@ services.monaitoring = {
   };
   extraGroups = [ "podman" ];        # to read the container API socket
   path = [ pkgs.claude-code ];       # for the claude-code provider
+  # The repository this host is built from, as context for the model (see below).
+  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
   environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
 };
 ```
@@ -47,8 +49,10 @@ for monaitoring's own units). `settings` lands in the world-readable Nix store, 
 topic URL is a secret: either accept that on a single-user host, or write the whole config
 with agenix/sops-nix and set `services.monaitoring.configFile` instead. Model API keys
 go in a key file (`api_key_file`) or in `services.monaitoring.environmentFile`, read by
-`api_key_env`. `nix flake check`
-runs a VM test that fails a unit and expects the incident.
+`api_key_env`. `services.monaitoring.nixosRepo` (`enable`, `url`, `branch`, `path`,
+`tokenFile`, `pullRequests`, `forge`, `apiUrl`) links the configuration repository this host
+is built from, see [NixOS configuration repository](#nixos-configuration-repository). `nix
+flake check` runs a VM test that fails a unit and expects the incident.
 
 ### Container
 
@@ -123,7 +127,8 @@ suggested fix and commands to verify it.
 - **Evidence first.** Before any model runs, monaitoring collects a fixed bundle: your site
   notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min
   before the failure and host-wide errors around it (repeated lines folded), probe history,
-  network, resources, NixOS switches in the last 24 h and past incidents of the same kind.
+  network, resources, NixOS switches in the last 24 h, past incidents of the same kind, and
+  (with a linked NixOS repository) how the affected services are configured.
   The dashboard shows the bundle exactly as the model saw it.
 - **Redacted.** Values from `redact.files` and anything shaped like a token, password,
   password-in-URL or private key are replaced before the bundle is stored or sent.
@@ -137,7 +142,9 @@ suggested fix and commands to verify it.
   someone presses *Investigate deeper*. It has a daily budget. If it finds a different cause
   while you are still being told the thing is down, you get one "New diagnosis" push.
 - **Never acts.** The model only reads; suggested fixes are text for a person. Logs are
-  fenced as data in the prompt, and a log line cannot close that fence.
+  fenced as data in the prompt, and a log line cannot close that fence. The one opt-in
+  exception never touches the host either: with a linked NixOS repository and
+  `nixos.pr_enabled`, tier 2 may open a pull request for you to review (see below).
 
 ### Providers and fallbacks
 
@@ -193,7 +200,9 @@ reaches hosts monaitoring already probes (or loopback) and never follows a redir
 containers must be ones the container API lists. Results are redacted and size-limited, and
 quotes from them pass the quote check like evidence does. A run is limited to
 `max_tool_calls` (15) and `timeout_s` (300 s for tier 2). Every call, with its arguments and
-result, is stored with the diagnosis and shown in the incident's **Tool calls** tab.
+result, is stored with the diagnosis and shown in the incident's **Tool calls** tab. With a
+linked NixOS repository, three more tools read it, and tier 2 can propose a fix with a
+fourth when pull requests are on (see below).
 
 `tools: auto` (the default) turns tools on for tier 2 and off for tier 1, where small local
 models do better with one pass; set `tools: true` on `models.default` to give tier 1 the
@@ -218,6 +227,77 @@ at `/internal/mcp`. That endpoint answers only to a random token that exists for
 of one run. The evidence goes in on stdin. The CLI needs a login for the user monaitoring
 runs as: run `claude setup-token` anywhere and put the token in `api_key_file` (an API key
 works too), or log in once as that user with `HOME=/var/lib/monaitoring`.
+
+### NixOS configuration repository
+
+If the host is built from a NixOS configuration repository, link it so the model sees how
+the failing service is actually configured, and (optionally) let tier 2 propose a fix as a
+pull request on GitHub or Gitea/Forgejo, or a merge request on GitLab. Everything is off by
+default.
+
+```yaml
+nixos:
+  enabled: true
+  repo: https://github.com/me/nixos-config   # https:// (GitHub, GitLab, Gitea/Forgejo) or file://
+  # branch: main                              # default: the remote's default branch
+  path: hosts/beast                           # where this host's configuration lives (a hint)
+  token_file: /etc/monaitoring/github-token   # private repository and pull requests
+  pr_enabled: true                            # let tier 2 open pull requests
+  # forge: gitlab                             # github | gitlab | gitea; detected from the host
+  # api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
+  # max_prs_per_day: 3
+  # refresh_s: 900
+```
+
+| Forge | Detected from | Request | Default API root | Token |
+| --- | --- | --- | --- | --- |
+| `github` | `github.com` | pull request | `https://api.github.com` (`https://HOST/api/v3` for Enterprise, with `forge: github`) | fine-grained token for this repository: **Contents** and **Pull requests** read/write |
+| `gitlab` | `gitlab.com`, or a host with `gitlab` in its name | merge request (nested groups work: `https://gitlab.com/group/sub/project`) | `https://HOST/api/v4` | project (or personal) access token with the **`api`** scope, Developer role |
+| `gitea` (Forgejo too) | `codeberg.org`, or a host with `gitea` or `forgejo` in its name | pull request | `https://HOST/api/v1` | access token with **repository** read/write |
+
+Any other host needs `forge:` set when `pr_enabled` is on (config validation says so), and
+`api_url` when the API is not at the default root, for example GitLab behind a path prefix.
+A read-only checkout works with any https or `file://` remote, whatever the forge.
+
+On NixOS use the module instead (the token is passed with `LoadCredential`, so the file may
+stay root-only, as agenix writes it; git is added to the service's PATH):
+
+```nix
+services.monaitoring.nixosRepo = {
+  enable = true;
+  url = "https://github.com/me/nixos-config";
+  path = "hosts/beast";
+  tokenFile = config.age.secrets.monaitoring-github.path;   # only for private repos / PRs
+  pullRequests = true;
+};
+```
+
+- **Read access.** monaitoring keeps a shallow checkout in `<state_dir>/nixos-repo`,
+  fetched at start and every `refresh_s`. Every incident's evidence gets a **NixOS config**
+  part: the repository, branch and commit, and the `.nix` lines that mention the affected
+  services. Models with tools also get `nixos_list_files`, `nixos_read_file` and
+  `nixos_search` (plain text, no regular expressions). Paths are checked in code: nothing
+  outside the checkout, nothing under `.git`, no symlinks out. Results are redacted like any
+  other tool result.
+- **Pull requests** (`pr_enabled`, tier 2 only). The model may call `nixos_propose_fix`
+  once per incident with exact-text edits (each `old` must occur exactly once in its file).
+  monaitoring applies them in a separate worktree on top of the newest commit, commits as
+  `monaitoring`, pushes to a new branch `monaitoring/<host>/incident-<id>` and opens a pull
+  (merge) request against the base branch. It never pushes to the base branch, never
+  force-pushes and never touches an existing branch; edits that contain redacted text or a
+  known secret value are refused, and at most `max_prs_per_day` (3) are opened. Every
+  provider of the tier 2 chain gets the tool, fallbacks included, but an incident gets one
+  request at most: a fallback that tries again is told the existing link. If the push worked
+  but opening the request failed, it is not retried. Nothing is applied to the host: you
+  review, merge and deploy. The link is shown on the diagnosis in the dashboard.
+- **The token** is read from `token_file` when it is needed, never stored in the config, and
+  given to git as an HTTP Basic header (scoped to the repository's host) through the
+  environment: never in the URL, on the command line, in a git config file or in a log. The
+  user name sent with it is `x-access-token` (GitHub), `oauth2` (GitLab) or `monaitoring`
+  (Gitea/Forgejo, which ignore it). Forge API calls send it in the forge's own header. Its
+  value is scrubbed from error messages and redacted from everything monaitoring stores or
+  sends. Without pull requests, a read-only token is enough for a private repository.
+  Credentials in `repo` are rejected.
 
 ## Dashboard
 
