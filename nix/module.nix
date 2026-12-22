@@ -5,11 +5,18 @@
 #     enable = true;
 #     settings = {
 #       models.default = { provider = "openai"; url = "http://127.0.0.1:8081/v1"; model = "qwen4"; };
+#       # Tier 2: the Claude subscription, then OpenAI if it fails (no login, limit hit).
+#       models.escalation = {
+#         provider = "claude-code";
+#         fallbacks = [ { provider = "openai"; url = "https://api.openai.com/v1";
+#                         model = "gpt-5"; api_key_env = "OPENAI_API_KEY"; } ];
+#       };
 #       discovery.caddy.enabled = true;
 #     };
 #     # Secrets (the ntfy topic URL, app tokens) do not belong in the Nix store: put the
 #     # whole config in a file that agenix/sops-nix writes, and point configFile at it.
 #     configFile = config.age.secrets.monaitoring.path;
+#     environmentFile = config.age.secrets.monaitoring-env.path;   # OPENAI_API_KEY=...
 #   };
 self:
 {
@@ -83,7 +90,8 @@ in
       description = ''
         monaitoring configuration (see examples/monaitoring.yaml). Written to the Nix store,
         which is world-readable: keep secrets out (use `token_file`, `url_file`,
-        `api_key_file`, or `configFile`). `server.state_dir` is fixed to ${stateDir}.
+        `api_key_file`, `api_key_env` with `environmentFile`, or `configFile`).
+        `server.state_dir` is fixed to ${stateDir}.
       '';
     };
 
@@ -94,6 +102,18 @@ in
       description = ''
         A config file outside the Nix store (e.g. written by agenix or sops-nix), used instead
         of `settings`. It must be readable by the `monaitoring` group.
+      '';
+    };
+
+    environmentFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/agenix/monaitoring-env";
+      description = ''
+        An environment file (`KEY=value` lines, e.g. written by agenix or sops-nix) for the
+        service, kept out of the Nix store. Use it for model API keys that a provider reads
+        through `api_key_env` (e.g. `OPENAI_API_KEY`), or `ANTHROPIC_API_KEY` for the
+        `anthropic` and `claude-code` providers.
       '';
     };
 
@@ -143,6 +163,7 @@ in
       environment.HOME = stateDir; # claude-code keeps its login here
       serviceConfig = hardening // {
         ExecStart = "${exe} run --config ${configPath}";
+        EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
         Restart = "on-failure";
         RestartSec = 5;
         User = "monaitoring";

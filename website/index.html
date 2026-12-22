@@ -81,7 +81,7 @@
             </div>
             <div class="hero-meta">
               <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>systemd, journal, containers</span>
-              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>Ollama, llama.cpp, vLLM, Claude</span>
+              <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>Ollama, OpenAI, Claude and more</span>
               <span><svg class="icon"><use href="/assets/icons.svg#check" /></svg>ntfy, Gotify, Apprise, webhooks</span>
             </div>
           </div>
@@ -186,8 +186,9 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#cpu" /></svg></span>
               <h3>Local models first</h3>
               <p>
-                Any OpenAI-compatible server: Ollama, llama.cpp, vLLM, LM Studio. Escalate to Claude via the Anthropic API or
-                the Claude Code CLI only when the local model is unsure.
+                Any OpenAI-compatible server: Ollama, llama.cpp, vLLM, LM Studio. Escalate only when the local model is unsure,
+                to your Claude subscription, the Anthropic API, OpenAI, OpenRouter or any OpenAI-compatible API, with
+                fallbacks tried in order.
               </p>
             </article>
             <article class="card glass">
@@ -247,7 +248,7 @@
             <ul class="checks">
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Evidence first.</b> The same fixed bundle every time, shown in the dashboard exactly as the model saw it.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Quotes are checked.</b> Each quote that is not in the evidence lowers the confidence, and the dashboard marks it.</span></li>
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Escalates when unsure.</b> Tier 2 runs on low confidence, critical incidents or repeats, within a daily budget.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Escalates when unsure.</b> Tier 2 runs on low confidence, critical incidents or repeats, within a daily budget. If one provider is down or out of quota, the next one in its fallback list answers.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Never acts.</b> The suggested fixes are text for a person to read. Nothing runs on its own.</span></li>
             </ul>
           </div>
@@ -461,9 +462,15 @@ models:
     url: http://127.0.0.1:11434/v1
     model: qwen4
   escalation:                        # tier 2, only when tier 1 is unsure
-    provider: anthropic
-    api_key_file: /etc/monaitoring/anthropic-key
+    provider: claude-code            # your Claude subscription...
     daily_budget: 20
+    fallbacks:                       # ...or these, in order, if it fails
+      - provider: openai
+        url: https://api.openai.com/v1
+        model: gpt-5
+        api_key_env: OPENAI_API_KEY
+      - provider: anthropic
+        api_key_file: /etc/monaitoring/anthropic-key
 
 digest:
   enabled: true

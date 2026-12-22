@@ -108,6 +108,16 @@ export interface DiagnosisResult {
   affected: string[];
 }
 
+export interface ProviderInfo {
+  provider: string;
+  model: string | null;
+}
+
+export interface ModelInfo extends ProviderInfo {
+  /** Tried in order when the provider before fails. */
+  fallbacks?: ProviderInfo[];
+}
+
 export interface Diagnosis {
   id: number;
   incident_id: number;
@@ -127,6 +137,8 @@ export interface Diagnosis {
     original_confidence: number;
     confidence: number;
   } | null;
+  /** A later provider of the tier's chain, run because the one before failed. */
+  fallback?: boolean;
 }
 
 export interface SignalRecord {
@@ -217,7 +229,7 @@ export interface Settings {
   probes: { name: string; severity: Severity; expect_status: number | null }[];
   notifiers: { name: string; type: string; min_severity: Severity }[];
   apps: { name: string; max_severity: Severity; rate_limit_per_min: number }[];
-  models: Record<string, { provider: string; model: string } | null>;
+  models: Record<string, ModelInfo | null>;
   tier2_budget: number | null;
   tier2_used_today: number;
   mutes: Mute[];

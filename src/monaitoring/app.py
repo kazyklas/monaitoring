@@ -148,6 +148,11 @@ class Monitor:
             provider(models.default) if models.default else None,
             provider(models.escalation) if models.escalation else None,
             toolbox=self.toolbox,
+            fallbacks={
+                tier: [provider(fb) for fb in m.fallbacks]
+                for tier, m in ((1, models.default), (2, models.escalation))
+                if m is not None and m.fallbacks
+            },
         )
         # "Opened" pushes held back until the diagnosis is ready (or notify_wait_s passed).
         self._held: dict[int, Event] = {}
@@ -800,7 +805,13 @@ def create_app(
         esc = cfg.models.escalation
 
         def model_info(m: Any) -> dict[str, Any] | None:
-            return {"provider": m.provider, "model": m.model} if m else None
+            if not m:
+                return None
+            return {
+                "provider": m.provider,
+                "model": m.model,
+                "fallbacks": [{"provider": f.provider, "model": f.model} for f in m.fallbacks],
+            }
 
         return Settings(
             version=__version__,

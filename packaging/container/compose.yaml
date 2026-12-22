@@ -27,6 +27,9 @@ services:
       # - /nix/var/nix/profiles:/nix/var/nix/profiles:ro
       # - /var/log/apt:/var/log/apt:ro
     # GPU metrics (optional): --gpus all with Docker, or a CDI device with Podman.
+    # Model API keys read through `api_key_env` (e.g. OPENAI_API_KEY=...), kept out of
+    # config.yaml; or mount key files and use `api_key_file`.
+    # env_file: ./monaitoring.env
 
   # Read-only container API for the containers detector. In config.yaml:
   #   detectors: { containers: { sockets: ["http://127.0.0.1:2375"] } }

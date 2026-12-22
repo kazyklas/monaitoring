@@ -122,7 +122,13 @@ export function SettingsPage() {
           {Object.entries(data.models).map(([tier, m]) => (
             <div key={tier} className={row}>
               <span>{tier === "default" ? "Tier 1" : "Tier 2 (escalation)"}</span>
-              <span className="num text-fg-2">{m ? `${m.provider} · ${m.model}` : "off"}</span>
+              <span className="num text-right text-fg-2">
+                {m
+                  ? [m, ...(m.fallbacks ?? [])]
+                      .map((p) => `${p.provider} · ${p.model ?? "default"}`)
+                      .join(" → ")
+                  : "off"}
+              </span>
             </div>
           ))}
           {data.tier2_budget != null && (

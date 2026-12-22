@@ -201,6 +201,11 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX digests_ts ON digests(ts);
     """,
+    # v5: a tier can fall back to other providers; those attempts are rows of their own that
+    # do not count against the daily budget.
+    """
+    ALTER TABLE diagnoses ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
@@ -766,13 +771,20 @@ class Store:
         return {r["part"]: r["content"] for r in rows}
 
     def start_diagnosis(
-        self, incident_id: int, tier: int, provider: str, model: str, when: datetime
+        self,
+        incident_id: int,
+        tier: int,
+        provider: str,
+        model: str,
+        when: datetime,
+        *,
+        fallback: bool = False,
     ) -> int:
         with self._tx() as c:
             cur = c.execute(
-                "INSERT INTO diagnoses(incident_id, tier, provider, model, started_at, status)"
-                " VALUES (?,?,?,?,?,'running')",
-                (incident_id, tier, provider, model, _ts(when)),
+                "INSERT INTO diagnoses(incident_id, tier, provider, model, started_at, status,"
+                " fallback) VALUES (?,?,?,?,?,'running',?)",
+                (incident_id, tier, provider, model, _ts(when), int(fallback)),
             )
         return int(cur.lastrowid or 0)
 
@@ -817,8 +829,9 @@ class Store:
         return _diagnosis(row) if row else None
 
     def diagnoses_since(self, tier: int, since: datetime) -> int:
+        """Runs of `tier` since then; a fallback attempt is part of its run, not a new one."""
         row = self._one(
-            "SELECT COUNT(*) AS n FROM diagnoses WHERE tier=? AND started_at>=?",
+            "SELECT COUNT(*) AS n FROM diagnoses WHERE tier=? AND started_at>=? AND fallback=0",
             (tier, _ts(since)),
         )
         return int(row["n"]) if row else 0
@@ -1078,6 +1091,7 @@ def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:
         result=json.loads(row["result"]) if row["result"] else None,
         tool_calls=json.loads(row["tool_calls"] or "[]"),
         quote_check=json.loads(row["quote_check"]) if row["quote_check"] else None,
+        fallback=bool(row["fallback"]),
     )
 
 

@@ -37,6 +37,7 @@ services.monaitoring = {
   };
   extraGroups = [ "podman" ];        # to read the container API socket
   path = [ pkgs.claude-code ];       # for the claude-code provider
+  environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
 };
 ```
 
@@ -44,7 +45,9 @@ The module creates the `monaitoring` user (in `systemd-journal`), the hardened s
 `monaitoring-report@` unit and the `OnFailure=` drop-in for every service (with the masks
 for monaitoring's own units). `settings` lands in the world-readable Nix store, and a ntfy
 topic URL is a secret: either accept that on a single-user host, or write the whole config
-with agenix/sops-nix and set `services.monaitoring.configFile` instead. `nix flake check`
+with agenix/sops-nix and set `services.monaitoring.configFile` instead. Model API keys
+go in a key file (`api_key_file`) or in `services.monaitoring.environmentFile`, read by
+`api_key_env`. `nix flake check`
 runs a VM test that fails a unit and expects the incident.
 
 ### Container
@@ -136,11 +139,49 @@ suggested fix and commands to verify it.
 - **Never acts.** The model only reads; suggested fixes are text for a person. Logs are
   fenced as data in the prompt, and a log line cannot close that fence.
 
-Providers: `openai` is any OpenAI-compatible server (Ollama, llama.cpp, vLLM, LM Studio, or a
-hosted one). `anthropic` uses the official SDK (`pip install monaitoring[anthropic]`) and
-defaults to `claude-opus-5-5`. `claude-code` runs the Claude Code CLI headless (see below).
-Keys are read from `api_key_file` at call time (or, for `anthropic`, from
-`ANTHROPIC_API_KEY` / an `ant auth login` profile), never from the config.
+### Providers and fallbacks
+
+Any provider can serve either tier:
+
+| `provider` | What it talks to | Key |
+| --- | --- | --- |
+| `openai` | Any OpenAI-compatible chat API, local or hosted: Ollama, llama.cpp, vLLM, LM Studio, OpenAI, OpenRouter, Groq, Mistral, Gemini's OpenAI endpoint... Set `url` to its `/v1` base (default: Ollama on loopback). | optional |
+| `anthropic` | The Anthropic API through the official SDK (`pip install monaitoring[anthropic]`); defaults to `claude-opus-5-5`. | `ANTHROPIC_API_KEY` or an `ant auth login` profile if none is configured |
+| `claude-code` | The Claude Code CLI headless, on a Claude subscription (see below). | the CLI's login or a `claude setup-token` token |
+
+Keys never sit in the config: `api_key_file` is read at call time (a rotated key needs no
+restart), or `api_key_env` names an environment variable that holds the key (on NixOS, set
+it through `services.monaitoring.environmentFile`). `api_key_file` wins if both are set.
+
+A tier can list **`fallbacks`**, tried in order when the provider before them fails: an
+error, a timeout, no login, a used-up subscription limit, or a reply that is not a usable
+diagnosis. Without a Claude subscription, put OpenAI (or anything else) first; with one,
+keep `claude-code` first and an API behind it:
+
+```yaml
+models:
+  default:
+    provider: openai
+    url: http://127.0.0.1:11434/v1        # local Ollama
+  escalation:
+    provider: claude-code                 # the Claude subscription
+    fallbacks:
+      - provider: openai                  # OpenAI
+        url: https://api.openai.com/v1
+        model: gpt-5
+        api_key_env: OPENAI_API_KEY
+      - provider: openai                  # OpenRouter: any model it hosts
+        url: https://openrouter.ai/api/v1
+        model: google/gemini-2.5-pro
+        api_key_file: /etc/monaitoring/openrouter-key
+      - provider: anthropic               # the Anthropic API
+        api_key_file: /etc/monaitoring/anthropic-key
+```
+
+A fallback takes `timeout_s`, `max_tokens`, `tools` and `max_tool_calls` from its tier
+unless it sets them. Every attempt is stored and listed under the incident's *All runs*
+(marked `fallback`); a tier-2 run counts once against `daily_budget`, however many
+providers it took. Follow-up questions use the same chain. Settings shows each chain.
 
 ### Read-only tools (tier 2, follow-ups)
 
@@ -167,6 +208,8 @@ models:
     provider: claude-code
     # model: claude-opus-5-5        # default: the CLI's own default
     # api_key_file: /etc/monaitoring/claude-token   # else the CLI's login (see below)
+    # fallbacks: [{provider: openai, url: https://api.openai.com/v1, model: gpt-5,
+    #              api_key_env: OPENAI_API_KEY}]  # when the CLI fails or the limit is hit
 ```
 
 monaitoring runs `claude -p` with **no built-in tools** (`--tools ""`: no shell, no file

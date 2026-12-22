@@ -6,7 +6,8 @@ found lower the confidence, so an invented cause stays visible as such.
 
 Tier 1 (the default model) runs on every new incident. Tier 2 (the escalation model, off
 unless configured) runs when tier 1 is unsure, the incident is critical, the same problem
-came back within 24 h, or someone asks for it; it has a daily run budget.
+came back within 24 h, or someone asks for it; it has a daily run budget. Either tier can
+list fallback providers, tried in order when the one before fails.
 """
 
 from __future__ import annotations
@@ -23,9 +24,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
-from .config import Config, ModelConfig
+from .config import Config, ModelConfig, ProviderConfig
 from .evidence import bundle_text
-from .models import Incident, Severity
+from .models import Incident, Severity, utcnow
 from .providers import Provider, ProviderError
 from .redact import Redactor
 from .store import Store
@@ -241,6 +242,7 @@ class Diagnoser:
         tier1: Provider | None,
         tier2: Provider | None = None,
         toolbox: ToolBox | None = None,
+        fallbacks: dict[int, list[Provider]] | None = None,
     ) -> None:
         self.config = config
         self.redactor: Callable[[], Callable[[str], str]] = lambda: Redactor.from_files(
@@ -249,19 +251,32 @@ class Diagnoser:
         self.store = store
         self.toolbox = toolbox
         self._slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
+        # The first provider of each tier; `fallbacks` holds the rest of its chain, built from
+        # the tier's `fallbacks` config in the same order.
         self.tiers: dict[int, Provider] = {}
         if tier1 is not None:
             self.tiers[1] = tier1
         if tier2 is not None:
             self.tiers[2] = tier2
+        self.fallbacks: dict[int, list[Provider]] = fallbacks or {}
 
     def model_config(self, tier: int) -> ModelConfig | None:
         return self.config.models.default if tier == 1 else self.config.models.escalation
 
-    def tool_session(self, tier: int) -> ToolSession | None:
+    def chain(self, tier: int) -> list[tuple[ProviderConfig | None, Provider]]:
+        """The providers of a tier, each with its config, in the order they are tried."""
+        first = self.tiers.get(tier)
+        if first is None:
+            return []
         cfg = self.model_config(tier)
-        provider = self.tiers.get(tier)
-        if self.toolbox is None or cfg is None or provider is None or not cfg.uses_tools(tier):
+        configs: list[ProviderConfig | None] = list(cfg.chain()) if cfg else [None]
+        providers = [first, *self.fallbacks.get(tier, [])]
+        return [(configs[i] if i < len(configs) else None, p) for i, p in enumerate(providers)]
+
+    def tool_session(
+        self, tier: int, cfg: ProviderConfig | None, provider: Provider
+    ) -> ToolSession | None:
+        if self.toolbox is None or cfg is None or not cfg.uses_tools(tier):
             return None
         try:
             takes_tools = "tools" in inspect.signature(provider.complete).parameters
@@ -272,7 +287,7 @@ class Diagnoser:
     async def _complete(
         self,
         provider: Provider,
-        tier: int,
+        cfg: ProviderConfig | None,
         system: str,
         messages: list[dict[str, str]],
         *,
@@ -282,7 +297,6 @@ class Diagnoser:
         """One provider call; with tools, the whole run is bounded by the model's timeout."""
         if session is None:
             return await provider.complete(system, messages, json_output=json_output)
-        cfg = self.model_config(tier)
         limit = cfg.timeout_s if cfg else 300
         try:
             return await asyncio.wait_for(
@@ -326,29 +340,50 @@ class Diagnoser:
     async def diagnose(
         self, incident: Incident, parts: dict[str, str], tier: int, now: datetime
     ) -> DiagnosisResult | None:
-        """Run one tier and store the outcome (done or failed). Returns the result or None."""
-        provider = self.tiers.get(tier)
-        if provider is None:
-            return None
+        """Run one tier and store the outcome (done or failed). Returns the result or None.
+
+        When a provider fails, the tier's next fallback gets the same evidence; every attempt
+        is stored as its own row, so the dashboard shows which one answered and why the
+        others did not."""
+        chain = self.chain(tier)
         async with self._slots:
-            return await self._diagnose(provider, incident, parts, tier, now)
+            for i, (cfg, provider) in enumerate(chain):
+                result = await self._diagnose(
+                    provider, cfg, incident, parts, tier, now if i == 0 else utcnow(), i > 0
+                )
+                if result is not None:
+                    return result
+                if i + 1 < len(chain):
+                    nxt = chain[i + 1][1]
+                    log.info(
+                        "diagnosis tier %d of #%d: falling back to %s/%s",
+                        tier,
+                        incident.id,
+                        nxt.name,
+                        nxt.model,
+                    )
+        return None
 
     async def _diagnose(
         self,
         provider: Provider,
+        cfg: ProviderConfig | None,
         incident: Incident,
         parts: dict[str, str],
         tier: int,
         now: datetime,
+        fallback: bool = False,
     ) -> DiagnosisResult | None:
-        diag_id = self.store.start_diagnosis(incident.id, tier, provider.name, provider.model, now)
+        diag_id = self.store.start_diagnosis(
+            incident.id, tier, provider.name, provider.model, now, fallback=fallback
+        )
         started = time.monotonic()
-        session = self.tool_session(tier)
+        session = self.tool_session(tier, cfg, provider)
         system = SYSTEM_PROMPT + (TOOLS_ADDENDUM if session else "")
         try:
             completion = await self._complete(
                 provider,
-                tier,
+                cfg,
                 system,
                 [{"role": "user", "content": build_user_prompt(incident, parts, self.redactor())}],
                 json_output=True,
@@ -388,8 +423,8 @@ class Diagnoser:
         """A follow-up question, answered by the tier that last diagnosed (else tier 1)."""
         latest = self.store.latest_diagnosis(incident.id)
         tier = latest.tier if latest and latest.tier in self.tiers else 1
-        provider = self.tiers.get(tier)
-        if provider is None:
+        chain = self.chain(tier)
+        if not chain:
             raise ProviderError("no model configured")
         parts = self.store.evidence_for(incident.id)
         redact = self.redactor()
@@ -411,14 +446,25 @@ class Diagnoser:
             messages.append({"role": role, "content": redact(m.text)})
         if not history or redact(history[-1].text) != question:
             messages.append({"role": "user", "content": question})
-        session = self.tool_session(tier)
-        system = CHAT_PROMPT + (CHAT_TOOLS_ADDENDUM if session else "")
+        error: ProviderError | None = None
         async with self._slots:
-            completion = await self._complete(
-                provider, tier, system, messages, json_output=False, session=session
-            )
-        text = re.sub(r"<think>.*?</think>", "", completion.text, flags=re.DOTALL).strip()
-        return redact(text)
+            for cfg, provider in chain:  # the same fallbacks as the diagnosis
+                session = self.tool_session(tier, cfg, provider)
+                system = CHAT_PROMPT + (CHAT_TOOLS_ADDENDUM if session else "")
+                try:
+                    completion = await self._complete(
+                        provider, cfg, system, messages, json_output=False, session=session
+                    )
+                except ProviderError as exc:
+                    log.warning(
+                        "follow-up on #%d via %s failed: %s", incident.id, provider.name, exc
+                    )
+                    error = exc
+                    continue
+                text = re.sub(r"<think>.*?</think>", "", completion.text, flags=re.DOTALL)
+                return redact(text.strip())
+        assert error is not None
+        raise error
 
 
 def _calls(session: ToolSession | None) -> list[dict[str, Any]]:
