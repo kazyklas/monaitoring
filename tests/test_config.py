@@ -1,0 +1,109 @@
+import logging
+from pathlib import Path
+
+import pytest
+
+from monaitoring.config import Config, ConfigError, load_config, parse_config
+
+DESIGN_DOC_MINIMAL = """
+models:
+  default:
+    provider: openai
+    url: http://127.0.0.1:11434/v1   # Ollama
+    model: qwen4
+notify:
+  - type: ntfy
+    url: https://ntfy.sh/my-secret-topic
+site_notes: /config/site-notes.md
+"""
+
+
+def write(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "monaitoring.yaml"
+    path.write_text(text)
+    return path
+
+
+def test_defaults_need_no_file() -> None:
+    config = load_config(None)
+    assert config.server.port == 9130
+    assert config.detectors.dns.names == []  # nothing fires on an offline host by default
+
+
+def test_13_design_doc_minimal_config_loads(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review #13: `models` and `site_notes` were rejected by extra='forbid'."""
+    with caplog.at_level(logging.WARNING):
+        config = load_config(write(tmp_path, DESIGN_DOC_MINIMAL))
+    assert [n.type for n in config.notify] == ["ntfy"]
+    assert "models" not in caplog.text  # reserved for M1, accepted quietly
+
+
+def test_13_unknown_keys_warn_instead_of_failing(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        parse_config({"server": {"prot": 1}, "from_the_future": True, "apps": []})
+    assert "server.prot" in caplog.text
+    assert "from_the_future" in caplog.text
+
+
+def test_13_detector_sections_are_consistent() -> None:
+    config = parse_config({"detectors": {"probes": {"enabled": False}, "dns": {"enabled": False}}})
+    assert config.detectors.probes.enabled is False
+    assert config.detectors.dns.enabled is False
+    assert config.detectors.systemd.enabled is True
+
+
+def test_13_duplicate_probe_names_rejected() -> None:
+    with pytest.raises(ConfigError, match="duplicate probe name"):
+        parse_config(
+            {
+                "probes": [
+                    {"name": "a", "url": "http://a.test/"},
+                    {"name": "a", "url": "http://b.test/"},
+                ]
+            }
+        )
+
+
+def test_13_notifier_url_is_validated() -> None:
+    with pytest.raises(ConfigError, match="notify.0.url"):
+        parse_config({"notify": [{"type": "ntfy", "url": "not a url"}]})
+
+
+def test_9_short_tokens_are_rejected_and_never_echoed() -> None:
+    with pytest.raises(ConfigError) as exc:
+        parse_config({"apps": [{"name": "finance", "token": "change-me"}]})
+    assert "apps.0.token" in str(exc.value)
+    assert "change-me" not in str(exc.value)
+
+
+def test_9_two_apps_cannot_share_a_token() -> None:
+    token = "x" * 20
+    with pytest.raises(ConfigError, match="share a token"):
+        parse_config({"apps": [{"name": "a", "token": token}, {"name": "b", "token": token}]})
+
+
+def test_unreadable_or_malformed_file_gives_a_clean_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cannot read"):
+        load_config(tmp_path / "missing.yaml")
+    with pytest.raises(ConfigError, match="mapping"):
+        load_config(write(tmp_path, "- just\n- a list\n"))
+
+
+def test_allowed_hosts_follow_the_listen_address() -> None:
+    assert "localhost" in Config().server.effective_allowed_hosts()
+    exposed = parse_config({"server": {"listen": "0.0.0.0"}})
+    assert exposed.server.effective_allowed_hosts() == ["*"]
+    pinned = parse_config({"server": {"listen": "0.0.0.0", "allowed_hosts": ["mon.example"]}})
+    assert pinned.server.effective_allowed_hosts() == [
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "mon.example",
+    ]  # the hook and local tools keep working
+
+
+def test_r2_1_identity_header_without_trusted_proxies_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match="trusted_proxies"):
+        parse_config({"auth": {"identity_header": "X-User"}})

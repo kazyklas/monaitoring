@@ -1,0 +1,39 @@
+# Minimal M0 setup: plain alerts, no AI yet. Everything here has a default.
+server:
+  state_dir: ./state   # use /var/lib/monaitoring for a real install
+  # listen: 127.0.0.1
+  # port: 9130
+  # allowed_hosts: [monaitoring.example.org]   # a reverse proxy's public name (loopback stays allowed)
+
+probes:
+  - name: jellyfin
+    url: http://127.0.0.1:8096/health
+
+notify:
+  - type: ntfy
+    url: https://ntfy.sh/my-secret-topic   # use a long random topic name
+    # base_url: https://monaitoring.example.org   # makes pushes open the incident page
+    # token: tk_...                                # ntfy access token, for servers with deny-all access
+
+detectors:
+  dns:
+    names: [example.com]   # empty by default: pick names this host must be able to resolve
+  systemd:
+    # Units that are known to be broken: never reported, by the scan or the OnFailure hook.
+    ignore_units: []   # e.g. ["sshd-keygen@*.service"]
+
+# Apps that report their own errors over POST /api/events. Generate a token with
+# `monaitoring gen-token` (at least 16 characters is enforced).
+# apps:
+#   - name: finance
+#     token: <paste the generated token>
+#     max_severity: major        # events are clamped to this
+#     expire_after_s: 3600       # auto-recover after this much silence
+
+# State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
+# creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.
+# The proxy must send the secret in <state_dir>/proxy-secret as X-Monaitoring-Proxy-Secret
+# and strip any identity header a client sends itself (see the README).
+# auth:
+#   trusted_proxies: [127.0.0.1]
+#   identity_header: Remote-User

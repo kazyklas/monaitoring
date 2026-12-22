@@ -1,0 +1,39 @@
+# Template unit: tells the running monaitoring that unit %i failed.
+# Needs the hook token, which monaitoring creates in its state directory on first start.
+# Adjust ExecStart if `monaitoring` is installed elsewhere, and --config to your file
+# (the port and address are read from it, so they are never hard-coded here; nothing else
+# in the file is read or validated).
+[Unit]
+Description=Report failure of %i to monaitoring
+# A failed report must not linger in `systemctl --failed` (monaitoring also never reports
+# its own report units, see UnitScanDetector).
+CollectMode=inactive-or-failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/monaitoring report %i --config /etc/monaitoring/config.yaml
+LoadCredential=monaitoring-hook:/var/lib/monaitoring/hook-token
+# The static service account, not DynamicUser=: the config is root:monaitoring 0640, and a
+# dynamic user is not in that group, so it could not read the listen address and port.
+User=monaitoring
+Group=monaitoring
+# What DynamicUser= implied, kept explicitly, plus the hardening of monaitoring.service.
+RemoveIPC=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+TimeoutStartSec=30

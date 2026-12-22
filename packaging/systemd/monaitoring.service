@@ -1,0 +1,37 @@
+[Unit]
+Description=monaitoring: AI monitoring for Linux hosts
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/monaitoring run --config /etc/monaitoring/config.yaml
+Restart=on-failure
+RestartSec=5
+
+# Least privilege: its own non-root user, a read-only view of the system, one writable
+# state directory. The user is static (see monaitoring.sysusers.conf) so the config file can
+# be root:monaitoring 0640 rather than world-readable.
+User=monaitoring
+Group=monaitoring
+SupplementaryGroups=systemd-journal
+StateDirectory=monaitoring
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

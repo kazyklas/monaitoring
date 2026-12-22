@@ -1,0 +1,138 @@
+"""Shared data shapes: every detector emits a Signal, the engine turns them into Incidents."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from pydantic import AwareDatetime, BaseModel, Field
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class SignalStatus(StrEnum):
+    FAILING = "failing"
+    OK = "ok"
+
+
+class Severity(StrEnum):
+    MINOR = "minor"
+    MAJOR = "major"
+    CRITICAL = "critical"
+
+    @property
+    def rank(self) -> int:
+        return ("minor", "major", "critical").index(self.value)
+
+
+class IncidentState(StrEnum):
+    OPEN = "open"
+    DIAGNOSED = "diagnosed"
+    RECOVERED = "recovered"
+    RESOLVED = "resolved"
+
+
+class UserState(StrEnum):
+    """What the user last heard about an incident. Drives which pushes make sense."""
+
+    DOWN = "down"
+    RECOVERED = "recovered"
+
+
+class Signal(BaseModel):
+    """One observation from a detector. `status=ok` clears a previously failing subject."""
+
+    source: str
+    subject: str
+    status: SignalStatus
+    message: str = ""
+    severity: Severity = Severity.MAJOR
+    ts: AwareDatetime = Field(default_factory=utcnow)
+    details: dict[str, Any] = Field(default_factory=dict)
+    # Optional shared cause marker (e.g. "dns", "disk-full") used for correlation.
+    cause_marker: str | None = None
+    # A problem that already existed when monaitoring started (the systemd scan's first
+    # pass). Recorded as usual, but announced in one summary push instead of one push each.
+    baseline: bool = False
+
+    @property
+    def key(self) -> str:
+        """Identity of the thing being watched. Messages never take part in it."""
+        return f"{self.source}:{self.subject}"
+
+    @property
+    def fingerprint(self) -> str:
+        return fingerprint(self.source, self.subject, self.message)
+
+
+class Incident(BaseModel):
+    id: int
+    fingerprint: str
+    title: str
+    severity: Severity
+    state: IncidentState
+    opened_at: AwareDatetime
+    down_since: AwareDatetime
+    recovered_at: AwareDatetime | None = None
+    resolved_at: AwareDatetime | None = None
+    affected: list[str] = Field(default_factory=list)
+    cause_marker: str | None = None
+    ack_by: str | None = None
+    flapping: bool = False
+    user_state: UserState | None = None
+    muted: bool = False
+    muted_until: AwareDatetime | None = None  # incident-level mute; ends with the incident
+
+
+class MuteRecord(BaseModel):
+    key: str
+    until: AwareDatetime
+    by: str | None = None
+
+
+class SignalRecord(BaseModel):
+    id: int
+    ts: AwareDatetime
+    source: str
+    subject: str
+    status: SignalStatus
+    severity: Severity
+    message: str
+    cause_marker: str | None
+    details: dict[str, Any]
+
+
+class NotificationRecord(BaseModel):
+    id: int
+    incident_id: int
+    ts: AwareDatetime
+    kind: str
+    priority: str
+    notifier: str
+    state: str
+    attempts: int
+    last_error: str | None
+
+
+_HEX = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b", re.IGNORECASE)
+_TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+# Whole-number tokens only, so "eth0" and "eth1" stay distinct while "conn 4711" folds.
+_NUM = re.compile(r"\b\d+\b")
+_WS = re.compile(r"\s+")
+
+
+def normalise_message(message: str) -> str:
+    """Strip timestamps, IDs and numbers so repeated failures read the same in history."""
+    text = _TS.sub("", message)
+    text = _HEX.sub("", text)
+    text = _NUM.sub("", text)
+    return _WS.sub(" ", text).strip().lower()
+
+
+def fingerprint(source: str, subject: str, message: str) -> str:
+    """Descriptive fingerprint for history and diagnosis. Not used to find open incidents."""
+    return f"{source}|{subject}|{normalise_message(message)}"
