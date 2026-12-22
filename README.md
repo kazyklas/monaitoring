@@ -1,7 +1,8 @@
 # monaitoring
 
 AI monitoring for Linux hosts: detects failures, explains them, and notifies once per
-problem. See the [design doc](<monaitoring AI monitoring for Linux hosts — design doc.md>).
+problem. Website and docs: <https://gray-glacier-0e522ec03.6.azurestaticapps.net>. See also the
+[design doc](<monaitoring AI monitoring for Linux hosts — design doc.md>).
 
 **Status:** all milestones of the design are implemented: alerts (M0), AI diagnosis (M1),
 the dashboard (M2), tier 2 with read-only tools, the `claude-code` provider and follow-up
@@ -77,6 +78,15 @@ Without a build, `/` answers 503 with that hint; the API works either way.
 
 The state directory is a development artifact until the first release: if a build fails
 with "pre-release version", delete the state directory (`./state` in the example config).
+
+### Website
+
+The product website and docs are plain HTML/CSS/JS in `website/` (no build step; same
+design tokens as the dashboard). Preview with `python3 -m http.server -d website`. The
+`website` workflow deploys it to Azure Static Web Apps on every push to `main` that touches
+`website/`, and gives pull requests a preview URL. It needs the repository secret
+`AZURE_STATIC_WEB_APPS_API_TOKEN`. When you change a feature or a config key, update
+`website/docs/index.html` too.
 
 ## How alerts behave
 

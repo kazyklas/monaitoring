@@ -1,0 +1,906 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Documentation · monaitoring</title>
+    <meta
+      name="description"
+      content="Install, configure and run monaitoring: detectors, AI diagnosis, notifiers, dashboard, API, NixOS module, container and systemd setup."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="page">Docs</a>
+            <a href="/docs/#configuration">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <input class="docs-search" type="search" placeholder="Filter the docs…" aria-label="Filter the docs" />
+        <h5>Getting started</h5>
+        <ul>
+          <li><a href="#overview">Overview</a></li>
+          <li><a href="#requirements">Requirements</a></li>
+          <li><a href="#quickstart">Quick start</a></li>
+        </ul>
+        <h5>Install</h5>
+        <ul>
+          <li><a href="#install">Install methods</a></li>
+          <li><a href="#install-nixos">NixOS</a></li>
+          <li><a href="#install-container">Container</a></li>
+          <li><a href="#install-systemd">systemd service</a></li>
+          <li><a href="#onfailure">OnFailure hook</a></li>
+          <li><a href="#install-source">From source</a></li>
+        </ul>
+        <h5>Configure</h5>
+        <ul>
+          <li><a href="#configuration">Configuration file</a></li>
+          <li><a href="#cfg-server">server &amp; auth</a></li>
+          <li><a href="#cfg-probes">probes</a></li>
+          <li><a href="#cfg-detectors">detectors</a></li>
+          <li><a href="#cfg-discovery">discovery</a></li>
+          <li><a href="#cfg-notify">notify &amp; notify_rules</a></li>
+          <li><a href="#cfg-models">models &amp; diagnosis</a></li>
+          <li><a href="#cfg-apps">apps</a></li>
+          <li><a href="#cfg-other">redact, digest, heartbeat, retention</a></li>
+        </ul>
+        <h5>Concepts</h5>
+        <ul>
+          <li><a href="#detectors">Detectors</a></li>
+          <li><a href="#alerts">How alerts behave</a></li>
+          <li><a href="#ai">AI diagnosis</a></li>
+          <li><a href="#tools">Read-only tools</a></li>
+          <li><a href="#providers">Model providers</a></li>
+          <li><a href="#notifiers">Notifiers</a></li>
+          <li><a href="#digest">Digest &amp; heartbeat</a></li>
+          <li><a href="#discovery">Route discovery</a></li>
+        </ul>
+        <h5>Use</h5>
+        <ul>
+          <li><a href="#dashboard">Dashboard</a></li>
+          <li><a href="#api">HTTP API</a></li>
+          <li><a href="#app-events">Report from your apps</a></li>
+          <li><a href="#proxy">Behind a reverse proxy</a></li>
+          <li><a href="#cli">CLI</a></li>
+        </ul>
+        <h5>More</h5>
+        <ul>
+          <li><a href="#security">Security model</a></li>
+          <li><a href="#troubleshooting">Troubleshooting</a></li>
+          <li><a href="#contributing">Contributing</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <!-- ============ Overview ============ -->
+        <section>
+          <span class="eyebrow">Documentation</span>
+          <h1>monaitoring docs</h1>
+          <p class="lead">
+            Everything you need to install monaitoring on a Linux host, configure what it watches, connect a model for
+            diagnoses and get notified. These docs follow the
+            <a href="https://github.com/kazyklas/monaitoring/blob/main/README.md">README</a> on <code>main</code>.
+          </p>
+          <div class="kv">
+            <a class="glass" href="#quickstart"><b>Quick start →</b><span>Running in five minutes, with an example config.</span></a>
+            <a class="glass" href="#install"><b>Install →</b><span>NixOS, container, systemd service or from source.</span></a>
+            <a class="glass" href="#configuration"><b>Configuration →</b><span>Every key, its default, and what it does.</span></a>
+            <a class="glass" href="#ai"><b>AI diagnosis →</b><span>Evidence, tiers, tools and providers.</span></a>
+          </div>
+        </section>
+
+        <section>
+          <h2 id="overview">Overview</h2>
+          <p>
+            monaitoring is AI monitoring for Linux hosts. It detects failures, explains them, and notifies you
+            <b>once per problem</b>. It runs as one Python service next to what it watches, keeps its state in one
+            SQLite file, and serves an API and a dashboard on one port (<code>9130</code> by default).
+          </p>
+          <ul>
+            <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks, memory, GPU temperature, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
+            <li><b>Collect.</b> Every new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted.</li>
+            <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
+            <li><b>Notify.</b> One push per incident through ntfy, Gotify, Apprise or webhooks, with the diagnosis in it, retried for up to 24 hours.</li>
+          </ul>
+          <p>
+            <b>Status:</b> every milestone of the design is implemented: alerts, AI diagnosis, the dashboard, tier 2 with
+            read-only tools, the <code>claude-code</code> provider, follow-up chat, all detectors, route discovery, Gotify and
+            Apprise, the digest, the heartbeat, the container image, the PyPI release workflow and the NixOS module.
+            No release is tagged yet.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="requirements">Requirements</h2>
+          <ul>
+            <li>Linux with <b>systemd</b> (the systemd, journal and OOM detectors use D-Bus and journald; the others work anywhere).</li>
+            <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module.</li>
+            <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
+            <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
+            <li>Node 22 only if you build the dashboard yourself (from source).</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="quickstart">Quick start</h2>
+          <p>The shortest path to a running instance, from a checkout. Packaged installs are in <a href="#install">Install</a>.</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+(cd frontend && npm ci && npm run build)        # the dashboard, built into the package
+uv sync
+cp examples/monaitoring.yaml config.yaml        # then edit it, see below
+uv run monaitoring check-config config.yaml
+uv run monaitoring run --config config.yaml</pre>
+          </div>
+          <p>A minimal <code>config.yaml</code>: one probe, an ntfy topic, a DNS name and a local model.</p>
+          <div class="code">
+            <div class="code-head"><span>config.yaml</span></div>
+<pre data-lang="yaml">server:
+  state_dir: ./state          # /var/lib/monaitoring for a real install
+
+probes:
+  - name: jellyfin
+    url: http://127.0.0.1:8096/health
+
+notify:
+  - type: ntfy
+    url: https://ntfy.sh/my-secret-topic   # use a long random topic name
+
+detectors:
+  dns:
+    names: [example.com]      # names this host must be able to resolve
+
+models:
+  default:
+    provider: openai          # any OpenAI-compatible server
+    url: http://127.0.0.1:11434/v1
+    model: qwen4</pre>
+          </div>
+          <p>
+            Open <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>. To check the whole path end to end, paste the
+            admin token (<code>cat state/admin-token</code>) under <b>Settings</b> and press <b>Send test notification</b>.
+          </p>
+        </section>
+
+        <!-- ============ Install ============ -->
+        <section>
+          <h2 id="install">Install methods</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>How</th><th>Command</th><th>Available</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><a href="#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
+                <tr><td><a href="#install-container">Container</a></td><td><code>podman compose -f packaging/container/compose.yaml up -d</code></td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
+                <tr><td><a href="#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then the systemd units</td><td>from the first tagged release</td></tr>
+                <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 id="install-nixos">NixOS</h3>
+          <div class="code">
+            <div class="code-head"><span>flake.nix / configuration.nix</span></div>
+<pre data-lang="nix"># flake.nix
+inputs.monaitoring.url = "github:kazyklas/monaitoring";
+
+# configuration.nix
+imports = [ inputs.monaitoring.nixosModules.default ];
+services.monaitoring = {
+  enable = true;
+  settings = {
+    models.default = { provider = "openai"; url = "http://127.0.0.1:8081/v1"; model = "qwen4"; };
+    discovery.caddy = { enabled = true; paths.llama = "/health"; };
+    detectors.network.vpn_interfaces = [ "tailscale0" ];
+    notify = [ { type = "ntfy"; url = "https://ntfy.sh/topic"; token_file = "/run/agenix/ntfy"; } ];
+  };
+  extraGroups = [ "podman" ];        # to read the container API socket
+  path = [ pkgs.claude-code ];       # for the claude-code provider
+};</pre>
+          </div>
+          <p>
+            The module creates the <code>monaitoring</code> user (in <code>systemd-journal</code>), the hardened service,
+            the <code>monaitoring-report@</code> unit and the <code>OnFailure=</code> drop-in for every service, with the
+            masks for monaitoring's own units. <code>nix flake check</code> runs a VM test that fails a unit and expects
+            the incident.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Option</th><th>Default</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>enable</code></td><td><code>false</code></td><td>Run monaitoring on this host.</td></tr>
+                <tr><td><code>package</code></td><td>the flake's package</td><td>The monaitoring package (the dashboard is built in).</td></tr>
+                <tr><td><code>settings</code></td><td><code>{ }</code></td><td>The configuration as a Nix attribute set, written to YAML. <code>server.state_dir</code> is fixed to <code>/var/lib/monaitoring</code>.</td></tr>
+                <tr><td><code>configFile</code></td><td><code>null</code></td><td>A config file outside the Nix store (agenix, sops-nix), used instead of <code>settings</code>. Must be readable by the <code>monaitoring</code> group.</td></tr>
+                <tr><td><code>reportFailures</code></td><td><code>true</code></td><td>Add <code>OnFailure=monaitoring-report@%n.service</code> to every service. Without it the D-Bus scan still catches failures within 30 s.</td></tr>
+                <tr><td><code>extraGroups</code></td><td><code>[ ]</code></td><td>Extra groups for the service, for example <code>podman</code> to read a container socket.</td></tr>
+                <tr><td><code>path</code></td><td><code>[ ]</code></td><td>Extra programs on the service's PATH: <code>pkgs.claude-code</code>, <code>nvidia-smi</code>.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p>
+              <code>settings</code> lands in the world-readable Nix store, and an ntfy topic URL is a secret. Use
+              <code>token_file</code> / <code>url_file</code> / <code>api_key_file</code>, or write the whole config with
+              agenix or sops-nix and set <code>services.monaitoring.configFile</code>.
+            </p>
+          </div>
+
+          <h3 id="install-container">Container</h3>
+          <p>
+            <code>packaging/container/compose.yaml</code> runs the image with <b>host networking</b> (required: DNS checks
+            must use the host's resolver, and probes must reach loopback services), the journal,
+            <code>/etc/machine-id</code> and the D-Bus socket mounted read-only, and a <code>/data</code> volume for state.
+            The container runs read-only with every capability dropped.
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
+cd monaitoring/packaging/container
+mkdir -p config
+cp ../../examples/monaitoring.yaml config/config.yaml   # set server.state_dir: /data
+export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
+podman compose up -d                                     # or: docker compose up -d</pre>
+          </div>
+          <ul>
+            <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>.</li>
+            <li>Set <code>JOURNAL_GID</code> to the host's <code>systemd-journal</code> group id.</li>
+            <li>The Podman/Docker socket is <b>never</b> mounted into monaitoring: the compose file runs a read-only socket proxy. Point the detector at it with <code>detectors.containers.sockets: ["http://127.0.0.1:2375"]</code>.</li>
+            <li>Recorded changes: also mount <code>/nix/var/nix/profiles</code> or <code>/var/log/apt</code> read-only, whichever your distribution has.</li>
+            <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
+            <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or use the units in <code>packaging/systemd</code>.</li>
+          </ul>
+
+          <h3 id="install-systemd">systemd service (Python package)</h3>
+          <p>
+            Install monaitoring where the service can run it. <code>uv tool install</code> puts it in
+            <code>~/.local/bin</code>, which the hardened unit cannot use, so install it system-wide (or adjust
+            <code>ExecStart=</code> in the unit files):
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring</pre>
+          </div>
+          <div class="code">
+            <div class="code-head"><span>shell, from a checkout</span></div>
+<pre data-lang="sh">cd packaging/systemd
+sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
+sudo systemd-sysusers                     # creates the monaitoring user and group
+
+# The config holds app tokens and the secret ntfy topic: readable by the service only.
+sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
+
+sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
+sudo mkdir -p /etc/systemd/system/monaitoring.service.d
+sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf
+sudo systemctl daemon-reload
+sudo systemctl enable --now monaitoring</pre>
+          </div>
+          <p>
+            Edit <code>/etc/monaitoring/config.yaml</code> first (set <code>server.state_dir: /var/lib/monaitoring</code>).
+            monaitoring warns at startup if the config holds secrets but is readable by other users.
+            Optional extras: <code>uv tool install 'monaitoring[anthropic]'</code> for the Anthropic provider,
+            <code>'monaitoring[apprise]'</code> for Apprise.
+          </p>
+
+          <h3 id="onfailure">Report failed units (<code>OnFailure=</code>)</h3>
+          <p>The hook is the fast path: a failed unit is reported the moment it fails. Install it after the service:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">cd packaging/systemd
+sudo install -D -m 0644 monaitoring-report@.service /etc/systemd/system/monaitoring-report@.service
+sudo mkdir -p /etc/systemd/system/monaitoring-report@.service.d
+sudo ln -s /dev/null /etc/systemd/system/monaitoring-report@.service.d/10-monaitoring.conf
+sudo install -D -m 0644 service.d/10-monaitoring.conf /etc/systemd/system/service.d/10-monaitoring.conf
+sudo systemctl daemon-reload</pre>
+          </div>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p>
+              The <code>ln -s /dev/null</code> lines matter. The top-level <code>service.d/10-monaitoring.conf</code>
+              applies to every service, including the report unit and monaitoring itself, where it would recurse. A
+              drop-in with the <b>same name</b> symlinked to <code>/dev/null</code> masks it for that unit. If you
+              install the top-level file under another name, create the masks under that name.
+            </p>
+          </div>
+          <ul>
+            <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user. It reads only <code>server.listen</code> and <code>server.port</code> from the config; if the file cannot be read it tries <code>http://127.0.0.1:9130</code>.</li>
+            <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code>, handed over with <code>LoadCredential=</code>. Reaching the port is never enough to inject a failure.</li>
+            <li>A report that fails is not reported in turn, and <code>CollectMode=inactive-or-failed</code> keeps it out of <code>systemctl --failed</code>.</li>
+            <li>monaitoring also scans systemd over D-Bus every 30 seconds, so failures while it was down are still caught, healed units are cleared, and <code>Restart=always</code> units are found by their restart count.</li>
+          </ul>
+
+          <h3 id="install-source">From source</h3>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+cd frontend && npm ci && npm run build && cd ..   # dashboard -> src/monaitoring/web/
+uv sync
+uv run monaitoring run --config examples/monaitoring.yaml</pre>
+          </div>
+          <p>
+            Without a dashboard build, <code>/</code> answers 503 with a hint; the API works either way. If a start fails
+            with "pre-release version", delete the state directory (<code>./state</code> in the example config): until the
+            first release its format can change.
+          </p>
+        </section>
+
+        <!-- ============ Configuration ============ -->
+        <section>
+          <h2 id="configuration">Configuration file</h2>
+          <p>
+            monaitoring reads one YAML file, passed with <code>monaitoring run --config PATH</code> (packaged installs use
+            <code>/etc/monaitoring/config.yaml</code>, the container <code>/config/config.yaml</code>).
+            <b>Everything has a default</b>: without a file, monaitoring runs every detector that finds its source, sends no
+            pushes and makes no diagnoses.
+          </p>
+          <ul>
+            <li>Validate before restarting: <code>monaitoring check-config /etc/monaitoring/config.yaml</code> (exit code 2 on errors).</li>
+            <li>Unknown keys are ignored with a warning, not rejected, so rolling back to an older version with a newer config still starts. The warning catches typos.</li>
+            <li>Validation errors never echo values, since they can be tokens.</li>
+            <li>Keep secrets out of the file where you can: <code>token_file</code>, <code>url_file</code> and <code>api_key_file</code> are read at use time, so rotation needs no restart.</li>
+            <li>Durations ending in <code>_s</code> are seconds. Severities are <code>minor</code>, <code>major</code> and <code>critical</code>.</li>
+          </ul>
+          <p>The complete annotated example lives in <a href="https://github.com/kazyklas/monaitoring/blob/main/examples/monaitoring.yaml"><code>examples/monaitoring.yaml</code></a>.</p>
+
+          <h3 id="cfg-server">server</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>listen</code></td><td><code>127.0.0.1</code></td><td>Address the API and dashboard listen on.</td></tr>
+              <tr><td><code>port</code></td><td><code>9130</code></td><td>Port for the API and dashboard.</td></tr>
+              <tr><td><code>state_dir</code></td><td><code>/var/lib/monaitoring</code></td><td>The SQLite database and the generated tokens.</td></tr>
+              <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Extra Host headers to answer (a reverse proxy's public name); defeats DNS rebinding. Loopback names are always allowed. Empty on a non-loopback listen means any host.</td></tr>
+              <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cfg-auth">auth</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>admin_token_file</code></td><td><code>&lt;state_dir&gt;/admin-token</code></td><td>Token for state-changing calls; generated on first start.</td></tr>
+              <tr><td><code>hook_token_file</code></td><td><code>&lt;state_dir&gt;/hook-token</code></td><td>Token the <code>OnFailure=</code> hook uses; generated.</td></tr>
+              <tr><td><code>trusted_proxies</code></td><td><code>[]</code></td><td>IPs or CIDRs of reverse proxies allowed to assert an identity.</td></tr>
+              <tr><td><code>identity_header</code></td><td>none</td><td>Header carrying the user, for example <code>Remote-User</code> or <code>Tailscale-User-Login</code>. Needs <code>trusted_proxies</code>.</td></tr>
+              <tr><td><code>proxy_secret_file</code></td><td><code>&lt;state_dir&gt;/proxy-secret</code></td><td>Secret the proxy must send as <code>X-Monaitoring-Proxy-Secret</code>; generated.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cfg-probes">probes</h3>
+          <p>A list of HTTP checks. Discovered routes (see <a href="#discovery">discovery</a>) are added to these.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>required</td><td>Unique name, shown in pushes and the dashboard.</td></tr>
+              <tr><td><code>url</code></td><td>required</td><td>URL to GET.</td></tr>
+              <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of the incident when it fails.</td></tr>
+              <tr><td><code>expect_status</code></td><td>none</td><td>Exact status required; otherwise anything up to <code>max_ok_status</code> is up.</td></tr>
+              <tr><td><code>max_ok_status</code></td><td><code>399</code></td><td>Highest status that counts as up.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: jellyfin
+    url: http://127.0.0.1:8096/health
+  - name: nextcloud
+    url: https://cloud.example.org/status.php
+    severity: critical
+    expect_status: 200</pre></div>
+
+          <h3 id="cfg-detectors">detectors</h3>
+          <p>Every detector is on by default (<code>enabled: true</code>) and switches itself off when its source is missing. Each has an <code>interval_s</code>.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td colspan="3"><b>detectors.probes</b></td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60</code></td><td>Seconds between probe rounds.</td></tr>
+              <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed GETs in a row before an incident opens.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>10</code></td><td>Request timeout.</td></tr>
+              <tr><td colspan="3"><b>detectors.dns</b></td></tr>
+              <tr><td><code>names</code></td><td><code>[]</code></td><td>Names this host must resolve through the system resolver. Empty by default, so an offline host never alerts on a made-up name.</td></tr>
+              <tr><td><code>public_resolvers</code></td><td><code>[1.1.1.1, 9.9.9.9]</code></td><td>Used to tell "my resolver is broken" from "the name is gone".</td></tr>
+              <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed rounds before an incident opens.</td></tr>
+              <tr><td colspan="3"><b>detectors.systemd</b></td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30</code></td><td>D-Bus scan interval.</td></tr>
+              <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> that count as a crash loop.</td></tr>
+              <tr><td><code>restart_window_s</code></td><td><code>600</code></td><td>Crash-loop window.</td></tr>
+              <tr><td><code>auto_restart_polls</code></td><td><code>3</code></td><td>Without a restart counter (old systemd): polls in a row in auto-restart that count as a crash loop.</td></tr>
+              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units (fnmatch patterns), ignored by the scan and the hook, e.g. <code>sshd-keygen@*.service</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.journal</b></td></tr>
+              <tr><td><code>window_s</code></td><td><code>300</code></td><td>Window for counting errors (priority &lt;= err).</td></tr>
+              <tr><td><code>errors_to_open</code></td><td><code>10</code></td><td>Errors from one unit within the window that open an incident.</td></tr>
+              <tr><td><code>patterns</code></td><td><code>Name or service not known</code>, <code>Out of memory</code>, <code>I/O error</code></td><td>Case-insensitive substrings that open an incident on their own.</td></tr>
+              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Units to skip (fnmatch patterns).</td></tr>
+              <tr><td><code>quiet_s</code></td><td><code>900</code></td><td>The incident clears after this long without errors.</td></tr>
+              <tr><td colspan="3"><b>detectors.containers</b></td></tr>
+              <tr><td><code>sockets</code></td><td><code>/run/podman/podman.sock</code>, <code>/var/run/docker.sock</code></td><td>Docker-compatible APIs, tried in order; an <code>http(s)</code> URL is used as-is (a read-only proxy).</td></tr>
+              <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> (<code>600</code>) that count as a crash loop.</td></tr>
+              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Container names to skip (fnmatch patterns).</td></tr>
+              <tr><td colspan="3"><b>detectors.resources</b></td></tr>
+              <tr><td><code>disks</code></td><td><code>["/"]</code></td><td>Mount points to watch; the state directory is always added.</td></tr>
+              <tr><td><code>disk_percent</code></td><td><code>90</code></td><td>Disk use that opens an incident.</td></tr>
+              <tr><td><code>memory_percent</code></td><td><code>95</code></td><td>Memory use that opens an incident.</td></tr>
+              <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>GPU temperature (needs <code>nvidia-smi</code>).</td></tr>
+              <tr><td><code>oom</code></td><td><code>true</code></td><td>Report kernel OOM kills from the journal.</td></tr>
+              <tr><td colspan="3"><b>detectors.tls</b></td></tr>
+              <tr><td><code>interval_s</code></td><td><code>21600</code></td><td>Check every 6 hours.</td></tr>
+              <tr><td><code>warn_days</code></td><td><code>14</code></td><td>Days before expiry that open an incident.</td></tr>
+              <tr><td colspan="3"><b>detectors.network</b></td></tr>
+              <tr><td><code>vpn_interfaces</code></td><td><code>[]</code></td><td>Interfaces that must exist and be up, e.g. <code>tailscale0</code>, <code>wg0</code>.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">detectors:
+  dns:        { names: [example.com, github.com] }
+  systemd:    { ignore_units: ["sshd-keygen@*.service"] }
+  journal:    { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
+  resources:  { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
+  network:    { vpn_interfaces: [tailscale0] }
+  containers: { sockets: ["http://127.0.0.1:2375"], ignore: ["*-backup"] }
+  tls:        { warn_days: 14 }
+  probes:     { enabled: true, interval_s: 60 }</pre></div>
+
+          <h3 id="cfg-discovery">discovery</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>interval_s</code></td><td><code>300</code></td><td>How often routes are re-read.</td></tr>
+              <tr><td><code>caddy.enabled</code> / <code>traefik.enabled</code></td><td><code>false</code></td><td>Turn discovery on for that proxy.</td></tr>
+              <tr><td><code>caddy.admin_url</code></td><td><code>http://127.0.0.1:2019</code></td><td>Caddy's admin API.</td></tr>
+              <tr><td><code>traefik.api_url</code></td><td><code>http://127.0.0.1:8080</code></td><td>Traefik's API.</td></tr>
+              <tr><td><code>path</code></td><td><code>/</code></td><td>Path probed on each discovered upstream.</td></tr>
+              <tr><td><code>paths</code></td><td><code>{}</code></td><td>Per-host overrides, e.g. <code>{ llama: /health }</code>.</td></tr>
+              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Host names to skip (fnmatch patterns).</td></tr>
+              <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of discovered probes.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cfg-notify">notify</h3>
+          <p>A list of notifiers; several at once is fine.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>type</code></td><td>required</td><td><code>ntfy</code>, <code>gotify</code>, <code>apprise</code> or <code>webhook</code>.</td></tr>
+              <tr><td><code>url</code></td><td>required except apprise</td><td>ntfy topic URL, Gotify server URL or webhook URL.</td></tr>
+              <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>tgram://</code>, <code>discord://</code>, <code>mailto://</code>…). Required for apprise.</td></tr>
+              <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>ntfy access token (for deny-all servers) or Gotify application token. <code>token_file</code> wins and is read at send time.</td></tr>
+              <tr><td><code>min_severity</code></td><td><code>minor</code></td><td>Lowest severity this notifier receives (the digest ignores it).</td></tr>
+              <tr><td><code>base_url</code></td><td>none</td><td>The dashboard's public URL; pushes then open the incident page.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cfg-notify-rules">notify_rules</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>reopen_window_s</code></td><td><code>1800</code></td><td>A failure within this time after recovery reopens the same incident.</td></tr>
+              <tr><td><code>flap_threshold</code></td><td><code>2</code></td><td>Reopens within <code>flap_window_s</code> (<code>3600</code>) that count as flapping.</td></tr>
+              <tr><td><code>cause_window_s</code></td><td><code>300</code></td><td>Symptoms with the same cause within this window fold into one incident.</td></tr>
+              <tr><td><code>recovery_holddown_s</code></td><td><code>120</code></td><td>A "Recovered" push waits this long, doubling after each recent reopen.</td></tr>
+              <tr><td><code>delivery_ttl_s</code></td><td><code>86400</code></td><td>How long a push is retried before it is dropped and reported in <code>/api/health</code>.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cfg-models">models</h3>
+          <p><code>models.default</code> is tier 1 (every incident). <code>models.escalation</code> is tier 2, off unless configured.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>provider</code></td><td><code>openai</code></td><td><code>openai</code> (any OpenAI-compatible server), <code>anthropic</code> or <code>claude-code</code>.</td></tr>
+              <tr><td><code>url</code></td><td><code>http://127.0.0.1:11434/v1</code> (openai)</td><td>The server's <code>/v1</code> base. Leave unset for anthropic.</td></tr>
+              <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
+              <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>For tier 2, the whole run including tool calls.</td></tr>
+              <tr><td><code>max_tokens</code></td><td><code>1500</code></td><td>Answer length limit.</td></tr>
+              <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1. <code>true</code> / <code>false</code> to force.</td></tr>
+              <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run.</td></tr>
+              <tr><td><code>command</code></td><td><code>claude</code></td><td>claude-code only: the CLI to run.</td></tr>
+              <tr><td colspan="3"><b>escalation only</b></td></tr>
+              <tr><td><code>min_confidence</code></td><td><code>0.6</code></td><td>Tier 1 answers below this escalate.</td></tr>
+              <tr><td><code>daily_budget</code></td><td><code>20</code></td><td>Tier 2 runs per UTC day.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">models:
+  default:
+    provider: openai
+    url: http://127.0.0.1:8080/v1     # llama-server; Ollama is :11434/v1
+    model: qwen4
+  escalation:
+    provider: anthropic                # pip install monaitoring[anthropic]
+    api_key_file: /etc/monaitoring/anthropic-key
+    min_confidence: 0.6
+    daily_budget: 20
+
+diagnosis:
+  notify_wait_s: 90    # hold the "opened" push this long for the diagnosis
+
+site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with every incident</pre></div>
+
+          <h3 id="cfg-apps">apps</h3>
+          <p>Apps that report their own errors over <code>POST /api/events</code> (see <a href="#app-events">Report from your apps</a>).</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>required</td><td>Letters, digits, <code>_ . -</code>; the trusted prefix of every event (<code>app:NAME</code>).</td></tr>
+              <tr><td><code>token</code></td><td>required</td><td>16–256 characters; generate with <code>monaitoring gen-token</code>.</td></tr>
+              <tr><td><code>max_severity</code></td><td><code>major</code></td><td>Events are clamped to this.</td></tr>
+              <tr><td><code>rate_limit_per_min</code></td><td><code>60</code></td><td>Events per minute before HTTP 429.</td></tr>
+              <tr><td><code>expire_after_s</code></td><td><code>3600</code></td><td>Close quietly after this much silence (not a recovery).</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cfg-other">redact, digest, heartbeat, retention</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>redact.files</code></td><td><code>[]</code></td><td>Every value in these files (<code>KEY=value</code> env files or whole secret files) becomes <code>«redacted:NAME»</code> before any prompt, the database or the dashboard.</td></tr>
+              <tr><td><code>digest.enabled</code></td><td><code>false</code></td><td>Send a daily summary.</td></tr>
+              <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>Host local time.</td></tr>
+              <tr><td><code>digest.when_quiet</code></td><td><code>true</code></td><td>Also send "all good" on a quiet day, so a missing digest means something.</td></tr>
+              <tr><td><code>heartbeat.url</code> / <code>url_file</code></td><td>none</td><td>Dead-man's switch URL (healthchecks.io, Uptime Kuma push). A secret: prefer <code>url_file</code>.</td></tr>
+              <tr><td><code>heartbeat.interval_s</code></td><td><code>60</code></td><td>Ping interval while healthy.</td></tr>
+              <tr><td><code>retention.probe_days</code></td><td><code>7</code></td><td>Raw probe results kept.</td></tr>
+              <tr><td><code>retention.probe_hourly_days</code></td><td><code>90</code></td><td>Hourly probe rollups kept.</td></tr>
+              <tr><td><code>retention.incident_days</code></td><td><code>365</code></td><td>Incidents kept.</td></tr>
+            </tbody>
+          </table></div>
+        </section>
+
+        <!-- ============ Concepts ============ -->
+        <section>
+          <h2 id="detectors">Detectors</h2>
+          <p>Everything below is on by default and switches itself off when its source is missing.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Detector</th><th>Opens an incident when</th><th>Clears when</th></tr></thead>
+            <tbody>
+              <tr><td><code>probes</code></td><td>2 failed GETs in a row (configured and discovered URLs)</td><td>the next success</td></tr>
+              <tr><td><code>dns</code></td><td>a name fails through the system resolver (malformed replies are named)</td><td>it resolves</td></tr>
+              <tr><td><code>systemd</code></td><td>a unit fails (hook or scan), or restarts 3 times in 10 min</td><td>the unit is healthy</td></tr>
+              <tr><td><code>journal</code></td><td>a unit logs 10 errors in 5 min, or a line matches a pattern</td><td>15 min without errors</td></tr>
+              <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
+              <tr><td><code>resources</code></td><td>a disk over 90 %, memory over 95 %, a GPU over 85 °C, or a kernel OOM kill</td><td>back under the threshold (OOM: after 30 min)</td></tr>
+              <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
+              <tr><td><code>network</code></td><td>no default route, or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li>Journal patterns about DNS and memory carry the same cause marker as the DNS detector and OOM kills, so "finance can't resolve its bank" and "DNS is broken" become one incident.</li>
+            <li>A container that was already stopped when monaitoring started is not reported: only one it saw running. monaitoring only sends GET requests to the container API.</li>
+            <li>Units already <code>failed</code> at startup each get an incident, but you get <b>one</b> summary push naming them ("3 units were already failed when monaitoring started").</li>
+          </ul>
+
+          <h2 id="alerts">How alerts behave</h2>
+          <ul>
+            <li><b>One incident per watched thing</b> (<code>source:subject</code>), however the error text changes.</li>
+            <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
+            <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
+            <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
+            <li><b>Nothing is lost.</b> Pushes go through a database outbox, retried with backoff for up to 24 hours. ntfy gets the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
+            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped, and 200 <code>ok</code> otherwise.</li>
+            <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit still <code>failed</code>, resolve is refused with 409 until you run <code>systemctl reset-failed &lt;unit&gt;</code>.</li>
+            <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing for a number of hours.</li>
+            <li>Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed quietly after <code>expire_after_s</code>. That is not a recovery, so nobody is told it recovered.</li>
+          </ul>
+
+          <h2 id="ai">AI diagnosis</h2>
+          <p>With <code>models.default</code> set, every new incident gets a diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
+          <ul>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded), probe history, network, resources, NixOS switches in the last 24 h and past incidents of the same kind. The dashboard shows the bundle exactly as the model saw it.</li>
+            <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
+            <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
+            <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s) for the diagnosis and carries it; if the model is slow or fails, the plain alert goes out. Anything else about that incident releases the held push first, so order is kept.</li>
+            <li><b>Tier 2</b> (<code>models.escalation</code>) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
+            <li><b>Follow-up chat.</b> Ask questions on the incident page; the answers use the same evidence and the tools of the tier that diagnosed.</li>
+            <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence.</li>
+          </ul>
+
+          <h3 id="tools">Read-only tools</h3>
+          <p>Tier 2 (and follow-ups) can look further than the bundle with eight tools. The model never gets a shell: each tool is one fixed operation, and monaitoring checks every argument in code.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>unit_status</code></td><td>State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, ExecStart). Only units on this host.</td></tr>
+              <tr><td><code>unit_logs</code></td><td>Journal of one unit, newest lines last, repeated lines folded.</td></tr>
+              <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit.</td></tr>
+              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only hosts monaitoring already probes, or loopback; never follows a redirect.</td></tr>
+              <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies.</td></tr>
+              <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>
+              <tr><td><code>recent_changes</code></td><td>Recorded system changes: NixOS generation switches and package manager history (up to 7 days).</td></tr>
+              <tr><td><code>resource_snapshot</code></td><td>Current CPU, load, memory, disk and GPU usage.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Results are redacted and size-limited, and quotes from them pass the quote check like evidence does. A run is
+            limited to <code>max_tool_calls</code> (15) and <code>timeout_s</code>. Every call, with its arguments and
+            result, is stored with the diagnosis and shown in the incident's <b>Tool calls</b> tab. An OpenAI-compatible
+            server that rejects function calling automatically gets one pass instead.
+          </p>
+
+          <h3 id="providers">Model providers</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Provider</th><th>Use it for</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><code>openai</code></td><td>Ollama, llama.cpp, vLLM, LM Studio, or a hosted OpenAI-compatible API</td><td>Local first: nothing leaves the host.</td></tr>
+              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td><code>pip install monaitoring[anthropic]</code>; defaults to <code>claude-opus-5-5</code>.</td></tr>
+              <tr><td><code>claude-code</code></td><td>The Claude Code CLI, headless</td><td>Uses your Claude subscription or API key; tools always on.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">models:
+  escalation:
+    provider: claude-code
+    # model: claude-opus-5-5        # default: the CLI's own default
+    # api_key_file: /etc/monaitoring/claude-token   # else the CLI's login</pre></div>
+          <p>
+            monaitoring runs <code>claude -p</code> with <b>no built-in tools</b> (<code>--tools ""</code>: no shell, no file
+            access, no web), only monaitoring's read-only tools, served over MCP by monaitoring itself at
+            <code>/internal/mcp</code>. That endpoint answers only to a random token that lives for one run. The CLI needs
+            a login for the user monaitoring runs as: run <code>claude setup-token</code> and put the token in
+            <code>api_key_file</code>, or log in once as that user with <code>HOME=/var/lib/monaitoring</code>.
+          </p>
+
+          <h2 id="notifiers">Notifiers</h2>
+          <p><code>ntfy</code>, <code>gotify</code>, <code>apprise</code> and <code>webhook</code>; several at once, each with a <code>min_severity</code>.</p>
+<div class="code"><pre data-lang="yaml">notify:
+  - type: ntfy
+    url: https://ntfy.example.org/my-topic
+    token_file: /etc/monaitoring/ntfy-token     # or token: tk_..., for deny-all servers
+  - type: gotify
+    url: https://gotify.example.org
+    token_file: /etc/monaitoring/gotify-token   # an application token (sent as a header)
+  - type: apprise                               # pip install monaitoring[apprise]
+    urls: ["tgram://bottoken/chatid", "mailto://user:pass@example.org"]
+  - type: webhook
+    url: https://n8n.example.org/webhook/abc
+    min_severity: major</pre></div>
+          <p>Webhook, ntfy and Apprise URLs are secrets: they are never stored in error text, logs or the public API. Use <b>Settings → Send test notification</b> (or <code>POST /api/notify/test</code>) to check every notifier.</p>
+
+          <h2 id="digest">Daily digest and heartbeat</h2>
+<div class="code"><pre data-lang="yaml">digest:
+  enabled: true
+  at: "08:00"          # host local time
+heartbeat:
+  url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
+          <p>
+            The digest lists the last 24 h of incidents, what is still open, disk use, the next certificate expiry and
+            warnings (a nearly full disk, a certificate under 28 days, dropped notifications). It goes to every notifier,
+            whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
+            down is sent at the next start. <code>POST /api/digest/send</code> sends one now.
+          </p>
+          <p>
+            The heartbeat pings an outside dead-man's switch every minute while monaitoring is healthy, and stops while
+            notifications are being dropped, so the outside service raises the alarm when monaitoring cannot.
+          </p>
+
+          <h2 id="discovery">Route discovery</h2>
+<div class="code"><pre data-lang="yaml">discovery:
+  caddy: { enabled: true, paths: { llama: /health } }     # admin API on 127.0.0.1:2019
+  # traefik: { enabled: true, api_url: http://127.0.0.1:8080 }</pre></div>
+          <p>
+            Every route with a host name and an upstream becomes a probe of the upstream itself
+            (<code>http://127.0.0.1:8096/</code>), named after the host's first label. Any answer below 500 counts as up,
+            since many apps answer <code>/</code> with 401 or 404; use <code>paths</code> for apps whose <code>/</code>
+            errors. A configured probe of the same upstream wins. The public host names are checked by the TLS detector.
+            Discovery runs at start and every 5 minutes; when the proxy is unreachable, the last result is kept.
+          </p>
+        </section>
+
+        <!-- ============ Use ============ -->
+        <section>
+          <h2 id="dashboard">Dashboard</h2>
+          <p>
+            <code>http://127.0.0.1:9130/</code>, on the same port as the API. The <b>Overview</b> banner says whether anything
+            is wrong and why; below it are every watched service with its 24 h uptime, the open incidents and the host's
+            vitals. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
+            evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
+            keeps past daily digests, and <b>Settings</b> shows the effective config, the notifiers and the admin token
+            field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
+          </p>
+          <p>
+            Reading is open on the listen address. Actions (acknowledge, resolve, mute, investigate, ask, test
+            notification) need the admin token: paste it once under Settings (it stays in that browser), or put
+            monaitoring behind a <a href="#proxy">trusted proxy</a>.
+          </p>
+          <h3 id="themes">Themes</h3>
+          <p>Set <code>server.themes_dir</code> and drop a <code>theme.css</code> there that overrides the CSS variables:</p>
+<div class="code"><pre>:root {
+  --accent: #a78bfa;
+  --accent-2: #f472b6;
+  --bg: #0b0716;
+}</pre></div>
+
+          <h2 id="api">HTTP API</h2>
+          <p>Reading (<code>GET /api/...</code>) is open on the listen address, which defaults to loopback. Changing anything needs <code>Authorization: Bearer &lt;admin token&gt;</code> or a trusted proxy identity. Request bodies over 64 KB are refused before authentication.</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">TOKEN=$(sudo cat /var/lib/monaitoring/admin-token)
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/incidents/1/ack</pre>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Method &amp; path</th><th>Auth</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when notifications were dropped.</td></tr>
+              <tr><td><code>GET /api/overview</code></td><td>open</td><td>Banner, counts and vitals for the dashboard.</td></tr>
+              <tr><td><code>GET /api/incidents</code></td><td>open</td><td>Incident list.</td></tr>
+              <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/ack</code></td><td>admin</td><td>Acknowledge.</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/resolve</code></td><td>admin</td><td>Resolve (409 while a unit is still failed).</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident. <code>DELETE</code> unmutes.</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
+              <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
+              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history.</td></tr>
+              <tr><td><code>GET /api/mutes</code></td><td>open</td><td>Active mutes.</td></tr>
+              <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days).</td></tr>
+              <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
+              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed.</td></tr>
+              <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier.</td></tr>
+              <tr><td><code>GET /api/digests</code></td><td>open</td><td>Past digests.</td></tr>
+              <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
+              <tr><td><code>GET /api/stream</code></td><td>open</td><td>Server-Sent Events for live updates.</td></tr>
+              <tr><td><code>POST /api/events</code></td><td>app token</td><td>Report an event from your app (below).</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="app-events">Report from your apps</h3>
+          <p>Give each app its own token in <code>apps:</code>, then POST events. The app name is the trusted prefix (<code>app:finance</code>) and the severity is clamped to <code>max_severity</code>.</p>
+<div class="code"><pre data-lang="yaml">apps:
+  - name: finance
+    token: &lt;output of monaitoring gen-token&gt;
+    max_severity: major
+    expire_after_s: 3600</pre></div>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh"># Something broke
+curl -X POST http://127.0.0.1:9130/api/events \
+  -H "Authorization: Bearer $FINANCE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"subject": "bank-sync", "status": "failing", "severity": "major",
+       "message": "bank API returned 503 three times", "details": {"attempts": 3}}'
+
+# It works again
+curl -X POST http://127.0.0.1:9130/api/events \
+  -H "Authorization: Bearer $FINANCE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"subject": "bank-sync", "status": "ok"}'</pre>
+          </div>
+          <p><code>status</code> is <code>failing</code> (default) or <code>ok</code>; <code>message</code> up to 2000 characters; <code>details</code> a small JSON object. Too many events answer 429 with <code>Retry-After</code>.</p>
+
+          <h2 id="proxy">Behind a reverse proxy</h2>
+          <p><code>server.allowed_hosts</code> adds the proxy's public name; the loopback names always stay allowed so the hook keeps working. To let the proxy authenticate users (Tailscale, Authelia):</p>
+<div class="code"><pre data-lang="yaml">server:
+  allowed_hosts: [monaitoring.example.org]
+auth:
+  trusted_proxies: [127.0.0.1]
+  identity_header: Remote-User</pre></div>
+          <p>
+            Identity is trusted only when <b>all three</b> hold: the TCP peer is in <code>trusted_proxies</code>, the
+            request carries <code>X-Monaitoring-Proxy-Secret</code> with the secret from
+            <code>&lt;state_dir&gt;/proxy-secret</code>, and the identity header is set. <code>X-Forwarded-For</code> is
+            deliberately ignored. Your proxy must also <b>strip any identity header the client sends itself</b>. With Caddy:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>Caddyfile</span></div>
+<pre>monaitoring.example.org {
+    reverse_proxy 127.0.0.1:9130 {
+        header_up -Remote-User
+        header_up Remote-User {http.auth.user.id}
+        header_up X-Monaitoring-Proxy-Secret {env.MONAITORING_PROXY_SECRET}
+    }
+}</pre>
+          </div>
+          <p>Set <code>base_url</code> on your notifiers to the public URL so pushes link straight to the incident.</p>
+
+          <h2 id="cli">CLI</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Command</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
+              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors).</td></tr>
+              <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
+              <tr><td><code>monaitoring gen-token</code></td><td>Print a random token for an app.</td></tr>
+            </tbody>
+          </table></div>
+        </section>
+
+        <!-- ============ More ============ -->
+        <section>
+          <h2 id="security">Security model</h2>
+          <ul>
+            <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. Host headers are checked to defeat DNS rebinding.</li>
+            <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
+            <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
+            <li><b>The model only reads.</b> No shell, eight fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt.</li>
+            <li><b>Secrets stay secret.</b> Redaction before storage, display and prompts; notifier and heartbeat URLs are never logged; config warnings if the file is world-readable.</li>
+          </ul>
+          <p>Found a vulnerability? Please report it privately through <a href="https://github.com/kazyklas/monaitoring/security/advisories/new">GitHub security advisories</a> rather than a public issue.</p>
+
+          <h2 id="troubleshooting">Troubleshooting</h2>
+          <h4>The dashboard answers 503</h4>
+          <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
+          <h4>"pre-release version" at startup</h4>
+          <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
+          <h4>Actions return 401</h4>
+          <p>Paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings, or check that your proxy sends the proxy secret and that its address is in <code>trusted_proxies</code>.</p>
+          <h4>Resolve returns 409</h4>
+          <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
+          <h4>No container incidents</h4>
+          <p>Check <code>detectors.containers.sockets</code> and that the service can read the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy.</p>
+          <h4>DNS or probes fail only in the container</h4>
+          <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
+          <h4>No pushes arrive</h4>
+          <p>Use <b>Send test notification</b>, then check <code>GET /api/health</code>: <code>degraded</code> means deliveries were dropped after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
+          <h4>The diagnosis is missing or low-confidence</h4>
+          <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>.</p>
+
+          <h2 id="contributing">Contributing</h2>
+          <p>monaitoring is open source under the <a href="https://github.com/kazyklas/monaitoring/blob/main/LICENSE">Apache-2.0 license</a>. Issues and pull requests are welcome: a failure it missed, a detector or notifier you need, or a fix to these docs.</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">uv sync
+uv run pytest
+uv run ruff check . && uv run ruff format --check . && uv run mypy
+uv run monaitoring run --config examples/monaitoring.yaml
+
+cd frontend && npm ci && npm run build    # then open http://127.0.0.1:9130
+npm run dev                               # hot reload; proxies /api to :9130</pre>
+          </div>
+          <ul>
+            <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/monaitoring%20AI%20monitoring%20for%20Linux%20hosts%20%E2%80%94%20design%20doc.md">design doc</a>.</li>
+            <li>This website lives in <code>website/</code> and deploys to Azure Static Web Apps on every push to <code>main</code>.</li>
+            <li>Releases: a <code>v*</code> tag builds the wheel with the dashboard, publishes to PyPI and pushes the container image to GHCR.</li>
+          </ul>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
