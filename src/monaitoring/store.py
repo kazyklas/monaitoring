@@ -206,6 +206,16 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE diagnoses ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0;
     """,
+    # v6: the Images page's registry checks, kept so a restart does not ask every registry
+    # again at once. `digest` is the tag's remote digest; `error` why the check failed.
+    """
+    CREATE TABLE image_checks (
+        reference TEXT PRIMARY KEY,
+        checked_at TEXT NOT NULL,
+        digest TEXT,
+        error TEXT
+    );
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
@@ -1082,6 +1092,32 @@ class Store:
             )
             c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
+
+    # -- image registry checks -----------------------------------------------------------
+
+    def save_image_check(
+        self, reference: str, when: datetime, digest: str | None, error: str | None
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO image_checks(reference, checked_at, digest, error) VALUES (?,?,?,?)"
+                " ON CONFLICT(reference) DO UPDATE SET checked_at=excluded.checked_at,"
+                " digest=excluded.digest, error=excluded.error",
+                (reference, _ts(when), digest, error),
+            )
+
+    def image_checks(self) -> dict[str, tuple[datetime, str | None, str | None]]:
+        """reference -> (checked_at, digest, error)."""
+        rows = self._all("SELECT * FROM image_checks")
+        return {
+            r["reference"]: (datetime.fromisoformat(r["checked_at"]), r["digest"], r["error"])
+            for r in rows
+        }
+
+    def prune_image_checks(self, before: datetime) -> int:
+        with self._tx() as c:
+            cur = c.execute("DELETE FROM image_checks WHERE checked_at<?", (_ts(before),))
+        return cur.rowcount
 
 
 def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:

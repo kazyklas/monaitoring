@@ -281,3 +281,38 @@ export interface NixosRepoStatus {
   prs_today: number;
   max_prs_per_day: number;
 }
+
+export type ImageStatus =
+  | "up_to_date"
+  | "update_available"
+  | "pinned"
+  | "local"
+  | "unchecked"
+  | "unknown";
+
+export interface ImageRow {
+  reference: string;
+  /** registry/repository, normalised (docker.io/library/nginx). */
+  repository: string | null;
+  tag: string | null;
+  image_id: string;
+  created: string | null;
+  size_bytes: number | null;
+  containers: string[];
+  /** Containers still running an older image than this tag points to. */
+  recreate: string[];
+  status: ImageStatus;
+  detail: string | null;
+  checked_at: string | null;
+}
+
+export interface ImagesReport {
+  enabled: boolean;
+  available: boolean;
+  registry_check: boolean;
+  error: string | null;
+  refreshed_at: string | null;
+  counts: Record<ImageStatus, number>;
+  recreate_count: number;
+  images: ImageRow[];
+}

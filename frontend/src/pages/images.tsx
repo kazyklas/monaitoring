@@ -1,0 +1,183 @@
+import {
+  ArrowUpCircle,
+  CheckCircle2,
+  CircleDashed,
+  CircleHelp,
+  HardDrive,
+  Pin,
+  RotateCw,
+  type LucideIcon,
+} from "lucide-react";
+import { useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Tabs } from "@/components/ui/tabs";
+import { ago, bytes, full } from "@/lib/format";
+import { useLiveQuery } from "@/lib/live";
+import type { ImageRow, ImageStatus, ImagesReport } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+// Never colour alone: every status has an icon and a word.
+export const IMAGE_STATUS: Record<ImageStatus, { label: string; color: string; icon: LucideIcon }> = {
+  update_available: { label: "Update available", color: "border-warn/40 bg-warn/10 text-warn", icon: ArrowUpCircle },
+  up_to_date: { label: "Up to date", color: "border-ok/30 bg-ok/10 text-ok", icon: CheckCircle2 },
+  pinned: { label: "Pinned", color: "text-fg-2", icon: Pin },
+  local: { label: "Local", color: "text-fg-2", icon: HardDrive },
+  unchecked: { label: "Not checked", color: "text-fg-2", icon: CircleDashed },
+  unknown: { label: "Unknown", color: "text-muted", icon: CircleHelp },
+};
+
+type Filter = "all" | "updates" | "recreate" | "used";
+
+function StatusBadge({ row }: { row: ImageRow }) {
+  const s = IMAGE_STATUS[row.status];
+  return (
+    <Badge className={cn("status-mark", s.color)} title={row.detail ?? undefined}>
+      <s.icon className="size-3.5 shrink-0" aria-hidden />
+      {s.label}
+    </Badge>
+  );
+}
+
+export function ImagesPage() {
+  const { data, error } = useLiveQuery<ImagesReport>("/api/images", ["images"]);
+  const [filter, setFilter] = useState<Filter>("all");
+  if (error && !data) return <p className="text-bad">{error}</p>;
+  if (!data) return <p className="text-fg-2">Loading...</p>;
+
+  if (!data.enabled) {
+    return (
+      <div className="flex flex-col gap-4">
+        <h1 className="text-2xl font-semibold tracking-tight">Images</h1>
+        <Card>
+          <CardContent className="pt-5 text-sm text-fg-2">
+            The Images page is off. Set <code className="num">images.enabled: true</code> to list the
+            Podman or Docker images on this host, and <code className="num">images.registry_check: true</code>{" "}
+            to ask their registries whether a tag has a newer image.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const rows = data.images.filter((r) => {
+    if (filter === "updates") return r.status === "update_available";
+    if (filter === "recreate") return r.recreate.length > 0;
+    if (filter === "used") return r.containers.length > 0;
+    return true;
+  });
+  const used = data.images.filter((r) => r.containers.length > 0).length;
+  const recreateRows = data.images.filter((r) => r.recreate.length > 0).length;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Images</h1>
+          <p className="text-xs text-fg-2">
+            {data.refreshed_at ? <>Listed {ago(data.refreshed_at)}</> : "Listing..."}
+            {" · "}
+            {data.registry_check ? "registry check on" : "registry check off (images.registry_check)"}
+          </p>
+        </div>
+        <Tabs<Filter>
+          value={filter}
+          onChange={setFilter}
+          items={[
+            { value: "all", label: "All", count: data.images.length },
+            { value: "updates", label: "Updates", count: data.counts.update_available },
+            { value: "recreate", label: "Recreate", count: recreateRows },
+            { value: "used", label: "In use", count: used },
+          ]}
+        />
+      </div>
+
+      {data.error && (
+        <p className="rounded-xl border border-bad/40 bg-bad/10 px-4 py-3 text-sm text-bad">{data.error}</p>
+      )}
+
+      {data.recreate_count > 0 && (
+        <p className="status-mark flex items-center gap-2 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">
+          <RotateCw className="size-4 shrink-0" aria-hidden />
+          <span>
+            <span className="num">{data.recreate_count}</span> container
+            {data.recreate_count === 1 ? " runs" : "s run"} an older image than its tag now points to:
+            the image was pulled, the container never recreated.
+          </span>
+        </p>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            {filter === "all" ? "All images" : filter === "updates" ? "Updates available" : filter === "recreate" ? "Recreate needed" : "In use"}
+          </CardTitle>
+          <span className="num text-xs text-fg-2">{rows.length}</span>
+        </CardHeader>
+        <CardContent>
+          {rows.length === 0 ? (
+            <p className="text-sm text-fg-2">
+              {data.images.length === 0 ? "No images found." : "Nothing here."}
+            </p>
+          ) : (
+            <div className="-mx-5 overflow-x-auto">
+              <table className="w-full min-w-[720px] text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs text-fg-2">
+                    <th className="px-5 py-2 font-medium">Image</th>
+                    <th className="px-3 py-2 font-medium">Used by</th>
+                    <th className="px-3 py-2 font-medium">Created</th>
+                    <th className="px-3 py-2 text-right font-medium">Size</th>
+                    <th className="px-5 py-2 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={`${r.reference}-${r.image_id}`} className="border-b border-border/60 last:border-0 align-top">
+                      <td className="px-5 py-2.5">
+                        <div className="num font-medium break-all">{r.reference}</div>
+                        <div className="num text-[11px] text-fg-2">{r.image_id}</div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {r.containers.length === 0 ? (
+                          <span className="text-fg-2">unused</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {r.containers.map((c) => (
+                              <Badge
+                                key={c}
+                                className={cn(r.recreate.includes(c) && "border-warn/40 text-warn")}
+                                title={r.recreate.includes(c) ? "runs an older image: recreate it" : undefined}
+                              >
+                                {r.recreate.includes(c) && <RotateCw className="size-3" aria-hidden />}
+                                {c}
+                                {r.recreate.includes(c) && <span className="sr-only"> (recreate needed)</span>}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="num px-3 py-2.5 whitespace-nowrap text-fg-2" title={full(r.created)}>
+                        {r.created ? ago(r.created) : "-"}
+                      </td>
+                      <td className="num px-3 py-2.5 text-right whitespace-nowrap text-fg-2">{bytes(r.size_bytes)}</td>
+                      <td className="px-5 py-2.5">
+                        <StatusBadge row={r} />
+                        {r.detail && r.status !== "update_available" && <div className="mt-1 max-w-[260px] text-[11px] text-fg-2">{r.detail}</div>}
+                        {r.checked_at && (
+                          <div className="num mt-0.5 text-[11px] text-fg-2" title={full(r.checked_at)}>
+                            checked {ago(r.checked_at)}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

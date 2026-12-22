@@ -169,6 +169,14 @@ models:
 # heartbeat:
 #   url_file: /etc/monaitoring/heartbeat-url   # e.g. https://hc-ping.com/<uuid> (a secret)
 
+# The Images page: container images, the containers using them, containers still running an
+# older image than their tag, and (opt-in) whether the registry has a newer image for a tag.
+# images:
+#   enabled: true
+#   registry_check: true          # HEAD requests to the registries, each tag every 12 h
+#   check_interval_s: 43200
+#   ignore: ["localhost/*"]       # fnmatch on the image reference
+
 # Prometheus / OpenMetrics exposition on GET /metrics (off by default), for Prometheus,
 # VictoriaMetrics, Grafana Alloy or an OpenTelemetry Collector's prometheus receiver.
 # metrics:

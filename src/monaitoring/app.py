@@ -47,6 +47,7 @@ from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
 from .host import Journal, Vitals, VitalsReader
+from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
 from .metrics import Metrics
 from .models import (
@@ -122,6 +123,24 @@ class Monitor:
         self.containers: ContainerClient | None = (
             ContainerClient(cont.sockets) if cont.enabled else None
         )
+        # The Images page reads the same sockets; its own client when the containers detector
+        # is off, so the detector, the evidence and the tools stay off with it.
+        self.images: Images | None = None
+        self._images_client: ContainerClient | None = None
+        if config.images.enabled:
+            images_client = self.containers or ContainerClient(cont.sockets)
+            if images_client is not self.containers:
+                self._images_client = images_client
+            if images_client.available:
+                self.images = Images(
+                    config.images,
+                    images_client,
+                    client,
+                    store,
+                    on_change=lambda: self.bus.publish("images", {}),
+                )
+            else:
+                log.info("images: no usable container socket; the Images page stays empty")
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
         self.unit_scan: UnitScanDetector | None = None
@@ -722,6 +741,8 @@ def create_app(
                 tasks.append(asyncio.create_task(monitor.heartbeat_forever()))
             if monitor.nixos is not None:
                 tasks.append(asyncio.create_task(monitor.nixos.refresh_forever()))
+            if monitor.images is not None:
+                tasks.append(asyncio.create_task(monitor.images.run_forever()))
         if db.interrupted_diagnoses():
             log.info("marked diagnoses interrupted by the last restart as failed")
         try:
@@ -741,6 +762,8 @@ def create_app(
                 await client.aclose()
             if monitor.containers is not None:
                 await monitor.containers.aclose()
+            if monitor._images_client is not None:
+                await monitor._images_client.aclose()
             db.close()
 
     app = FastAPI(title="monaitoring", version=__version__, lifespan=lifespan)
@@ -875,6 +898,17 @@ def create_app(
             if lines is not None:
                 logs = [monitor.collector.redactor()(ln) for ln in lines]
         return dashboard.service_detail(monitor.store, now, match, logs)
+
+    @app.get("/api/images")
+    async def list_images(monitor: MonitorDep) -> ImagesReport:
+        """Container images, the containers using them, and whether their tags moved on."""
+        if monitor.images is None:
+            report = disabled_report()
+            report.enabled = monitor.config.images.enabled
+            if report.enabled:
+                report.error = "no usable container socket (detectors.containers.sockets)"
+            return report
+        return monitor.images.report()
 
     @app.get("/api/settings")
     async def get_settings(monitor: MonitorDep) -> Settings:

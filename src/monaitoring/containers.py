@@ -1,9 +1,9 @@
 """Podman and Docker, read-only, through their Docker-compatible HTTP API.
 
 monaitoring only ever sends GET requests. Mount the socket read-only, or better, put a
-read-only socket proxy (e.g. tecnativa/docker-socket-proxy with only CONTAINERS=1) in front
-and point `detectors.containers.sockets` at its http:// URL: a writable Docker socket is
-root on the host.
+read-only socket proxy (e.g. tecnativa/docker-socket-proxy with only CONTAINERS=1, and
+IMAGES=1 for the Images page) in front and point `detectors.containers.sockets` at its
+http:// URL: a writable Docker socket is root on the host.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ class ContainerInfo:
     state: str  # running, exited, dead, restarting, paused, created
     status: str  # "Up 2 hours (unhealthy)", "Exited (1) 3 minutes ago"
     exit_code: int | None
+    image_id: str = ""  # the image the container runs, whatever its tag points to now
 
     @property
     def unhealthy(self) -> bool:
@@ -107,9 +108,17 @@ class ContainerClient:
                     state=str(c.get("State", "")).lower(),
                     status=status,
                     exit_code=int(code) if code is not None else None,
+                    image_id=str(c.get("ImageID", "")),
                 )
             )
         return out
+
+    async def images(self) -> list[dict[str, Any]]:
+        """The raw image list (`Id`, `RepoTags`, `RepoDigests`, `Created`, `Size`)."""
+        if self._client is None:
+            return []
+        data = (await self._get("/images/json")).json()
+        return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
 
     async def inspect(self, name: str) -> dict[str, Any]:
         if not valid_name(name):
