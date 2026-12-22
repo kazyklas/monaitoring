@@ -630,7 +630,7 @@ Everything below is on by default and switches itself off when its source is mis
 | `probes` | 2 failed GETs in a row (configured and discovered URLs) | the next success |
 | `dns` | a name fails through the system resolver (malformed replies are named) | it resolves |
 | `systemd` | a unit fails (hook or scan), or restarts 3 times in 10 min | the unit is healthy |
-| `journal` | a unit logs 10 errors (priority <= err) in 5 min, or a pattern from `patterns` (`Name or service not known`, `Out of memory`, `I/O error`) | 15 min without errors |
+| `journal` | a unit logs 10 errors (priority <= err; container lines by their own level, see below) in 5 min, or a pattern from `patterns` (`Name or service not known`, `Out of memory`, `I/O error`) | 15 min without errors |
 | `containers` | a container seen running exits with an error or is OOM-killed, is unhealthy, or restarts 3 times in 10 min | it runs again, or is removed |
 | `resources` | a disk is over 90 %, memory over 95 %, a GPU over 85 °C, or the kernel OOM-kills a process | back under the threshold (OOM: after 30 min) |
 | `tls` | a probed certificate has under 14 days left, or is rejected | renewed |
@@ -638,6 +638,16 @@ Everything below is on by default and switches itself off when its source is mis
 
 Journal patterns about DNS and memory carry the same cause marker as the DNS detector and
 OOM kills, so "finance can't resolve its bank" and "DNS is broken" become one incident.
+Podman's and Docker's journald log drivers write every line a container prints on stderr at
+priority err, and many programs log INFO lines and access logs there (every health check
+becomes an "error"). So for journal lines from a container (they carry `CONTAINER_NAME`) the
+level in the text decides: `ERROR`, `[error]`, `FATAL:`, `level=error`, `"level":"error"` and
+worse count, as does a line that starts a Python traceback or a Go panic; `INFO`, `WARN`,
+`DEBUG` and lines without a level do not. On a host with 18 containers this took 7 days of
+container "errors" from 32,726 lines to 224. `detectors.journal.container_stderr` sets it:
+`level` (the default), `count` (every line, as for other units) or `ignore` (none). `patterns`
+match container lines in every mode.
+
 A container that was already stopped when monaitoring started is not reported: only one it
 saw running. Containers come from the Docker-compatible API of Podman or Docker
 (`detectors.containers.sockets`); monaitoring only sends GET requests, and a read-only

@@ -493,6 +493,7 @@ links:
               <tr><td><code>errors_to_open</code></td><td><code>10</code></td><td>Errors from one unit within the window that open an incident.</td></tr>
               <tr><td><code>patterns</code></td><td><code>Name or service not known</code>, <code>Out of memory</code>, <code>I/O error</code></td><td>Case-insensitive substrings that open an incident on their own.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Units to skip (fnmatch patterns).</td></tr>
+              <tr><td><code>container_stderr</code></td><td><code>level</code></td><td>Podman's and Docker's journald log drivers log a container's whole stderr at priority err. <code>level</code>: count a container line only if its own level is error or worse (<code>ERROR</code>, <code>FATAL:</code>, <code>level=error</code>, <code>"level":"error"</code>, ...) or it starts a traceback or panic; <code>count</code>: every line; <code>ignore</code>: none. <code>patterns</code> apply in every mode.</td></tr>
               <tr><td><code>quiet_s</code></td><td><code>900</code></td><td>The incident clears after this long without errors.</td></tr>
               <tr><td colspan="3"><b>detectors.containers</b></td></tr>
               <tr><td><code>sockets</code></td><td><code>/run/podman/podman.sock</code>, <code>/var/run/docker.sock</code></td><td>Docker-compatible APIs, tried in order; an <code>http(s)</code> URL is used as-is (a read-only proxy).</td></tr>
@@ -689,7 +690,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>probes</code></td><td>2 failed GETs in a row (configured and discovered URLs)</td><td>the next success</td></tr>
               <tr><td><code>dns</code></td><td>a name fails through the system resolver (malformed replies are named)</td><td>it resolves</td></tr>
               <tr><td><code>systemd</code></td><td>a unit fails (hook or scan), or restarts 3 times in 10 min</td><td>the unit is healthy</td></tr>
-              <tr><td><code>journal</code></td><td>a unit logs 10 errors in 5 min, or a line matches a pattern</td><td>15 min without errors</td></tr>
+              <tr><td><code>journal</code></td><td>a unit logs 10 errors in 5 min (a container's lines count by the level in their text), or a line matches a pattern</td><td>15 min without errors</td></tr>
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>resources</code></td><td>a disk over 90 %, memory over 95 %, a GPU over 85 °C, or a kernel OOM kill</td><td>back under the threshold (OOM: after 30 min)</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
@@ -1360,6 +1361,8 @@ auth:
           <p>Check <code>detectors.containers.sockets</code> and that the service can read the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy.</p>
           <h4>A service has no link, or the wrong scheme</h4>
           <p>Discovered links need <code>discovery.caddy</code> or <code>discovery.traefik</code> on, and go only to the probe of that upstream and to a unit or container with exactly the same name (<code>jellyfin.service</code>, container <code>jellyfin</code>). For other names, or when the proxy's scheme is judged wrong (for example TLS ended by another proxy in front), set <code>link:</code> on the probe or an entry in <code>links:</code>; it replaces the discovered links.</p>
+          <h4>"N errors in 5 min" for a healthy container (<code>podman-*.service</code>, <code>docker.service</code>)</h4>
+          <p>Podman's and Docker's journald log drivers log everything a container prints on stderr at priority err, so access logs (health checks) and INFO lines look like errors. With the default <code>detectors.journal.container_stderr: level</code> only lines whose own level is error or worse count. If the program writes errors without a level, set <code>count</code> for the old behaviour, add a <code>patterns</code> entry for the message, or skip the unit with <code>ignore_units</code>. Rootless containers log under <code>user@&lt;uid&gt;.service</code>.</p>
           <h4>DNS or probes fail only in the container</h4>
           <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
           <h4>No pushes arrive</h4>

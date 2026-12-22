@@ -1,5 +1,10 @@
 """Journal errors: bursts of priority <= err per unit, and known-bad patterns at any priority.
 
+Lines from containers are the exception: Podman's and Docker's journald log drivers give
+everything a container prints on stderr priority err, and many programs log INFO lines and
+access logs (every health check) to stderr. For those lines the level written in the text
+decides (`container_stderr`, see `container_line_is_error`).
+
 Polled (every `interval_s`) rather than followed, which costs one short journalctl run per
 cycle and never leaves a process behind. Entries are de-duplicated by their realtime stamp,
 so the overlap between two polls is never counted twice.
@@ -25,6 +30,36 @@ CAUSES = {
     "out of memory": "oom",
 }
 OWN = ("monaitoring.service", "monaitoring-report@*.service")
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# The first level marker near the start of a line: `level=info` (logfmt), `"level":"error"`
+# (JSON), or a bare word such as INFO, [ERROR], WARN:, FATAL: (Python, Go, PostgreSQL, s6...).
+# Not part of a path, a file name or a longer word, so "GET /error" or "error.log" is no level.
+_LEVEL = re.compile(
+    r"""\blevel=["']?(?P<a>[a-z]+)
+    | "(?:level|severity|lvl)"\s*:\s*"(?P<b>[a-z]+)"
+    | (?<![\w/.-])\[?(?P<c>trace|debug|dbg|info|inf|notice|warn|warning|wrn|error|err|eror
+        |crit|critical|fatal|ftl|panic|alert|emerg|emergency|severe)\]?(?![\w/.-])""",
+    re.IGNORECASE | re.VERBOSE,
+)
+ERROR_LEVELS = frozenset(
+    {"error", "err", "eror", "crit", "critical", "fatal", "ftl", "panic", "alert", "emerg"}
+    | {"emergency", "severe"}
+)
+# Lines without a level that still start a failure report (the lines after it have no level
+# either, so a traceback counts once, not once per line).
+_STARTS = re.compile(r"Traceback \(most recent call last\)|panic: |Exception in thread ")
+LEVEL_SCAN_CHARS = 160
+
+
+def container_line_is_error(message: str) -> bool:
+    """Whether a container's stderr line reports an error, judged by the level in its text."""
+    text = _ANSI.sub("", message).strip()
+    found = _LEVEL.search(text[:LEVEL_SCAN_CHARS])
+    if found:
+        level = found.group("a") or found.group("b") or found.group("c")
+        return level.lower() in ERROR_LEVELS
+    return bool(_STARTS.match(text))
 
 
 def _subject(entry: dict[str, str]) -> str:
@@ -52,6 +87,12 @@ class JournalDetector:
 
     def _ignored(self, subject: str) -> bool:
         return any(fnmatch.fnmatchcase(subject, p) for p in (*OWN, *self.cfg.ignore_units))
+
+    def _counts(self, entry: dict[str, str]) -> bool:
+        if not entry.get("container"):
+            return True
+        mode = self.cfg.container_stderr
+        return mode == "count" or (mode == "level" and container_line_is_error(entry["message"]))
 
     def _fresh(self, entries: list[dict[str, str]] | None) -> list[dict[str, str]]:
         out = []
@@ -93,7 +134,7 @@ class JournalDetector:
             self._last_error[subject] = now
         for e in errors:
             subject = _subject(e)
-            if self._ignored(subject):
+            if self._ignored(subject) or not self._counts(e):
                 continue
             self._errors.setdefault(subject, deque()).append(now)
             self._last_error[subject] = now

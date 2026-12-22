@@ -62,6 +62,9 @@ detectors:
     # Units that are known to be broken: never reported, by the scan or the OnFailure hook.
     ignore_units: []   # e.g. ["sshd-keygen@*.service"]
   # journal:   { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
+  #   # Containers' stderr arrives at priority err: level (default) counts only lines whose own
+  #   # level is error or worse; count: every line; ignore: none (patterns still match).
+  #   container_stderr: level
   # resources: { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
   # network:   { vpn_interfaces: [tailscale0] }
   # containers:

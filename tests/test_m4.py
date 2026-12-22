@@ -30,13 +30,14 @@ from monaitoring.config import (
 from monaitoring.containers import ContainerClient, ContainerInfo, demux, usable_socket
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.journal import JournalDetector as JournalDet
+from monaitoring.detectors.journal import container_line_is_error
 from monaitoring.detectors.network import NetworkDetector as NetworkDet
 from monaitoring.detectors.resources import ResourcesDetector as ResourcesDet
 from monaitoring.detectors.tls import CertStatus
 from monaitoring.detectors.tls import TlsDetector as TlsDet
 from monaitoring.digest import next_run
 from monaitoring.discovery import caddy_routes, to_probes, traefik_routes
-from monaitoring.host import DiskUsage, GpuInfo, Vitals, package_changes
+from monaitoring.host import DiskUsage, GpuInfo, Journal, Vitals, package_changes
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
 from monaitoring.notifiers import (
     AppriseNotifier,
@@ -204,6 +205,112 @@ async def test_journal_ignores_monaitoring_itself() -> None:
     det = JournalDet(JournalDetector(errors_to_open=1), j, Store(":memory:"))  # type: ignore[arg-type]
     j.errors = [_entry("monaitoring.service", "x", 1)]
     assert await det.check() == []
+
+
+def _ctr(unit: str, name: str, msg: str, ts: int) -> dict[str, str]:
+    return _entry(unit, msg, ts) | {"identifier": name, "container": name}
+
+
+# Lines as Podman's journald driver wrote them on a real host (all at priority err).
+CONTAINER_NOISE = [
+    'INFO:     10.88.0.1:52814 - "GET /api/healthz HTTP/1.1" 200 OK',
+    '2026-12-22 17:38:07,110 INFO uvicorn.access: 10.0.2.100 - "GET /api/error HTTP/1.1" 200',
+    "\x1b[32m[INFO]\x1b[0m setup plugin alembic.autogenerate.schemas",
+    "2026-12-22 17:38:07 WARNING app.garmin: POST token: ConnectError (no error yet)",
+    'time="2026-12-22T17:38:07Z" level=info msg="connected" error_count=0',
+    '{"level":"debug","msg":"error budget fine"}',
+    "2026-12-22 17:38:07.111 CET [1] LOG:  listening on IPv4 address 0.0.0.0, port 5432",
+    '  File "/app/app/worker.py", line 186, in run_job',
+    "Connection to localhost (::1) 8080 port [tcp/http-alt] succeeded!",
+    "",
+]
+CONTAINER_ERRORS = [
+    "2026-12-22 17:38:07,110 ERROR coach.worker: job 412 strava_sync failed",
+    "\x1b[31m[ERROR]\x1b[0m [ComfyUI-Manager] PyTorch is not installed",
+    "2026-12-22 17:38:07.110 CET [77] FATAL:  terminating connection",
+    "s6-linux-init-shutdown: fatal: unable to talk to shutdownd",
+    'time="2026-12-22T17:38:07Z" level=error msg="cannot open db"',
+    '{"level":"error","msg":"upstream gone"}',
+    "Traceback (most recent call last):",
+    "panic: runtime error: index out of range",
+    "Error: listen EADDRINUSE: address already in use :::3000",
+]
+
+
+@pytest.mark.parametrize("line", CONTAINER_NOISE)
+def test_container_lines_below_error_level_are_not_errors(line: str) -> None:
+    assert not container_line_is_error(line)
+
+
+@pytest.mark.parametrize("line", CONTAINER_ERRORS)
+def test_container_lines_at_error_level_are_errors(line: str) -> None:
+    assert container_line_is_error(line)
+
+
+async def test_journal_reads_the_level_of_container_lines() -> None:
+    """Podman's journald driver logs a container's stderr at priority err, so health-check
+    access logs opened "N errors in 5 min" incidents for healthy containers."""
+    j = FakeEntries()
+    det = JournalDet(JournalDetector(errors_to_open=3), j, Store(":memory:"))  # type: ignore[arg-type]
+    health = 'INFO:     10.88.0.1:52814 - "GET /api/healthz HTTP/1.1" 200 OK'
+    j.errors = [_ctr("podman-api.service", "api", health, i) for i in range(1, 50)]
+    j.errors += [_entry("backup.service", "plain unit lines still count", i) for i in range(50, 53)]
+    keys = {s.key for s in await det.check()}
+    assert keys == {"journal:backup.service"}
+    j.errors = [
+        _ctr("podman-api.service", "api", f"ERROR app: job {i} failed", 100 + i) for i in range(3)
+    ]
+    by_key = {s.key: s for s in await det.check()}
+    assert by_key["journal:podman-api.service"].message == "3 errors in 5 min"
+
+
+@pytest.mark.parametrize(("mode", "opens"), [("count", True), ("ignore", False)])
+async def test_container_stderr_count_and_ignore(mode: str, opens: bool) -> None:
+    j = FakeEntries()
+    cfg = JournalDetector(errors_to_open=3, container_stderr=mode)  # type: ignore[arg-type]
+    det = JournalDet(cfg, j, Store(":memory:"))  # type: ignore[arg-type]
+    lines = ["INFO ok", "ERROR bad", "ERROR worse"]
+    j.errors = [_ctr("podman-api.service", "api", m, i) for i, m in enumerate(lines, 1)]
+    j.matches = [_ctr("podman-db.service", "db", "Out of memory", 9)]
+    keys = {s.key for s in await det.check()}
+    assert ("journal:podman-api.service" in keys) is opens
+    assert "journal:podman-db.service" in keys  # patterns apply in every mode
+
+
+async def test_journal_entries_carry_the_container_name(tmp_path: Path) -> None:
+    """The journald log drivers add CONTAINER_NAME; the detector needs it to tell a
+    container's stderr from a unit's real errors."""
+    rows = [
+        {
+            "_SYSTEMD_UNIT": "podman-api.service",
+            "CONTAINER_NAME": "api",
+            "MESSAGE": "INFO ok",
+            "__REALTIME_TIMESTAMP": "5",
+        },
+        {
+            "_SYSTEMD_UNIT": "backup.service",
+            "MESSAGE": [98, 111, 111, 109],
+            "__REALTIME_TIMESTAMP": "6",
+        },
+    ]
+    exe = tmp_path / "journalctl"
+    out = tmp_path / "out.json"
+    out.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    args = tmp_path / "args"
+    exe.write_text(f'#!/bin/sh\necho "$@" > {args}\ncat {out}\n')
+    exe.chmod(0o755)
+    got = await Journal(str(exe)).entries(since=utcnow(), priority=3)
+    assert got is not None
+    assert [(e["unit"], e["container"], e["message"]) for e in got] == [
+        ("podman-api.service", "api", "INFO ok"),
+        ("backup.service", "", "boom"),
+    ]
+    assert "CONTAINER_NAME" in args.read_text()
+
+
+def test_container_stderr_rejects_unknown_modes() -> None:
+    with pytest.raises(ValueError):
+        JournalDetector(container_stderr="sometimes")  # type: ignore[arg-type]
 
 
 class FakeContainers:
