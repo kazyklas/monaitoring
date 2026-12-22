@@ -34,6 +34,44 @@ def is_ignored(unit: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(unit, p) for p in (*BUILTIN_IGNORED, *patterns))
 
 
+UNIT_PROPERTIES: dict[str, tuple[str, ...]] = {
+    "org.freedesktop.systemd1.Unit": (
+        "Id",
+        "Description",
+        "LoadState",
+        "ActiveState",
+        "SubState",
+        "FragmentPath",
+        "ActiveEnterTimestamp",
+        "InactiveEnterTimestamp",
+        "Requires",
+        "Wants",
+        "After",
+        "BindsTo",
+        "RequiredBy",
+        "WantedBy",
+    ),
+    "org.freedesktop.systemd1.Service": (
+        "Result",
+        "ExecMainStatus",
+        "ExecMainCode",
+        "NRestarts",
+        "Restart",
+        "MainPID",
+        "ExecStart",
+    ),
+}
+
+
+def _plain(value: object) -> object:
+    """D-Bus values to plain text-friendly Python (ExecStart is a list of structs)."""
+    if isinstance(value, list):
+        if value and isinstance(value[0], list) and value[0] and isinstance(value[0][0], str):
+            return [" ".join(str(a) for a in v[1]) if len(v) > 1 else v[0] for v in value]
+        return [_plain(v) for v in value]
+    return value
+
+
 @dataclass(frozen=True)
 class UnitInfo:
     name: str
@@ -112,6 +150,25 @@ class DbusUnits:
         except Exception:
             return None
         return str(state)
+
+    async def unit_properties(self, unit: str) -> dict[str, object] | None:
+        """The `systemctl show` properties that explain a failure, or None."""
+        try:
+            [path] = await self._call(self.PATH, self.MANAGER, "LoadUnit", "s", [unit])
+            out: dict[str, object] = {}
+            for interface, keys in UNIT_PROPERTIES.items():
+                try:
+                    [props] = await self._call(
+                        str(path), "org.freedesktop.DBus.Properties", "GetAll", "s", [interface]
+                    )
+                except RuntimeError:
+                    continue  # e.g. no Service interface on a .timer
+                for key in keys:
+                    if key in props:  # type: ignore[operator]
+                        out[key] = _plain(props[key].value)  # type: ignore[index]
+            return out
+        except Exception:
+            return None
 
     async def list_services(self) -> list[UnitInfo]:
         [units] = await self._call(self.PATH, self.MANAGER, "ListUnits")

@@ -1,0 +1,285 @@
+"""Read-only views of the host: resource vitals, the journal, recorded NixOS switches.
+
+Vitals come from /proc and statvfs, so they work unprivileged and in a container with the
+host's /proc. The journal is read with `journalctl` (fixed arguments, no shell, validated
+unit names), which works with the `systemd-journal` group and needs no native bindings.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import shutil
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel
+
+log = logging.getLogger(__name__)
+
+_UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
+NIX_PROFILES = Path("/nix/var/nix/profiles")
+
+
+class DiskUsage(BaseModel):
+    path: str
+    total_bytes: int
+    used_bytes: int
+    percent: float
+
+
+class GpuInfo(BaseModel):
+    name: str
+    temperature_c: float | None
+    memory_used_mb: float | None
+    memory_total_mb: float | None
+    utilization_percent: float | None
+
+
+class Vitals(BaseModel):
+    ts: datetime
+    cpu_percent: float | None
+    load: tuple[float, float, float] | None
+    cpu_count: int
+    memory_total_bytes: int | None
+    memory_used_bytes: int | None
+    memory_percent: float | None
+    disks: list[DiskUsage]
+    gpus: list[GpuInfo]
+    uptime_s: float | None
+    last_switch: datetime | None  # last NixOS generation switch, if this is NixOS
+
+
+class VitalsReader:
+    """Keeps the previous /proc/stat sample so CPU percent is over the last interval."""
+
+    def __init__(self, disk_paths: list[str] | None = None, proc: Path = Path("/proc")) -> None:
+        self.proc = proc
+        self.disk_paths = disk_paths or ["/"]
+        self._last_cpu: tuple[float, float] | None = None
+        self._gpu_cache: tuple[float, list[GpuInfo]] | None = None
+
+    def _cpu_percent(self) -> float | None:
+        try:
+            fields = (self.proc / "stat").read_text().splitlines()[0].split()[1:]
+        except (OSError, IndexError):
+            return None
+        values = [float(v) for v in fields]
+        idle = values[3] + (values[4] if len(values) > 4 else 0)
+        total = sum(values[:8])
+        prev, self._last_cpu = self._last_cpu, (idle, total)
+        if prev is None or total <= prev[1]:
+            return None
+        return round(100 * (1 - (idle - prev[0]) / (total - prev[1])), 1)
+
+    def _memory(self) -> tuple[int | None, int | None]:
+        info: dict[str, int] = {}
+        try:
+            for line in (self.proc / "meminfo").read_text().splitlines():
+                key, _, rest = line.partition(":")
+                info[key] = int(rest.split()[0]) * 1024
+        except (OSError, ValueError, IndexError):
+            return None, None
+        total = info.get("MemTotal")
+        avail = info.get("MemAvailable")
+        if total is None or avail is None:
+            return total, None
+        return total, total - avail
+
+    def _disks(self) -> list[DiskUsage]:
+        out: list[DiskUsage] = []
+        for path in self.disk_paths:
+            try:
+                st = os.statvfs(path)
+            except OSError:
+                continue
+            total = st.f_blocks * st.f_frsize
+            free = st.f_bavail * st.f_frsize
+            used = total - st.f_bfree * st.f_frsize
+            denom = used + free
+            out.append(
+                DiskUsage(
+                    path=path,
+                    total_bytes=total,
+                    used_bytes=used,
+                    percent=round(100 * used / denom, 1) if denom else 0.0,
+                )
+            )
+        return out
+
+    async def _gpus(self) -> list[GpuInfo]:
+        now = time.monotonic()
+        if self._gpu_cache and now - self._gpu_cache[0] < 30:
+            return self._gpu_cache[1]
+        gpus = await read_nvidia_smi()
+        self._gpu_cache = (now, gpus)
+        return gpus
+
+    async def read(self) -> Vitals:
+        total, used = self._memory()
+        try:
+            load = os.getloadavg()
+        except OSError:
+            load = None
+        try:
+            uptime = float((self.proc / "uptime").read_text().split()[0])
+        except (OSError, ValueError, IndexError):
+            uptime = None
+        return Vitals(
+            ts=datetime.now(UTC),
+            cpu_percent=self._cpu_percent(),
+            load=load,
+            cpu_count=os.cpu_count() or 1,
+            memory_total_bytes=total,
+            memory_used_bytes=used,
+            memory_percent=round(100 * used / total, 1) if total and used is not None else None,
+            disks=self._disks(),
+            gpus=await self._gpus(),
+            uptime_s=uptime,
+            last_switch=last_nixos_switch(),
+        )
+
+
+async def read_nvidia_smi(timeout_s: float = 5) -> list[GpuInfo]:
+    exe = shutil.which("nvidia-smi")
+    if exe is None:
+        return []
+    out = await _run(
+        [
+            exe,
+            "--query-gpu=name,temperature.gpu,memory.used,memory.total,utilization.gpu",
+            "--format=csv,noheader,nounits",
+        ],
+        timeout_s,
+    )
+    if out is None:
+        return []
+    gpus: list[GpuInfo] = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 5:
+            continue
+        gpus.append(
+            GpuInfo(
+                name=parts[0],
+                temperature_c=_num(parts[1]),
+                memory_used_mb=_num(parts[2]),
+                memory_total_mb=_num(parts[3]),
+                utilization_percent=_num(parts[4]),
+            )
+        )
+    return gpus
+
+
+def _num(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def nixos_generations(profiles: Path = NIX_PROFILES) -> list[tuple[int, datetime, str]]:
+    """(generation, switched at, store path) for each system generation, oldest first."""
+    out: list[tuple[int, datetime, str]] = []
+    try:
+        entries = list(profiles.glob("system-*-link"))
+    except OSError:
+        return []
+    for link in entries:
+        match = re.fullmatch(r"system-(\d+)-link", link.name)
+        if not match:
+            continue
+        try:
+            when = datetime.fromtimestamp(link.lstat().st_mtime, UTC)
+            target = os.readlink(link)
+        except OSError:
+            continue
+        out.append((int(match.group(1)), when, target))
+    return sorted(out)
+
+
+def last_nixos_switch(profiles: Path = NIX_PROFILES) -> datetime | None:
+    gens = nixos_generations(profiles)
+    return gens[-1][1] if gens else None
+
+
+async def _run(argv: list[str], timeout_s: float) -> str | None:
+    """Run a fixed read-only command (never through a shell). None on any failure."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout_s)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None
+    if proc.returncode not in (0, 1):  # journalctl returns 1 for "no entries" on some versions
+        return None
+    return out.decode(errors="replace")
+
+
+class Journal:
+    """Reads the journal through journalctl. All arguments are validated here."""
+
+    def __init__(self, exe: str | None = None, timeout_s: float = 15) -> None:
+        self.exe = exe or shutil.which("journalctl")
+        self.timeout_s = timeout_s
+
+    @property
+    def available(self) -> bool:
+        return self.exe is not None
+
+    async def read(
+        self,
+        *,
+        unit: str | None = None,
+        since: datetime,
+        until: datetime | None = None,
+        priority: int | None = None,
+        lines: int = 300,
+        grep: str | None = None,
+    ) -> list[str] | None:
+        if self.exe is None:
+            return None
+        argv = [
+            self.exe,
+            "--no-pager",
+            "--quiet",
+            "--output=short-iso",
+            f"--since=@{int(since.timestamp())}",
+            f"--lines={max(1, min(lines, 2000))}",
+        ]
+        if until is not None:
+            argv.append(f"--until=@{int(until.timestamp())}")
+        if unit is not None:
+            if not _UNIT_RE.fullmatch(unit):
+                raise ValueError("invalid unit name")
+            argv.append(f"--unit={unit}")
+        if priority is not None:
+            argv.append(f"--priority={max(0, min(priority, 7))}")
+        if grep is not None:
+            if not 0 < len(grep) <= 200 or "\n" in grep:
+                raise ValueError("invalid pattern")
+            argv += ["--case-sensitive=false", f"--grep={grep}"]
+        out = await _run(argv, self.timeout_s)
+        if out is None:
+            return None
+        return [ln for ln in out.splitlines() if ln and not ln.startswith("-- ")]
+
+
+def describe(obj: Any) -> str:
+    """Compact `key=value` lines for a mapping (used for unit properties)."""
+    if isinstance(obj, dict):
+        return "\n".join(f"{k}={v}" for k, v in obj.items())
+    return str(obj)

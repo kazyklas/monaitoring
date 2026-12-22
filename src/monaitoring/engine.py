@@ -17,9 +17,10 @@ Rules, in one place:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from .config import NotifyRules
 from .models import Incident, IncidentState, Signal, SignalStatus, UserState
@@ -34,6 +35,7 @@ class EventKind(StrEnum):
     UPDATED = "updated"  # a symptom joined an existing incident
     RECOVERED = "recovered"
     BASELINE = "baseline"  # one summary of what was already broken at start
+    IMPROVED = "improved"  # tier 2 found a different cause
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,11 @@ class Event:
     notify: bool  # the engine already recorded that the user will be told
     # BASELINE only: every subject the summary covers; `incident` is the first of them.
     subjects: tuple[str, ...] = ()
+    # The diagnosis result (summary, probable_cause, ...) when one is ready.
+    diagnosis: dict[str, Any] | None = None
+
+    def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
+        return replace(self, diagnosis=diagnosis, incident=incident)
 
 
 class Engine:

@@ -10,16 +10,19 @@ import time
 from collections import deque
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__
+from . import __version__, dashboard
 from .auth import Auth, bearer, check_same_origin
 from .config import AppConfig, Config
+from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
 from .detectors.dns import DnsDetector
 from .detectors.http_probe import HttpProbeDetector
@@ -30,20 +33,24 @@ from .detectors.systemd import (
     UnitSource,
     is_ignored,
 )
-from .engine import Engine
+from .diagnosis import Diagnoser
+from .engine import Engine, Event, EventKind
+from .events import EventBus
+from .evidence import Collector
+from .host import Journal, Vitals, VitalsReader
 from .limits import BodyLimitMiddleware
 from .models import (
     Incident,
     IncidentState,
     MuteRecord,
-    NotificationRecord,
     Severity,
     Signal,
-    SignalRecord,
     SignalStatus,
+    UserState,
     utcnow,
 )
 from .notifiers import Outbox, build_notifiers
+from .providers import build_provider
 from .store import Store
 
 log = logging.getLogger(__name__)
@@ -52,6 +59,11 @@ SWEEP_INTERVAL_S = 15
 PRUNE_INTERVAL_S = 3600
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
+
+
+def _same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    norm = " ".join(str(a.get("probable_cause", "")).lower().split())
+    return norm == " ".join(str(b.get("probable_cause", "")).lower().split())
 
 
 def _hash(token: str) -> str:
@@ -80,6 +92,28 @@ class Monitor:
         self.detectors: list[Detector] = []
         self.unit_scan: UnitScanDetector | None = None
         self._build_detectors()
+        self.bus = EventBus()
+        self.journal = Journal()
+        self.vitals_reader = VitalsReader([str(config.server.state_dir), "/"])
+        self.vitals: Vitals | None = None
+        self.collector = Collector(
+            config,
+            store,
+            journal=self.journal,
+            units=units if hasattr(units, "unit_properties") else None,  # type: ignore[arg-type]
+            vitals=self.vitals_reader,
+        )
+        models = config.models
+        self.diagnoser = Diagnoser(
+            config,
+            store,
+            build_provider(models.default, client) if models.default else None,
+            build_provider(models.escalation, client) if models.escalation else None,
+        )
+        # "Opened" pushes held back until the diagnosis is ready (or notify_wait_s passed).
+        self._held: dict[int, Event] = {}
+        self._running: set[int] = set()  # incidents with an investigation in progress
+        self._tasks: set[asyncio.Task[None]] = set()
 
     def _build_detectors(self) -> None:
         det = self.config.detectors
@@ -141,15 +175,147 @@ class Monitor:
 
     async def emit(self, signal: Signal) -> None:
         # The engine is synchronous, so signals cannot interleave on the event loop.
-        for event in self.engine.process(signal):
+        events = self.engine.process(signal)
+        if signal.status is SignalStatus.FAILING or events:
+            self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
+        for event in events:
+            self.dispatch(event)
+
+    # -- delivery and diagnosis ----------------------------------------------------------
+
+    def dispatch(self, event: Event) -> None:
+        """Hand an engine event to the outbox, holding a new incident's push for its
+        diagnosis. Anything else about a held incident first releases the held push, so
+        pushes never arrive out of order ("recovered" before "down")."""
+        inc_id = event.incident.id
+        if inc_id in self._held and event.kind is not EventKind.BASELINE:
+            self._release(inc_id, None)
+        starts = event.kind in (EventKind.OPENED, EventKind.REOPENED)
+        if starts and self.diagnoser.enabled and inc_id not in self._running:
+            hold = event.notify and self.config.diagnosis.notify_wait_s > 0
+            if hold:
+                self._held[inc_id] = event
+                self._spawn(self._release_later(inc_id))
+            elif event.notify:
+                self.outbox.enqueue(event)
+            if event.kind is EventKind.OPENED or not self.store.latest_diagnosis(inc_id):
+                self.start_investigation(inc_id)
+        else:
             self.outbox.enqueue(event)
+        self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
+
+    def _release(self, incident_id: int, diagnosis: dict[str, Any] | None) -> None:
+        event = self._held.pop(incident_id, None)
+        if event is None:
+            return
+        try:
+            incident = self.store.get_incident(incident_id)
+        except KeyError:
+            return
+        self.outbox.enqueue(event.with_diagnosis(diagnosis, incident))
+
+    async def _release_later(self, incident_id: int) -> None:
+        await asyncio.sleep(self.config.diagnosis.notify_wait_s)
+        if incident_id in self._held:
+            log.info("diagnosis of #%d not ready; sending the plain alert", incident_id)
+            self._release(incident_id, None)
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def start_investigation(self, incident_id: int, *, tier: int | None = None) -> bool:
+        """Claim the incident and start an investigation in the background. One per incident
+        at a time; the claim is synchronous, so two callers can never both start one."""
+        if incident_id in self._running:
+            return False
+        self._running.add(incident_id)
+        self._spawn(self._investigation(incident_id, tier))
+        return True
+
+    async def _investigation(self, incident_id: int, tier: int | None) -> None:
+        """Collect evidence, run tier 1 (or the requested tier), escalate when warranted."""
+        try:
+            await self._investigate(incident_id, tier)
+        except Exception:
+            log.exception("investigation of #%d failed", incident_id)
+            self._release(incident_id, None)
+        finally:
+            self._running.discard(incident_id)
+            self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
+
+    async def _investigate(self, incident_id: int, tier: int | None) -> None:
+        now = utcnow()
+        incident = self.store.get_incident(incident_id, now)
+        self.bus.publish("diagnosis", {"id": incident_id, "state": "collecting"})
+        parts = await self.collector.collect(incident, now)
+        self.store.save_evidence(incident_id, parts, now)
+        previous = self.store.latest_diagnosis(incident_id)
+
+        first = tier or 1
+        self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": first})
+        result = await self.diagnoser.diagnose(incident, parts, first, utcnow())
+        if result is not None:
+            self.store.mark_diagnosed(incident_id)
+        payload = result.model_dump(mode="json") if result else None
+        self._release(incident_id, payload)
+        self.bus.publish("incident", {"id": incident_id, "kind": "diagnosed"})
+
+        if tier is None:
+            reason = self.diagnoser.should_escalate(incident, result, utcnow())
+            if reason is None:
+                return
+            log.info("escalating #%d to tier 2: %s", incident_id, reason)
+            self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": 2})
+            better = await self.diagnoser.diagnose(incident, parts, 2, utcnow())
+            if better is not None:
+                self.store.mark_diagnosed(incident_id)
+                self._announce_improved(incident_id, result, better.model_dump(mode="json"))
+        elif result is not None and previous and previous.result:
+            # Asked for by hand: tell the user only if the cause actually changed.
+            self._announce_improved_from(incident_id, previous.result, payload)
+
+    def _announce_improved(self, incident_id: int, before: Any, after: dict[str, Any]) -> None:
+        old = before.model_dump(mode="json") if before is not None else None
+        self._announce_improved_from(incident_id, old, after)
+
+    def _announce_improved_from(
+        self, incident_id: int, before: dict[str, Any] | None, after: dict[str, Any] | None
+    ) -> None:
+        if after is None:
+            return
+        if before and _same_cause(before, after):
+            return
+        incident = self.store.get_incident(incident_id)
+        notify = incident.user_state is UserState.DOWN and not incident.muted
+        self.outbox.enqueue(Event(EventKind.IMPROVED, incident, notify=notify, diagnosis=after))
+        self.bus.publish("incident", {"id": incident_id, "kind": "improved"})
+
+    async def ask(self, incident_id: int, question: str) -> None:
+        try:
+            answer = await self.diagnoser.answer(self.store.get_incident(incident_id), question)
+        except Exception as exc:
+            answer = f"(no answer: {exc if str(exc) else type(exc).__name__})"
+            log.warning("follow-up on #%d failed: %s", incident_id, type(exc).__name__)
+        self.store.add_message(incident_id, "assistant", answer, utcnow())
+        self.bus.publish("message", {"id": incident_id})
+
+    async def vitals_forever(self, interval_s: float = 15) -> None:
+        while True:
+            try:
+                self.vitals = await self.vitals_reader.read()
+                self.bus.publish("vitals", {})
+            except Exception:
+                log.exception("reading vitals failed")
+            await asyncio.sleep(interval_s)
 
     async def sweep_forever(self) -> None:
         while True:
             await asyncio.sleep(SWEEP_INTERVAL_S)
             try:
                 for event in self.engine.sweep(utcnow()):
-                    self.outbox.enqueue(event)
+                    self.dispatch(event)
             except Exception:
                 log.exception("sweep failed")
 
@@ -191,10 +357,41 @@ class ServiceMuteRequest(MuteRequest):
     key: str = Field(pattern=r"^[^\x00-\x1f\x7f]{1,300}$")  # source:subject
 
 
-class IncidentDetail(BaseModel):
-    incident: Incident
-    signals: list[SignalRecord]
-    notifications: list[NotificationRecord]
+class Question(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class InvestigateRequest(BaseModel):
+    tier: int | None = Field(default=None, ge=1, le=2)
+
+
+class NotifierInfo(BaseModel):
+    name: str
+    type: str
+    min_severity: Severity
+
+
+class Settings(BaseModel):
+    """What the Settings page shows. Never secrets: no URLs, tokens or key files."""
+
+    version: str
+    detectors: dict[str, Any]
+    notify_rules: dict[str, Any]
+    retention: dict[str, Any]
+    probes: list[dict[str, Any]]
+    notifiers: list[NotifierInfo]
+    apps: list[dict[str, Any]]
+    models: dict[str, Any]
+    tier2_budget: int | None
+    tier2_used_today: int
+    mutes: list[MuteRecord]
+    site_notes: bool
+
+
+class TestResult(BaseModel):
+    notifier: str
+    ok: bool
+    error: str | None = None
 
 
 class Accepted(BaseModel):
@@ -252,10 +449,14 @@ def create_app(
                 asyncio.create_task(monitor.outbox.run_forever()),
                 asyncio.create_task(monitor.sweep_forever()),
                 asyncio.create_task(monitor.prune_forever()),
+                asyncio.create_task(monitor.vitals_forever()),
             ]
+        if db.interrupted_diagnoses():
+            log.info("marked diagnoses interrupted by the last restart as failed")
         try:
             yield
         finally:
+            tasks += list(monitor._tasks)
             for t in tasks:
                 t.cancel()
             for t in tasks:
@@ -287,12 +488,13 @@ def create_app(
         state: IncidentState | None = None,
         service: str | None = None,
         since: datetime | None = None,
-    ) -> list[Incident]:
+    ) -> list[IncidentRow]:
         if since is not None and since.tzinfo is None:
             since = since.replace(tzinfo=UTC)  # a bare timestamp means UTC, never server-local
-        return monitor.store.list_incidents(
+        incidents = monitor.store.list_incidents(
             [state] if state else None, service=service, since=since
         )
+        return [dashboard.incident_row(monitor.store, i) for i in incidents]
 
     def _require(monitor: Monitor, incident_id: int) -> Incident:
         try:
@@ -303,16 +505,165 @@ def create_app(
     @app.get("/api/incidents/{incident_id}")
     async def get_incident(incident_id: int, monitor: MonitorDep) -> IncidentDetail:
         incident = _require(monitor, incident_id)
+        store = monitor.store
         return IncidentDetail(
             incident=incident,
-            signals=monitor.store.signals_for(incident_id),
-            notifications=monitor.store.notifications_for(incident_id),
+            signals=store.signals_for(incident_id),
+            notifications=store.notifications_for(incident_id),
+            diagnoses=store.diagnoses_for(incident_id),
+            evidence=store.evidence_for(incident_id),
+            messages=store.messages_for(incident_id),
+            investigating=incident_id in monitor._running,
+        )
+
+    @app.post("/api/incidents/{incident_id}/investigate", status_code=202)
+    async def investigate(
+        incident_id: int,
+        monitor: MonitorDep,
+        actor: ActorDep,
+        body: InvestigateRequest | None = None,
+    ) -> Accepted:
+        _require(monitor, incident_id)
+        diag = monitor.diagnoser
+        if not diag.enabled:
+            raise HTTPException(409, "no model configured (models.default)")
+        tier = body.tier if body and body.tier else (2 if 2 in diag.tiers else 1)
+        if tier not in diag.tiers:
+            raise HTTPException(409, f"tier {tier} is not configured")
+        if tier == 2 and diag.budget_left(utcnow()) <= 0:
+            raise HTTPException(429, "tier 2 daily budget used up")
+        if not monitor.start_investigation(incident_id, tier=tier):
+            raise HTTPException(409, "an investigation is already running")
+        return Accepted()
+
+    @app.post("/api/incidents/{incident_id}/messages", status_code=202)
+    async def ask(
+        incident_id: int, body: Question, monitor: MonitorDep, actor: ActorDep
+    ) -> Accepted:
+        _require(monitor, incident_id)
+        if not monitor.diagnoser.enabled:
+            raise HTTPException(409, "no model configured (models.default)")
+        monitor.store.add_message(incident_id, "user", body.text, utcnow())
+        monitor.bus.publish("message", {"id": incident_id})
+        monitor._spawn(monitor.ask(incident_id, body.text))
+        return Accepted()
+
+    @app.get("/api/overview")
+    async def get_overview(monitor: MonitorDep) -> Overview:
+        return dashboard.overview(
+            monitor.store,
+            utcnow(),
+            _probe_list(monitor),
+            monitor.config.detectors.dns.names,
+            monitor.vitals,
+            monitor.diagnoser.enabled,
+        )
+
+    @app.get("/api/services")
+    async def list_services(monitor: MonitorDep) -> list[ServiceSummary]:
+        return dashboard.services(
+            monitor.store, utcnow(), _probe_list(monitor), monitor.config.detectors.dns.names
+        )
+
+    @app.get("/api/services/{name:path}")
+    async def get_service(name: str, monitor: MonitorDep) -> ServiceDetail:
+        now = utcnow()
+        all_services = dashboard.services(
+            monitor.store, now, _probe_list(monitor), monitor.config.detectors.dns.names
+        )
+        match = next((x for x in all_services if x.key == name), None) or next(
+            (x for x in all_services if x.name == name), None
+        )
+        if match is None:
+            raise HTTPException(404, "no such service")
+        logs = None
+        if match.kind == "unit" and monitor.journal.available:
+            try:
+                lines = await monitor.journal.read(
+                    unit=match.name, since=now - timedelta(days=1), lines=200
+                )
+            except ValueError:
+                lines = None
+            if lines is not None:
+                logs = [monitor.collector.redactor()(ln) for ln in lines]
+        return dashboard.service_detail(monitor.store, now, match, logs)
+
+    @app.get("/api/settings")
+    async def get_settings(monitor: MonitorDep) -> Settings:
+        cfg = monitor.config
+        esc = cfg.models.escalation
+
+        def model_info(m: Any) -> dict[str, Any] | None:
+            return {"provider": m.provider, "model": m.model} if m else None
+
+        return Settings(
+            version=__version__,
+            detectors=cfg.detectors.model_dump(mode="json"),
+            notify_rules=cfg.notify_rules.model_dump(mode="json"),
+            retention=cfg.retention.model_dump(mode="json"),
+            probes=[
+                {"name": p.name, "severity": p.severity, "expect_status": p.expect_status}
+                for p in cfg.probes
+            ],
+            notifiers=[
+                NotifierInfo(name=f"{n.type}:{i}", type=n.type, min_severity=n.min_severity)
+                for i, n in enumerate(cfg.notify)
+            ],
+            apps=[
+                {
+                    "name": a.name,
+                    "max_severity": a.max_severity,
+                    "rate_limit_per_min": a.rate_limit_per_min,
+                }
+                for a in cfg.apps
+            ],
+            models={
+                "default": model_info(cfg.models.default),
+                "escalation": model_info(esc),
+            },
+            tier2_budget=esc.daily_budget if esc else None,
+            tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(utcnow()))
+            if esc
+            else 0,
+            mutes=monitor.store.list_mutes(utcnow()),
+            site_notes=cfg.site_notes is not None,
+        )
+
+    @app.post("/api/notify/test")
+    async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:
+        from .notifiers import Message, describe_error
+
+        out: list[TestResult] = []
+        message = Message(
+            kind="test",
+            title="monaitoring test notification",
+            body=f"Sent from the dashboard by {actor}.",
+            priority="low",
+            incident_id=0,
+            payload={},
+        )
+        for notifier in monitor.outbox.notifiers.values():
+            try:
+                await notifier.send(message)
+            except Exception as exc:
+                out.append(TestResult(notifier=notifier.name, ok=False, error=describe_error(exc)))
+            else:
+                out.append(TestResult(notifier=notifier.name, ok=True))
+        return out
+
+    @app.get("/api/stream")
+    async def stream(monitor: MonitorDep) -> StreamingResponse:
+        return StreamingResponse(
+            monitor.bus.stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     @app.post("/api/incidents/{incident_id}/ack")
     async def ack(incident_id: int, monitor: MonitorDep, actor: ActorDep) -> Incident:
         _require(monitor, incident_id)
         monitor.store.set_ack(incident_id, actor)
+        monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 
     @app.post("/api/incidents/{incident_id}/resolve")
@@ -328,7 +679,9 @@ def create_app(
                 f"its failed state (`systemctl reset-failed {broken[0]}`) first; to stay quiet "
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
             )
-        return monitor.engine.resolve_by_hand(incident_id, utcnow())
+        resolved = monitor.engine.resolve_by_hand(incident_id, utcnow())
+        monitor.bus.publish("incident", {"id": incident_id})
+        return resolved
 
     @app.post("/api/incidents/{incident_id}/mute")
     async def mute(
@@ -336,12 +689,14 @@ def create_app(
     ) -> Incident:
         _require(monitor, incident_id)
         monitor.store.mute_incident(incident_id, utcnow() + timedelta(hours=body.hours), actor)
+        monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 
     @app.delete("/api/incidents/{incident_id}/mute")
     async def unmute(incident_id: int, monitor: MonitorDep, actor: ActorDep) -> Incident:
         _require(monitor, incident_id)
         monitor.store.unmute_incident(incident_id)
+        monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 
     @app.get("/api/mutes")
@@ -402,7 +757,40 @@ def create_app(
         )
         return Accepted()
 
+    _mount_ui(app)
     return app
+
+
+UI_DIR = Path(__file__).parent / "web"
+
+
+def _mount_ui(app: FastAPI) -> None:
+    """Serve the built dashboard (src/monaitoring/web, from `npm run build` in frontend/).
+    Unknown paths get index.html so deep links (/incidents/7) work; /api stays JSON."""
+    index = UI_DIR / "index.html"
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def ui(path: str) -> Response:
+        if path.startswith(("api/", "internal/")) or path in {"api", "internal"}:
+            raise HTTPException(404, "not found")
+        if not index.exists():
+            return Response(
+                "monaitoring: the dashboard is not built. Run `npm ci && npm run build` in "
+                "frontend/, or use the API under /api.\n",
+                media_type="text/plain",
+                status_code=503,
+            )
+        candidate = (UI_DIR / path).resolve()
+        if path and candidate.is_file() and candidate.is_relative_to(UI_DIR.resolve()):
+            cache = (
+                "public, max-age=31536000, immutable" if "/assets/" in f"/{path}" else "no-cache"
+            )
+            return FileResponse(candidate, headers={"Cache-Control": cache})
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:
+    return [(p.name, str(p.url)) for p in monitor.config.probes]
 
 
 _UNIT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:-_.\\@")

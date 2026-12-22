@@ -17,10 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
+    DiagnosisRecord,
     Incident,
     IncidentState,
+    MessageRecord,
     MuteRecord,
     NotificationRecord,
+    ProbeRow,
     Severity,
     Signal,
     SignalRecord,
@@ -127,6 +130,44 @@ MIGRATIONS: list[str] = [
     # v2: a mute started from an incident belongs to that incident, not to its subjects.
     """
     ALTER TABLE incidents ADD COLUMN muted_until TEXT;
+    """,
+    # v3: M1/M2: evidence bundles, diagnoses, follow-up chat.
+    """
+    CREATE TABLE evidence (
+        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        part TEXT NOT NULL,
+        content TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        collected_at TEXT NOT NULL,
+        PRIMARY KEY (incident_id, part)
+    );
+
+    CREATE TABLE diagnoses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        tier INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        duration_ms INTEGER,
+        tokens INTEGER,
+        status TEXT NOT NULL,
+        error TEXT,
+        result TEXT,
+        tool_calls TEXT NOT NULL DEFAULT '[]',
+        quote_check TEXT
+    );
+    CREATE INDEX diagnoses_incident ON diagnoses(incident_id);
+    CREATE INDEX diagnoses_started ON diagnoses(started_at);
+
+    CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        ts TEXT NOT NULL,
+        role TEXT NOT NULL,
+        text TEXT NOT NULL
+    );
+    CREATE INDEX messages_incident ON messages(incident_id);
     """,
 ]
 
@@ -458,6 +499,16 @@ class Store:
                     (state.value, _ts(when), incident_id),
                 )
 
+    def mark_diagnosed(self, incident_id: int) -> bool:
+        """open -> diagnosed. Leaves every other state alone (a diagnosis can finish after the
+        incident recovered), and never touches down_since."""
+        with self._tx() as c:
+            cur = c.execute(
+                "UPDATE incidents SET state='diagnosed' WHERE id=? AND state='open'",
+                (incident_id,),
+            )
+        return cur.rowcount > 0
+
     def raise_severity(self, incident_id: int, severity: Severity) -> None:
         with self._tx() as c:
             c.execute("UPDATE incidents SET severity=? WHERE id=?", (severity.value, incident_id))
@@ -610,6 +661,183 @@ class Store:
                 "INSERT INTO probe_results VALUES (?,?,?,?,?,?)",
                 (service, _ts(ts), int(ok), latency_ms, status_code, error),
             )
+
+    def probe_history(self, service: str, limit: int = 60) -> list[ProbeRow]:
+        rows = self._all(
+            "SELECT ts, ok, latency_ms, status_code, error FROM probe_results WHERE service=?"
+            " ORDER BY ts DESC LIMIT ?",
+            (service, limit),
+        )
+        return [
+            ProbeRow(
+                ts=datetime.fromisoformat(r["ts"]),
+                ok=bool(r["ok"]),
+                latency_ms=r["latency_ms"],
+                status_code=r["status_code"],
+                error=r["error"],
+            )
+            for r in rows
+        ]
+
+    def probe_buckets(
+        self, service: str, since: datetime, bucket_s: int
+    ) -> list[tuple[datetime, int, int, float | None]]:
+        """(bucket start, checks, ok checks, avg latency) per bucket since `since`, from raw
+        results and, where those were already rolled up, the hourly aggregates."""
+        out: dict[datetime, list[float]] = {}
+
+        def add(ts: datetime, n: int, ok_n: int, latency: float | None) -> None:
+            epoch = int(ts.timestamp()) // bucket_s * bucket_s
+            start = datetime.fromtimestamp(epoch, UTC)
+            acc = out.setdefault(start, [0, 0, 0.0, 0])
+            acc[0] += n
+            acc[1] += ok_n
+            if latency is not None:
+                acc[2] += latency * n
+                acc[3] += n
+
+        for r in self._all(
+            "SELECT hour, n, ok_n, avg_latency_ms FROM probe_hourly WHERE service=? AND hour>=?",
+            (service, _ts(since)),
+        ):
+            add(datetime.fromisoformat(r["hour"]), r["n"], r["ok_n"], r["avg_latency_ms"])
+        for r in self._all(
+            "SELECT ts, ok, latency_ms FROM probe_results WHERE service=? AND ts>=?",
+            (service, _ts(since)),
+        ):
+            add(datetime.fromisoformat(r["ts"]), 1, r["ok"], r["latency_ms"])
+        return [
+            (start, int(a[0]), int(a[1]), (a[2] / a[3]) if a[3] else None)
+            for start, a in sorted(out.items())
+        ]
+
+    def probe_services(self) -> list[str]:
+        return [r["service"] for r in self._all("SELECT DISTINCT service FROM probe_results")]
+
+    # -- evidence, diagnoses, messages ---------------------------------------------------
+
+    def save_evidence(self, incident_id: int, parts: dict[str, str], when: datetime) -> None:
+        with self._tx() as c:
+            for part, content in parts.items():
+                c.execute(
+                    "INSERT INTO evidence VALUES (?,?,?,?,?) ON CONFLICT(incident_id, part)"
+                    " DO UPDATE SET content=excluded.content, bytes=excluded.bytes,"
+                    " collected_at=excluded.collected_at",
+                    (incident_id, part, content, len(content.encode()), _ts(when)),
+                )
+
+    def evidence_for(self, incident_id: int) -> dict[str, str]:
+        rows = self._all(
+            "SELECT part, content FROM evidence WHERE incident_id=? ORDER BY rowid",
+            (incident_id,),
+        )
+        return {r["part"]: r["content"] for r in rows}
+
+    def start_diagnosis(
+        self, incident_id: int, tier: int, provider: str, model: str, when: datetime
+    ) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO diagnoses(incident_id, tier, provider, model, started_at, status)"
+                " VALUES (?,?,?,?,?,'running')",
+                (incident_id, tier, provider, model, _ts(when)),
+            )
+        return int(cur.lastrowid or 0)
+
+    def finish_diagnosis(
+        self,
+        diagnosis_id: int,
+        *,
+        status: str,
+        duration_ms: int,
+        tokens: int | None = None,
+        result: dict[str, Any] | None = None,
+        tool_calls: list[dict[str, Any]] | None = None,
+        quote_check: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE diagnoses SET status=?, duration_ms=?, tokens=?, result=?, tool_calls=?,"
+                " quote_check=?, error=? WHERE id=?",
+                (
+                    status,
+                    duration_ms,
+                    tokens,
+                    json.dumps(result) if result is not None else None,
+                    json.dumps(tool_calls or []),
+                    json.dumps(quote_check) if quote_check is not None else None,
+                    error,
+                    diagnosis_id,
+                ),
+            )
+
+    def diagnoses_for(self, incident_id: int) -> list[DiagnosisRecord]:
+        rows = self._all("SELECT * FROM diagnoses WHERE incident_id=? ORDER BY id", (incident_id,))
+        return [_diagnosis(r) for r in rows]
+
+    def latest_diagnosis(self, incident_id: int) -> DiagnosisRecord | None:
+        row = self._one(
+            "SELECT * FROM diagnoses WHERE incident_id=? AND status='done' ORDER BY id DESC"
+            " LIMIT 1",
+            (incident_id,),
+        )
+        return _diagnosis(row) if row else None
+
+    def diagnoses_since(self, tier: int, since: datetime) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM diagnoses WHERE tier=? AND started_at>=?",
+            (tier, _ts(since)),
+        )
+        return int(row["n"]) if row else 0
+
+    def interrupted_diagnoses(self) -> int:
+        """Diagnoses left `running` by a restart can never finish; mark them so."""
+        with self._tx() as c:
+            return c.execute(
+                "UPDATE diagnoses SET status='failed', error='interrupted by restart'"
+                " WHERE status='running'"
+            ).rowcount
+
+    def recent_by_fingerprint(
+        self, fingerprint: str, exclude_id: int, limit: int = 5
+    ) -> list[Incident]:
+        rows = self._all(
+            "SELECT * FROM incidents WHERE fingerprint=? AND id!=? ORDER BY id DESC LIMIT ?",
+            (fingerprint, exclude_id, limit),
+        )
+        return [self._incident(r) for r in rows]
+
+    def add_message(self, incident_id: int, role: str, text: str, when: datetime) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO messages(incident_id, ts, role, text) VALUES (?,?,?,?)",
+                (incident_id, _ts(when), role, text),
+            )
+        return int(cur.lastrowid or 0)
+
+    def messages_for(self, incident_id: int) -> list[MessageRecord]:
+        rows = self._all("SELECT * FROM messages WHERE incident_id=? ORDER BY id", (incident_id,))
+        return [
+            MessageRecord(
+                id=r["id"], ts=datetime.fromisoformat(r["ts"]), role=r["role"], text=r["text"]
+            )
+            for r in rows
+        ]
+
+    def subjects_of(self, incident_id: int) -> list[tuple[str, str, bool]]:
+        """(key, subject, failing) of every watched thing in an incident, in join order."""
+        rows = self._all(
+            "SELECT key, subject, failing FROM incident_subjects WHERE incident_id=?"
+            " ORDER BY rowid",
+            (incident_id,),
+        )
+        return [(r["key"], r["subject"], bool(r["failing"])) for r in rows]
+
+    def subject_keys(self) -> list[tuple[str, str]]:
+        """Every (key, subject) that ever had an incident still in the store."""
+        rows = self._all("SELECT DISTINCT key, subject FROM incident_subjects")
+        return [(r["key"], r["subject"]) for r in rows]
 
     # -- notifications / outbox -----------------------------------------------------------
 
@@ -769,6 +997,24 @@ class Store:
                 "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
             )
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
+
+
+def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:
+    return DiagnosisRecord(
+        id=row["id"],
+        incident_id=row["incident_id"],
+        tier=row["tier"],
+        provider=row["provider"],
+        model=row["model"],
+        started_at=datetime.fromisoformat(row["started_at"]),
+        duration_ms=row["duration_ms"],
+        tokens=row["tokens"],
+        status=row["status"],
+        error=row["error"],
+        result=json.loads(row["result"]) if row["result"] else None,
+        tool_calls=json.loads(row["tool_calls"] or "[]"),
+        quote_check=json.loads(row["quote_check"]) if row["quote_check"] else None,
+    )
 
 
 def _split(script: str) -> list[str]:
