@@ -67,7 +67,7 @@ export function SettingsPage() {
                   setTok(e.target.value);
                   setSaved(false);
                 }}
-                className="h-8 min-w-0 flex-1 rounded-md border border-border bg-bg px-2"
+                className="h-9 min-w-0 flex-1 rounded-full border border-border bg-bg/50 px-4 outline-none focus:border-accent"
                 autoComplete="off"
               />
               <Button
@@ -85,7 +85,7 @@ export function SettingsPage() {
             <select
               value={theme}
               onChange={(e) => applyTheme(e.target.value)}
-              className="h-8 rounded-md border border-border bg-surface px-2"
+              className="h-9 rounded-full border border-border bg-surface-solid px-3"
             >
               <option value="system">follow system</option>
               <option value="dark">dark</option>

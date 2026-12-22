@@ -1,26 +1,55 @@
-import { Activity } from "lucide-react";
+import { Activity, LayoutGrid, ScrollText, Settings, Siren, type LucideIcon } from "lucide-react";
 import { NavLink, Outlet } from "react-router";
 import { useConnection } from "@/lib/live";
 import { cn } from "@/lib/utils";
 
-const NAV = [
-  { to: "/", label: "Overview", end: true },
-  { to: "/incidents", label: "Incidents" },
-  { to: "/digest", label: "Digest" },
-  { to: "/settings", label: "Settings" },
+const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
+  { to: "/", label: "Overview", icon: LayoutGrid, end: true },
+  { to: "/incidents", label: "Incidents", icon: Siren },
+  { to: "/digest", label: "Digest", icon: ScrollText },
+  { to: "/settings", label: "Settings", icon: Settings },
 ];
+
+function Logo() {
+  return (
+    <NavLink to="/" className="flex items-center gap-2.5">
+      <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-accent to-accent-2 text-white shadow-glow">
+        <Activity className="size-[18px]" aria-hidden />
+      </span>
+      <span className="leading-tight">
+        <span className="block text-[15px] font-semibold tracking-tight">monaitoring</span>
+        <span className="block text-[11px] text-fg-2">AI host monitoring</span>
+      </span>
+    </NavLink>
+  );
+}
+
+function LivePill({ live }: { live: boolean }) {
+  return (
+    <span
+      className={cn(
+        "status-mark inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium",
+        live ? "border-ok/30 bg-ok/10 text-ok" : "border-border bg-surface-2 text-fg-2",
+      )}
+      title={live ? "Live updates connected" : "Live updates disconnected; retrying"}
+    >
+      <span
+        className={cn("size-1.5 rounded-full", live ? "pulse-dot bg-ok text-ok" : "bg-muted")}
+      />
+      {live ? "Live" : "Reconnecting"}
+    </span>
+  );
+}
 
 export function Layout() {
   const live = useConnection();
   return (
-    <div className="min-h-dvh">
-      <header className="sticky top-0 z-30 border-b border-border bg-bg/90 backdrop-blur">
-        <div className="mx-auto flex h-12 max-w-7xl items-center gap-4 px-4">
-          <NavLink to="/" className="flex items-center gap-2 font-semibold">
-            <Activity className="size-4 text-accent" aria-hidden />
-            monaitoring
-          </NavLink>
-          <nav className="flex gap-1 overflow-x-auto">
+    <div className="min-h-dvh lg:flex">
+      {/* Desktop sidebar */}
+      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col gap-6 p-4 lg:flex">
+        <div className="glass flex h-full flex-col gap-6 rounded-3xl p-4">
+          <Logo />
+          <nav className="flex flex-col gap-1" aria-label="Main">
             {NAV.map((n) => (
               <NavLink
                 key={n.to}
@@ -28,27 +57,73 @@ export function Layout() {
                 end={n.end}
                 className={({ isActive }) =>
                   cn(
-                    "rounded-md px-2.5 py-1 text-sm whitespace-nowrap",
-                    isActive ? "bg-surface-2 text-fg" : "text-fg-2 hover:text-fg",
+                    "group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors",
+                    isActive
+                      ? "bg-accent-soft text-fg shadow-glow"
+                      : "text-fg-2 hover:bg-surface-2 hover:text-fg",
                   )
                 }
               >
-                {n.label}
+                {({ isActive }) => (
+                  <>
+                    <n.icon
+                      className={cn("size-[18px]", isActive ? "text-accent" : "text-fg-2 group-hover:text-fg")}
+                      aria-hidden
+                    />
+                    {n.label}
+                  </>
+                )}
               </NavLink>
             ))}
           </nav>
-          <span
-            className="ml-auto flex items-center gap-1.5 text-xs text-fg-2"
-            title={live ? "Live updates connected" : "Live updates disconnected; retrying"}
-          >
-            <span className={cn("size-1.5 rounded-full", live ? "bg-ok" : "bg-muted")} />
-            <span className="hidden sm:inline">{live ? "live" : "reconnecting"}</span>
-          </span>
+          <div className="mt-auto rounded-2xl border border-border bg-bg/40 p-3">
+            <div className="text-[11px] tracking-wider text-fg-2 uppercase">Connection</div>
+            <div className="mt-2">
+              <LivePill live={live} />
+            </div>
+          </div>
         </div>
-      </header>
-      <main className="mx-auto max-w-7xl px-4 py-4">
-        <Outlet />
-      </main>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Mobile / tablet top bar */}
+        <header className="sticky top-0 z-30 px-3 pt-3 lg:hidden">
+          <div className="glass flex h-14 items-center justify-between gap-3 rounded-2xl px-3">
+            <Logo />
+            <LivePill live={live} />
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1400px] px-3 pt-4 pb-28 sm:px-5 lg:px-6 lg:py-6">
+          <Outlet />
+        </main>
+
+        {/* Mobile bottom tab bar */}
+        <nav
+          aria-label="Main"
+          className="fixed inset-x-3 bottom-3 z-30 lg:hidden"
+          style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+        >
+          <div className="glass grid grid-cols-4 gap-1 rounded-2xl p-1.5">
+            {NAV.map((n) => (
+              <NavLink
+                key={n.to}
+                to={n.to}
+                end={n.end}
+                className={({ isActive }) =>
+                  cn(
+                    "flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium",
+                    isActive ? "bg-accent-soft text-accent" : "text-fg-2",
+                  )
+                }
+              >
+                <n.icon className="size-5" aria-hidden />
+                {n.label}
+              </NavLink>
+            ))}
+          </div>
+        </nav>
+      </div>
     </div>
   );
 }

@@ -39,7 +39,7 @@ export function ServicePage() {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-lg font-semibold">{s.name}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">{s.name}</h1>
         <StatusMark status={s.status} />
         <span className="text-xs text-fg-2">
           {s.kind} · <span className="num">{s.key}</span>
@@ -136,7 +136,7 @@ export function ServicePage() {
               <span className="text-xs text-fg-2">redacted</span>
             </CardHeader>
             <CardContent>
-              <pre className="num max-h-[480px] overflow-auto rounded-md bg-bg p-2 text-xs">
+              <pre className="num max-h-[480px] overflow-auto rounded-xl border border-border bg-bg/50 p-3 text-xs">
                 {data.logs.map((ln, i) => (
                   <div key={i} className={cn("whitespace-pre-wrap break-all", /error|fail/i.test(ln) && "text-bad")}>
                     {ln}

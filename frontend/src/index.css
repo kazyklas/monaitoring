@@ -4,74 +4,109 @@
  * Theme tokens. Dark first; light follows the system setting. A theme file
  * (/themes/theme.css, served from server.themes_dir) can override any of these.
  * Colour carries status only: everything else is neutral plus one accent.
+ *
+ * Look: deep navy canvas with two soft light pools, translucent "glass" panels
+ * with a hairline highlight, a cyan accent that glows where something is live.
  */
 :root {
   color-scheme: dark;
-  --bg: #111111;
-  --surface: #191919;
-  --surface-2: #222222;
-  --border: #2e2e2e;
-  --text: #efefef;
-  --text-2: #9c9c9c;
-  --accent: #338ced;
-  --accent-soft: #1757ac;
-  --track: #2b2b2b;
+  --bg: #070b16;
+  --bg-glow-1: rgb(34 211 238 / 0.09);
+  --bg-glow-2: rgb(99 102 241 / 0.1);
+  --surface: rgb(19 27 46 / 0.72);
+  --surface-2: rgb(32 44 70 / 0.7);
+  --surface-solid: #111a2e;
+  --border: rgb(148 163 184 / 0.12);
+  --highlight: rgb(255 255 255 / 0.05);
+  --text: #e6ecf7;
+  --text-2: #8592ad;
+  --accent: #38d1f0;
+  --accent-2: #6d7cff;
+  --accent-soft: rgb(56 209 240 / 0.14);
+  --accent-glow: rgb(56 209 240 / 0.35);
+  --track: rgb(148 163 184 / 0.14);
+  --shadow: 0 1px 0 0 var(--highlight) inset, 0 12px 32px -12px rgb(0 0 0 / 0.6);
 
   /* Status palette (fixed): always paired with an icon and a word. */
-  --ok: #0aac23;
-  --warn: #fbb315;
-  --bad: #dc3c3d;
-  --muted: #7a7a7a;
-  --none: #3a3a3a;
+  --ok: #2fd27a;
+  --warn: #fbbf24;
+  --bad: #f43f5e;
+  --muted: #7c879e;
+  --none: rgb(148 163 184 / 0.18);
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
-    --bg: #f6f6f6;
-    --surface: #ffffff;
-    --surface-2: #f0f0f0;
-    --border: #e2e2e2;
-    --text: #191919;
-    --text-2: #666666;
-    --accent: #257de0;
-    --accent-soft: #84b9f3;
-    --track: #e8e8e8;
-    --muted: #8a8a8a;
-    --none: #dcdcdc;
+    --bg: #eef2f9;
+    --bg-glow-1: rgb(34 211 238 / 0.14);
+    --bg-glow-2: rgb(99 102 241 / 0.12);
+    --surface: rgb(255 255 255 / 0.78);
+    --surface-2: rgb(226 232 244 / 0.8);
+    --surface-solid: #ffffff;
+    --border: rgb(15 23 42 / 0.08);
+    --highlight: rgb(255 255 255 / 0.9);
+    --text: #0f172a;
+    --text-2: #5b6782;
+    --accent: #0891b2;
+    --accent-2: #4f46e5;
+    --accent-soft: rgb(8 145 178 / 0.1);
+    --accent-glow: rgb(8 145 178 / 0.22);
+    --track: rgb(15 23 42 / 0.08);
+    --shadow: 0 1px 0 0 var(--highlight) inset, 0 10px 30px -14px rgb(15 23 42 / 0.25);
+    --ok: #16a34a;
+    --warn: #d97706;
+    --bad: #e11d48;
+    --muted: #8a94a8;
+    --none: rgb(15 23 42 / 0.1);
   }
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #f6f6f6;
-  --surface: #ffffff;
-  --surface-2: #f0f0f0;
-  --border: #e2e2e2;
-  --text: #191919;
-  --text-2: #666666;
-  --accent: #257de0;
-  --accent-soft: #84b9f3;
-  --track: #e8e8e8;
-  --muted: #8a8a8a;
-  --none: #dcdcdc;
+  --bg: #eef2f9;
+  --bg-glow-1: rgb(34 211 238 / 0.14);
+  --bg-glow-2: rgb(99 102 241 / 0.12);
+  --surface: rgb(255 255 255 / 0.78);
+  --surface-2: rgb(226 232 244 / 0.8);
+  --surface-solid: #ffffff;
+  --border: rgb(15 23 42 / 0.08);
+  --highlight: rgb(255 255 255 / 0.9);
+  --text: #0f172a;
+  --text-2: #5b6782;
+  --accent: #0891b2;
+  --accent-2: #4f46e5;
+  --accent-soft: rgb(8 145 178 / 0.1);
+  --accent-glow: rgb(8 145 178 / 0.22);
+  --track: rgb(15 23 42 / 0.08);
+  --shadow: 0 1px 0 0 var(--highlight) inset, 0 10px 30px -14px rgb(15 23 42 / 0.25);
+  --ok: #16a34a;
+  --warn: #d97706;
+  --bad: #e11d48;
+  --muted: #8a94a8;
+  --none: rgb(15 23 42 / 0.1);
 }
 
 @theme inline {
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-surface-solid: var(--surface-solid);
   --color-border: var(--border);
   --color-fg: var(--text);
   --color-fg-2: var(--text-2);
   --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+  --color-accent-soft: var(--accent-soft);
   --color-track: var(--track);
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-bad: var(--bad);
   --color-muted: var(--muted);
   --color-none: var(--none);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --shadow-panel: var(--shadow);
+  --shadow-glow: 0 0 0 1px var(--accent-soft), 0 0 24px -4px var(--accent-glow);
+  --font-sans: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
@@ -85,6 +120,24 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
+  min-height: 100dvh;
+  background-image:
+    radial-gradient(900px 600px at 12% -10%, var(--bg-glow-1), transparent 70%),
+    radial-gradient(800px 600px at 95% 10%, var(--bg-glow-2), transparent 70%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* Glass panel: translucent fill, hairline border, inset top highlight. */
+.glass {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
 
 .num {
@@ -92,8 +145,32 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Thin, quiet scrollbars. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--track) transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pulse-dot {
+    animation: pulse-dot 2.4s ease-out infinite;
+  }
+  @keyframes pulse-dot {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 55%, transparent);
+    }
+    70%,
+    100% {
+      box-shadow: 0 0 0 6px transparent;
+    }
+  }
+}
+
 @media (forced-colors: active) {
   .status-mark {
     forced-color-adjust: none;
+  }
+  .glass {
+    backdrop-filter: none;
   }
 }
