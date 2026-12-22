@@ -276,10 +276,11 @@ class NotifyRules(_Section):
     delivery_ttl_s: int = 24 * 3600
 
 
-class ModelConfig(_Section):
-    """One model endpoint. `openai` covers any OpenAI-compatible server (Ollama, llama.cpp,
-    vLLM, LM Studio) and hosted ones; `anthropic` is the Anthropic Messages API;
-    `claude-code` runs the Claude Code CLI headless with monaitoring's read-only tools
+class ProviderConfig(_Section):
+    """One model endpoint. `openai` covers any OpenAI-compatible server: local ones (Ollama,
+    llama.cpp, vLLM, LM Studio) and hosted ones (OpenAI, OpenRouter, Groq, Mistral, Gemini's
+    OpenAI endpoint, ...); `anthropic` is the Anthropic Messages API; `claude-code` runs the
+    Claude Code CLI headless (a Claude subscription) with monaitoring's read-only tools
     served over MCP."""
 
     provider: Literal["openai", "anthropic", "claude-code"] = "openai"
@@ -288,6 +289,9 @@ class ModelConfig(_Section):
     # Defaults: qwen4 (openai), claude-opus-5-5 (anthropic).
     model: str | None = Field(default=None, min_length=1, max_length=200)
     api_key_file: Path | None = None  # read at call time; never stored in the config itself
+    # Or the name of an environment variable that holds the key (e.g. OPENAI_API_KEY, from a
+    # systemd EnvironmentFile). `api_key_file` wins when both are set.
+    api_key_env: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
     timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
     max_tokens: int = Field(default=1500, ge=100)
     # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
@@ -298,7 +302,7 @@ class ModelConfig(_Section):
     command: str | None = None
 
     @model_validator(mode="after")
-    def _provider_defaults(self) -> ModelConfig:
+    def _provider_defaults(self) -> ProviderConfig:
         if self.provider == "openai":
             self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
             self.model = self.model or "qwen4"
@@ -312,12 +316,36 @@ class ModelConfig(_Section):
         return tier == 2 if self.tools == "auto" else bool(self.tools)
 
 
+# Limits a fallback takes from its tier unless it sets them itself.
+_INHERITED = ("timeout_s", "max_tokens", "tools", "max_tool_calls")
+
+
+class ModelConfig(ProviderConfig):
+    """A tier: one provider, plus `fallbacks` tried in order when it fails (an error, a
+    timeout, no login, a used-up subscription, an unusable reply). E.g. the Claude
+    subscription first, then an OpenAI key, then a local model."""
+
+    fallbacks: list[ProviderConfig] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def _inherit_limits(self) -> ModelConfig:
+        for fb in self.fallbacks:
+            for key in _INHERITED:
+                if key not in fb.model_fields_set:
+                    setattr(fb, key, getattr(self, key))
+        return self
+
+    def chain(self) -> list[ProviderConfig]:
+        """This tier's providers, in the order they are tried."""
+        return [self, *self.fallbacks]
+
+
 class EscalationConfig(ModelConfig):
     """Tier 2: off unless configured. Runs on low confidence, critical severity, a repeat of
     the same fingerprint within 24 h, or on request."""
 
     min_confidence: float = Field(default=0.6, ge=0, le=1)
-    daily_budget: int = Field(default=20, ge=0)  # runs per UTC day
+    daily_budget: int = Field(default=20, ge=0)  # runs per UTC day; fallbacks are free
     timeout_s: float = Field(default=300, gt=0)  # the whole run, tool calls included
 
 

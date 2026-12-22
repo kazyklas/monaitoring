@@ -154,6 +154,8 @@ Diagnosis runs in two tiers: a default model on every incident, and an optional 
 | `anthropic` | Anthropic API with the user’s API key | Function calling | Tier 2 |
 | `claude-code` | The Claude Code CLI in headless mode, if installed and logged in on the host | Read-only tools served over MCP | Tier 2, alternative to `anthropic` |
 
+Any provider can serve either tier, and each tier may list `fallbacks`: further providers tried in order when the one before fails (an error, a timeout, no login, a used-up subscription limit, an unusable reply). A host without a Claude subscription points tier 2 at OpenAI, OpenRouter or any other OpenAI-compatible API instead; a host with one keeps `claude-code` first and an API key behind it. Each attempt is stored and shown; fallbacks do not count against the tier 2 budget. Keys come from a file (`api_key_file`) or an environment variable named in the config (`api_key_env`), never from the config itself.
+
 Tier 1 targets one pass under 60 s; if the model server is busy, the request waits up to 2 minutes, then escalates or ships a “no diagnosis yet” notification. Tier 2 is off by default. When enabled it runs if tier 1 confidence is under 0.6, severity is critical, the same fingerprint recurs within 24 h, or the user asks for it. Limits: 15 tool calls, 5 minutes, and a daily run budget.
 
 ### Read-only tools
@@ -392,7 +394,7 @@ notify:
 site_notes: /config/site-notes.md
 ```
 
-Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs), `discovery` (Caddy, Traefik, containers), `models.escalation`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
+Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs), `discovery` (Caddy, Traefik, containers), `models.escalation` and per-tier `fallbacks`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
 
 ## Milestones
 

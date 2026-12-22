@@ -11,8 +11,11 @@
 With a ToolSession, a provider lets the model call monaitoring's read-only tools (see
 tools.py); the session enforces the call budget and records every call.
 
-API keys are read from `api_key_file` at call time, so they never sit in the config file
-and a rotated key needs no restart. Errors carry status codes and class names only.
+API keys are read from `api_key_file` (or the variable named by `api_key_env`) at call
+time, so they never sit in the config file and a rotated key file needs no restart. Errors
+carry status codes and class names only.
+
+A tier can list `fallbacks`; the Diagnoser tries them in order when a provider fails.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from .config import ModelConfig, ServerConfig
+from .config import ProviderConfig, ServerConfig
 from .tools import ToolSession
 
 log = logging.getLogger(__name__)
@@ -55,9 +58,15 @@ class Provider(Protocol):
     ) -> Completion: ...
 
 
-def _read_key(cfg: ModelConfig) -> str | None:
+def _read_key(cfg: ProviderConfig) -> str | None:
     if cfg.api_key_file is None:
-        return None
+        if cfg.api_key_env is None:
+            return None
+        key = os.environ.get(cfg.api_key_env, "").strip()
+        if not key:
+            # Named but missing is a setup error; failing lets the next fallback run.
+            raise ProviderError(f"environment variable {cfg.api_key_env} is not set")
+        return key
     try:
         return cfg.api_key_file.read_text().strip() or None
     except OSError as exc:
@@ -73,7 +82,7 @@ def _add(total: int | None, more: Any) -> int | None:
 class OpenAIProvider:
     name = "openai"
 
-    def __init__(self, cfg: ModelConfig, client: httpx.AsyncClient) -> None:
+    def __init__(self, cfg: ProviderConfig, client: httpx.AsyncClient) -> None:
         self.cfg = cfg
         self.model = cfg.model or ""
         self.client = client
@@ -181,7 +190,7 @@ class OpenAIProvider:
 class AnthropicProvider:
     name = "anthropic"
 
-    def __init__(self, cfg: ModelConfig) -> None:
+    def __init__(self, cfg: ProviderConfig) -> None:
         self.cfg = cfg
         self.model = cfg.model or ""
 
@@ -320,7 +329,7 @@ class ClaudeCodeProvider:
 
     name = "claude-code"
 
-    def __init__(self, cfg: ModelConfig, server: ServerConfig, mcp: McpSessions) -> None:
+    def __init__(self, cfg: ProviderConfig, server: ServerConfig, mcp: McpSessions) -> None:
         self.cfg = cfg
         self.model = cfg.model or "default"
         self.server = server
@@ -419,7 +428,7 @@ class ClaudeCodeProvider:
 
 
 def build_provider(
-    cfg: ModelConfig,
+    cfg: ProviderConfig,
     client: httpx.AsyncClient,
     *,
     server: ServerConfig | None = None,

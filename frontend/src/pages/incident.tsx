@@ -278,7 +278,8 @@ function DiagnosisCard({
             <ul className="mt-1 flex flex-col gap-0.5">
               {diagnoses.map((d) => (
                 <li key={d.id} className="num">
-                  {clock(d.started_at)} tier {d.tier} {d.provider}/{d.model} {d.status}
+                  {clock(d.started_at)} tier {d.tier} {d.fallback && "fallback "}
+                  {d.provider}/{d.model} {d.status}
                   {d.result && ` conf ${d.result.confidence.toFixed(2)}`}
                   {d.error && ` (${d.error})`}
                   {d.tokens != null && ` · ${d.tokens} tokens`}

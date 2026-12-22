@@ -56,13 +56,25 @@ models:
     provider: openai                 # any OpenAI-compatible server: Ollama, llama.cpp, vLLM
     url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
     model: qwen4
+    # fallbacks: []                  # more providers, tried in order if this one fails
   # Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
-  # within 24 h, or "Investigate deeper". Needs `pip install monaitoring[anthropic]`.
-  # escalation:                     # or provider: claude-code (the Claude Code CLI, headless)
-  #   provider: anthropic
-  #   api_key_file: /etc/monaitoring/anthropic-key   # or ANTHROPIC_API_KEY in the environment
+  # within 24 h, or "Investigate deeper". Any provider works: `claude-code` (a Claude
+  # subscription, the Claude Code CLI headless), `anthropic` (API key; needs
+  # `pip install monaitoring[anthropic]`) or `openai` (OpenAI, OpenRouter, Groq, Mistral,
+  # Gemini's OpenAI endpoint, a local server...). `fallbacks` are tried in order when the
+  # provider before them fails (error, timeout, no login, limit hit, unusable reply); they
+  # take timeout_s/max_tokens/tools/max_tool_calls from the tier and do not use up budget.
+  # escalation:
+  #   provider: claude-code
   #   min_confidence: 0.6
   #   daily_budget: 20
+  #   fallbacks:
+  #     - provider: openai
+  #       url: https://api.openai.com/v1
+  #       model: gpt-5
+  #       api_key_env: OPENAI_API_KEY    # the key from the environment, or:
+  #     - provider: anthropic
+  #       api_key_file: /etc/monaitoring/anthropic-key   # read at call time
 
 # diagnosis:
 #   notify_wait_s: 90   # hold the "opened" push this long for the diagnosis, then send it plain

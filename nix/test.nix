@@ -9,7 +9,22 @@ self: {
       services.monaitoring = {
         enable = true;
         settings.detectors.dns.names = [ ];
+        # A tier-2 chain whose fallback reads its key from the environment file; the
+        # service must accept the config and start with the file loaded.
+        settings.models.escalation = {
+          provider = "claude-code";
+          fallbacks = [
+            {
+              provider = "openai";
+              url = "https://api.openai.com/v1";
+              model = "gpt-5";
+              api_key_env = "OPENAI_API_KEY";
+            }
+          ];
+        };
+        environmentFile = "/etc/monaitoring-env";
       };
+      environment.etc."monaitoring-env".text = "OPENAI_API_KEY=sk-test";
       environment.systemPackages = [ pkgs.curl pkgs.jq ];
       systemd.services.broken = {
         serviceConfig = {
@@ -23,6 +38,9 @@ self: {
     machine.wait_for_unit("monaitoring.service")
     machine.wait_for_open_port(9130)
     machine.wait_for_file("/var/lib/monaitoring/hook-token")
+    assert "/etc/monaitoring-env" in machine.succeed(
+        "systemctl show -p EnvironmentFiles monaitoring.service"
+    )
 
     # The drop-in applies to ordinary services, and is masked for monaitoring's own.
     assert "monaitoring-report@broken.service.service" in machine.succeed(
