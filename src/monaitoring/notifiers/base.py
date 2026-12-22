@@ -21,7 +21,7 @@ from ..models import Severity, utcnow
 # Kinds an on-call tool acts on. Everything else (the digest, the start-up summary, test
 # messages are handled apart) stays out of paging tools: a page wakes someone up.
 TRIGGER_KINDS = frozenset({"opened", "reopened", "escalated", "flapping", "improved"})
-RESOLVE_KINDS = frozenset({"recovered", "resolved"})
+RESOLVE_KINDS = frozenset({"recovered", "resolved", "expired"})
 PAGE_KINDS = TRIGGER_KINDS | RESOLVE_KINDS
 
 

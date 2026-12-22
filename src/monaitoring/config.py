@@ -268,6 +268,9 @@ _NEEDS_TOKEN = {
     "matrix": "an access token",
 }
 _EMAIL = r"^[^@\s<>\",;]+@[^@\s<>\",;]+$"
+# On-call tools: one alert per incident, triggered and resolved; `min_severity` defaults to
+# major for them.
+PAGING_TYPES = frozenset({"pagerduty", "incidentio", "jsm", "splunk_oncall"})
 
 
 def _read_secret(value: str | None, path: Path | None) -> str | None:
@@ -291,6 +294,7 @@ class NotifierConfig(_Section):
     # region, Opsgenie, a self-hosted Bot API server).
     url: HttpUrl | None = None
     url_file: Path | None = None  # like `url`, read at send time (webhook URLs are secrets)
+    # Lowest severity this notifier gets. Default minor; major for the on-call tools.
     min_severity: Severity = Severity.MINOR
     base_url: str | None = None  # dashboard base URL for deep links
     # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,
@@ -323,6 +327,17 @@ class NotifierConfig(_Section):
         default_factory=list, max_length=50
     )
     timeout_s: float = Field(default=15, ge=1, le=120)  # per request or SMTP session
+
+    @model_validator(mode="before")
+    @classmethod
+    def _default_min_severity(cls, data: Any) -> Any:
+        """On-call tools page a person: by default only major and critical incidents reach
+        them, so a burst of journal errors does not wake anyone at 3 am. An explicit
+        `min_severity` always wins; every other type keeps `minor`."""
+        if isinstance(data, dict) and data.get("min_severity") is None:
+            paging = data.get("type") in PAGING_TYPES
+            data = {**data, "min_severity": Severity.MAJOR if paging else Severity.MINOR}
+        return data
 
     @model_validator(mode="after")
     def _complete(self) -> NotifierConfig:

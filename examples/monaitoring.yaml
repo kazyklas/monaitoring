@@ -24,7 +24,7 @@ notify:
   # incident, triggered and resolved; never the digest.
   # - type: pagerduty                 # Events API v2
   #   token_file: /etc/monaitoring/pagerduty-key     # integration (routing) key
-  #   min_severity: major
+  #   min_severity: major                          # default for on-call tools (others: minor)
   # - type: incidentio                # HTTP alert source
   #   url: https://api.incident.io/v2/alert_events/http/01H...
   #   token_file: /etc/monaitoring/incidentio-token

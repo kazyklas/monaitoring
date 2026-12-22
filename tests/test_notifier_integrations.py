@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
-from monaitoring.config import NotifierConfig, NotifyRules
+from monaitoring.config import PAGING_TYPES, NotifierConfig, NotifyRules
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import Severity, Signal, SignalStatus, UserState
 from monaitoring.notifiers import Message, NotifierError, Outbox, build_notifiers, is_permanent
@@ -111,7 +111,14 @@ async def test_pagerduty_severity_mapping_and_eu_endpoint() -> None:
     store = Store(":memory:")
     box = outbox(
         store,
-        [ncfg("pagerduty", token=PD_KEY, url="https://events.eu.pagerduty.com/v2/enqueue")],
+        [
+            ncfg(
+                "pagerduty",
+                token=PD_KEY,
+                url="https://events.eu.pagerduty.com/v2/enqueue",
+                min_severity="minor",  # explicit wins over the on-call default (major)
+            )
+        ],
         fake,
     )
     box.enqueue(opened(store, "a", Severity.CRITICAL), T0)
@@ -152,6 +159,34 @@ async def test_a_recovery_while_muted_resolves_the_page_but_tells_no_one() -> No
     [req] = fake.requests
     assert req.url.host == "events.pagerduty.com"
     assert json.loads(req.content)["event_action"] == "resolve"
+
+
+async def test_an_incident_closed_without_a_recovery_resolves_the_page_only() -> None:
+    """A push-style source that went silent: chat hears nothing, the page is resolved."""
+    fake = Recorder()
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules(), {"app:finance:": 60})
+    box = outbox(
+        store, [ncfg("pagerduty", token=PD_KEY), ncfg("ntfy", url="https://ntfy.example/t")], fake
+    )
+    signal = Signal(
+        source="app:finance",
+        subject="sync",
+        status=SignalStatus.FAILING,
+        message="boom",
+        severity=Severity.MAJOR,
+        ts=T0,
+    )
+    [event] = engine.process(signal)
+    box.enqueue(event, T0)
+    await box.deliver_pending(T0)
+    for later in engine.sweep(T0 + timedelta(seconds=120)):
+        box.enqueue(later, T0 + timedelta(seconds=120))
+    await box.deliver_pending(T0 + timedelta(seconds=121))
+    pd = [json.loads(r.content) for r in fake.requests if r.url.host == "events.pagerduty.com"]
+    assert [b["event_action"] for b in pd] == ["trigger", "resolve"]
+    assert pd[0]["dedup_key"] == pd[1]["dedup_key"]
+    assert sum(r.url.host == "ntfy.example" for r in fake.requests) == 1  # only the alert
 
 
 def test_engine_marks_a_muted_recovery_as_page_only() -> None:
@@ -276,7 +311,7 @@ async def test_splunk_oncall_uses_entity_id_and_recovery() -> None:
     fake = Recorder(httpx.Response(200, json={"result": "success"}))
     url = "https://alert.victorops.com/integrations/generic/20131114/alert/apikey/routing"
     store = Store(":memory:")
-    box = outbox(store, [ncfg("splunk_oncall", url=url)], fake)
+    box = outbox(store, [ncfg("splunk_oncall", url=url, min_severity="minor")], fake)
     event = opened(store, "a", Severity.MINOR)
     box.enqueue(event, T0)
     await box.deliver_pending(T0)
@@ -599,6 +634,8 @@ def test_every_type_can_be_built_and_on_call_tools_are_marked_as_paging() -> Non
     ]
     built = build_notifiers(configs, httpx.AsyncClient())
     assert [n.pages for n in built] == [True] * 4 + [False] * 7
+    # The config default (major for on-call tools) follows the same list as `pages`.
+    assert {c.type for c, n in zip(configs, built, strict=True) if n.pages} == PAGING_TYPES
 
 
 async def test_unreadable_url_file_is_reported_without_a_path(tmp_path: Path) -> None:

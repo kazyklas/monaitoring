@@ -149,7 +149,7 @@
             <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks, memory, GPU temperature, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
             <li><b>Collect.</b> Every new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted.</li>
             <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
-            <li><b>Notify.</b> One push per incident through ntfy, Gotify, Apprise or webhooks, with the diagnosis in it, retried for up to 24 hours.</li>
+            <li><b>Notify.</b> One push per incident to chat, phone or email (Slack, Teams, Discord, Telegram, Matrix, Pushover, email, ntfy, Gotify, Apprise, webhooks), or one alert in PagerDuty, incident.io, Jira Service Management or Splunk On-Call that resolves itself, with the diagnosis in it, retried for up to 24 hours.</li>
           </ul>
           <p>
             <b>Status:</b> every milestone of the design is implemented: alerts, AI diagnosis, the dashboard, tier 2 with
@@ -543,7 +543,7 @@ links:
               <tr><td><code>url</code> / <code>url_file</code></td><td>see description</td><td>The endpoint. Required for ntfy (topic URL), gotify and matrix (server URL), webhook, slack, discord, teams (webhook URL), splunk_oncall (REST endpoint URL) and incidentio (alert source URL). Optional for pagerduty (e.g. <code>https://events.eu.pagerduty.com/v2/enqueue</code>), jsm (e.g. <code>https://api.opsgenie.com</code>) and telegram (a self-hosted Bot API server). <code>url_file</code> wins and is read at send time; use it for webhook URLs, which are credentials.</td></tr>
               <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The type's secret: ntfy access token (optional), Gotify application token, PagerDuty integration (routing) key, incident.io alert source token, JSM API key, Telegram bot token, Pushover application token, Matrix access token. <code>token_file</code> wins and is read at send time.</td></tr>
               <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
-              <tr><td><code>min_severity</code></td><td><code>minor</code></td><td>Lowest severity this notifier receives (the digest ignores it).</td></tr>
+              <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
               <tr><td><code>base_url</code></td><td>none</td><td>The dashboard's public URL; messages then link to the incident page (a button in Slack and Teams, a link in PagerDuty and incident.io).</td></tr>
               <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
               <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id (<code>-100…</code> for groups and channels) or <code>@channelname</code>. Required.</td></tr>
@@ -625,7 +625,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>token</code></td><td>required</td><td>16–256 characters; generate with <code>monaitoring gen-token</code>.</td></tr>
               <tr><td><code>max_severity</code></td><td><code>major</code></td><td>Events are clamped to this.</td></tr>
               <tr><td><code>rate_limit_per_min</code></td><td><code>60</code></td><td>Events per minute before HTTP 429.</td></tr>
-              <tr><td><code>expire_after_s</code></td><td><code>3600</code></td><td>Close quietly after this much silence (not a recovery).</td></tr>
+              <tr><td><code>expire_after_s</code></td><td><code>3600</code></td><td>Close quietly after this much silence (not a recovery; an open on-call page is resolved).</td></tr>
             </tbody>
           </table></div>
 
@@ -710,7 +710,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped, and 200 <code>ok</code> otherwise.</li>
             <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit still <code>failed</code>, resolve is refused with 409 until you run <code>systemctl reset-failed &lt;unit&gt;</code>.</li>
             <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing for a number of hours.</li>
-            <li>Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed quietly after <code>expire_after_s</code>. That is not a recovery, so nobody is told it recovered.</li>
+            <li>Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed quietly after <code>expire_after_s</code>. That is not a recovery, so nobody is told it recovered; only an open page in an on-call tool is resolved.</li>
           </ul>
 
           <h2 id="ai">AI diagnosis</h2>
@@ -965,7 +965,7 @@ services.monaitoring = {
   pr_enabled: true</pre></div>
 
           <h2 id="notifiers">Notifiers</h2>
-          <p>Several notifiers at once, each with its own <code>min_severity</code>. All are built in except Apprise.</p>
+          <p>Several notifiers at once, each with its own <code>min_severity</code>: <code>minor</code> by default, <code>major</code> for the on-call tools (an explicit value always wins). All are built in except Apprise.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Integration</th><th><code>type</code></th><th>What it gets</th></tr></thead>
             <tbody>
@@ -989,7 +989,7 @@ services.monaitoring = {
 <div class="code"><pre data-lang="yaml">notify:
   - type: pagerduty
     token_file: /etc/monaitoring/pagerduty-key  # Events API v2 integration (routing) key
-    min_severity: major
+    # min_severity: major                       # the default for on-call tools
   - type: incidentio
     url: https://api.incident.io/v2/alert_events/http/01H...
     token_file: /etc/monaitoring/incidentio-token
@@ -1034,7 +1034,8 @@ services.monaitoring = {
             per incident, keyed by <code>monaitoring:&lt;host&gt;:&lt;incident id&gt;:&lt;opened at&gt;</code>. It is
             triggered when the incident opens, comes back, gets worse, starts flapping or gets a new diagnosis (same key, so
             the alert is updated, not paged twice), and resolved when the incident recovers, is resolved by hand in the
-            dashboard, or recovers while muted. On-call tools never get the daily digest or the start-up summary of units
+            dashboard, recovers while muted, or is closed without a recovery because a push-style source went silent past
+            <code>expire_after_s</code> (chat hears nothing about that). On-call tools never get the daily digest or the start-up summary of units
             that were already failed. Severity maps to PagerDuty <code>critical</code> / <code>error</code> /
             <code>warning</code>, JSM <code>P1</code> / <code>P2</code> / <code>P3</code> and Splunk On-Call
             <code>CRITICAL</code> (critical, major) / <code>WARNING</code> (minor). Chat, push and email get the same
@@ -1119,7 +1120,7 @@ scrape_configs:
             <tbody>
               <tr><td><code>monaitoring_build_info</code></td><td>gauge</td><td><code>version</code></td><td>Always 1.</td></tr>
               <tr><td><code>monaitoring_incidents</code></td><td>gauge</td><td><code>state</code> (open, diagnosed, recovered), <code>severity</code></td><td>Incidents not resolved yet. All 9 combinations are always present.</td></tr>
-              <tr><td><code>monaitoring_incident_events_total</code></td><td>counter</td><td><code>kind</code> (opened, reopened, flapping, escalated, updated, recovered, baseline, improved), <code>severity</code></td><td>Incident lifecycle events from the engine.</td></tr>
+              <tr><td><code>monaitoring_incident_events_total</code></td><td>counter</td><td><code>kind</code> (opened, reopened, flapping, escalated, updated, recovered, baseline, improved, expired), <code>severity</code></td><td>Incident lifecycle events from the engine.</td></tr>
               <tr><td><code>monaitoring_signals_total</code></td><td>counter</td><td><code>source</code> (probe, systemd, dns, tls, disk, journal, container, <code>app:&lt;name&gt;</code>, ...), <code>status</code> (ok, failing)</td><td>Signals from detectors, the hook and apps.</td></tr>
               <tr><td><code>monaitoring_probe_success</code></td><td>gauge</td><td><code>probe</code></td><td>1 if the probe's last check succeeded, else 0 (like blackbox exporter's <code>probe_success</code>).</td></tr>
               <tr><td><code>monaitoring_probe_checks_total</code></td><td>counter</td><td><code>probe</code>, <code>result</code> (success, failure)</td><td>HTTP probe requests.</td></tr>
@@ -1355,7 +1356,7 @@ auth:
           <h4>A notifier test fails</h4>
           <p>The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
           <h4>A page stays open in PagerDuty or another on-call tool</h4>
-          <p>monaitoring resolves it when the incident recovers, is resolved by hand, or recovers while muted. An incident that closes without a recovery (an app that went silent past <code>expire_after_s</code>) does not resolve it; resolve it in the tool. Pages raised by another host have another <code>source</code> in their key.</p>
+          <p>monaitoring resolves it when the incident recovers, is resolved by hand, recovers while muted, or is closed after <code>expire_after_s</code> of silence. Check the notifier's last error on the incident page (a resolve that failed with a 4xx is not retried), and that the page came from this host: pages raised by another host have another <code>source</code> in their key. An incident below the notifier's <code>min_severity</code> is neither paged nor resolved.</p>
           <h4>The diagnosis is missing or low-confidence</h4>
           <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
           <h4>Tier 1 never opens a pull request</h4>

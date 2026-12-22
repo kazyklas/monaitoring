@@ -125,7 +125,8 @@ design tokens as the dashboard). Preview with `python3 -m http.server -d website
   watched thing (`source:subject`) for a while. `GET /api/mutes` lists them and
   `DELETE /api/mutes/{key}` clears one.
 - Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed
-  quietly after `expire_after_s`. That is not a recovery, so nobody is told it recovered.
+  quietly after `expire_after_s`. That is not a recovery, so nobody is told it recovered;
+  only an open page in an on-call tool is resolved.
 
 ## AI diagnosis
 
@@ -683,8 +684,10 @@ in `links` (`[{url, source}]`, source `caddy`, `traefik` or `config`) on
 
 ## Notifiers
 
-Several notifiers at once, each with its own `min_severity`. All of them are built in (no
-extra package) except Apprise.
+Several notifiers at once, each with its own `min_severity`: `minor` by default, `major`
+for the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), so a burst of journal
+errors does not page anyone at night. An explicit `min_severity` always wins. All of them
+are built in (no extra package) except Apprise.
 
 | Integration | `type` | What it gets |
 | --- | --- | --- |
@@ -709,7 +712,7 @@ notify:
   # On-call tools
   - type: pagerduty
     token_file: /etc/monaitoring/pagerduty-key  # the Events API v2 integration (routing) key
-    min_severity: major
+    # min_severity: major                       # the default for on-call tools; minor pages all
     # url: https://events.eu.pagerduty.com/v2/enqueue    # EU service region
   - type: incidentio
     url: https://api.incident.io/v2/alert_events/http/01H...   # the HTTP alert source URL
@@ -762,7 +765,9 @@ get one alert per incident, keyed by `monaitoring:<host>:<incident id>:<opened a
 alert is triggered when the incident opens, comes back, gets worse, starts flapping or gets a
 new diagnosis (the same key, so the tool updates the alert instead of paging again), and it
 is resolved when the incident recovers, when someone resolves it by hand in the dashboard,
-and when it recovers while muted. They never get the daily digest or the start-up summary of
+when it recovers while muted, and when a push-style source (an app, units without D-Bus)
+goes silent past `expire_after_s` and the incident is closed without a recovery (chat
+channels hear nothing about that). They never get the daily digest or the start-up summary of
 units that were already failed (each of those still pages if it fails again). Severity
 maps to PagerDuty `critical` / `error` / `warning`, JSM `P1` / `P2` / `P3`, and Splunk
 On-Call `CRITICAL` (critical, major) / `WARNING` (minor). `source` sets the host name in
@@ -858,7 +863,7 @@ export it anywhere with OTLP; the names follow the
 | --- | --- | --- | --- |
 | `monaitoring_build_info` | gauge | `version` | Always 1. |
 | `monaitoring_incidents` | gauge | `state` (open, diagnosed, recovered), `severity` | Incidents not resolved yet. All 9 combinations are always present. |
-| `monaitoring_incident_events_total` | counter | `kind` (opened, reopened, flapping, escalated, updated, recovered, baseline, improved), `severity` | Incident lifecycle events from the engine. |
+| `monaitoring_incident_events_total` | counter | `kind` (opened, reopened, flapping, escalated, updated, recovered, baseline, improved, expired), `severity` | Incident lifecycle events from the engine. |
 | `monaitoring_signals_total` | counter | `source` (probe, systemd, dns, tls, disk, journal, container, `app:<name>`, ...), `status` (ok, failing) | Signals from detectors, the hook and apps. |
 | `monaitoring_probe_success` | gauge | `probe` | 1 if the probe's last check succeeded, else 0 (like blackbox exporter's `probe_success`). |
 | `monaitoring_probe_checks_total` | counter | `probe`, `result` (success, failure) | HTTP probe requests. |

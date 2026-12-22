@@ -274,6 +274,35 @@ def test_new_notifier_defaults_and_existing_entries_unchanged(
     assert "notify[3].chat_idd" in caplog.text  # unknown keys still warn
 
 
+def test_on_call_tools_default_to_major_and_an_explicit_min_severity_wins() -> None:
+    cfg = parse_config(
+        {
+            "notify": [
+                {"type": "pagerduty", "token": "k"},
+                {"type": "incidentio", "url": "https://api.incident.io/x", "token": "t"},
+                {"type": "jsm", "token": "k"},
+                {"type": "splunk_oncall", "url": "https://alert.victorops.com/x"},
+                {"type": "pagerduty", "token": "k", "min_severity": "minor"},
+                {"type": "pagerduty", "token": "k", "min_severity": "critical"},
+                {"type": "slack", "url": "https://hooks.slack.com/x"},
+                {"type": "email", "smtp_host": "h", "from_address": "a@b.c", "to": ["d@e.f"]},
+                {"type": "ntfy", "url": "https://ntfy.sh/t"},
+            ]
+        }
+    )
+    assert [n.min_severity.value for n in cfg.notify] == [
+        "major",
+        "major",
+        "major",
+        "major",
+        "minor",
+        "critical",
+        "minor",
+        "minor",
+        "minor",
+    ]
+
+
 def test_url_file_wins_and_must_hold_a_url(tmp_path: Path) -> None:
     good, bad = tmp_path / "good", tmp_path / "bad"
     good.write_text("https://hooks.slack.com/services/x\n")

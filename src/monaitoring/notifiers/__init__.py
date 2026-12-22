@@ -106,6 +106,12 @@ def render(event: Event) -> tuple[str, str, str]:
                 "incident and stay silent until it is stable."
             )
             return f"Flapping: {inc.title}", body, "default"
+        case EventKind.EXPIRED:  # only on-call tools get this one
+            return (
+                f"Closed without a recovery: {inc.title}",
+                "No more reports arrived, so monaitoring closed the incident.",
+                "low",
+            )
         case EventKind.IMPROVED:
             return f"New diagnosis: {inc.title}", _diagnosis_body(event, affected), "default"
         case _:

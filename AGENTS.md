@@ -14,7 +14,8 @@ doc where they are affected. See [Definition of done](#definition-of-done-change
 monaitoring is an open-source (Apache-2.0) monitor for a single Linux host. Detectors
 (plain code, no AI) turn sources such as systemd, the journal, HTTP probes, DNS, containers,
 resources, TLS and the network into *signals*; the incident engine folds signals into one
-incident per watched thing and notifies once per problem (ntfy, Gotify, Apprise, webhook).
+incident per watched thing and notifies once per problem (Slack, Teams, Telegram, email,
+ntfy and more; on-call tools such as PagerDuty and incident.io; Apprise; webhook).
 Optionally a model diagnoses every incident from a redacted evidence bundle (tier 1), and a
 stronger model with read-only tools can escalate (tier 2). A React dashboard is built into
 the Python package and served on the API port (9130).

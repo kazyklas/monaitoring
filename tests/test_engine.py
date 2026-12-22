@@ -322,6 +322,26 @@ def test_1_silent_push_sources_expire_so_later_failures_notify_again(store: Stor
     assert again.kind is EventKind.OPENED and again.notify
 
 
+def test_an_expired_push_source_resolves_the_page_but_tells_no_one(store: Store) -> None:
+    """Closed without a recovery: no push, but an on-call page must not stay open."""
+    engine = Engine(store, NotifyRules(), {"app:finance:": 60})
+    [first] = engine.process(sig("sync", source="app:finance"))
+    assert first.notify
+    [expired] = engine.sweep(at(120))
+    assert expired.kind is EventKind.EXPIRED
+    assert expired.page_only and not expired.notify
+    assert expired.incident.id == first.incident.id
+    assert expired.incident.state is IncidentState.RESOLVED
+
+
+def test_an_expired_incident_nobody_was_told_about_emits_nothing(store: Store) -> None:
+    engine = Engine(store, NotifyRules(), {"app:finance:": 60})
+    store.set_mute("app:finance:sync", at(3600))
+    [first] = engine.process(sig("sync", source="app:finance"))
+    assert not first.notify
+    assert engine.sweep(at(120)) == []
+
+
 def test_ttl_only_applies_to_matching_prefixes(store: Store) -> None:
     engine = Engine(store, NotifyRules(), {"app:finance:": 60})
     engine.process(sig("sync", source="app:finance"))
