@@ -128,8 +128,8 @@
           <h1>monaitoring docs</h1>
           <p class="lead">
             Everything you need to install monaitoring on a Linux host, configure what it watches, connect a model for
-            diagnoses and get notified. These docs follow the
-            <a href="https://github.com/kazyklas/monaitoring/blob/main/README.md">README</a> on <code>main</code>.
+            diagnoses and get notified. These docs are the full reference and follow <code>main</code>; the
+            <a href="https://github.com/kazyklas/monaitoring#readme">README</a> is a short overview that links here.
           </p>
           <div class="kv">
             <a class="glass" href="#quickstart"><b>Quick start →</b><span>Running in five minutes, with an example config.</span></a>
@@ -155,8 +155,10 @@
           <p>
             <b>Status:</b> every milestone of the design is implemented: alerts, AI diagnosis, the dashboard, tier 2 with
             read-only tools, the <code>claude-code</code> provider, follow-up chat, all detectors, route discovery, Gotify and
-            Apprise, the digest, the heartbeat, the container image, the PyPI release workflow and the NixOS module, and
-            since then Prometheus / OpenTelemetry metrics. No release is tagged yet.
+            Apprise, the digest, the heartbeat, the container image, the PyPI release workflow and the NixOS module. Since
+            then: Prometheus / OpenTelemetry metrics, the Images page, and native PagerDuty, incident.io, Jira Service
+            Management, Splunk On-Call, Slack, Discord, Teams, Telegram, Pushover, Matrix and email notifiers. No release
+            is tagged yet.
           </p>
         </section>
 
@@ -251,6 +253,7 @@ services.monaitoring = {
   path = [ pkgs.claude-code ];       # for the claude-code provider
   # The repository this host is built from, as context for the model.
   nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
+  environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
 };</pre>
           </div>
           <p>
@@ -373,14 +376,18 @@ sudo systemctl daemon-reload</pre>
               The <code>ln -s /dev/null</code> lines matter. The top-level <code>service.d/10-monaitoring.conf</code>
               applies to every service, including the report unit and monaitoring itself, where it would recurse. A
               drop-in with the <b>same name</b> symlinked to <code>/dev/null</code> masks it for that unit. If you
-              install the top-level file under another name, create the masks under that name.
+              install the top-level file under another name, create the masks under that name. A differently named "reset"
+              file only works by accident of sort order, because drop-ins are applied by file name across all directories
+              (see <code>systemd.unit(5)</code>).
             </p>
           </div>
           <ul>
-            <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user. It reads only <code>server.listen</code> and <code>server.port</code> from the config; if the file cannot be read it tries <code>http://127.0.0.1:9130</code>.</li>
+            <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user, so it can read the <code>root:monaitoring 0640</code> config (install the sysusers file first). It reads only <code>server.listen</code> and <code>server.port</code> from it, so a mistake elsewhere in the config does not break the hook; if the file cannot be read at all, it warns and tries <code>http://127.0.0.1:9130</code>.</li>
             <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code>, handed over with <code>LoadCredential=</code>. Reaching the port is never enough to inject a failure.</li>
             <li>A report that fails is not reported in turn, and <code>CollectMode=inactive-or-failed</code> keeps it out of <code>systemctl --failed</code>.</li>
-            <li>monaitoring also scans systemd over D-Bus every 30 seconds, so failures while it was down are still caught, healed units are cleared, and <code>Restart=always</code> units are found by their restart count.</li>
+            <li>monaitoring also scans systemd over D-Bus every 30 seconds, so units that failed while it was down (or early in boot, before the token existed) are still reported, healed units are cleared, and <code>Restart=always</code> units, which never reach <code>failed</code>, are found by their restart count (3 restarts in 10 minutes).</li>
+            <li><code>detectors.systemd.ignore_units</code> silences known-broken units for the hook and the scan alike (the hook still answers 202, but nothing is opened).</li>
+            <li>Units already <code>failed</code> when monaitoring starts (first install, or after it was down) each get an incident, but only <b>one</b> summary push names them ("3 units were already failed when monaitoring started"). From then on they behave like any other incident: a recovery is pushed, and so is failing again. A unit that fails after that first scan gets its own push.</li>
           </ul>
 
           <h3 id="install-source">From source</h3>
@@ -706,11 +713,16 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           </table></div>
           <ul>
             <li>Journal patterns about DNS and memory carry the same cause marker as the DNS detector and OOM kills, so "finance can't resolve its bank" and "DNS is broken" become one incident.</li>
-            <li>A container that was already stopped when monaitoring started is not reported: only one it saw running. monaitoring only sends GET requests to the container API.</li>
-            <li>Units already <code>failed</code> at startup each get an incident, but you get <b>one</b> summary push naming them ("3 units were already failed when monaitoring started").</li>
+            <li><b>Container lines in the journal.</b> Podman's and Docker's journald log drivers write every line a container prints on stderr at priority err, and many programs log INFO lines and access logs there. So for lines from a container (they carry <code>CONTAINER_NAME</code>) the level in the text decides: <code>ERROR</code>, <code>[error]</code>, <code>FATAL:</code>, <code>level=error</code>, <code>"level":"error"</code> and worse count, as does a line that starts a Python traceback or a Go panic; <code>INFO</code>, <code>WARN</code>, <code>DEBUG</code> and lines without a level do not. On a host with 18 containers this took 7 days of container "errors" from 32,726 lines to 224. <code>detectors.journal.container_stderr</code> sets it: <code>level</code> (default), <code>count</code> or <code>ignore</code>; <code>patterns</code> match in every mode.</li>
+            <li>A container that was already stopped when monaitoring started is not reported: only one it saw running. Containers come from the Docker-compatible API of Podman or Docker (<code>detectors.containers.sockets</code>); monaitoring only sends GET requests, and a read-only socket proxy is the safe way to give it access.</li>
+            <li>Units already <code>failed</code> at startup each get an incident, but you get <b>one</b> summary push naming them (see <a href="#onfailure">OnFailure hook</a>).</li>
           </ul>
 
           <h2 id="images">Container images</h2>
+<div class="code"><pre data-lang="yaml">images:
+  enabled: true          # off by default
+  registry_check: true   # opt-in: ask the registries whether a tag has a newer image
+  ignore: ["localhost/*"]</pre></div>
           <p>
             With <code>images.enabled</code>, the <b>Images</b> page lists every Podman or Docker image on the host with its
             tag, image ID, age, size and the containers that use it, read every 5 min over the same sockets as the
@@ -733,7 +745,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             </tbody>
           </table></div>
           <p>
-            Neither status opens an incident: an outdated image is not an outage. They show on the Images page, in a card on
+            Neither status opens an incident: an outdated image is not an outage. They show on the Images page (with filters for newer images, newer versions, recreate needed and in use), in a card on
             the overview, through <code>GET /api/images</code> (<code>newer</code> and <code>newer_major</code> per image) and as the
             metrics <code>monaitoring_images</code>, <code>monaitoring_images_newer_version</code> and
             <code>monaitoring_containers_recreate_needed</code>. With a socket proxy, set <code>IMAGES=1</code> next to
@@ -746,10 +758,10 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
-            <li><b>Nothing is lost.</b> Pushes go through a database outbox, retried with backoff for up to 24 hours. ntfy gets the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
-            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped, and 200 <code>ok</code> otherwise.</li>
-            <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit still <code>failed</code>, resolve is refused with 409 until you run <code>systemctl reset-failed &lt;unit&gt;</code>.</li>
-            <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing for a number of hours.</li>
+            <li><b>Nothing is lost.</b> Pushes go through a database outbox, retried with backoff for up to 24 hours, so a down ntfy delays an alert instead of losing it. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
+            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone.</li>
+            <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
+            <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one.</li>
             <li>Push-style sources (apps, and units when D-Bus is unavailable) that go silent are closed quietly after <code>expire_after_s</code>. That is not a recovery, so nobody is told it recovered; only an open page in an on-call tool is resolved.</li>
           </ul>
 
@@ -760,7 +772,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
             <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
             <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s) for the diagnosis and carries it; if the model is slow or fails, the plain alert goes out. Anything else about that incident releases the held push first, so order is kept.</li>
-            <li><b>Tier 2</b> (<code>models.escalation</code>) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
+            <li><b>Tier 2</b> (<code>models.escalation</code>, off by default) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
             <li><b>Follow-up chat.</b> Ask questions on the incident page; the answers use the same evidence and the tools of the tier that diagnosed.</li>
             <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="#nixos-repo">linked NixOS repository</a>, either tier may open a pull request for you to review.</li>
           </ul>
@@ -782,7 +794,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           </table></div>
           <p>
             Results are redacted and size-limited, and quotes from them pass the quote check like evidence does. A run is
-            limited to <code>max_tool_calls</code> (15) and <code>timeout_s</code>. Every call, with its arguments and
+            limited to <code>max_tool_calls</code> (15) and <code>timeout_s</code> (300 s for tier 2). Every call, with its arguments and
             result, is stored with the diagnosis and shown in the incident's <b>Tool calls</b> tab. An OpenAI-compatible
             server that rejects function calling automatically gets one pass instead. With a
             <a href="#nixos-repo">linked NixOS repository</a>, three more tools read it (<code>nixos_list_files</code>,
@@ -790,13 +802,19 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <code>nixos.pr_tiers</code> get a fourth, <code>nixos_propose_fix</code>. Tier 1 on <code>tools: auto</code>
             then gets these four tools and no others.
           </p>
+          <p>
+            <code>tools: auto</code> (the default) turns tools on for tier 2 and off for tier 1, where small local models do
+            better with one pass; set <code>tools: true</code> on <code>models.default</code> to give tier 1 the tools too.
+            <code>tools: false</code> always means no tools; config validation warns if that leaves a tier in
+            <code>nixos.pr_tiers</code> unable to propose. Follow-up questions use the tools of the tier that diagnosed.
+          </p>
 
           <h3 id="providers">Model providers</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Provider</th><th>Use it for</th><th>Notes</th></tr></thead>
             <tbody>
               <tr><td><code>openai</code></td><td>Ollama, llama.cpp, vLLM, LM Studio, or a hosted OpenAI-compatible API: OpenAI, OpenRouter, Groq, Mistral, Gemini's OpenAI endpoint</td><td>Set <code>url</code> to the <code>/v1</code> base. Local first: with a local server nothing leaves the host.</td></tr>
-              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td><code>pip install monaitoring[anthropic]</code>; defaults to <code>claude-opus-5-5</code>.</td></tr>
+              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td><code>pip install monaitoring[anthropic]</code>; defaults to <code>claude-opus-5-5</code>. Key: <code>api_key_file</code> / <code>api_key_env</code>, else <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>claude-code</code></td><td>The Claude Code CLI, headless</td><td>Uses your Claude subscription (a <code>claude setup-token</code> token or a login folder) or an API key; tools always on.</td></tr>
             </tbody>
           </table></div>
@@ -826,7 +844,9 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <p>
             Keys never go in the config: <code>api_key_file</code> is read at call time, or <code>api_key_env</code> names an
             environment variable (set it with <code>services.monaitoring.environmentFile</code> on NixOS, an
-            <code>EnvironmentFile=</code> drop-in for the systemd unit, or <code>env_file</code> in compose).
+            <code>EnvironmentFile=</code> drop-in for the systemd unit, or <code>env_file</code> in compose). A rotated key
+            file needs no restart, and <code>api_key_file</code> wins if both are set. A fallback takes <code>timeout_s</code>,
+            <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> from its tier unless it sets them.
           </p>
           <h4 id="claude-code">The <code>claude-code</code> provider</h4>
 <div class="code"><pre data-lang="yaml">models:
@@ -834,11 +854,15 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
     provider: claude-code
     # model: claude-opus-5-5        # default: the CLI's own default
     # api_key_file: /etc/monaitoring/claude-token   # a setup-token token, or:
-    # config_dir: /var/lib/monaitoring/claude       # a login folder</pre></div>
+    # credentials_seed_file: /run/secrets/claude-credentials   # your login, copied in, or:
+    # config_dir: /var/lib/monaitoring/claude       # a login folder
+    # fallbacks: [{provider: openai, url: https://api.openai.com/v1, model: gpt-5,
+    #              api_key_env: OPENAI_API_KEY}]  # when the CLI fails or the limit is hit</pre></div>
           <p>
             monaitoring runs <code>claude -p</code> with <b>no built-in tools</b> (<code>--tools ""</code>: no shell, no file
             access, no web), only monaitoring's read-only tools, served over MCP by monaitoring itself at
-            <code>/internal/mcp</code>. That endpoint answers only to a random token that lives for one run.
+            <code>/internal/mcp</code>. That endpoint answers only to a random token that lives for one run. The evidence goes
+            in on stdin.
           </p>
           <p>
             monaitoring ignores the CLI's settings, hooks, plugins, skills, slash commands and CLAUDE.md / auto-memory,
@@ -870,13 +894,13 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <p>
             <b>The robust choice is <code>claude setup-token</code></b>: run it anywhere with a browser, put the token in a file
             only monaitoring can read and point <code>api_key_file</code> at it. It is valid for one year and never refreshed,
-            so nothing is written back and nothing clashes with your own sessions.
+            so nothing is written back and nothing clashes with your own sessions. Renew it once a year.
           </p>
           <p>
             <b>How the CLI keeps a subscription login</b>: the access token expires within hours, the CLI refreshes it by
             writing a new <code>.credentials.json</code> (a new file, mode 0600, owned by whoever writes it), and the refresh
             token is single-use, replaced on every refresh. So a login folder must be <b>writable</b> (on a read-only mount
-            the first refresh spends the refresh token without saving the new one) and <b>belong to the user monaitoring runs
+            the first refresh spends the refresh token without saving the new one, which logs out everyone using it) and <b>belong to the user monaitoring runs
             as</b> (a refresh by another user would lock the owner out). monaitoring refuses a folder it cannot write, a
             <code>.credentials.json</code> owned by another user or symlinked, or a folder without a login.
           </p>
@@ -893,8 +917,9 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
             <p>
               The copy and your own login share one refresh token: when one side refreshes, the other is logged out at its
-              next refresh. Log in again on your machine (<code>claude auth login</code>) and the service picks the new login up
-              at its next run. If that happens too often, use a <code>claude setup-token</code> token.
+              next refresh. If the service is logged out, log in again on your machine (<code>claude auth login</code>); the
+              service copies the new login at its next run. If your own CLI is logged out, log in again; the service picks
+              that login up too. If that happens too often, use a <code>claude setup-token</code> token.
             </p>
           </div>
           <p>
@@ -923,15 +948,16 @@ services.monaitoring = {
             <code>monaitoring-claude-seed</code> service with a path unit that copies your file to
             <code>/var/lib/monaitoring/claude-seed.json</code> (0600) at boot and whenever it changes. Your file stays 0600 in
             your home; the service keeps running as <code>monaitoring</code>. Check with
-            <code>journalctl -u monaitoring           <p>
+            <code>journalctl -u monaitoring | grep claude-code</code> or the Settings page.
+          </p>
+          <p>
             The path unit fires on every change, so the service also follows your own CLI's refreshes and is only logged out
             when it refreshes first; Settings then shows the error with the hint to log in again on your machine. The copy
             runs as root but <b>reads your file as you</b>: it refuses a symlink, a file not owned by
             <code>claudeCredentialsOwner</code> (derived from <code>/home/&lt;user&gt;/...</code> or <code>/root/...</code>; set it for
             any other path), a non-regular file and anything over 64 KiB, then reads it with <code>setpriv</code> under your uid.
-            Whoever can write in that folder can only hand over what you can read yourself.
-          </p>
-| grep claude-code</code> or the Settings page.
+            Whoever can write in that folder can only ever hand over what you can read yourself, never
+            <code>/etc/shadow</code> or monaitoring's own secrets.
           </p>
           <p>
             Without allowing the unfree package, evaluation stops with an assertion that says how. With
@@ -953,7 +979,8 @@ services.monaitoring = {
               (on a NixOS host also mount <code>/nix/store</code> read-only and use the store path).</li>
             <li>Hand your login over as a Podman secret readable by the image's user (uid 9130), so no uid mapping is needed:
               <code>podman secret create --replace claude-credentials ~/.claude/.credentials.json</code>, with
-              <code>secrets: [{source: claude-credentials, uid: "9130", mode: 0400}]</code> on the service.</li>
+              <code>secrets: [{source: claude-credentials, uid: "9130", mode: 0400}]</code> on the service and
+              <code>secrets: {claude-credentials: {external: true}}</code> at the top of <code>compose.yaml</code>.</li>
             <li>In <code>config.yaml</code>, on the claude-code provider: <code>command: /usr/local/bin/claude</code> and
               <code>credentials_seed_file: /run/secrets/claude-credentials</code> (the copy goes to <code>/data/claude</code>).</li>
           </ol>
@@ -993,10 +1020,16 @@ services.monaitoring = {
           <ul>
             <li><b>Read access.</b> A shallow checkout in <code>&lt;state_dir&gt;/nixos-repo</code>, fetched at start and every <code>refresh_s</code>. Every incident's evidence gets a <b>NixOS config</b> part: repository, branch, commit, and the <code>.nix</code> lines that mention the affected services, so even a tier 1 model without tools sees them.</li>
             <li><b>Three read tools</b> for models with tools: <code>nixos_list_files</code>, <code>nixos_read_file</code> (with line numbers) and <code>nixos_search</code> (plain text, not a regular expression). Paths are checked in code: nothing outside the checkout, nothing under <code>.git</code>, no symlinks out. Results are redacted like every tool result.</li>
-            <li><b>Pull requests</b> (the tiers in <code>pr_tiers</code>, both by default). The model is told to call <code>nixos_propose_fix</code> only when the evidence shows the cause is in the configuration and it is sure of the change. It takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) per day, all tiers together. Every provider of an allowed tier gets the tool, fallbacks included. Once an incident has a request, whichever tier opened it, no tier gets the tool again for that incident: later runs (a fallback, tier 2 escalating after tier 1 opened one, a follow-up question) are told the existing link instead, also after a restart. The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
+            <li><b>Pull requests</b> (the tiers in <code>pr_tiers</code>, both by default). The model is told to call <code>nixos_propose_fix</code> only when the evidence shows the cause is in the configuration and it is sure of the change. It takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, commits as <code>monaitoring</code>, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) per day, all tiers together. Every provider of an allowed tier gets the tool, fallbacks included. Once an incident has a request, whichever tier opened it, no tier gets the tool again for that incident: later runs (a fallback, tier 2 escalating after tier 1 opened one, a follow-up question) are told the existing link instead, also after a restart. If the push worked but opening the request failed, it is not retried. <code>pr_tiers: [2]</code> keeps pull requests to tier 2 (the behaviour before <code>pr_tiers</code> existed). The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
             <li><b>Tier 1 and small models.</b> Tier 1 runs without tools by default (<code>tools: auto</code>). When it may open pull requests, <code>auto</code> gives it the four <code>nixos_*</code> tools and nothing else, so a small local model is not handed the host tools too; <code>tools: true</code> gives it all tools, <code>tools: false</code> none. A model server without function calling gets one pass over the evidence instead, and opens no request.</li>
-            <li><b>The token</b> is read from <code>token_file</code> only when needed and handed to git as an HTTP Basic header scoped to the repository's host, through the environment: never in the URL, on a command line, in a git config file or in a log, scrubbed from error messages, and redacted from everything monaitoring stores or sends. Without pull requests, a read-only token is enough for a private repository.</li>
+            <li><b>The token</b> is read from <code>token_file</code> only when needed and handed to git as an HTTP Basic header scoped to the repository's host, through the environment: never in the URL, on a command line, in a git config file or in a log, scrubbed from error messages, and redacted from everything monaitoring stores or sends. Forge API calls send it in the forge's own header. Without pull requests, a read-only token is enough for a private repository.</li>
           </ul>
+          <p>
+            Any host the table does not recognise needs <code>forge:</code> set when <code>pr_enabled</code> is on (config
+            validation says so), and <code>api_url</code> when the API is not at the default root, for example GitLab behind
+            a path prefix. A read-only checkout works with any <code>https://</code> or <code>file://</code> remote, whatever
+            the forge.
+          </p>
           <div class="table-wrap"><table>
             <thead><tr><th>Forge</th><th>Detected from</th><th>Request and API</th><th>Token</th></tr></thead>
             <tbody>
@@ -1038,23 +1071,26 @@ services.monaitoring = {
 <div class="code"><pre data-lang="yaml">notify:
   - type: pagerduty
     token_file: /etc/monaitoring/pagerduty-key  # Events API v2 integration (routing) key
-    # min_severity: major                       # the default for on-call tools
+    # min_severity: major                       # the default for on-call tools; minor pages all
+    # url: https://events.eu.pagerduty.com/v2/enqueue    # EU service region
   - type: incidentio
     url: https://api.incident.io/v2/alert_events/http/01H...
     token_file: /etc/monaitoring/incidentio-token
   - type: jsm
     token_file: /etc/monaitoring/jsm-key        # API key of a JSM "API" integration
+    # url: https://api.opsgenie.com             # Opsgenie, until its end of support
   - type: splunk_oncall
     url_file: /etc/monaitoring/victorops-url    # .../alert/&lt;api key&gt;/&lt;routing key&gt;
   - type: slack
-    url_file: /etc/monaitoring/slack-webhook
+    url_file: /etc/monaitoring/slack-webhook    # https://hooks.slack.com/services/...
   - type: discord
-    url_file: /etc/monaitoring/discord-webhook
+    url_file: /etc/monaitoring/discord-webhook  # https://discord.com/api/webhooks/...
   - type: teams
     url_file: /etc/monaitoring/teams-workflow   # "Send webhook alerts to a channel" workflow
   - type: telegram
-    token_file: /etc/monaitoring/telegram-bot
-    chat_id: "-1001234567890"
+    token_file: /etc/monaitoring/telegram-bot   # from @BotFather
+    chat_id: "-1001234567890"                   # or "@channelname"
+    # thread_id: 42                             # a forum topic
   - type: pushover
     token_file: /etc/monaitoring/pushover-app
     user_key_file: /etc/monaitoring/pushover-user
@@ -1063,7 +1099,8 @@ services.monaitoring = {
     token_file: /etc/monaitoring/matrix-token
     room_id: "!AbCdEf:example.org"
   - type: email
-    smtp_host: smtp.example.org                 # starttls on 587 by default
+    smtp_host: smtp.example.org
+    smtp_security: starttls                     # starttls (port 587), tls (465), none (25)
     username: monaitoring@example.org
     password_file: /etc/monaitoring/smtp-password
     from_address: monaitoring@example.org
@@ -1075,7 +1112,7 @@ services.monaitoring = {
     url: https://gotify.example.org
     token_file: /etc/monaitoring/gotify-token   # an application token (sent as a header)
   - type: apprise                               # pip install monaitoring[apprise]
-    urls: ["rocket://user:pass@chat.example.org/room"]
+    urls: ["rocket://user:pass@chat.example.org/room", "mailto://user:pass@example.org"]
   - type: webhook
     url: https://n8n.example.org/webhook/abc</pre></div>
           <p>
@@ -1085,23 +1122,25 @@ services.monaitoring = {
             the alert is updated, not paged twice), and resolved when the incident recovers, is resolved by hand in the
             dashboard, recovers while muted, or is closed without a recovery because a push-style source went silent past
             <code>expire_after_s</code> (chat hears nothing about that). On-call tools never get the daily digest or the start-up summary of units
-            that were already failed. Severity maps to PagerDuty <code>critical</code> / <code>error</code> /
+            that were already failed (each of those still pages if it fails again). Severity maps to PagerDuty <code>critical</code> / <code>error</code> /
             <code>warning</code>, JSM <code>P1</code> / <code>P2</code> / <code>P3</code> and Splunk On-Call
-            <code>CRITICAL</code> (critical, major) / <code>WARNING</code> (minor). Chat, push and email get the same
+            <code>CRITICAL</code> (critical, major) / <code>WARNING</code> (minor). <code>source</code> sets the host name in
+            the key and the alert (default: the machine's host name), so two monitors can share one service. Chat, push and email get the same
             messages as ntfy, digest included; email follows up in the thread of an incident's first message.
           </p>
           <p>
             <b>Retries.</b> A 5xx, a timeout or a rate limit is retried with backoff (10 s doubling, up to 15 min; a longer
-            <code>Retry-After</code> or Telegram's and Discord's <code>retry_after</code> is honoured) for 24 h. A 4xx (wrong
+            <code>Retry-After</code> or Telegram's and Discord's <code>retry_after</code> is honoured) for <code>notify_rules.delivery_ttl_s</code> (24 h). A 4xx (wrong
             key, deleted webhook, unknown chat) fails at once and shows in <code>/api/health</code>. Retries are safe:
             on-call tools de-duplicate by key, Matrix messages reuse their transaction id.
           </p>
           <p>
             <b>Secrets.</b> Every credential can come from a file read at send time (<code>token_file</code>,
-            <code>url_file</code>, <code>user_key_file</code>, <code>password_file</code>). Webhook URLs (Slack, Discord,
+            <code>url_file</code>, <code>user_key_file</code>, <code>password_file</code>), so rotation needs no restart. Webhook URLs (Slack, Discord,
             Teams, Splunk On-Call, ntfy topics, Apprise) are credentials too. Secrets are never stored in error text, logs or
             the public API; an error shows the status and the service's reason (<code>HTTP 400: Bad Request: chat not
-            found</code>) with URLs and token-like strings removed.
+            found</code>) with URLs and token-like strings removed. Email refuses a password with
+            <code>smtp_security: none</code>.
           </p>
           <p>
             <b>Test.</b> <b>Settings → Send test</b> (or <code>POST /api/notify/test</code>) sends to every notifier.
@@ -1125,10 +1164,11 @@ heartbeat:
             The digest lists the last 24 h of incidents, what is still open, disk use, the next certificate expiry and
             warnings (a nearly full disk, a certificate under 28 days, dropped notifications). It goes to every notifier
             except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
-            down is sent at the next start. <code>POST /api/digest/send</code> sends one now.
+            down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
+            (<code>when_quiet: false</code> skips it).
           </p>
           <p>
-            The heartbeat pings an outside dead-man's switch every minute while monaitoring is healthy, and stops while
+            The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every minute while monaitoring is healthy, and stops while
             notifications are being dropped, so the outside service raises the alarm when monaitoring cannot.
           </p>
 
@@ -1255,7 +1295,9 @@ scrape_configs:
           <p>
             A probe's <code>link</code> and the top-level <code>links</code> map (see <a href="#cfg-probes">probes</a>)
             replace the discovered links for that name and work for any service. Only <code>http</code> and
-            <code>https</code> URLs are accepted; user names and passwords in a URL are removed before it reaches the API.
+            <code>https</code> URLs are accepted (anything else is a config error), at most 10 per name; user names and
+            passwords in a URL are removed before it reaches the API. Links are in <code>links</code> on
+            <code>GET /api/services</code>, <code>GET /api/services/{name}</code> and <code>GET /api/overview</code>.
           </p>
         </section>
 
@@ -1350,8 +1392,9 @@ auth:
           <p>
             Identity is trusted only when <b>all three</b> hold: the TCP peer is in <code>trusted_proxies</code>, the
             request carries <code>X-Monaitoring-Proxy-Secret</code> with the secret from
-            <code>&lt;state_dir&gt;/proxy-secret</code>, and the identity header is set. <code>X-Forwarded-For</code> is
-            deliberately ignored. Your proxy must also <b>strip any identity header the client sends itself</b>. With Caddy:
+            <code>&lt;state_dir&gt;/proxy-secret</code> (created on first start), and the identity header is set. The secret
+            stops other local processes from claiming an identity. <code>X-Forwarded-For</code> is deliberately ignored; the
+            peer address is always the real TCP peer. Your proxy must also <b>strip any identity header the client sends itself</b>. With Caddy:
           </p>
           <div class="code">
             <div class="code-head"><span>Caddyfile</span></div>
@@ -1440,9 +1483,9 @@ cd frontend && npm ci && npm run build    # then open http://127.0.0.1:9130
 npm run dev                               # hot reload; proxies /api to :9130</pre>
           </div>
           <ul>
-            <li>Read <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a> first: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key also updates the README, these docs and the landing page in the same pull request.</li>
+            <li>Read <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a> first: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key updates these docs, the landing page and the example config in the same pull request; the README only changes when its quick start, feature list, docs links or status change.</li>
             <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/monaitoring%20AI%20monitoring%20for%20Linux%20hosts%20%E2%80%94%20design%20doc.md">design doc</a>.</li>
-            <li>This website lives in <code>website/</code> and deploys to Azure Static Web Apps on every push to <code>main</code>.</li>
+            <li>This website lives in <code>website/</code> (plain HTML/CSS/JS, no build step; preview with <code>uv run python -m http.server -d website</code>) and deploys to Azure Static Web Apps on every push to <code>main</code> that touches <code>website/</code>; pull requests get a preview URL.</li>
             <li>Releases: a <code>v*</code> tag builds the wheel with the dashboard, publishes to PyPI and pushes the container image to GHCR.</li>
           </ul>
         </section>

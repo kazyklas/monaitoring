@@ -5,9 +5,16 @@ code follows, and the checklist every change must pass. It is written for AI cod
 and for people alike. `CLAUDE.md` only points here, so keep everything in this one file.
 
 **The rule that matters most:** a change is not done until every place that describes it
-is updated in the same pull request: code, tests, the example config, the README, the
-website docs, the website landing page, packaging (Nix, container, systemd) and the design
-doc where they are affected. See [Definition of done](#definition-of-done-change-checklist).
+is updated in the same pull request: code, tests, the example config, the website docs,
+the website landing page, packaging (Nix, container, systemd), the design doc and, when its
+short summary changes, the README. See [Definition of done](#definition-of-done-change-checklist).
+
+**Where user documentation goes:** details (every key, default, behaviour, install step,
+table) go in the website docs, `website/docs/index.html`. `README.md` is a short landing
+page for the repository and PyPI: the pitch, the feature bullets, the quick start per
+install method, a minimal config, the list of links to the docs, the status and the
+license. It changes only when one of those changes. Links in it are absolute (`https://`),
+so they work on GitHub and PyPI.
 
 ## Project overview
 
@@ -41,7 +48,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. |
 | `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `tools.py`, `redact.py` | AI diagnosis: evidence bundle, quote check, model providers, read-only tools, redaction. |
-| `src/monaitoring/metrics.py` | Prometheus / OpenMetrics metrics on `GET /metrics` (`metrics.enabled`). A new metric goes here and into the README and docs catalogue; labels only take config- or code-bounded values. |
+| `src/monaitoring/metrics.py` | Prometheus / OpenMetrics metrics on `GET /metrics` (`metrics.enabled`). A new metric goes here and into the docs catalogue (`#metrics`); labels only take config- or code-bounded values. |
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens), cached in the `image_checks` table. Tests in `tests/test_images.py`. |
 | `src/monaitoring/store.py` | SQLite store; schema versioned with `PRAGMA user_version` and the `MIGRATIONS` list. |
@@ -56,7 +63,7 @@ Read the relevant section before changing behaviour.
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, nix build), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
-| `README.md` | User-facing documentation (install, behaviour, every feature). |
+| `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `monaitoring AI ... design doc.md` | Design doc: goals, architecture, decisions, milestones. |
 
 ## Development setup
@@ -176,7 +183,8 @@ To release, bump the version in **all** of these together, then tag:
 - `pyproject.toml` (`project.version`; the Nix package reads it from here)
 - `src/monaitoring/__init__.py` (`__version__`)
 - `frontend/package.json` (`version`)
-- the README **Status** paragraph and the website install tables if they say "from the
+- the README **Status** section and quick start, the docs overview status and the website
+  install tables if they say "from the
   first tagged release" or similar
 
 There is no CHANGELOG file. Describe user-visible changes in the pull request; do not
@@ -248,9 +256,9 @@ Observed in the code; follow them.
 - Plain, short sentences; say what happens and why. No marketing words in the README or
   the docs. Defaults and limits are stated with their numbers (for example "2 failed GETs
   in a row", "90 s").
-- The README, the website docs and the design doc must agree with each other and with the
-  code. When a number or a name changes, search for it everywhere
-  (for the tool count: `grep -rn "eight" README.md website/ "monaitoring AI"*`; the
+- The website docs are the reference. They, the README summary and the design doc must
+  agree with each other and with the code. When a number or a name changes, search for it
+  everywhere (for the tool count: `grep -rn "eight" README.md website/ "monaitoring AI"*`; the
   `nixos_*` tools are counted separately, as "three more" plus `nixos_propose_fix`).
 
 ### Git
@@ -272,11 +280,13 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Code, with type hints; `ruff check`, `ruff format --check`, `mypy` pass.
 - [ ] Tests added or updated; `uv run pytest` passes.
 - [ ] Dashboard builds (`npm run build`) if anything in `frontend/` or the API changed.
-- [ ] `README.md` describes the change (the section for that feature; the **Status**
-      paragraph if a milestone or release state changed).
 - [ ] `website/docs/index.html` describes the change: the feature section, the
       configuration reference, the API or CLI table, the troubleshooting list. A new
-      section also gets an entry in the docs sidebar navigation.
+      section also gets an entry in the docs sidebar navigation. This is where details go.
+- [ ] `README.md` only if its summary changed: the feature bullets (a new user-visible
+      feature), the quick start, the minimal config, the docs link table (a new docs
+      section worth linking), or **Status** (a milestone or release state). Keep it short;
+      do not copy details from the docs into it.
 - [ ] `website/index.html` (landing page) still tells the truth: the feature cards, the
       "how it works" steps, the install tabs and the example config. Add or edit a card
       for a user-visible feature.
@@ -292,8 +302,7 @@ why anything that looks relevant was skipped. The PR template
 - [ ] `tests/test_config.py`: default, validation, and the unknown-key warning still right.
 - [ ] `examples/monaitoring.yaml`: a commented example with a one-line explanation.
 - [ ] `packaging/container/config.yaml` if the container needs a different default.
-- [ ] README section for that feature, and the docs configuration reference
-      (`#cfg-server`, `#cfg-probes`, `#cfg-detectors`, `#cfg-discovery`, `#cfg-notify`,
+- [ ] The docs feature section and the configuration reference (`#cfg-server`, `#cfg-probes`, `#cfg-detectors`, `#cfg-discovery`, `#cfg-notify`,
       `#cfg-models`, `#cfg-apps`, `#cfg-other`).
 - [ ] NixOS: `services.monaitoring.settings` is free-form YAML, so plain config keys need no
       module change. Add a module option only for service-level needs (below).
@@ -304,8 +313,9 @@ why anything that looks relevant was skipped. The PR template
 - [ ] A config class in `config.py`, added to `DetectorsConfig`.
 - [ ] Wired into `Monitor` in `app.py`; switches itself off when its source is missing.
 - [ ] Tests in `tests/test_detectors.py` (opens, clears, source missing).
-- [ ] README **Detectors** table; docs `#detectors` table and `#cfg-detectors`; landing
-      page "Detects failures out of the box" card; example config line.
+- [ ] Docs `#detectors` table and `#cfg-detectors`; landing page "Detects failures out of
+      the box" card; example config line; the README **What it does** bullet if the list
+      of sources there changes.
 - [ ] Host access it needs, in every install method: `packaging/systemd/*.service`
       (hardening, `SupplementaryGroups`), `nix/module.nix` (the shared `hardening` set,
       `extraGroups`, `path`), `packaging/container/compose.yaml` (read-only mounts) and
@@ -323,21 +333,22 @@ why anything that looks relevant was skipped. The PR template
       errors or the API.
 - [ ] Tests in `tests/test_notifier_integrations.py` (or `tests/test_notifiers.py` for the
       outbox): payload shape, trigger/resolve keys, error classification, no secret in errors.
-- [ ] README **Notifiers** (table and example); docs `#notifiers` (table), `#cfg-notify` and
-      troubleshooting; landing page "Notifies where you are" card and the `#integrations`
-      list; the design doc **Notifications** table; example config.
+- [ ] Docs `#notifiers` (table and example), `#cfg-notify` and troubleshooting; the
+      notifier list in the README **What it does** bullets; landing page "Notifies where
+      you are" card and the `#integrations` list; the design doc **Notifications** table;
+      example config.
 - [ ] A new Python dependency as an extra: `pyproject.toml` (then `uv lock`),
       `nix/package.nix` `optional-dependencies`, and the `Containerfile` `--extra` flags.
 
 ### A new model provider or read-only tool
 
 - [ ] Provider: `providers.py`, the `ModelConfig.provider` literal, tests in
-      `tests/test_diagnosis.py`; README **AI diagnosis**, docs `#providers` and
-      `#cfg-models`, design doc **Providers**.
+      `tests/test_diagnosis.py`; docs `#providers` and `#cfg-models`, design doc
+      **Providers**; the README **What it does** bullet that names the providers.
 - [ ] Tool: `tools.py` (`ToolBox`, argument checks in code, redacted and size-limited
       result), tests in `tests/test_m3_tools.py`. The tool count and list appear in the
-      README, the docs (`#tools`, `#security`), the landing page and the design doc
-      **Read-only tools**: update all of them.
+      docs (`#tools`, `#security`), the landing page and the design doc **Read-only
+      tools**: update all of them (and the README if it ever names them).
 
 ### A new or changed API endpoint
 
@@ -345,12 +356,12 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Tests in `tests/test_api.py`.
 - [ ] `frontend/src/lib/types.ts` if a response shape changed, and the dashboard pages that
       use it.
-- [ ] README (**API access** or the feature's section) and the docs `#api` table.
+- [ ] The docs `#api` table (and the feature's docs section).
 
 ### A new CLI subcommand or flag
 
-- [ ] `cli.py`, tests in `tests/test_cli.py`, the docs `#cli` table, the README where the
-      command is used.
+- [ ] `cli.py`, tests in `tests/test_cli.py`, the docs `#cli` table, and the README quick
+      start if the command appears there.
 
 ### A database change
 
@@ -369,11 +380,14 @@ why anything that looks relevant was skipped. The PR template
 - [ ] `nix build .#checks.x86_64-linux.module` passes after touching `nix/module.nix` or
       `nix/test.nix`; new files are `git add -N`'d first.
 - [ ] A new module option has a type, default, example and description, and is shown in
-      the README **NixOS** section and the docs `#install-nixos`.
-- [ ] Workflow changes keep `ci.yml`, `release.yml` and the README/docs release notes in
-      agreement.
+      the docs `#install-nixos` options table (the README quick start only if the minimal
+      setup changes).
+- [ ] Workflow changes keep `ci.yml`, `release.yml` and the docs release notes (and the
+      README **Status** / quick start) in agreement.
 
 ### Website-only changes
 
 - [ ] Preview locally; check both pages and the 404 page; no external resources (CSP).
+- [ ] Every docs link from the README (`https://.../docs/#anchor`) still resolves: an
+      anchor that is renamed or removed breaks it.
 - [ ] Check the preview URL the `website` workflow posts on the pull request.
