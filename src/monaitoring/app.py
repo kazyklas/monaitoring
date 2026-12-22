@@ -48,6 +48,7 @@ from .events import EventBus
 from .evidence import Collector
 from .host import Journal, Vitals, VitalsReader
 from .limits import BodyLimitMiddleware
+from .metrics import Metrics
 from .models import (
     Incident,
     IncidentState,
@@ -93,10 +94,13 @@ class Monitor:
         self.client = client
         self.units = units
         self.auth = Auth(config.auth, config.server.state_dir)
+        # Always counted (it is cheap); exposed on /metrics only when metrics.enabled.
+        self.metrics = Metrics(config)
         # Push-style sources never send "ok": they recover after a silence.
         ttl = {f"app:{a.name}:": a.expire_after_s for a in config.apps if a.expire_after_s}
         self.engine = Engine(store, config.notify_rules, ttl)
         self.outbox = Outbox(store, build_notifiers(config.notify, client), config.notify_rules)
+        self.outbox.metrics = self.metrics
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
@@ -154,10 +158,12 @@ class Monitor:
                 if m is not None and m.fallbacks
             },
         )
+        self.diagnoser.metrics = self.metrics
         # "Opened" pushes held back until the diagnosis is ready (or notify_wait_s passed).
         self._held: dict[int, Event] = {}
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
+        self.metrics.watch(self)
 
     async def _unit_names(self) -> list[str]:
         assert self.units is not None
@@ -175,6 +181,8 @@ class Monitor:
         if self.probe_detector is not None:
             self.probe_detector.probes = self.all_probes()
         after = {p.name for p in self.discovery.probes}
+        configured = {p.name for p in self.config.probes}
+        self.metrics.forget_probes(before - after - configured)
         if after != before:
             log.info("discovery: %d probe targets from the proxy", len(after))
             self.bus.publish("services", {})
@@ -184,6 +192,7 @@ class Monitor:
             await asyncio.sleep(self.config.discovery.interval_s)
             try:
                 await self.refresh_discovery()
+                self.metrics.loop_done("discovery")
             except Exception:
                 log.exception("discovery failed")
 
@@ -196,6 +205,7 @@ class Monitor:
                 self.store,
                 interval_s=det.probes.interval_s,
                 failures_to_open=det.probes.failures_to_open,
+                observe=self.metrics.probe_result,
             )
             self.detectors.append(self.probe_detector)
         if det.tls.enabled and (self.config.probes or self.discovery.enabled):
@@ -268,6 +278,7 @@ class Monitor:
     async def emit(self, signal: Signal) -> None:
         # The engine is synchronous, so signals cannot interleave on the event loop.
         events = self.engine.process(signal)
+        self.metrics.signals.labels(signal.source, signal.status.value).inc()
         if signal.status is SignalStatus.FAILING or events:
             self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
         for event in events:
@@ -280,6 +291,7 @@ class Monitor:
         diagnosis. Anything else about a held incident first releases the held push, so
         pushes never arrive out of order ("recovered" before "down")."""
         inc_id = event.incident.id
+        self._count_event(event)
         if inc_id in self._held and event.kind is not EventKind.BASELINE:
             self._release(inc_id, None)
         starts = event.kind in (EventKind.OPENED, EventKind.REOPENED)
@@ -300,6 +312,9 @@ class Monitor:
         else:
             self.outbox.enqueue(event)
         self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
+
+    def _count_event(self, event: Event) -> None:
+        self.metrics.incident_events.labels(event.kind.value, event.incident.severity.value).inc()
 
     def _release(self, incident_id: int, diagnosis: dict[str, Any] | None) -> None:
         event = self._held.pop(incident_id, None)
@@ -386,7 +401,9 @@ class Monitor:
             return
         incident = self.store.get_incident(incident_id)
         notify = incident.user_state is UserState.DOWN and not incident.muted
-        self.outbox.enqueue(Event(EventKind.IMPROVED, incident, notify=notify, diagnosis=after))
+        event = Event(EventKind.IMPROVED, incident, notify=notify, diagnosis=after)
+        self._count_event(event)
+        self.outbox.enqueue(event)
         self.bus.publish("incident", {"id": incident_id, "kind": "improved"})
 
     async def ask(self, incident_id: int, question: str) -> None:
@@ -482,6 +499,7 @@ class Monitor:
 
             log.warning("heartbeat failed: %s", describe_error(exc))  # never the URL
             return False
+        self.metrics.heartbeat_last_success = time.time()
         return True
 
     async def heartbeat_forever(self) -> None:
@@ -495,6 +513,7 @@ class Monitor:
             try:
                 for event in self.engine.sweep(utcnow()):
                     self.dispatch(event)
+                self.metrics.loop_done("sweep")
             except Exception:
                 log.exception("sweep failed")
 
@@ -641,7 +660,10 @@ def create_app(
                 await asyncio.wait_for(monitor.refresh_discovery(), 15)
             except Exception as exc:
                 log.warning("discovery at start failed: %s", type(exc).__name__)
-            tasks = [asyncio.create_task(run_periodic(d, monitor.emit)) for d in monitor.detectors]
+            tasks = [
+                asyncio.create_task(run_periodic(d, monitor.emit, monitor.metrics.detector_run))
+                for d in monitor.detectors
+            ]
             tasks += [
                 asyncio.create_task(monitor.outbox.run_forever()),
                 asyncio.create_task(monitor.sweep_forever()),
@@ -978,9 +1000,11 @@ def create_app(
         if app_cfg is None:
             raise HTTPException(401, "invalid or missing app token")
         if not monitor.allow_event(app_cfg.name, app_cfg.rate_limit_per_min):
+            monitor.metrics.app_events.labels(app_cfg.name, "rate_limited").inc()
             raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": "60"})
         # The app name is the trusted prefix, and severity is capped by the app's grant.
         severity = min(event.severity, app_cfg.max_severity, key=lambda s: s.rank)
+        monitor.metrics.app_events.labels(app_cfg.name, "accepted").inc()
         await monitor.emit(
             Signal(
                 source=f"app:{app_cfg.name}",
@@ -1012,6 +1036,22 @@ def create_app(
             )
         )
         return Accepted()
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics(request: Request, monitor: MonitorDep) -> Response:
+        """Prometheus text format, or OpenMetrics when the scraper's Accept asks for it."""
+        cfg = monitor.config.metrics
+        if not cfg.enabled:
+            raise HTTPException(404, "metrics are off (metrics.enabled)")
+        expected = cfg.token()
+        if expected is not None:
+            given = bearer(request)
+            if not (expected and given and hmac.compare_digest(_hash(expected), _hash(given))):
+                raise HTTPException(
+                    401, "metrics token required", headers={"WWW-Authenticate": "Bearer"}
+                )
+        body, content_type = monitor.metrics.render(request.headers.get("accept"))
+        return Response(body, media_type=content_type, headers={"Cache-Control": "no-store"})
 
     @app.get("/themes/{name}", include_in_schema=False)
     async def theme(name: str, monitor: MonitorDep) -> Response:
@@ -1080,7 +1120,7 @@ def _mount_ui(app: FastAPI) -> None:
 
     @app.get("/{path:path}", include_in_schema=False)
     async def ui(path: str) -> Response:
-        if path.startswith(("api/", "internal/")) or path in {"api", "internal"}:
+        if path.startswith(("api/", "internal/")) or path in {"api", "internal", "metrics"}:
             raise HTTPException(404, "not found")
         if not index.exists():
             return Response(

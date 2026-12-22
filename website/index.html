@@ -225,10 +225,11 @@
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#heart" /></svg></span>
-              <h3>Daily digest &amp; heartbeat</h3>
+              <h3>Digest, heartbeat &amp; metrics</h3>
               <p>
-                A morning summary of the last 24 h, and a ping to an outside dead-man's switch so you hear about it
-                even when monaitoring itself cannot reach you.
+                A morning summary of the last 24 h, a ping to an outside dead-man's switch, and opt-in
+                <a href="/docs/#metrics">Prometheus / OpenTelemetry metrics</a> on <code>/metrics</code> for the stack
+                you already run.
               </p>
             </article>
           </div>
@@ -474,7 +475,10 @@ models:
 
 digest:
   enabled: true
-  at: "08:00"</pre>
+  at: "08:00"
+
+metrics:
+  enabled: true                      # Prometheus / OTel scrape on /metrics</pre>
           </div>
         </div>
       </section>

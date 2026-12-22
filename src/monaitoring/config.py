@@ -384,6 +384,26 @@ class HeartbeatConfig(_Section):
     interval_s: float = Field(default=60, ge=10)
 
 
+class MetricsConfig(_Section):
+    """Prometheus / OpenMetrics exposition on GET /metrics, for Prometheus, VictoriaMetrics,
+    Grafana Alloy or an OpenTelemetry Collector (prometheus receiver) to scrape."""
+
+    enabled: bool = False
+    # A bearer token the scraper must send (Prometheus: `authorization.credentials_file`).
+    # Unset = as open as the rest of the read-only API (loopback by default).
+    token_file: Path | None = None
+
+    def token(self) -> str | None:
+        """Read on every scrape, so rotation needs no restart. An unreadable or empty file
+        locks the endpoint rather than opening it."""
+        if self.token_file is None:
+            return None
+        try:
+            return self.token_file.read_text().strip()
+        except OSError:
+            return ""
+
+
 class RetentionConfig(_Section):
     probe_days: int = 7
     probe_hourly_days: int = 90
@@ -406,6 +426,7 @@ class Config(_Section):
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
+    metrics: MetricsConfig = Field(default_factory=MetricsConfig)
 
     @field_validator("probes")
     @classmethod
