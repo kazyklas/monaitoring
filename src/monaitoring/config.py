@@ -171,6 +171,12 @@ class JournalDetector(_Section):
         default_factory=lambda: ["Name or service not known", "Out of memory", "I/O error"]
     )
     ignore_units: list[str] = Field(default_factory=list)  # fnmatch patterns
+    # Podman's and Docker's journald log drivers write every line a container prints on
+    # stderr at priority err, so access logs (health checks) and INFO lines looked like
+    # errors. level: count a container line only if its own level is error or worse (or it
+    # starts a traceback or panic); count: every line, like any other unit; ignore: none.
+    # `patterns` match container lines in every mode.
+    container_stderr: Literal["level", "count", "ignore"] = "level"
     # An incident clears after this long without errors from that unit.
     quiet_s: int = Field(default=900, ge=60)
 

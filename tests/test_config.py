@@ -311,3 +311,11 @@ def test_url_file_wins_and_must_hold_a_url(tmp_path: Path) -> None:
     cfg = parse_config({"notify": entries})
     assert cfg.notify[0].secret_url() == "https://hooks.slack.com/services/x"
     assert cfg.notify[1].secret_url() is None
+
+
+def test_journal_container_stderr_defaults_to_level() -> None:
+    assert Config().detectors.journal.container_stderr == "level"
+    cfg = parse_config({"detectors": {"journal": {"container_stderr": "count"}}})
+    assert cfg.detectors.journal.container_stderr == "count"
+    with pytest.raises(ConfigError, match="container_stderr"):
+        parse_config({"detectors": {"journal": {"container_stderr": "always"}}})

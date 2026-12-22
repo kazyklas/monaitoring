@@ -287,7 +287,9 @@ class Journal:
         grep: str | None = None,
         lines: int = 2000,
     ) -> list[dict[str, str]] | None:
-        """Journal entries as dicts (unit, identifier, message, realtime usec), or None."""
+        """Journal entries as dicts (unit, identifier, transport, container, message, realtime
+        usec), or None. `container` is set for lines a container log driver wrote (Podman's and
+        Docker's journald drivers add CONTAINER_NAME)."""
         if self.exe is None:
             return None
         argv = [
@@ -295,7 +297,7 @@ class Journal:
             "--no-pager",
             "--quiet",
             "--output=json",
-            "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT",
+            "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME",
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 5000))}",
         ]
@@ -328,6 +330,7 @@ class Journal:
                     "unit": str(raw.get("_SYSTEMD_UNIT") or ""),
                     "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
                     "transport": str(raw.get("_TRANSPORT") or ""),
+                    "container": str(raw.get("CONTAINER_NAME") or ""),
                     "message": str(message),
                     "ts": str(raw.get("__REALTIME_TIMESTAMP") or "0"),
                 }
