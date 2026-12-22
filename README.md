@@ -383,6 +383,14 @@ The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma p
 minute while monaitoring is healthy, and stops while notifications are being dropped, so
 the outside service raises the alarm when monaitoring cannot.
 
+## Contributing
+
+Issues and pull requests are welcome. Read [AGENTS.md](AGENTS.md) first: it maps the
+repository, lists the build and test commands, and has the checklist every change must
+pass. A new feature or config key is only done when the code, tests, example config,
+README, website docs, landing page and packaging that describe it are updated in the same
+pull request. AI coding agents read the same file (`CLAUDE.md` points to it).
+
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE).

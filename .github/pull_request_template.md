@@ -1,0 +1,18 @@
+## What and why
+
+<!-- What changes for users, and why. Link the issue: "Closes #123". -->
+
+## Checklist
+
+See the full list, by kind of change, in [AGENTS.md](https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md#definition-of-done-change-checklist).
+Tick what applies; say why anything relevant was skipped.
+
+- [ ] Tests added or updated; `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy`, `uv run pytest` pass
+- [ ] Dashboard builds (`cd frontend && npm run build`) if `frontend/` or the API changed
+- [ ] Config keys: `config.py` (safe default, secrets as `*_file`), `examples/monaitoring.yaml`, `packaging/container/config.yaml` if needed
+- [ ] `README.md` updated
+- [ ] Website docs (`website/docs/index.html`) updated, including the config reference, API/CLI tables and sidebar
+- [ ] Landing page (`website/index.html`) still accurate (feature cards, install tabs, example config)
+- [ ] Packaging: `nix/package.nix` (deps, `npmDepsHash`), `nix/module.nix` + VM test, `packaging/systemd`, `packaging/container`, `Containerfile`
+- [ ] Design doc updated if a decision, requirement or milestone changed
+- [ ] `AGENTS.md` updated if layout, commands, conventions or this checklist changed
