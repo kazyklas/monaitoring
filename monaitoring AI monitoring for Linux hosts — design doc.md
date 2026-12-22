@@ -361,7 +361,7 @@ thing that explains a failure, and the metrics let their stack graph and alert o
 They use the official `prometheus_client`, so one endpoint serves Prometheus and an OTel
 Collector's `prometheus` receiver; an OTLP push exporter was left out to keep the
 dependency small. Labels only carry values bounded by the config or the code, never an
-incident ID, a host unit name or free text. The catalogue is in the README.
+incident ID, a host unit name or free text. The catalogue is in the website docs (`#metrics`).
 
 Backend: Python 3 with FastAPI and asyncio, one process running detectors, incident engine, collector and diagnoser as tasks. Frontend: React + Vite + Tailwind CSS v4 + shadcn/ui built to static files, served by the same process. Themes are plain CSS-variable files loaded from a `themes/` directory next to the config file (`/config/themes/` in the container, `/etc/monaitoring/themes/` on a native install), and the UI uses only the public OpenAPI API.
 

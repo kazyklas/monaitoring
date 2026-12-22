@@ -108,15 +108,15 @@ def unreadable_config(tmp_path: Path) -> Path:
 
 
 def test_r3_1_report_unit_runs_as_the_group_that_can_read_the_config() -> None:
-    """The README installs the config root:monaitoring 0640; a DynamicUser= cannot read it."""
+    """The docs install the config root:monaitoring 0640; a DynamicUser= cannot read it."""
     unit = unit_file(SYSTEMD / "monaitoring-report@.service")
     service = unit["Service"]
     assert service.get("DynamicUser", "no") == "no"
     assert (service.get("User"), service.get("Group")) == ("monaitoring", "monaitoring")
     sysusers = (SYSTEMD / "monaitoring.sysusers.conf").read_text()
     assert "g monaitoring" in sysusers
-    readme = (ROOT / "README.md").read_text()
-    assert "-m 0640 -g monaitoring" in readme  # the group the config is given to
+    docs = (ROOT / "website" / "docs" / "index.html").read_text()
+    assert "-m 0640 -g monaitoring" in docs  # the group the config is given to
     # The hardening DynamicUser= implied stays.
     for key in ("NoNewPrivileges", "ProtectSystem", "PrivateTmp", "RemoveIPC", "RestrictSUIDSGID"):
         assert key in service, key
