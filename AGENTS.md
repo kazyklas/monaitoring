@@ -76,7 +76,7 @@ Read the relevant section before changing behaviour.
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
-| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
+| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
 | `SECURITY.md` | How to report a security problem and what counts as one. At most 25 lines. |
@@ -181,8 +181,8 @@ podman compose -f packaging/container/compose.yaml up -d
 
 The start test runs the image read-only, without capabilities or network, and calls
 `monaitoring health`, `--help`, git and journalctl in it. CI runs it on every pull request,
-and `release.yml` runs it before the image is pushed (amd64). A program the image needs
-gets a line in the script.
+and `release.yml` runs it on both platforms before anything is published. A program the image
+needs gets a line in the script.
 
 The image installs the `anthropic` and `apprise` extras. A new optional extra that should
 ship in the image must be added to both `uv sync` lines in the `Containerfile`.
@@ -213,21 +213,59 @@ It needs the secret `AZURE_STATIC_WEB_APPS_API_TOKEN`.
 
 ## Release
 
-A `v*` tag (for example `v0.2.0`) runs `release.yml`: it builds the dashboard into the
-wheel, checks that the tag equals `uv version --short`, publishes to PyPI (trusted
-publishing), builds and signs the multi-arch image on GHCR, and builds the Nix package.
+The version is written in one place: `project.version` in `pyproject.toml`. The program reads
+it from the installed package (a source folder that is not installed says `0+unknown`), the
+Nix package reads the file, and the dashboard has no number of its own.
 
-To release, bump the version in **all** of these together, then tag:
+To release:
 
-- `pyproject.toml` (`project.version`; the Nix package reads it from here)
-- `src/monaitoring/__init__.py` (`__version__`)
-- `frontend/package.json` (`version`)
-- the README **Status** section and quick start, the docs overview status and the website
-  install tables if they say "from the
-  first tagged release" or similar
+1. In a pull request, run `uv version 0.2.0` (it changes `pyproject.toml` and `uv.lock`). A
+   test version is `0.2.0rc1`, not `0.2.0-rc1`: PyPI knows only the first form. For the first
+   release, also change "from the first tagged release" and similar in the README, the docs
+   and the landing page.
+2. Merge it. Then tag that commit of `main`: `git tag v0.2.0 && git push origin v0.2.0`.
+3. Approve the `pypi` job when GitHub asks.
 
-There is no CHANGELOG file. Describe user-visible changes in the pull request; do not
-create a changelog unless asked.
+`release.yml` then does this, and stops at the first failure:
+
+1. `check`: the tag is `v` plus the version, `uv.lock` agrees, the commit is on `main`.
+2. `tests`: all of `ci.yml`.
+3. Build, and try what was built: `wheel` and sdist, installed with `pip` in clean Python
+   containers (`try`); the `image` for amd64 and arm64, each built and started on its own
+   kind of machine; both put together in a throwaway registry (`manifest`).
+4. Publish: `pypi`, then `ghcr` (push, sign, then the other tags), then `github-release`.
+
+The image gets the tag of its version. `0.2` and `latest` are added only when no higher
+normal version has a git tag, and never for a test version (`.github/scripts/release.py`).
+
+A dry run does steps 1 to 3 and publishes nothing: start the workflow by hand
+(*Actions*, *release*, *Run workflow*). A pull request that touches the release gets one too,
+without `tests`, because `ci.yml` runs there anyway.
+
+When a job fails:
+
+- **Before `pypi` published:** nothing is public. Fix it on `main`, delete the tag
+  (`git push origin :v0.2.0; git tag -d v0.2.0`) and tag again. Delete the tag even if you
+  give the version up: a tag that stays keeps lower versions from becoming `latest`.
+- **`pypi`, `ghcr` or `github-release`, for a passing reason:** press *Re-run failed jobs*
+  (GitHub allows it for 30 days). The files of the run are still there and nothing is built
+  again. PyPI accepts a file it already has when it is exactly the same. If a half-made
+  release page is left over, delete the page (not the tag) first.
+- **After `pypi` published, and the fix needs a change in the repository:** a re-run uses the
+  old workflow. A version on PyPI cannot be replaced, so release the next one.
+
+Once, by the owner, **before the first tag**:
+
+- On pypi.org, add a *pending trusted publisher*: project `monaitoring`, this repository,
+  workflow `release.yml`, environment `pypi`. It does not reserve the name until the first
+  upload.
+- In the repository settings, create the environment `pypi` with yourself as required
+  reviewer. Without this, GitHub creates it by itself on the first run, with no approval.
+- After the first push, set the container package `monaitoring` to *public* (it starts
+  private, and `podman pull` answers "denied").
+
+There is no CHANGELOG file. The release page lists the merged pull requests. Describe
+user-visible changes in the pull request; do not create a changelog unless asked.
 
 ## Secrets
 
@@ -264,8 +302,10 @@ CI must be green. Then, by kind:
 - **npm**: put the new `npmDepsHash` into `nix/package.nix`
   (`nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`) and push it to
   Dependabot's branch.
-- **GitHub Actions**: CI does not try the new version in `release.yml` (runs on a tag only)
-  or in the deploy of `website.yml` (no secret for Dependabot). Read the release notes.
+- **GitHub Actions**: every action is pinned to a full commit with the version behind it
+  (`tests/test_release.py` checks it); Dependabot changes both. A dry run of `release.yml`
+  does not try the actions of the publishing jobs, and CI does not try the deploy of
+  `website.yml` (no secret for Dependabot). Read the release notes.
 - **Images**: the `image` job builds and starts the `Containerfile`, the `compose` job tries
   the socket proxy. Python and Node are changed by hand, together in `Containerfile`,
   `ci.yml` and `flake.nix`, and so is the minor version of HAProxy (3.4 and 3.6 get fixes
@@ -483,7 +523,8 @@ why anything that looks relevant was skipped. The PR template
       the docs `#install-nixos` options table (the README quick start only if the minimal
       setup changes).
 - [ ] Workflow changes keep `ci.yml`, `release.yml` and the docs release notes (and the
-      README **Status** / quick start) in agreement.
+      README **Status** / quick start) in agreement. Every action is pinned to a full commit.
+      `actionlint` and `zizmor .github/workflows` (both in nixpkgs) show nothing new.
 
 ### Website-only changes
 

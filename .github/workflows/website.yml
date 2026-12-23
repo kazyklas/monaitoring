@@ -15,7 +15,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write # preview URL comment
 
 concurrency:
   group: website-${{ github.event.pull_request.number || github.ref }}
@@ -26,9 +25,14 @@ jobs:
     # Forks have no access to the secret.
     if: github.event_name != 'pull_request' || (github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # preview URL comment
     steps:
-      - uses: actions/checkout@v4
-      - uses: Azure/static-web-apps-deploy@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
         # The free Azure plan has room for 3 previews. A pull request that gets none is
         # still fine; a deploy from main must succeed.
         continue-on-error: ${{ github.event_name == 'pull_request' }}
@@ -45,7 +49,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: Azure/static-web-apps-deploy@v1
+      - uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
         with:
           azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
           action: close

@@ -382,6 +382,30 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
             <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or use the units in <code>packaging/systemd</code>.</li>
             <li>The <code>claude-code</code> provider: the image does not bundle the proprietary <code>claude</code> CLI; mount it, plus your login as a Podman secret (the block in <code>compose.yaml</code>), see <a href="#claude-subscription">Claude subscription</a>.</li>
           </ul>
+          <p>
+            <b>Image tags.</b> The image is for amd64 and arm64. Version <code>0.2.0</code> has the tag <code>0.2.0</code>.
+            <code>0.2</code> is the newest <code>0.2.x</code>, and <code>latest</code> (which <code>compose.yaml</code> uses) is the
+            highest normal version. A test version such as <code>0.3.0rc1</code> has only its own tag, so you get it only
+            when you ask for it.
+          </p>
+          <p>
+            <b>Check where a release came from.</b> Each image is signed, and GitHub records which workflow built it and
+            the Python package. Replace <code>0.2.0</code> with your version. If a command ends with an error, do not use the file
+            or the image: download it again, and if that does not help, report it.
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh"># The image, with cosign 3. No account needed.
+cosign verify ghcr.io/kazyklas/monaitoring:0.2.0 \
+  --certificate-identity https://github.com/kazyklas/monaitoring/.github/workflows/release.yml@refs/tags/v0.2.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+# The image, or a downloaded package file, with the GitHub CLI (run `gh auth login` once).
+gh attestation verify oci://ghcr.io/kazyklas/monaitoring:0.2.0 --repo kazyklas/monaitoring \
+  --signer-workflow kazyklas/monaitoring/.github/workflows/release.yml
+gh attestation verify monaitoring-0.2.0-py3-none-any.whl --repo kazyklas/monaitoring \
+  --signer-workflow kazyklas/monaitoring/.github/workflows/release.yml</pre>
+          </div>
 
           <h3 id="install-systemd">systemd service (Python package)</h3>
           <p>
@@ -2326,7 +2350,7 @@ npm run dev                               # hot reload; proxies /api to :9130</p
             <li>Read <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a> first: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key updates these docs, the landing page and the example config in the same pull request; the README only changes when its quick start, feature list, docs links or status change.</li>
             <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/docs/design.md">design doc</a>.</li>
             <li>This website lives in <code>website/</code> (plain HTML/CSS/JS, no build step; preview with <code>uv run python -m http.server -d website</code>) and deploys to Azure Static Web Apps on every push to <code>main</code> that touches <code>website/</code>; pull requests get a preview URL.</li>
-            <li>Releases: a <code>v*</code> tag builds the wheel with the dashboard, publishes to PyPI and pushes the container image to GHCR.</li>
+            <li>Releases: a <code>v*</code> tag first runs all tests, then builds the package and the image and starts them. Only then are they published, in this order: PyPI, the container image (GHCR), a page under <a href="https://github.com/kazyklas/monaitoring/releases">Releases</a>. The steps are in <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md#release">AGENTS.md</a>.</li>
           </ul>
         </section>
       </main>

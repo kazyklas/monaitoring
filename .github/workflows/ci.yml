@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # release.yml runs these jobs on the tagged commit
 
 permissions:
   contents: read
@@ -14,8 +15,10 @@ jobs:
       matrix:
         python: ["3.12", "3.13", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --python ${{ matrix.python }}
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -28,8 +31,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -37,7 +42,7 @@ jobs:
       - run: npm ci
       - run: npm run build   # type-checks, then builds into src/monaitoring/web
       - run: npm test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashboard
           path: src/monaitoring/web
@@ -45,17 +50,20 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The compose file must open no port, and its proxy must let only reads through.
       - run: .github/scripts/compose-ports.sh
 
   nix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the search for secrets reads the whole history
-      - uses: cachix/install-nix-action@v31
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # Passwords, keys and tokens in the history of this commit, with the gitleaks of
       # flake.lock. Only of this commit: a hit on another branch must not fail every pull
       # request. --redact keeps the value out of this public log. What to do on a hit:
@@ -68,17 +76,19 @@ jobs:
       - run: nix build .#monaitoring -L
       # The reverse proxy examples of the docs, with the Caddy, nginx and Traefik of flake.lock.
       # "require" turns a skipped test into a failed one.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: >-
           nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl
           -c uv run pytest tests/test_proxy_examples.py
         env:
           MONAITORING_PROXY_TESTS: require
 
-  # Never publish an image that was not started (#108). amd64 only.
+  # Never publish an image that was not started (#108). amd64 only; release.yml starts both.
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: docker build -t monaitoring -f Containerfile .
       - run: packaging/container/start-test.sh monaitoring
