@@ -14,8 +14,8 @@ jobs:
       matrix:
         python: ["3.12", "3.13", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - run: uv sync --python ${{ matrix.python }}
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -28,8 +28,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -37,7 +37,7 @@ jobs:
       - run: npm ci
       - run: npm run build   # type-checks, then builds into src/monaitoring/web
       - run: npm test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dashboard
           path: src/monaitoring/web
@@ -45,17 +45,17 @@ jobs:
   compose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The compose file must open no port, and its proxy must let only reads through.
       - run: .github/scripts/compose-ports.sh
 
   nix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the search for secrets reads the whole history
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
       # Passwords, keys and tokens in the history of this commit, with the gitleaks of
       # flake.lock. Only of this commit: a hit on another branch must not fail every pull
       # request. --redact keeps the value out of this public log. What to do on a hit:
@@ -68,7 +68,7 @@ jobs:
       - run: nix build .#monaitoring -L
       # The reverse proxy examples of the docs, with the Caddy, nginx and Traefik of flake.lock.
       # "require" turns a skipped test into a failed one.
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
       - run: >-
           nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl
           -c uv run pytest tests/test_proxy_examples.py
@@ -79,6 +79,6 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -t monaitoring -f Containerfile .
       - run: packaging/container/start-test.sh monaitoring
