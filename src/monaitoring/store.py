@@ -302,6 +302,16 @@ class SubjectTouch:
 
 
 @dataclass(frozen=True)
+class HeldRow:
+    """A notification that waits for its time, never tried yet."""
+
+    id: int
+    incident_id: int
+    kind: str
+    notifier: str
+
+
+@dataclass(frozen=True)
 class OutboxRow:
     id: int
     incident_id: int | None  # None: not about one incident (the daily digest)
@@ -706,9 +716,12 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE incidents SET severity=? WHERE id=?", (severity.value, incident_id))
 
-    def set_user_state(self, incident_id: int, state: UserState) -> None:
+    def set_user_state(self, incident_id: int, state: UserState | None) -> None:
         with self._tx() as c:
-            c.execute("UPDATE incidents SET user_state=? WHERE id=?", (state.value, incident_id))
+            c.execute(
+                "UPDATE incidents SET user_state=? WHERE id=?",
+                (state.value if state else None, incident_id),
+            )
 
     def set_flapping(self, incident_id: int, flapping: bool) -> None:
         with self._tx() as c:
@@ -1108,6 +1121,7 @@ class Store:
         title: str,
         body: str,
         payload: dict[str, Any],
+        not_before: datetime | None = None,
     ) -> int:
         with self._tx() as c:
             cur = c.execute(
@@ -1122,7 +1136,7 @@ class Store:
                     title,
                     body,
                     json.dumps(payload, default=str),
-                    _ts(ts),
+                    _ts(not_before or ts),
                 ),
             )
             return int(cur.lastrowid or 0)
@@ -1136,6 +1150,70 @@ class Store:
                 " AND state='pending' AND kind!='baseline'",
                 (incident_id, notifier),
             ).rowcount
+
+    def held_notifications(self, now: datetime, incident_id: int | None = None) -> list[HeldRow]:
+        """Rows still waiting for their first attempt. A row that is due may be on its way
+        out, so it is never among them."""
+        query = (
+            "SELECT id, incident_id, kind, notifier FROM notifications WHERE state='pending'"
+            " AND next_attempt_at>? AND attempts=0 AND incident_id IS NOT NULL"
+        )
+        params: tuple[Any, ...] = (_ts(now),)
+        if incident_id is not None:
+            query += " AND incident_id=?"
+            params += (incident_id,)
+        return [
+            HeldRow(r["id"], r["incident_id"], r["kind"], r["notifier"])
+            for r in self._all(query + " ORDER BY id", params)
+        ]
+
+    def rewrite_notification(
+        self,
+        notification_id: int,
+        *,
+        kind: str,
+        priority: str,
+        title: str,
+        body: str,
+        payload: dict[str, Any],
+        due: datetime | None = None,
+    ) -> None:
+        """Write a waiting row again and make it due at `due`. Without `due` it keeps its
+        time, and a row that already says this is not written."""
+        text = json.dumps(payload, default=str)
+        with self._tx() as c:
+            c.execute(
+                "UPDATE notifications SET kind=?, priority=?, title=?, body=?, payload=?,"
+                " next_attempt_at=COALESCE(?, next_attempt_at) WHERE id=?"
+                " AND (? OR priority!=? OR title!=? OR body!=? OR payload!=?)",
+                (
+                    kind,
+                    priority,
+                    title,
+                    body,
+                    text,
+                    _ts(due) if due else None,
+                    notification_id,
+                    due is not None,
+                    priority,
+                    title,
+                    body,
+                    text,
+                ),
+            )
+
+    def release_waiting(self, now: datetime) -> int:
+        """Make every row that still waits for its first attempt due: after a start."""
+        with self._tx() as c:
+            return c.execute(
+                "UPDATE notifications SET next_attempt_at=? WHERE state='pending'"
+                " AND next_attempt_at>? AND attempts=0",
+                (_ts(now), _ts(now)),
+            ).rowcount
+
+    def drop_notification(self, notification_id: int) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE notifications SET state='superseded' WHERE id=?", (notification_id,))
 
     def due_notifications(
         self,

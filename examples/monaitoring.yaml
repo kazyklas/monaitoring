@@ -147,7 +147,7 @@
 #  identity_header: Remote-User
 
 #diagnosis:
-#  notify_wait_s: 90   # hold the "opened" push this long for the diagnosis, then send it plain
+#  notify_wait_s: 90   # hold the "opened" push this long (at most a day) for the diagnosis
 
 ## After a host boot or a NixOS rebuild (switch or test): incidents open as usual, but nothing
 ## is sent and no model runs for this long; then one summary lists what is still failing.

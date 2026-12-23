@@ -101,7 +101,7 @@ def admin(app: FastAPI) -> str:
 
 async def settle(m: Monitor) -> None:
     for _ in range(300):
-        if not m._running and not m._held:
+        if not m._running:
             break
         await asyncio.sleep(0.01)
 
