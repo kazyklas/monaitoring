@@ -191,12 +191,13 @@ uv sync
 cp examples/monaitoring.yaml config.yaml
 $EDITOR config.yaml                             # optional now: the three blocks at the top
 uv run monaitoring check-config config.yaml
-MONAITORING_STATE_DIR=./state uv run monaitoring run --config config.yaml</pre>
+uv run monaitoring run --config config.yaml</pre>
           </div>
           <p>
             The copied file is safe as it is: monaitoring watches this host, but sends nothing to anyone, probes no web
-            page and asks no AI. <code>MONAITORING_STATE_DIR=./state</code> keeps the database in your checkout. Without
-            it monaitoring uses <code>/var/lib/monaitoring</code>, which a normal user cannot write.
+            page and asks no AI. A service keeps its data in <code>/var/lib/monaitoring</code>. A normal user cannot write
+            there, so monaitoring uses <code>~/.local/state/monaitoring</code> and says so in its log. To choose
+            another folder, add <code>--state-dir ./state</code>.
           </p>
           <p>To switch things on, fill in the blocks. For example:</p>
           <div class="code">
@@ -225,7 +226,7 @@ models:                       # 3. which AI should explain problems?
           </p>
           <p>
             Open <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>. Then send a test message: paste the
-            admin token (<code>cat state/admin-token</code>) under <b>Settings</b> and press <b>Send test</b>. With no
+            admin token (<code>cat ~/.local/state/monaitoring/admin-token</code>; the log says where it is) under <b>Settings</b> and press <b>Send test</b>. With no
             notifier it answers "No notifiers configured".
           </p>
         </section>
@@ -242,7 +243,7 @@ models:                       # 3. which AI should explain problems?
                 <tr><td><a href="#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
                 <tr><td><a href="#install-container">Container</a></td><td><code>podman compose -f packaging/container/compose.yaml up -d</code></td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
                 <tr><td><a href="#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then the systemd units</td><td>from the first tagged release</td></tr>
-                <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; MONAITORING_STATE_DIR=./state uv run monaitoring run</code></td><td>now</td></tr>
+                <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
               </tbody>
             </table>
           </div>
@@ -587,15 +588,15 @@ sudo systemctl daemon-reload</pre>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
 cd frontend && npm ci && npm run build && cd ..   # dashboard -> src/monaitoring/web/
 uv sync
-MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml</pre>
+uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</pre>
           </div>
           <p>
             To send alerts, copy the example, fill in the blocks at the top and send a test message, as in the
             <a href="#quickstart">quick start</a>.
           </p>
           <p>
-            Without a dashboard build, <code>/</code> answers 503 with a hint; the API works either way. If a start fails
-            with "pre-release version", delete the state directory (<code>./state</code> in the commands above): until the
+            Without a dashboard build, <code>/</code> answers 503 with a hint; the API works either way. If the start waits and
+            says "pre-release version", delete the state directory (<code>./state</code> in the commands above): until the
             first release its format can change.
           </p>
         </section>
@@ -626,7 +627,7 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
             <tbody>
               <tr><td><code>listen</code></td><td><code>127.0.0.1</code></td><td>Address the API and dashboard listen on: one IP address or name, without <code>http://</code> and without a port. <code>0.0.0.0</code> is every IPv4 address, <code>::</code> every IPv6 address, <code>""</code> both. With the address of your network, or with <code>::</code>, monaitoring listens on <code>127.0.0.1</code> as well, so its own calls work. An address the computer does not have (yet) does not stop it: the dashboard answers there as soon as the address is there.</td></tr>
               <tr><td><code>port</code></td><td><code>9130</code></td><td>Port for the API and dashboard.</td></tr>
-              <tr><td><code>state_dir</code></td><td>see description</td><td>The folder for the SQLite database and the generated tokens. Leave it out. The default is <code>$MONAITORING_STATE_DIR</code> (the container image sets <code>/data</code>), else <code>$STATE_DIRECTORY</code> (systemd sets it for <code>StateDirectory=</code>), else <code>/var/lib/monaitoring</code>. A value in the file wins over all three.</td></tr>
+              <tr><td><code>state_dir</code></td><td>see description</td><td>The folder for the SQLite database and the generated tokens. Leave it out. The default is <code>$MONAITORING_STATE_DIR</code> (the container image sets <code>/data</code>), else <code>$STATE_DIRECTORY</code> (systemd sets it for <code>StateDirectory=</code>), else <code>/var/lib/monaitoring</code> (or a <a href="#cli">folder of your own</a> for a normal user who cannot use that). A value in the file wins over all of these, and <code>run --state-dir</code> over the file.</td></tr>
               <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Names the dashboard answers to, such as a reverse proxy's public name. This stops a web page of somebody else from reaching it (DNS rebinding). <code>*.example.org</code> is every name below <code>example.org</code>, <code>*</code> is any name. IP addresses, <code>localhost</code> and a name written in <code>listen</code> always work. When the list is empty and <code>listen</code> is not a loopback address, any name works.</td></tr>
               <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables.</td></tr>
             </tbody>
@@ -1101,7 +1102,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. So does a wrong key or a "not found" from a restarting proxy. Each notifier sends on its own, so a dead one does not delay the others (see <a href="#notifiers">Notifiers</a>). An alert that <a href="#ai">waits for the AI diagnosis</a> is in the outbox too, so a crash or a power cut does not lose it. It shows as <i>pending</i> on the incident page. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order (except the ones a new webhook <a href="#new-notifier">has no use for</a>).</li>
             <li><b>A new notifier is told what is broken.</b> Add or replace a notifier while something is down, and it gets one list of the open problems. An on-call tool gets one alert for each. See <a href="#new-notifier">A new notifier</a>.</li>
             <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when a notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), when messages had to be given up, when monaitoring cannot save to its database, or when <a href="#self-checks">one of its own checks stopped working</a>, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone. <code>reason</code> says which.</li>
-            <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is. While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A damaged database needs a restart after you have repaired or deleted it.</li>
+            <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is (at the start: <a href="#cannot-start">"monaitoring cannot start"</a>). While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A database that gets damaged while monaitoring runs needs a restart after you have repaired or deleted it.</li>
             <li><b>Also at start.</b> If the database cannot be opened or written when monaitoring starts (for example the disk is completely full), it sends the same message, waits, and tries again every 15 seconds. It watches nothing and the web page does not answer until it can start. A restart during this time sends the message again.</li>
             <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
             <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours or forever, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one. See <a href="#silence">Silencing known problems</a>.</li>
@@ -2088,13 +2089,19 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <thead><tr><th>Command</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><code>monaitoring --version</code></td><td>Print the version and exit.</td></tr>
-              <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
+              <tr><td><code>monaitoring</code></td><td>Print the help and exit with 2.</td></tr>
+              <tr><td><code>monaitoring run [--config PATH] [--state-dir PATH] [--port N]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults. <code>--state-dir</code> (the folder for the data) and <code>--port</code> win over the config and the environment. <code>health</code> and <code>report</code> do not know about <code>--port</code>: give them the same config, or <code>report --url</code>. If nobody chose a folder (no option, no <code>server.state_dir</code>, no <code>$MONAITORING_STATE_DIR</code> or <code>$STATE_DIRECTORY</code>) and this user cannot use <code>/var/lib/monaitoring</code>, the data goes to <code>$XDG_STATE_HOME/monaitoring</code> (<code>~/.local/state/monaitoring</code>). Not for root, and not with a config in <code>/etc/monaitoring</code>: there you see why the folder cannot be used.</td></tr>
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warnings go to standard error and do not change the exit code; the last line is then <code>config ok, but 3 warnings (see above)</code>. It warns about unknown keys, keys written twice, a config with secrets that other users can read, a <code>redact.files</code> file it cannot use, <code>nixos.enabled</code> without <code>git</code> on the PATH, and a <code>server.listen</code> address that this computer does not have. <code>run</code> writes the same texts about the config into its log. See <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>
+          <p>Exit codes: <code>0</code> all went well, or <code>run</code> was stopped by <code>SIGTERM</code> (<code>systemctl stop</code>).
+          <code>1</code> <code>run</code> cannot use its port, or <code>health</code> or <code>report</code> failed.
+          <code>2</code> a mistake in the config or in the command line. <code>130</code> you pressed Ctrl+C.
+          A problem with the data folder or the database does not end <code>run</code>: it says what is wrong,
+          <a href="#cannot-start">waits and tries again</a>.</p>
         </section>
 
         <!-- ============ More ============ -->
@@ -2158,7 +2165,22 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <h4 id="missing-address">The log says "this computer does not have the address ..."</h4>
           <p>The address in <code>server.listen</code> is not there now: a VPN is not up yet, or the router gave the computer another address. monaitoring watches as usual. The dashboard answers on that address as soon as the computer has it. If it never will, correct <code>server.listen</code> and restart monaitoring.</p>
           <h4>"monaitoring cannot save anything"</h4>
-          <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, it waits and tries every 15 seconds; the log says <code>cannot open</code> with the reason, and the port stays closed until it can start.</p>
+          <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, see <a href="#cannot-start">below</a>.</p>
+          <h4 id="cannot-start">"monaitoring cannot start" (the log says "trying again every 15 s")</h4>
+          <p>monaitoring cannot open its database. It does not end: it sends this message once to your notifiers (again every 6 hours), tries every 15 seconds, and starts as soon as the problem is gone. Until then nothing is watched and the port is closed. <code>systemctl stop</code> or Ctrl+C ends the wait. The line in the log says which case it is:</p>
+          <ul>
+            <li><b>"was made by a newer monaitoring (format ..., this one knows ...)"</b>: you went back to an older version. Install the newer version again. If you made a copy of <code>monaitoring.db</code> before the update, you can stop monaitoring and put that back instead.</li>
+            <li><b>"comes from a pre-release version"</b>: the database was made by a development version. Delete it (or the whole state directory).</li>
+            <li><b>"is damaged (...)"</b>: put back a copy, or move <code>monaitoring.db</code> away. Without it monaitoring starts with an empty one: the history of incidents is then gone.</li>
+            <li><b>"is a file, not a folder"</b> or <b>"is a link to something that is not there"</b>: move the file away or correct the link, or set <code>server.state_dir</code> to another folder.</li>
+            <li><b>"it belongs to the user ..., and monaitoring runs as the user ..."</b>, <b>"its rights do not allow to read and write it"</b> or <b>"cannot create ..."</b>: give the user that runs monaitoring the right to read and write there, or choose another folder. A common cause is one run with <code>sudo</code>, which leaves files that belong to root: <code>sudo chown -R monaitoring: /var/lib/monaitoring</code>.</li>
+            <li><b>"the file system is read-only"</b>: often the system mounts a disk like that after errors on it. Check the system log.</li>
+            <li><b>"it is a folder, not a file"</b>: something made a folder where the database belongs. Move it away.</li>
+            <li><b>"Free space on that disk"</b>, <b>"Stop the other program that uses it"</b> or <b>"Check the disk"</b>: do that.</li>
+            <li><b>"Check that monaitoring may read and write the files in ..."</b>: the reason in the line is all that is known. Look at the owner and rights of the folder and the files in it.</li>
+          </ul>
+          <h4 id="secret-file">The log says "cannot use .../admin-token" (or <code>hook-token</code>, <code>proxy-secret</code>)</h4>
+          <p>The file cannot be read or made: it is a folder, belongs to another user, or holds something that is not text. monaitoring runs and watches, but that way in is closed: nobody can use the admin token, reports of failed units (<code>OnFailure=</code>) are refused, or logins through your proxy are refused. Give the file to the user that runs monaitoring, or move it away so that a new one is made. monaitoring tries the file again every 15 seconds, so no restart is needed. With <code>notifier-key</code> only the matching of changed notifiers is weaker, until a restart.</p>
           <h4>The dashboard says "This part could not be shown"</h4>
           <p>Press <b>Reload</b>. If the text says that monaitoring was probably updated, the open page was older than the program; reloading gets the new one. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
           <h4 id="cannot-check">"monaitoring cannot check ..."</h4>
@@ -2177,7 +2199,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             <li><b>A strict <code>umask</code></b> (such as <code>077</code>) at install time: <code>/opt/monaitoring</code> is closed to other users. Run <code>sudo chmod -R a+rX /opt/monaitoring</code>. Do this after an update too.</li>
           </ul>
           <h4>"pre-release version" at startup</h4>
-          <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
+          <p>The state directory was created by another development version. Until the first release, delete it. monaitoring <a href="#cannot-start">waits for that</a> and then starts.</p>
           <h4 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h4>
           <p><b>Does not answer:</b> monaitoring asked for the free space and got nothing back for 60 s. Usually it is a network drive (NFS, SMB, sshfs) whose server is off or unreachable. Everything else keeps running. The incident closes by itself when the drive answers. A NAS that only needs a few seconds to wake its drives causes no alert. The dashboard keeps showing the last values for the first 60 s, then "does not answer".</p>
           <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="#settle">quiet time</a>. If you remove a path from the list, restart monaitoring and press <b>Resolve</b> on its incident.</p>

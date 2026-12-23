@@ -10,7 +10,7 @@ from monaitoring.engine import Engine
 from monaitoring.models import IncidentState, Signal, SignalStatus
 from monaitoring.redact import Redactor, RedactorCache
 from monaitoring.scrub import scrub_history, scrub_live
-from monaitoring.store import MIGRATIONS, Store
+from monaitoring.store import MIGRATIONS, DatabaseVersionError, Store
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -31,7 +31,7 @@ def test_database_from_the_future_is_refused(tmp_path: Path) -> None:
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA user_version=999")
     conn.close()
-    with pytest.raises(RuntimeError, match="newer"):
+    with pytest.raises(DatabaseVersionError, match="newer"):
         Store(path)
 
 
@@ -119,7 +119,7 @@ def test_pre_release_database_gets_a_clear_error_not_a_sql_error(tmp_path: Path)
     conn.execute("CREATE TABLE incidents (id INTEGER PRIMARY KEY)")
     conn.commit()
     conn.close()
-    with pytest.raises(RuntimeError, match="pre-release"):
+    with pytest.raises(DatabaseVersionError, match="pre-release"):
         Store(path)
 
 

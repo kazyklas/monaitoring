@@ -402,6 +402,11 @@ class OutboxRow:
     created_at: datetime
 
 
+class DatabaseVersionError(Exception):
+    """The database is of a format this version cannot use. The text says what is wrong
+    with the file and what to do; it reads after the file's path."""
+
+
 class Store:
     def __init__(self, path: Path | str) -> None:
         if str(path) != ":memory:":
@@ -433,14 +438,15 @@ class Store:
             version == 0
             and self._conn.execute("SELECT 1 FROM sqlite_master WHERE name='incidents'").fetchone()
         ):
-            raise RuntimeError(
-                "this database comes from a pre-release version without a schema version; "
-                "delete it (or the whole state directory) and start again"
+            raise DatabaseVersionError(
+                "comes from a pre-release version without a schema version; delete it (or the "
+                "whole state directory) and start again."
             )
         if version > len(MIGRATIONS):
-            raise RuntimeError(
-                f"database schema v{version} is newer than this version of monaitoring "
-                f"(v{len(MIGRATIONS)}); refusing to open it"
+            raise DatabaseVersionError(
+                f"was made by a newer monaitoring (format {version}, this one knows "
+                f"{len(MIGRATIONS)}). Install the newer version again. If you made a copy of "
+                "this file before the update, you can put that back instead."
             )
         for step in range(version, len(MIGRATIONS)):
             try:

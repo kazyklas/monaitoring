@@ -582,6 +582,21 @@ def _file_state(path: Path) -> str:
     return "readable" if os.access(path, os.R_OK) else "unreadable"
 
 
+def _folder_problem(path: Path) -> str | None:
+    """Why `config_dir` cannot be used as a folder; None also while it is not there yet."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"{exc.strerror or type(exc).__name__}; check its rights"
+    if not stat.S_ISDIR(mode):
+        return "it is not a folder; move it away"
+    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        return "monaitoring may not read and write it; change its owner or rights"
+    return None
+
+
 def _usable_login(raw: bytes) -> bool:
     """Whether a credentials file holds a login that can still be refreshed. The CLI
     blanks the tokens of a login it found dead; copying that would log the service out."""
@@ -803,7 +818,9 @@ class ClaudeCodeProvider:
         copy: str | None = None
         if cfg.config_dir is not None:
             copy = _file_state(cfg.config_dir / ".credentials.json")
-            if copy == "missing" and seed is None:
+            if why := _folder_problem(cfg.config_dir):
+                problems.append(f"cannot use config_dir {cfg.config_dir}: {why}")
+            elif copy == "missing" and seed is None:
                 problems.append("config_dir has no login yet")
         return {
             "cli": exe,

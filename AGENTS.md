@@ -121,10 +121,10 @@ uv run pytest tests/test_detectors.py -k dns    # a subset
 # The reverse proxy examples of the docs with the real programs (skipped without them):
 nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl -c uv run pytest tests/test_proxy_examples.py
 uv run monaitoring check-config examples/monaitoring.yaml
-MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
+uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state
 ```
 
-If startup fails with "pre-release version", delete `./state` (until the first release the
+If the start waits and says "pre-release version", delete `./state` (until the first release the
 schema may change without a migration).
 
 ### Dashboard

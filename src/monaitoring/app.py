@@ -1150,6 +1150,23 @@ def admin_actor(request: Request, monitor: MonitorDep) -> str:
 ActorDep = Annotated[str, Depends(admin_actor)]
 
 
+def _say_what_is_set_up(monitor: Monitor) -> None:
+    """Two lines after a good start: where the admin token is, and what is off because the
+    config says nothing about it."""
+    config = monitor.config
+    if where := monitor.auth.admin_file:
+        log.info("the admin token, for the buttons in the dashboard, is in %s", where.absolute())
+    off = []
+    if not config.notify:
+        off.append("messages (notify is empty)")
+    if config.detectors.probes.enabled and not config.probes and not monitor.discovery.enabled:
+        off.append("website checks (probes is empty)")
+    if config.models.default is None and config.models.escalation is None:
+        off.append("AI (models is empty)")
+    if off:
+        log.info("off: %s", ", ".join(off))
+
+
 def create_app(
     config: Config,
     *,
@@ -1190,6 +1207,7 @@ def create_app(
             except Exception as exc:
                 log.warning("discovery at start failed: %s", type(exc).__name__)
             tasks = monitor.background()
+            tasks.append(asyncio.create_task(monitor.auth.repair()))
             tasks.append(asyncio.create_task(scrub_history(db, monitor.redaction)))
             if config.detectors.containers.enabled or config.images.enabled:
                 sockets = config.detectors.containers.sockets
@@ -1202,6 +1220,8 @@ def create_app(
             db.release_waiting(utcnow())
         if watchdog is not None:  # the server is about to run: now the loop has to be alive
             tasks.append(asyncio.create_task(watchdog.run_beat()))
+        if start_background:
+            _say_what_is_set_up(monitor)
         try:
             yield
         finally:

@@ -515,7 +515,7 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
 (cd frontend && npm ci && npm run build)     # builds the dashboard into the package
 uv sync
 uv run monaitoring check-config examples/monaitoring.yaml
-MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
+uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state
 # open http://127.0.0.1:9130</pre>
               </div>
             </div>
