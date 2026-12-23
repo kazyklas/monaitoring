@@ -45,8 +45,75 @@ class _Section(BaseModel):
 class ServerAddress(_Section):
     """Where the API listens. Split out because `monaitoring report` needs only this."""
 
-    listen: str = "127.0.0.1"
+    listen: str = "127.0.0.1"  # "" means every address
     port: int = Field(default=9130, ge=1, le=65535)
+
+    @field_validator("listen")
+    @classmethod
+    def _only_the_address(cls, value: str) -> str:
+        written, value = value, value.strip()
+        if value.startswith("[") and value.endswith("]"):
+            value = value[1:-1]
+        if written and not value:  # a typo must not open the dashboard to every address
+            raise ValueError('write an address, or "" for every address')
+        # A colon is only right inside an IPv6 address; everything else is a port.
+        if "/" in value or (":" in value and not _is_ip(value)):
+            raise ValueError(
+                "write only the address, without http:// and without a port (that is `server.port`)"
+            )
+        return value
+
+    def local_host(self) -> str:
+        """Where monaitoring reaches itself: a loopback address in `listen`, else 127.0.0.1,
+        which it then listens on as well (listener.py)."""
+        if self.listen.lower() == "localhost":
+            return "localhost"
+        if _is_ip(self.listen) and ipaddress.ip_address(self.listen).is_loopback:
+            return self.listen
+        return "127.0.0.1"
+
+    def local_url(self) -> str:
+        host = self.local_host()
+        return f"http://[{host}]:{self.port}" if ":" in host else f"http://{host}:{self.port}"
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def is_loopback(listen: str) -> bool:
+    """Whether `server.listen` keeps the API on this computer."""
+    name = listen.lower().rstrip(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    return _is_ip(name) and ipaddress.ip_address(name).is_loopback
+
+
+def _host_name(entry: str) -> str:
+    """One entry of `allowed_hosts`, also as people paste it (`https://name:9130/path`)."""
+    name = entry.strip().lower()
+    name = name.split("://", 1)[-1]
+    name = re.split(r"[/?#]", name, maxsplit=1)[0].rsplit("@", 1)[-1]
+    if name.startswith("["):
+        name = name[1:].split("]", 1)[0]
+    elif not _is_ip(name):
+        name = re.sub(r":[0-9]*\Z", "", name)
+    if re.search(r"[\s,;]", name):
+        raise ValueError(
+            "write each name as an entry of its own: [one.example.org, two.example.org]"
+        )
+    if "*" in name and name != "*":
+        rest = name.removeprefix("*.")
+        if rest == name or "*" in rest or not rest.strip("."):
+            raise ValueError(
+                "`*` is only allowed alone (any name) or as `*.` at the start, for example "
+                "*.example.org"
+            )
+    return name.removesuffix(".")
 
 
 def default_state_dir() -> Path:
@@ -60,22 +127,18 @@ def default_state_dir() -> Path:
 
 class ServerConfig(ServerAddress):
     state_dir: Path = Field(default_factory=default_state_dir)
-    # Extra Host headers the API answers to, e.g. a reverse proxy's public name (defeats DNS
-    # rebinding). Loopback names are always allowed. Empty on a non-loopback listen = any.
+    # Names the API answers to besides IP addresses and localhost, e.g. a reverse proxy's
+    # public name (defeats DNS rebinding, see hosts.py). Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)
     # Dashboard themes: CSS-variable files; `theme.css` in here is loaded on every page
     # (/etc/monaitoring/themes on a native install, /config/themes in the container).
     themes_dir: Path | None = None
 
-    def effective_allowed_hosts(self) -> list[str]:
-        """Loopback names are always allowed: the OnFailure hook and local tools reach the API
-        that way, whatever public name a reverse proxy uses."""
-        loopback = ["localhost", "127.0.0.1", "[::1]"]
-        if self.allowed_hosts:
-            return loopback + [h for h in self.allowed_hosts if h not in loopback]
-        if self.listen in {"127.0.0.1", "::1", "localhost"}:
-            return loopback
-        return ["*"]  # exposed deliberately; actions are still protected by auth
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _host_names(cls, entries: list[str]) -> list[str]:
+        # An entry that ends up empty stays: an empty list would mean "any name".
+        return [_host_name(entry) for entry in entries]
 
 
 class AuthConfig(_Section):

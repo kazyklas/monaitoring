@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +18,13 @@ from monaitoring.app import create_app
 from monaitoring.config import Config, parse_config
 from monaitoring.models import Severity, UserState, utcnow
 from monaitoring.store import Store
+
+
+def free_port() -> int:
+    """For the real program: it takes its port before it opens the database."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def config_for(state: Path) -> Config:
@@ -139,7 +147,7 @@ async def test_a_pre_release_database_still_ends_with_its_error(tmp_path: Path) 
 def test_a_waiting_start_can_be_stopped(tmp_path: Path, sig: signal.Signals) -> None:
     (tmp_path / "monaitoring.db").mkdir()
     config = tmp_path / "config.yaml"
-    config.write_text(f"server:\n  state_dir: {tmp_path}\n")
+    config.write_text(f"server:\n  state_dir: {tmp_path}\n  port: {free_port()}\n")
     log = tmp_path / "log"
     with log.open("w") as out:
         process = subprocess.Popen(
@@ -165,7 +173,7 @@ def test_a_stop_right_after_the_first_line_about_waiting(
 ) -> None:
     (tmp_path / "monaitoring.db").mkdir()
     config = tmp_path / "config.yaml"
-    config.write_text(f"server:\n  state_dir: {tmp_path}\n")
+    config.write_text(f"server:\n  state_dir: {tmp_path}\n  port: {free_port()}\n")
     # The stop comes at the very moment the line is written, not some time after it.
     program = f"""
 import os, sys

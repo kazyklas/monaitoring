@@ -76,6 +76,7 @@
         <ul>
           <li><a href="#configuration">Configuration file</a></li>
           <li><a href="#cfg-server">server &amp; auth</a></li>
+          <li><a href="#home-network">Open to your home network</a></li>
           <li><a href="#cfg-probes">probes</a></li>
           <li><a href="#cfg-detectors">detectors</a></li>
           <li><a href="#cfg-discovery">discovery</a></li>
@@ -276,6 +277,7 @@ services.monaitoring = {
             Fill in what you want, then run <code>nixos-rebuild switch</code>. Then send a test message: open
             <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>, paste the admin token
             (<code>sudo cat /var/lib/monaitoring/admin-token</code>) under <b>Settings</b> and press <b>Send test</b>.
+            To open the dashboard from another computer, see <a href="#home-network">home network</a>.
           </p>
           <p>
             The module creates the <code>monaitoring</code> user (in <code>systemd-journal</code>), the hardened service,
@@ -364,7 +366,8 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
           </div>
           <p>
             You do not have to set a state folder: the image keeps the database in the <code>/data</code> volume. After a
-            later change to the config, run <code>podman compose restart monaitoring</code>.
+            later change to the config, run <code>podman compose restart monaitoring</code>. To open the dashboard from
+            another computer, see <a href="#home-network">home network</a>.
           </p>
           <ul>
             <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>.</li>
@@ -448,6 +451,7 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
   http://127.0.0.1:9130/api/notify/test</pre>
           </div>
           <p>
+            To open the dashboard from another computer, see <a href="#home-network">home network</a>.
             Then <a href="#onfailure">report failed units</a>. You do not have to set a state folder: the unit's
             <code>StateDirectory=</code> gives monaitoring <code>/var/lib/monaitoring</code>. After a later change to
             the config, run <code>sudo systemctl restart monaitoring</code>. The unit has a
@@ -554,7 +558,7 @@ sudo systemctl daemon-reload</pre>
             </p>
           </div>
           <ul>
-            <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user, so it can read the <code>root:monaitoring 0640</code> config (install the sysusers file first). It reads only <code>server.listen</code> and <code>server.port</code> from it, so a mistake elsewhere in the config does not break the hook; if the file cannot be read at all, it warns and tries <code>http://127.0.0.1:9130</code>.</li>
+            <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user, so it can read the <code>root:monaitoring 0640</code> config (install the sysusers file first). It reads only <code>server.listen</code> and <code>server.port</code> from it, so a mistake elsewhere in the config does not break the hook; if the file cannot be read at all, it warns and tries <code>http://127.0.0.1:9130</code>. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>.</li>
             <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code> at its first start. The report unit reads that file (<code>--token-file</code>), as the same user. If you set <code>auth.hook_token_file</code> or another state folder, change the path in the unit. Reaching the port is never enough to inject a failure.</li>
             <li>A report that fails is not reported in turn, and <code>CollectMode=inactive-or-failed</code> keeps it out of <code>systemctl --failed</code>.</li>
             <li>monaitoring also scans systemd over D-Bus every 30 seconds, so units that failed while it was down (or early in boot, before the token existed) are still reported, healed units are cleared, and services that keep restarting are found by their restart count (3 restarts in 10 minutes).</li>
@@ -617,13 +621,26 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>listen</code></td><td><code>127.0.0.1</code></td><td>Address the API and dashboard listen on.</td></tr>
+              <tr><td><code>listen</code></td><td><code>127.0.0.1</code></td><td>Address the API and dashboard listen on: one IP address or name, without <code>http://</code> and without a port. <code>0.0.0.0</code> is every IPv4 address, <code>::</code> every IPv6 address, <code>""</code> both. With the address of your network, or with <code>::</code>, monaitoring listens on <code>127.0.0.1</code> as well, so its own calls work. An address the computer does not have (yet) does not stop it: the dashboard answers there as soon as the address is there.</td></tr>
               <tr><td><code>port</code></td><td><code>9130</code></td><td>Port for the API and dashboard.</td></tr>
               <tr><td><code>state_dir</code></td><td>see description</td><td>The folder for the SQLite database and the generated tokens. Leave it out. The default is <code>$MONAITORING_STATE_DIR</code> (the container image sets <code>/data</code>), else <code>$STATE_DIRECTORY</code> (systemd sets it for <code>StateDirectory=</code>), else <code>/var/lib/monaitoring</code>. A value in the file wins over all three.</td></tr>
-              <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Extra Host headers to answer (a reverse proxy's public name); defeats DNS rebinding. Loopback names are always allowed. Empty on a non-loopback listen means any host.</td></tr>
+              <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Names the dashboard answers to, such as a reverse proxy's public name. This stops a web page of somebody else from reaching it (DNS rebinding). <code>*.example.org</code> is every name below <code>example.org</code>, <code>*</code> is any name. IP addresses, <code>localhost</code> and a name written in <code>listen</code> always work. When the list is empty and <code>listen</code> is not a loopback address, any name works.</td></tr>
               <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables.</td></tr>
             </tbody>
           </table></div>
+
+          <h3 id="home-network">Open the dashboard to your home network</h3>
+          <p>By default only the computer itself reaches the dashboard. To open it from other computers at home, write this in the config and restart monaitoring (on NixOS, the same keys go into <code>services.monaitoring.settings</code>):</p>
+<div class="code"><pre data-lang="yaml">server:
+  listen: 192.0.2.10                  # the address of this computer in your network
+  # allowed_hosts: [myhost.lan]       # only if you also open it by a name</pre></div>
+          <p>Then open <code>http://192.0.2.10:9130</code> (with your address). If nothing answers, the firewall of the computer may block the port. Allow it for your own network only. Use the line for your system, with your network and your network card:</p>
+<div class="code"><pre data-lang="sh">sudo ufw allow from 192.0.2.0/24 to any port 9130 proto tcp      # Ubuntu, Debian with ufw
+# Fedora and others with firewalld:
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="9130" protocol="tcp" accept'
+sudo firewall-cmd --reload
+# NixOS: networking.firewall.interfaces."eth0".allowedTCPPorts = [ 9130 ];</pre></div>
+          <p><b>Everybody who can reach the port can read everything, so never do this towards the internet.</b> For access from outside, use a <a href="#proxy">reverse proxy</a> with a login, or a VPN. Changing something still needs the admin token.</p>
 
           <h3 id="cfg-auth">auth</h3>
           <div class="table-wrap"><table>
@@ -1681,8 +1698,9 @@ heartbeat:
             open as the rest of the read-only API (loopback by default). When monaitoring listens beyond loopback, set
             <code>token_file</code>: every scrape must then send <code>Authorization: Bearer &lt;token&gt;</code>, and an
             empty or unreadable file locks the endpoint rather than opening it. The file is read on every scrape, so
-            rotation needs no restart. If you set <code>server.allowed_hosts</code>, include the name or address
-            Prometheus scrapes (loopback is always allowed).
+            rotation needs no restart. Prometheus can always scrape an IP address or <code>localhost</code>. A name
+            must be in <a href="#cfg-server"><code>server.allowed_hosts</code></a> if you set that list, or if
+            monaitoring listens on loopback only.
           </p>
 <div class="code"><pre data-lang="yaml"># prometheus.yml
 scrape_configs:
@@ -1898,6 +1916,7 @@ curl -X POST http://127.0.0.1:9130/api/events \
 
           <h2 id="proxy">Behind a reverse proxy</h2>
           <p>A reverse proxy can put monaitoring on a public name and ask for a login. monaitoring then records who acknowledged or resolved an incident, and nobody has to paste the admin token. Everybody who can log in at your proxy can do everything.</p>
+          <p>To open the dashboard without a proxy, inside your own network only, see <a href="#home-network">Open the dashboard to your home network</a>.</p>
           <p>First tell monaitoring about the proxy, and restart it:</p>
 <div class="code"><pre id="proxy-config" data-lang="yaml">server:
   allowed_hosts: [monaitoring.example.org]   # the public name
@@ -1911,7 +1930,7 @@ auth:
             claiming a name. <code>X-Forwarded-For</code> is ignored. The proxy must set <code>Remote-User</code> itself,
             so that it replaces whatever the client sent. All examples below do. If your proxy runs in a container with its
             own network, monaitoring sees the container's address, and <code>server.listen</code> must be an address the
-            container can reach (everybody who reaches it can read the dashboard).
+            container can reach (everybody who reaches it can read the dashboard, see <a href="#home-network">home network</a>).
           </p>
 
           <h3 id="proxy-secret">How the secret gets to your proxy</h3>
@@ -2054,9 +2073,9 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <tbody>
               <tr><td><code>monaitoring --version</code></td><td>Print the version and exit.</td></tr>
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
-              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
-              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
-              <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
+              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH, or when this computer does not have the address in <code>server.listen</code>.</td></tr>
+              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
+              <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>
@@ -2066,7 +2085,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
         <section>
           <h2 id="security">Security model</h2>
           <ul>
-            <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. Host headers are checked to defeat DNS rebinding.</li>
+            <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. The names in Host headers are checked to defeat DNS rebinding (<a href="#cfg-server"><code>allowed_hosts</code></a>). Who <a href="#home-network">opens it to a network</a> lets everybody there read everything.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
@@ -2104,6 +2123,12 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <h2 id="troubleshooting">Troubleshooting</h2>
           <h4>The dashboard answers 503</h4>
           <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
+          <h4 id="refused-name">"monaitoring does not answer to the name ..."</h4>
+          <p>You opened the dashboard with a name that monaitoring does not know, often the name of a reverse proxy. Add it to the config and restart monaitoring: <code>server: {allowed_hosts: [monaitoring.example.org]}</code>. An IP address always works. Behind a proxy you may see only the proxy's own error page; then the log of monaitoring names the refused name.</p>
+          <h4 id="port-in-use">The log says "port ... is already in use"</h4>
+          <p>Another program uses the port, or monaitoring already runs. <code>sudo ss -ltnp</code> shows which program. Stop it, or change <code>server.port</code> and restart monaitoring. If the line is a warning about <code>127.0.0.1</code> and monaitoring goes on, the dashboard works on the address in <code>listen</code>, but reports of failed units and the <code>claude-code</code> tools do not until the port is free and you restart monaitoring.</p>
+          <h4 id="missing-address">The log says "this computer does not have the address ..."</h4>
+          <p>The address in <code>server.listen</code> is not there now: a VPN is not up yet, or the router gave the computer another address. monaitoring watches as usual. The dashboard answers on that address as soon as the computer has it. If it never will, correct <code>server.listen</code> and restart monaitoring.</p>
           <h4>"monaitoring cannot save anything"</h4>
           <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, it waits and tries every 15 seconds; the log says <code>cannot open</code> with the reason, and the port stays closed until it can start.</p>
           <h4>The dashboard says "This part could not be shown"</h4>

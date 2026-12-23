@@ -313,12 +313,6 @@ class McpSessions:
         return None
 
 
-def local_base_url(server: ServerConfig) -> str:
-    host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(server.listen, server.listen)
-    host = f"[{host}]" if ":" in host else host
-    return f"http://{host}:{server.port}"
-
-
 def _transcript(messages: list[dict[str, str]]) -> str:
     """claude -p takes one prompt; a follow-up chat is replayed as a transcript."""
     if len(messages) == 1:
@@ -707,7 +701,7 @@ class ClaudeCodeProvider:
                     "mcpServers": {
                         "monaitoring": {
                             "type": "http",
-                            "url": f"{local_base_url(self.server)}/internal/mcp",
+                            "url": f"{self.server.local_url()}/internal/mcp",
                             "headers": {"Authorization": f"Bearer {token}"},
                         }
                     }
