@@ -172,6 +172,10 @@ class Engine:
             self._baseline.append(incident_id)
 
     def _join(self, incident: Incident, signal: Signal) -> list[Event]:
+        # Asked before this subject is added: is it the first of its source here?
+        headline = signal.headline and not any(
+            key.startswith(f"{signal.source}:") for key, _, _ in self.store.subjects_of(incident.id)
+        )
         touch = self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
         if (
             touch.is_new
@@ -179,7 +183,7 @@ class Engine:
             or self.store.should_log_signal(incident.id, signal.key, signal)
         ):
             self.store.add_signal(signal, incident.id)
-        incident = self._retitle(incident, signal)
+        incident = self._retitle(incident, signal, headline)
         if signal.severity.rank > incident.severity.rank:
             self.store.raise_severity(incident.id, signal.severity)
             updated = self.store.get_incident(incident.id, signal.ts)
@@ -190,10 +194,13 @@ class Engine:
             return [Event(EventKind.ESCALATED, updated, notify=notify)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
 
-    def _retitle(self, incident: Incident, signal: Signal) -> Incident:
-        """Rename the incident when the thing that opened it now has another problem. A
-        changed number ("91% full", then 92%) is the same problem."""
-        if not signal.retitle or self.store.subjects_of(incident.id)[0][0] != signal.key:
+    def _retitle(self, incident: Incident, signal: Signal, headline: bool = False) -> Incident:
+        """Rename the incident for a `headline` signal that has just joined, or when the thing
+        that opened it now has another problem (`retitle`). A changed number ("91% full", then
+        92%) is the same problem."""
+        if not headline and not (
+            signal.retitle and self.store.subjects_of(incident.id)[0][0] == signal.key
+        ):
             return incident
         title = incident_title(signal.subject, signal.message)
         if normalise_message(title) == normalise_message(incident.title):

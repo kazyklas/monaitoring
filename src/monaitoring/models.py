@@ -67,6 +67,9 @@ class Signal(BaseModel):
     # For a subject with different problems under one key (a disk: full, or no answer): the
     # incident's title follows the problem, so that a later push does not name the old one.
     retitle: bool = False
+    # Says more exactly what happened than what else is in an incident (a kill names the
+    # program): if the first signal of its source to join says so, it gives the title.
+    headline: bool = False
 
     @property
     def key(self) -> str:

@@ -1,5 +1,8 @@
 """Journal errors: bursts of priority <= err per unit, and known-bad patterns at any priority.
 
+Kills for lack of memory are left out of both reads while the resources detector reports them by
+name (`oomkills.is_reported_kill`).
+
 Lines from containers are the exception: Podman's and Docker's journald log drivers give
 everything a container prints on stderr priority err, and many programs log INFO lines and
 access logs (every health check) to stderr. For those lines the level written in the text
@@ -24,6 +27,7 @@ from functools import partial
 from ..config import JournalDetector as JournalSettings
 from ..host import Journal
 from ..models import Severity, Signal, SignalStatus, utcnow
+from ..oomkills import is_reported_kill
 from ..store import Store
 from .journalwatch import LogRead
 
@@ -92,7 +96,9 @@ class JournalDetector:
         store: Store,
         redact: Callable[[str], str] = str,
         health: list[LogRead] | None = None,
+        kills_reported_elsewhere: bool = False,
     ) -> None:
+        self.kills_reported_elsewhere = kills_reported_elsewhere
         self.redact = redact
         self.cfg = cfg
         self.interval_s = cfg.interval_s
@@ -108,6 +114,9 @@ class JournalDetector:
 
     def _ignored(self, subject: str) -> bool:
         return any(fnmatch.fnmatchcase(subject, p) for p in (*OWN, *self.cfg.ignore_units))
+
+    def _left_out(self, entry: dict[str, str]) -> bool:
+        return self.kills_reported_elsewhere and is_reported_kill(entry)
 
     def _counts(self, entry: dict[str, str]) -> bool:
         if not entry.get("container"):
@@ -139,7 +148,7 @@ class JournalDetector:
         hit_pattern: dict[str, tuple[str, str]] = {}
         for e in matches:
             subject = _subject(e)
-            if self._ignored(subject):
+            if self._ignored(subject) or self._left_out(e):
                 continue
             lowered = e["message"].lower()
             pattern = next((p for p in self.cfg.patterns if p.lower() in lowered), None)
@@ -152,7 +161,7 @@ class JournalDetector:
         bursts: dict[str, int] = {}
         for e in errors:
             subject = _subject(e)
-            if self._ignored(subject) or not self._counts(e):
+            if self._ignored(subject) or not self._counts(e) or self._left_out(e):
                 continue
             # Lines read late count at their own time, or an hour of them looks like a burst.
             at = _logged_at(e, now) if self._error_read.late else now
