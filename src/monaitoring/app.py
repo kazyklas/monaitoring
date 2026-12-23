@@ -142,16 +142,13 @@ class Monitor:
             images_client = self.containers or ContainerClient(cont.sockets)
             if images_client is not self.containers:
                 self._images_client = images_client
-            if images_client.available:
-                self.images = Images(
-                    config.images,
-                    images_client,
-                    client,
-                    store,
-                    on_change=lambda: self.bus.publish("images", {}),
-                )
-            else:
-                log.info("images: no usable container socket; the Images page stays empty")
+            self.images = Images(
+                config.images,
+                images_client,
+                client,
+                store,
+                on_change=lambda: self.bus.publish("images", {}),
+            )
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
         self.unit_scan: UnitScanDetector | None = None
@@ -287,8 +284,8 @@ class Monitor:
             self.detectors.append(NetworkDetector(det.network))
         if det.journal.enabled and self.journal.available:
             self.detectors.append(JournalDetector(det.journal, self.journal, self.store))
-        if self.containers is not None and self.containers.available:
-            log.info("containers: watching %s", self.containers.endpoint)
+        if self.containers is not None:
+            # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(ContainerDetector(det.containers, self.containers, self.store))
         if det.systemd.enabled and self.units is not None:
             self.detectors.append(UnitRecoveryDetector(self.units, self.store, det.systemd))
@@ -946,11 +943,7 @@ def create_app(
     async def list_images(monitor: MonitorDep) -> ImagesReport:
         """Container images, the containers using them, and whether their tags moved on."""
         if monitor.images is None:
-            report = disabled_report()
-            report.enabled = monitor.config.images.enabled
-            if report.enabled:
-                report.error = "no usable container socket (detectors.containers.sockets)"
-            return report
+            return disabled_report()
         return monitor.images.report()
 
     @app.get("/api/settings")
@@ -1013,9 +1006,7 @@ def create_app(
             digest=cfg.digest.model_dump(mode="json"),
             heartbeat=bool(cfg.heartbeat.url or cfg.heartbeat.url_file),
             tools=[t.name for t in monitor.toolbox.specs()],
-            containers="connected"
-            if monitor.containers is not None and monitor.containers.available
-            else None,
+            containers=monitor.containers.describe() if monitor.containers is not None else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
             settle=cfg.settle.model_dump(mode="json"),
         )

@@ -3,6 +3,10 @@
 A container that is merely stopped is not a problem: only one that was seen running and
 then exited with an error (or was OOM-killed) counts as failed. That keeps containers
 somebody stopped on purpose, or one-shot jobs that ended cleanly, out of the alerts.
+
+The engine itself is watched too: once it has answered, `ENGINE_FAILURES` failed checks in
+a row are one incident. While it is down nothing is said about single containers. After
+such an outage, a container that was running before and is not running now is reported.
 """
 
 from __future__ import annotations
@@ -11,6 +15,8 @@ import fnmatch
 import logging
 from collections import deque
 from datetime import datetime, timedelta
+
+import httpx
 
 from ..config import ContainersDetector as ContainerSettings
 from ..containers import ContainerClient, ContainerInfo
@@ -22,6 +28,11 @@ log = logging.getLogger(__name__)
 SOURCE = "container"
 CLEAN_EXIT = {0, 143}  # exited normally, or stopped with SIGTERM (`docker stop`)
 STOPPED_STATES = {"exited", "dead"}
+ENGINE_SOURCE = "container-engine"
+ENGINE_FAILURES = 3
+# Containers lost in one engine outage share one incident (and one push), not one each.
+LOST_MARKER = "container-engine:lost"
+LOST_MESSAGE = "container did not come back after the container engine was away"
 
 
 class ContainerDetector:
@@ -34,21 +45,122 @@ class ContainerDetector:
         self.store = store
         self._running: set[str] = set()  # names seen running at the last check
         self._restarts: dict[str, deque[tuple[datetime, int]]] = {}
+        self._failed = 0  # failed checks of the engine in a row
+        self._warned = False  # one log line per outage
+        self._down = False  # the engine incident was reported since the last good answer
+        self._away: set[str] = set()  # ran before an outage, not seen running since
+        self._reported: set[str] = set()  # of those, reported as not back
+        self._listed: set[str] = set()  # of those, seen in the list since (stopped)
 
     def _ignored(self, name: str) -> bool:
         return any(fnmatch.fnmatchcase(name, p) for p in self.cfg.ignore)
 
+    def _engine_failed(self, now: datetime) -> list[Signal]:
+        self._failed += 1
+        # `problem` is unset when the list came but an entry in it made no sense.
+        where, reason = self.client.label, self.client.problem or "answer not understood"
+        if not self._warned:
+            log.warning("containers: %s does not answer (%s)", where, reason)
+            self._warned = True
+        is_open = any(
+            subject == where
+            for _i, _k, subject in self.store.active_failing_keys(f"{ENGINE_SOURCE}:")
+        )
+        if self._failed < ENGINE_FAILURES:
+            return []
+        if not (self.client.answered or is_open):
+            # Never seen working: a left-over socket file is no reason for an alert.
+            self.client.try_next()
+            self._failed = 0
+            return []
+        self._down = True
+        return [
+            Signal(
+                source=ENGINE_SOURCE,
+                subject=where,
+                status=SignalStatus.FAILING,
+                message=f"container engine does not answer ({reason})",
+                severity=Severity.CRITICAL,
+                ts=now,
+                details={"error": reason},
+            )
+        ]
+
+    def _engine_ok(self, now: datetime) -> list[Signal]:
+        """`ok` for the engine in use, and for a subject left open under another socket."""
+        subjects = {s for _i, _k, s in self.store.active_failing_keys(f"{ENGINE_SOURCE}:")}
+        return [
+            Signal(
+                source=ENGINE_SOURCE,
+                subject=subject,
+                status=SignalStatus.OK,
+                message="container engine answers",
+                ts=now,
+            )
+            for subject in sorted(subjects | {self.client.label})
+        ]
+
+    def _update_away(
+        self, failing: list[tuple[int, str, str]], up: set[str], listed: set[str]
+    ) -> None:
+        """Keep track of the containers that an engine outage took down."""
+        failing_names = set()
+        for incident_id, key, name in failing:
+            failing_names.add(name)
+            # Reported before a restart of monaitoring: it must not read as recovered.
+            if (
+                not self._ignored(name)
+                and self.store.last_message(incident_id, key) == LOST_MESSAGE
+            ):
+                self._away.add(name)
+                self._reported.add(name)
+        self._away -= up
+        # Resolved by hand, or stopped and then removed: somebody has dealt with it.
+        self._away -= self._reported - failing_names
+        self._away -= self._listed - listed
+        self._reported &= self._away
+        self._listed &= self._away
+
     async def check(self) -> list[Signal]:
+        if not self.client.available:
+            return []  # a host without a container engine is normal
         now = utcnow()
-        containers = [c for c in await self.client.ps() if not self._ignored(c.name)]
+        try:
+            found = await self.client.ps()
+        except (httpx.HTTPError, ValueError):
+            return self._engine_failed(now)
+        # The first answer after a failure may come before the engine restarted everything.
+        settling, self._failed, self._warned = self._failed > 0, 0, False
+        if self._down:
+            self._down = False
+            self._away |= self._running
+        containers = [c for c in found if not self._ignored(c.name)]
         window = timedelta(seconds=self.cfg.restart_window_s)
-        signals: list[Signal] = []
+        signals: list[Signal] = self._engine_ok(now)
         seen: set[str] = set()
         running_now: set[str] = set()
-        failing_keys = {k for _i, k, _s in self.store.active_failing_keys(f"{SOURCE}:")}
+        failing = self.store.active_failing_keys(f"{SOURCE}:")
+        failing_keys = {k for _i, k, _s in failing}
+        self._update_away(
+            failing,
+            {c.name for c in containers if c.state in ("running", "paused")},
+            {c.name for c in containers},
+        )
+        problem: str | None
+        details: dict[str, object]
         for c in containers:
             seen.add(c.name)
-            problem, severity, details = await self._problem(c, now, window, failing_keys)
+            marker = f"container:{c.name}"
+            if c.name in self._away and c.state != "restarting":
+                if settling:
+                    continue
+                problem, severity = LOST_MESSAGE, Severity.MAJOR
+                details = {"exit_code": c.exit_code}
+                marker = LOST_MARKER
+                self._reported.add(c.name)
+                self._listed.add(c.name)
+            else:
+                problem, severity, details = await self._problem(c, now, window, failing_keys)
             if c.state == "running":
                 running_now.add(c.name)
             if problem:
@@ -60,11 +172,13 @@ class ContainerDetector:
                         message=problem,
                         severity=severity,
                         ts=now,
-                        cause_marker=f"container:{c.name}",
+                        cause_marker=marker,
                         details=details | {"image": c.image, "status": c.status},
                     )
                 )
-            elif c.state == "running" or f"{SOURCE}:{c.name}" in failing_keys:
+            elif c.name not in self._away and (
+                c.state == "running" or f"{SOURCE}:{c.name}" in failing_keys
+            ):
                 signals.append(
                     Signal(
                         source=SOURCE,
@@ -77,10 +191,23 @@ class ContainerDetector:
         self._running = running_now
         for gone in set(self._restarts) - seen:
             self._restarts.pop(gone, None)
+        # Gone from the list since the outage: it did not come back either.
+        for name in sorted(self._away - seen) if not settling else []:
+            self._reported.add(name)
+            signals.append(
+                Signal(
+                    source=SOURCE,
+                    subject=name,
+                    status=SignalStatus.FAILING,
+                    message=LOST_MESSAGE,
+                    ts=now,
+                    cause_marker=LOST_MARKER,
+                )
+            )
         # A failing container that was removed is no longer a problem.
         for key in failing_keys:
             name = key.split(":", 1)[1]
-            if name not in seen:
+            if name not in seen and name not in self._away:
                 signals.append(
                     Signal(
                         source=SOURCE,

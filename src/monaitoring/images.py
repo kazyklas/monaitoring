@@ -35,7 +35,7 @@ import httpx
 from pydantic import BaseModel
 
 from .config import ImagesConfig
-from .containers import ContainerClient, ContainerInfo, valid_name
+from .containers import LOOK_AGAIN_S, ContainerClient, ContainerInfo, valid_name
 from .fetch import DeadlineExceeded, ResponseTooLarge, fetch
 from .models import utcnow
 from .store import Store
@@ -67,6 +67,7 @@ MAX_CHECKS_PER_PASS = 20  # spreads a host with many images over several passes
 CHECK_PAUSE_S = 1.0
 ERROR_RETRY_S = 3600  # a failed check is retried sooner than a good one is repeated
 CHECK_KEEP = timedelta(days=30)
+NO_SOCKET = "no usable container socket (detectors.containers.sockets)"
 TAGS_PAGE_SIZE = 1000
 MAX_TAG_PAGES = 20  # 20,000 tags: more than any public image has
 
@@ -562,6 +563,8 @@ class Images:
         return any(fnmatch(n, pat) for pat in self.cfg.ignore for n in names)
 
     async def refresh(self) -> None:
+        if not self.client.available:
+            return  # no engine socket yet; `report` says so
         try:
             raw = await self.client.images()
             containers = await self.client.ps()
@@ -661,6 +664,9 @@ class Images:
         while True:
             try:
                 await self.refresh()
+                if not self.client.available:
+                    await asyncio.sleep(LOOK_AGAIN_S)
+                    continue
                 if self.cfg.registry_check and self.error is None:
                     await self.check_due(utcnow())
                 self.store.prune_image_checks(utcnow() - CHECK_KEEP)
@@ -668,7 +674,9 @@ class Images:
                     self.on_change()
             except Exception:
                 log.exception("images: refresh failed")
-            await asyncio.sleep(self.cfg.interval_s)
+            # An engine that is still starting must not leave the page in error for long.
+            wait = self.cfg.interval_s
+            await asyncio.sleep(min(wait, LOOK_AGAIN_S) if self.error else wait)
 
     def report(self) -> ImagesReport:
         counts = dict.fromkeys(STATUSES, 0)
@@ -712,7 +720,7 @@ class Images:
             enabled=True,
             available=self.client.available,
             registry_check=self.cfg.registry_check,
-            error=self.error,
+            error=self.error if self.client.available else NO_SOCKET,
             refreshed_at=self.refreshed_at,
             counts=counts,
             recreate_count=recreate,

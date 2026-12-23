@@ -314,6 +314,9 @@ def test_container_stderr_rejects_unknown_modes() -> None:
 
 
 class FakeContainers:
+    available = answered = True
+    label = "/run/docker.sock"
+
     def __init__(self) -> None:
         self.items: list[ContainerInfo] = []
         self.restarts: dict[str, int] = {}
@@ -361,7 +364,7 @@ async def test_container_stopped_cleanly_is_not_a_problem() -> None:
     client.items = [_c("job", "running")]
     await det.check()
     client.items = [_c("job", "exited", "Exited (0) now", 0)]
-    assert [s.status for s in await det.check()] == []
+    assert [s.status for s in await det.check() if s.source == "container"] == []
 
 
 def test_docker_log_frames_are_demultiplexed() -> None:

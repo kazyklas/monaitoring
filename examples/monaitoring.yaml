@@ -67,7 +67,7 @@
 ##       level is error or worse; count: every line; ignore: none (patterns still match).
 #  #resources: { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
 #  #network:   { vpn_interfaces: [tailscale0] }
-#  #containers:
+#  #containers:                             # an engine that starts later is found too
 #  #  sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
 #  #  ignore: ["*-backup"]
 #  #tls:       { warn_days: 14 }
