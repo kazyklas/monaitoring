@@ -387,6 +387,13 @@ Observed in the code; follow them.
   `src/index.css`, so themes keep working; do not hard-code colours.
 - Data comes from `src/lib/api.ts` and `useLiveQuery` (`src/lib/live.ts`), which refetches
   on Server-Sent Events.
+- Every page works on a phone 320 px wide, in light and dark: nothing is cut off, overlaps or
+  makes the page wider. Give each grid its columns (`grid-cols-1`), put tables in `Table`
+  (`components/ui/table.tsx`), and wrap long text instead of cutting it (there is no hover).
+  The tests have no layout, so look in a real browser at 320, 360 and 390 px with long names,
+  long errors and data of the day before (times then show their date):
+  `document.documentElement.scrollWidth` must equal the screen width, and
+  short words must not break letter by letter.
 
 ### Docs and prose
 

@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Table } from "@/components/ui/table";
 import { Tabs } from "@/components/ui/tabs";
 import { ago, bytes, full } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
@@ -153,8 +154,8 @@ export function ImagesPage() {
               {data.images.length === 0 ? "No images found." : "Nothing here."}
             </p>
           ) : (
-            <div className="-mx-5 overflow-x-auto">
-              <table className="w-full min-w-[860px] text-sm">
+            <div className="-mx-5">
+              <Table className="min-w-[860px] text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-fg-2">
                     <th className="px-5 py-2 font-medium">Image</th>
@@ -169,7 +170,7 @@ export function ImagesPage() {
                   {rows.map((r) => (
                     <tr key={`${r.reference}-${r.image_id}`} className="border-b border-border/60 last:border-0 align-top">
                       <td className="px-5 py-2.5">
-                        <div className="num font-medium break-all">{r.reference}</div>
+                        <div className="num font-medium break-all max-sm:min-w-52">{r.reference}</div>
                         <div className="num text-[11px] text-fg-2">{r.image_id}</div>
                       </td>
                       <td className="px-3 py-2.5">
@@ -210,7 +211,7 @@ export function ImagesPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </Table>
             </div>
           )}
         </CardContent>

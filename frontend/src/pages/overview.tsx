@@ -37,7 +37,7 @@ export function OverviewPage() {
       <Part>
         <Hero data={data} />
       </Part>
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-5">
           {data.incidents.length > 0 && (
             <section className="xl:hidden">
@@ -168,9 +168,9 @@ function Hero({ data }: { data: Overview }) {
           <div>
             <div className="flex items-center gap-2 text-xs text-fg-2">
               <Server className="size-3.5" aria-hidden />
-              <span className="truncate">{data.host}</span>
+              <span className="min-w-0">{data.host}</span>
               <span className="text-fg-2/50">·</span>
-              <span className="num">v{data.version}</span>
+              <span className="num shrink-0">v{data.version}</span>
             </div>
             <h1 className="mt-1 text-3xl font-semibold tracking-tight">Overview</h1>
           </div>
@@ -202,7 +202,7 @@ function Hero({ data }: { data: Overview }) {
           </div>
         </div>
         {v && (
-          <div className="flex items-center justify-around gap-2 rounded-2xl border border-border bg-bg/30 p-4 sm:justify-center sm:gap-6">
+          <div className="flex flex-wrap items-start justify-center gap-2 rounded-2xl border border-border bg-bg/30 p-3 sm:items-center sm:gap-6 sm:p-4">
             <RadialGauge
               label="CPU"
               value={v.cpu_percent}
@@ -349,7 +349,7 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
     <Card>
       <CardHeader>
         <CardTitle>Host</CardTitle>
-        <span className="truncate text-xs text-fg-2">{host}</span>
+        <span className="truncate text-xs text-fg-2" title={host}>{host}</span>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {!vitals ? (
