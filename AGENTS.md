@@ -33,7 +33,7 @@ the Python package and served on the API port (9130).
 - Website: plain HTML/CSS/JS on Azure Static Web Apps.
 
 The design and its reasoning are in
-[`monaitoring AI monitoring for Linux hosts — design doc.md`](<monaitoring AI monitoring for Linux hosts — design doc.md>).
+[`docs/design.md`](docs/design.md).
 Read the relevant section before changing behaviour.
 
 ## Repository map
@@ -64,7 +64,7 @@ Read the relevant section before changing behaviour.
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, nix build), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
-| `monaitoring AI ... design doc.md` | Design doc: goals, architecture, decisions, milestones. |
+| `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
 
 ## Development setup
 
@@ -258,7 +258,7 @@ Observed in the code; follow them.
   in a row", "90 s").
 - The website docs are the reference. They, the README summary and the design doc must
   agree with each other and with the code. When a number or a name changes, search for it
-  everywhere (for the tool count: `grep -rn "eight" README.md website/ "monaitoring AI"*`; the
+  everywhere (for the tool count: `grep -rn "eight" README.md website/ docs/`; the
   `nixos_*` tools are counted separately, as "three more" plus `nixos_propose_fix`).
 
 ### Git
