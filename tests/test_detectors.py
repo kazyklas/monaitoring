@@ -7,12 +7,16 @@ import re
 import shutil
 import socket
 import tempfile
+import threading
+import time
 import tracemalloc
 import zlib
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -21,7 +25,7 @@ from dbus_fast import Message, Variant
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, method
 
-from monaitoring import containers
+from monaitoring import containers, digest
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
 from monaitoring.config import DnsDetector as DnsSettings
@@ -45,6 +49,7 @@ from monaitoring.detectors.systemd import (
     UnitRecoveryDetector,
     UnitScanDetector,
 )
+from monaitoring.disks import DiskProblem
 from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector, format_vitals
 from monaitoring.host import Vitals, VitalsReader
@@ -1576,3 +1581,248 @@ async def test_tools_keep_the_last_unit_names_while_systemd_is_away() -> None:
     assert known._cache is not None
     known._cache = (0.0, known._cache[1])  # the cache has run out
     assert await known.contains("a.service")
+
+
+# -- disks that hang or are gone (#40) ----------------------------------------------------
+
+
+class SlowDisks:
+    """os.statvfs where the paths in `hanging` wait until they are let go."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *hanging: str, limit_s: float = 30) -> None:
+        self.release = {path: threading.Event() for path in hanging}
+        self.calls: Counter[str] = Counter()
+        self.free = 500  # blocks of 1000
+        self.limit_s = limit_s
+        monkeypatch.setattr(os, "statvfs", self)
+
+    def __call__(self, path: str) -> SimpleNamespace:
+        self.calls[path] += 1
+        if path in self.release:
+            self.release[path].wait(self.limit_s)
+        if path.startswith("/gone"):
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return SimpleNamespace(f_blocks=1000, f_frsize=4096, f_bavail=self.free, f_bfree=self.free)
+
+    def let_go(self) -> None:
+        for event in self.release.values():
+            event.set()
+
+
+async def test_a_slow_disk_does_not_stop_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disks = SlowDisks(monkeypatch, "/mnt/nas", limit_s=2)
+    gaps: list[float] = []
+
+    async def tick() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.05)
+            gaps.append(time.monotonic() - last)
+            last = time.monotonic()
+
+    ticker = asyncio.create_task(tick())
+    await asyncio.sleep(0.1)
+    v = await VitalsReader(["/", "/mnt/nas"]).read()
+    await asyncio.sleep(0.1)
+    ticker.cancel()
+    disks.let_go()
+    assert "/" in [d.path for d in v.disks]
+    assert max(gaps) < 1.5
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def disk_watch(*paths: str) -> tuple[ResourcesDet, Clock, Engine]:
+    """The resources check over `paths`, with a clock the test moves and no memory or GPU."""
+    clock = Clock()
+    reader = VitalsReader(list(paths))
+    reader.disks.clock = clock
+    read = reader.read
+
+    async def disks_only() -> Vitals:
+        v = await read(disk_wait_s=1)
+        return v.model_copy(update={"memory_percent": None, "gpus": []})
+
+    reader.read = disks_only  # type: ignore[method-assign]
+    resources = ResourcesDet(ResourcesSettings(oom=False), list(paths), reader=reader)
+    return resources, clock, Engine(Store(":memory:"), NotifyRules())
+
+
+async def settled(reader: VitalsReader) -> None:
+    """Wait until no thread is in statvfs any more."""
+    calls = [d.call for d in reader.disks._disks.values() if d.call is not None]
+    if calls:
+        await asyncio.wait(calls, timeout=30)
+
+
+async def disk_round(resources: ResourcesDet, engine: Engine) -> list[tuple[EventKind, str]]:
+    events = [e for s in await resources.check() for e in engine.process(s)]
+    return [(e.kind, e.incident.title) for e in events if e.notify]
+
+
+async def test_a_hung_disk_is_one_incident_that_closes_when_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disks = SlowDisks(monkeypatch)
+    resources, clock, engine = disk_watch("/", "/mnt/nas")
+    assert await disk_round(resources, engine) == []
+    disks.release["/mnt/nas"] = threading.Event()
+
+    # 59 s of silence (a NAS spinning up takes 10 to 20 s): the last value stands in.
+    assert await disk_round(resources, engine) == []
+    clock.now += 59
+    v = await resources.reader.read()
+    assert [d.path for d in v.disks] == ["/", "/mnt/nas"] and v.disk_problems == []
+
+    clock.now += 1
+    [(kind, title)] = await disk_round(resources, engine)
+    assert kind is EventKind.OPENED and title.endswith("disk /mnt/nas does not answer")
+    v = await resources.reader.read()
+    assert [d.path for d in v.disks] == ["/"]
+    assert "disk /mnt/nas: does not answer" in format_vitals(v)
+
+    disks.let_go()
+    await settled(resources.reader)
+    disks.release.clear()
+    assert await disk_round(resources, engine) == []  # the recovery push waits its turn
+    [incident] = engine.store.list_incidents()
+    assert incident.state is IncidentState.RECOVERED
+
+
+async def test_only_one_thread_waits_for_a_stuck_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    disks = SlowDisks(monkeypatch, "/mnt/nas")
+    resources, clock, engine = disk_watch("/", "/mnt/nas", "/mnt/nas")
+    pushes = []
+    for _ in range(10):
+        pushes += await disk_round(resources, engine)
+        clock.now += 60
+    assert len(pushes) == 1
+    disks.let_go()
+    await settled(resources.reader)
+    assert disks.calls == {"/": 10, "/mnt/nas": 1}
+
+
+async def test_a_path_that_is_not_there_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    SlowDisks(monkeypatch)
+    resources, _, engine = disk_watch("/", "/gone/backup")
+    [(kind, title)] = await disk_round(resources, engine)
+    assert kind is EventKind.OPENED
+    assert title.endswith("disk /gone/backup cannot be read: No such file or directory")
+    v = await resources.reader.read()
+    assert [(p.path, p.kind) for p in v.disk_problems] == [("/gone/backup", "error")]
+
+
+async def test_a_disk_incident_is_named_after_its_current_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disks = SlowDisks(monkeypatch)
+    disks.free = 50  # 95 % used
+    resources, clock, engine = disk_watch("/mnt/nas")
+    [(_, title)] = await disk_round(resources, engine)
+    assert title.endswith("disk /mnt/nas is 95% full")
+
+    def now_titled() -> str:
+        [incident] = engine.store.list_incidents()
+        return incident.title
+
+    disks.free = 60
+    assert await disk_round(resources, engine) == []
+    assert now_titled().endswith("is 95% full")  # another number is the same problem
+
+    disks.release["/mnt/nas"] = threading.Event()  # full, then hangs
+    await disk_round(resources, engine)
+    clock.now += 60
+    assert await disk_round(resources, engine) == []  # one incident, no second push
+    assert now_titled().endswith("disk /mnt/nas does not answer")
+
+    disks.let_go()  # hangs, comes back and is full
+    await settled(resources.reader)
+    disks.release.clear()
+    assert await disk_round(resources, engine) == []
+    assert now_titled().endswith("disk /mnt/nas is 94% full")
+
+
+async def test_a_reopened_disk_incident_names_the_new_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    disks = SlowDisks(monkeypatch)
+    resources, _, engine = disk_watch("/gone/backup")
+    await disk_round(resources, engine)
+    disks.free = 50
+    path_is_back = SimpleNamespace(f_blocks=1000, f_frsize=4096, f_bavail=500, f_bfree=500)
+    monkeypatch.setattr(os, "statvfs", lambda path: path_is_back)
+    await disk_round(resources, engine)
+    path_is_back.f_bavail = path_is_back.f_bfree = 50
+    await disk_round(resources, engine)
+    [incident] = engine.store.list_incidents()
+    assert incident.title.endswith("disk /gone/backup is 95% full")
+
+
+def test_a_call_that_returns_after_the_stop_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    disks = SlowDisks(monkeypatch, "/mnt/stopped")
+    crashed: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", crashed.append)
+
+    async def read_once() -> None:
+        await VitalsReader(["/mnt/stopped"]).read(disk_wait_s=0.01)
+
+    asyncio.run(read_once())  # the loop is closed now, the thread is still in statvfs
+    [thread] = [t for t in threading.enumerate() if t.name == "statvfs /mnt/stopped"]
+    assert thread.daemon
+    disks.let_go()
+    thread.join(30)
+    assert not thread.is_alive() and crashed == []
+
+
+async def test_a_bug_while_reading_a_disk_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(path: str) -> None:
+        raise TypeError("a bug")
+
+    monkeypatch.setattr(os, "statvfs", broken)
+    reader = VitalsReader(["/"])
+    v = await reader.read()
+    assert [p.kind for p in v.disk_problems] == ["waiting"]  # not passed off as a disk problem
+    assert "reading disk / failed" in caplog.text
+
+
+async def test_the_check_and_the_dashboard_share_one_call_per_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disks = SlowDisks(monkeypatch, "/mnt/nas")
+    config = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        detectors={"resources": {"disks": ["/mnt/nas"]}},  # type: ignore[arg-type]
+    )
+    async with httpx.AsyncClient() as client:
+        monitor = Monitor(config, Store(":memory:"), client)
+        [resources] = [d for d in monitor.detectors if isinstance(d, ResourcesDet)]
+        await asyncio.gather(
+            monitor.vitals_reader.read(disk_wait_s=0.05), resources.reader.read(disk_wait_s=0.05)
+        )
+        disks.let_go()
+        await settled(resources.reader)
+    assert disks.calls["/mnt/nas"] == 1
+
+
+def test_the_daily_summary_names_a_disk_that_does_not_answer() -> None:
+    v = Vitals(
+        ts=utcnow(), cpu_percent=None, load=None, cpu_count=1,
+        memory_total_bytes=None, memory_used_bytes=None, memory_percent=None,
+        disks=[], gpus=[], uptime_s=None, last_switch=None,
+        disk_problems=[DiskProblem(path="/mnt/nas", kind="no-answer", reason="does not answer")],
+    )  # fmt: skip
+    _, body, data = digest.build(
+        Store(":memory:"), utcnow(), vitals=v, certs={}, cert_warn_days=14, disk_warn_percent=90
+    )
+    assert "Disks: /mnt/nas does not answer" in body
+    assert data["warnings"] == ["disk /mnt/nas does not answer"]

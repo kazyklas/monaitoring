@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..config import ResourcesDetector as ResourcesSettings
+from ..disks import DiskProblem
 from ..host import Journal, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
@@ -21,6 +22,24 @@ from .pressure import MEMORY_MARKER
 OOM_SOURCE = "oom"
 OOM_TTL_S = 1800  # an OOM kill is an event: its incident closes quietly after 30 min
 _KILLED = re.compile(r"Killed process (\d+) \(([^)]{1,64})\)")
+
+
+def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
+    """A path that hangs or cannot be read, under the same key as a full disk. One that has
+    not answered yet says nothing: not fine, and not broken."""
+    return [
+        Signal(
+            source="disk",
+            subject=p.path,
+            status=SignalStatus.FAILING,
+            message=f"disk {p.path} {p.reason}",
+            severity=Severity.MAJOR,
+            ts=now,
+            retitle=True,
+        )
+        for p in problems
+        if p.kind != "waiting"
+    ]
 
 
 class ResourcesDetector:
@@ -67,8 +86,10 @@ class ResourcesDetector:
                     ts=now,
                     cause_marker="disk-full" if full else None,
                     details={"percent": d.percent, "total_bytes": d.total_bytes},
+                    retitle=True,
                 )
             )
+        out += _disk_problems(v.disk_problems, now)
         if v.memory_percent is not None:
             high = v.memory_percent > self.cfg.memory_percent
             if not high:

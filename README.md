@@ -8,7 +8,7 @@ once per problem.
 ## What it does
 
 - **Detects** failed and crash-looping systemd units, journal errors, failing HTTP probes,
-  DNS, containers, full disks, memory, swap and system pressure, GPU heat, OOM kills,
+  DNS, containers, full or hanging disks, memory, swap and system pressure, GPU heat, OOM kills,
   expiring TLS certificates and network loss. Plain code, no AI. Caddy and Traefik routes
   become probes on their own.
 - **Folds** signals into one incident per watched thing, with reopen, flapping and

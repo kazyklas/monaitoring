@@ -120,6 +120,8 @@ export interface Vitals {
   memory_used_bytes: number | null;
   memory_percent: number | null;
   disks: Disk[];
+  /** Watched paths that are not in `disks`: no answer, or cannot be read. */
+  disk_problems?: { path: string; kind: "waiting" | "no-answer" | "error"; reason: string }[];
   gpus: Gpu[];
   uptime_s: number | null;
   last_switch: string | null;

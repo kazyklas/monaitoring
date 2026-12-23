@@ -59,6 +59,9 @@ class Signal(BaseModel):
     # A problem that already existed when monaitoring started (the systemd scan's first
     # pass). Recorded as usual, but announced in one summary push instead of one push each.
     baseline: bool = False
+    # For a subject with different problems under one key (a disk: full, or no answer): the
+    # incident's title follows the problem, so that a later push does not name the old one.
+    retitle: bool = False
 
     @property
     def key(self) -> str:
