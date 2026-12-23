@@ -537,8 +537,8 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
               <tr><td><code>admin_token_file</code></td><td><code>&lt;state_dir&gt;/admin-token</code></td><td>Token for state-changing calls; generated on first start.</td></tr>
               <tr><td><code>hook_token_file</code></td><td><code>&lt;state_dir&gt;/hook-token</code></td><td>Token the <code>OnFailure=</code> hook uses; generated.</td></tr>
               <tr><td><code>trusted_proxies</code></td><td><code>[]</code></td><td>IPs or CIDRs of reverse proxies allowed to assert an identity.</td></tr>
-              <tr><td><code>identity_header</code></td><td>none</td><td>Header carrying the user, for example <code>Remote-User</code> or <code>Tailscale-User-Login</code>. Needs <code>trusted_proxies</code>.</td></tr>
-              <tr><td><code>proxy_secret_file</code></td><td><code>&lt;state_dir&gt;/proxy-secret</code></td><td>Secret the proxy must send as <code>X-Monaitoring-Proxy-Secret</code>; generated.</td></tr>
+              <tr><td><code>identity_header</code></td><td>none</td><td>Header in which your proxy sends the user name, for example <code>Remote-User</code>. An empty one is no login. Needs <code>trusted_proxies</code>. See <a href="#proxy">reverse proxy</a> for complete examples.</td></tr>
+              <tr><td><code>proxy_secret_file</code></td><td><code>&lt;state_dir&gt;/proxy-secret</code></td><td>Secret the proxy must send as <code>X-Monaitoring-Proxy-Secret</code>; generated when <code>identity_header</code> is set. <a href="#proxy-secret">How it gets to the proxy</a>.</td></tr>
             </tbody>
           </table></div>
 
@@ -1748,29 +1748,155 @@ curl -X POST http://127.0.0.1:9130/api/events \
           <p><b>Do not send secrets.</b> What you send is shown on the dashboard, which needs no login to read, and goes out in pushes. monaitoring removes the usual shapes only (such as <code>password=...</code> or a password in a URL) from <code>message</code> and <code>details</code>. A secret with no such shape gets through, unless it is in one of the <code>redact.files</code>. <code>subject</code> is never changed, so put nothing secret in it.</p>
 
           <h2 id="proxy">Behind a reverse proxy</h2>
-          <p><code>server.allowed_hosts</code> adds the proxy's public name; the loopback names always stay allowed so the hook keeps working. To let the proxy authenticate users (Tailscale, Authelia):</p>
-<div class="code"><pre data-lang="yaml">server:
-  allowed_hosts: [monaitoring.example.org]
+          <p>A reverse proxy can put monaitoring on a public name and ask for a login. monaitoring then records who acknowledged or resolved an incident, and nobody has to paste the admin token. Everybody who can log in at your proxy can do everything.</p>
+          <p>First tell monaitoring about the proxy, and restart it:</p>
+<div class="code"><pre id="proxy-config" data-lang="yaml">server:
+  allowed_hosts: [monaitoring.example.org]   # the public name
 auth:
-  trusted_proxies: [127.0.0.1]
-  identity_header: Remote-User</pre></div>
+  trusted_proxies: [127.0.0.1]               # the address of the proxy
+  identity_header: Remote-User               # where the proxy puts the user name</pre></div>
           <p>
-            Identity is trusted only when <b>all three</b> hold: the TCP peer is in <code>trusted_proxies</code>, the
-            request carries <code>X-Monaitoring-Proxy-Secret</code> with the secret from
-            <code>&lt;state_dir&gt;/proxy-secret</code> (created on first start), and the identity header is set. The secret
-            stops other local processes from claiming an identity. <code>X-Forwarded-For</code> is deliberately ignored; the
-            peer address is always the real TCP peer. Your proxy must also <b>strip any identity header the client sends itself</b>. With Caddy:
+            monaitoring believes the user name only when <b>all three</b> hold: the connection comes from an address in
+            <code>trusted_proxies</code>, the request carries the proxy secret in <code>X-Monaitoring-Proxy-Secret</code>,
+            and the header <code>Remote-User</code> is not empty. The secret stops other programs on the machine from
+            claiming a name. <code>X-Forwarded-For</code> is ignored. The proxy must set <code>Remote-User</code> itself,
+            so that it replaces whatever the client sent. All examples below do. If your proxy runs in a container with its
+            own network, monaitoring sees the container's address, and <code>server.listen</code> must be an address the
+            container can reach (everybody who reaches it can read the dashboard).
           </p>
-          <div class="code">
-            <div class="code-head"><span>Caddyfile</span></div>
-<pre>monaitoring.example.org {
+
+          <h3 id="proxy-secret">How the secret gets to your proxy</h3>
+          <p>
+            monaitoring creates the secret in <code>&lt;state_dir&gt;/proxy-secret</code> (usually
+            <code>/var/lib/monaitoring/proxy-secret</code>) when it starts with <code>identity_header</code> set. Only the
+            <code>monaitoring</code> user (and root) can read it. So start monaitoring first, then give the secret to the
+            proxy.
+          </p>
+          <p><b>Caddy as a systemd service.</b> Run <code>sudo systemctl edit caddy</code> and add:</p>
+<div class="code"><pre id="proxy-caddy-dropin" data-lang="ini">[Service]
+SetCredential=monaitoring-proxy-secret:
+LoadCredential=monaitoring-proxy-secret:/var/lib/monaitoring/proxy-secret</pre></div>
+          <p>
+            Then run <code>sudo systemctl restart caddy</code> (a reload is not enough). systemd hands Caddy a private copy,
+            and the Caddyfiles below read it. Nobody has to paste the secret. The <code>SetCredential=</code> line is for the
+            wrong order: if the file does not exist yet, Caddy still starts, with an empty secret. Logins are then refused
+            until you restart Caddy again. Without that line Caddy would not start at all, with all your other sites.
+            On NixOS set the same two lines in <code>systemd.services.caddy.serviceConfig</code>.
+          </p>
+          <p>
+            <b>Caddy in a container, or started another way:</b> set the environment variable
+            <code>MONAITORING_PROXY_SECRET</code> for Caddy and write <code>{env.MONAITORING_PROXY_SECRET}</code> in place of
+            the <code>{file....}</code> text below. With the <a href="#install-container">compose file</a>,
+            <code>podman compose exec monaitoring cat /data/proxy-secret</code> prints the secret.
+          </p>
+          <p>nginx and Traefik are explained with their examples. The examples are tested with Caddy 2.11, nginx 1.30 and Traefik 3.8.</p>
+
+          <h3 id="proxy-caddy">Caddy with a password</h3>
+          <p>Make the password hash with <code>caddy hash-password</code> and put it in place of <code>PASSWORD_HASH</code>.</p>
+<div class="code">
+  <div class="code-head"><span>Caddyfile</span></div>
+<pre id="proxy-caddy-basic">monaitoring.example.org {
+    basic_auth {
+        alice PASSWORD_HASH
+    }
     reverse_proxy 127.0.0.1:9130 {
-        header_up -Remote-User
         header_up Remote-User {http.auth.user.id}
-        header_up X-Monaitoring-Proxy-Secret {env.MONAITORING_PROXY_SECRET}
+        header_up X-Monaitoring-Proxy-Secret {file./run/credentials/caddy.service/monaitoring-proxy-secret}
     }
 }</pre>
-          </div>
+</div>
+          <p><code>header_up Remote-User ...</code> replaces whatever the client sent. Do not add <code>header_up -Remote-User</code>: Caddy deletes after it sets, so the name would never arrive. Keep the <code>basic_auth</code> block: without a login step Caddy sends the text <code>{http.auth.user.id}</code> itself as the name, which monaitoring refuses.</p>
+
+          <h3 id="proxy-authelia">Caddy with Authelia</h3>
+          <p><code>127.0.0.1:9091</code> is the address of Authelia. Authelia itself must know your domain; see its documentation.</p>
+<div class="code">
+  <div class="code-head"><span>Caddyfile</span></div>
+<pre id="proxy-caddy-authelia">monaitoring.example.org {
+    route {
+        request_header -Remote-User
+        forward_auth 127.0.0.1:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User
+        }
+        reverse_proxy 127.0.0.1:9130 {
+            header_up X-Monaitoring-Proxy-Secret {file./run/credentials/caddy.service/monaitoring-proxy-secret}
+        }
+    }
+}</pre>
+</div>
+          <p>Keep the <code>route</code> block. It makes Caddy work from top to bottom: first it removes a <code>Remote-User</code> that the client sent, then it takes the name from Authelia. Without <code>route</code>, Caddy would remove the name after Authelia has set it.</p>
+
+          <h3 id="proxy-nginx">nginx with a password</h3>
+          <p>Write the secret to a file that only root can read:</p>
+<div class="code"><pre id="proxy-nginx-secret" data-lang="sh">sudo sh -c 'umask 077; printf "proxy_set_header X-Monaitoring-Proxy-Secret \"%s\";\n" "$(cat /var/lib/monaitoring/proxy-secret)" &gt; /etc/nginx/monaitoring-proxy-secret.conf'</pre></div>
+          <p>Make the password file with <code>htpasswd -c /etc/nginx/monaitoring.htpasswd alice</code> (package <code>apache2-utils</code> or <code>httpd-tools</code>). nginx's user must be able to read it. Then put this into the <code>http</code> block, with your names and certificate:</p>
+<div class="code">
+  <div class="code-head"><span>nginx</span></div>
+<pre id="proxy-nginx-site">server {
+    listen 443 ssl;
+    server_name monaitoring.example.org;
+    ssl_certificate     /etc/ssl/certs/monaitoring.example.org.pem;
+    ssl_certificate_key /etc/ssl/private/monaitoring.example.org.key;
+
+    auth_basic           "monaitoring";
+    auth_basic_user_file /etc/nginx/monaitoring.htpasswd;
+
+    location / {
+        proxy_pass http://127.0.0.1:9130;
+        proxy_set_header Host $http_host;
+        proxy_set_header Remote-User $remote_user;
+        include /etc/nginx/monaitoring-proxy-secret.conf;
+
+        # Live updates: pass them on at once and keep the connection open.
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }
+}</pre>
+</div>
+          <p>Keep the <code>Host</code> line: without it monaitoring refuses every button with <code>403</code>. <code>proxy_set_header Remote-User</code> replaces whatever the client sent.</p>
+
+          <h3 id="proxy-traefik">Traefik with a password</h3>
+          <p>Give Traefik the secret as an environment variable:</p>
+<div class="code"><pre id="proxy-traefik-env" data-lang="sh">sudo sh -c 'umask 077; printf "MONAITORING_PROXY_SECRET=%s\n" "$(cat /var/lib/monaitoring/proxy-secret)" &gt; /etc/traefik/monaitoring.env'</pre></div>
+          <p>For a systemd service run <code>sudo systemctl edit traefik</code>, add the two lines below and restart Traefik. In a container, pass the same file with <code>env_file</code>. The <code>-</code> lets Traefik start also when the file is missing.</p>
+<div class="code"><pre id="proxy-traefik-dropin" data-lang="ini">[Service]
+EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
+          <p>Then add this file to Traefik's <a href="https://doc.traefik.io/traefik/reference/install-configuration/providers/others/file/">file provider</a>. <code>htpasswd -nB alice</code> prints the line with the password hash. <code>websecure</code> is the name of your HTTPS entry point.</p>
+<div class="code">
+  <div class="code-head"><span>dynamic.yml</span></div>
+<pre id="proxy-traefik-file">http:
+  routers:
+    monaitoring:
+      rule: Host(`monaitoring.example.org`)
+      entryPoints: [websecure]
+      middlewares: [monaitoring-login, monaitoring-secret]
+      service: monaitoring
+      tls: {}
+  middlewares:
+    monaitoring-login:
+      basicAuth:
+        headerField: Remote-User
+        users:
+          - "alice:PASSWORD_HASH"
+    monaitoring-secret:
+      headers:
+        customRequestHeaders:
+          X-Monaitoring-Proxy-Secret: '{{ env "MONAITORING_PROXY_SECRET" }}'
+  services:
+    monaitoring:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:9130</pre>
+</div>
+
+          <h3 id="proxy-limits">What does not work</h3>
+          <ul>
+            <li><b>Tailscale Serve</b> cannot send an extra header, so its login cannot be used. Use the admin token instead: paste it once per browser under Settings.</li>
+            <li><b>A saved admin token together with a password at the proxy.</b> With a login at the proxy you need no token. The browser can send only one of the two, so a saved token takes the place of the password and the proxy refuses every button. Remove the token under Settings.</li>
+            <li><b>Programs that send a token</b>, such as <a href="#app-events">your apps</a>, cannot pass a password at the proxy. Let them talk to monaitoring directly.</li>
+          </ul>
           <p>Set <code>base_url</code> on your notifiers to the public URL so pushes link straight to the incident.</p>
 
           <h2 id="cli">CLI</h2>
@@ -1822,7 +1948,15 @@ auth:
           <p>An empty mount point that exists but has nothing mounted on it shows the disk below it. monaitoring cannot tell that apart.</p>
           <p>With some FUSE file systems, a hung drive can hold on to a program that asked it something. monaitoring still shuts down within seconds, but its process may stay in the process list, and <code>systemctl stop</code> may take long, until the drive answers, the FUSE program ends, or you run <code>umount -f</code> on the drive as root.</p>
           <h4>Actions return 401</h4>
-          <p>Paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings, or check that your proxy sends the proxy secret and that its address is in <code>trusted_proxies</code>.</p>
+          <p>Without a proxy login: paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings. With a <a href="#proxy">proxy login</a>, the message says more:</p>
+          <ul>
+            <li><b>"the proxy sent no user name in Remote-User"</b> (your header name): the proxy asks for no login, or does not pass the name on. Compare your config with the <a href="#proxy">examples</a>.</li>
+            <li><b>"the proxy sent ... instead of a user name"</b>, for example <code>{http.auth.user.id}</code> or <code>(null)</code>: the config passes a variable on, but has no login step that fills it. Add the login, as in the <a href="#proxy">examples</a>.</li>
+            <li><b>"the proxy sent more than one user name"</b>: the client sent the header too, and the proxy added a second one. The proxy must replace the header, as in the <a href="#proxy">examples</a>.</li>
+            <li><b>"the proxy's address ... is not in auth.trusted_proxies"</b>: add that address and restart monaitoring.</li>
+            <li><b>"admin token required" or "Needs the admin token"</b>: the proxy secret is missing or wrong, or the config has no <code>identity_header</code>. A wrong or empty secret is in the log once (<code>proxy login refused</code>). <a href="#proxy-secret">Give the proxy the secret</a> again and restart the proxy.</li>
+            <li><b>"Refused before monaitoring"</b>, or the browser asks for the password again and again: a saved admin token takes the place of the proxy's password. Remove it under Settings.</li>
+          </ul>
           <h4>Resolve returns 409</h4>
           <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
           <h4>"monaitoring cannot see systemd" (systemd is not watched)</h4>

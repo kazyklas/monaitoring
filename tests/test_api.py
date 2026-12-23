@@ -71,7 +71,11 @@ async def app(tmp_path: Path, hits: Hits) -> AsyncIterator[FastAPI]:
         yield application
 
 
-def client(app: FastAPI, host: str = "127.0.0.1", headers: dict[str, str] | None = None):  # type: ignore[no-untyped-def]
+def client(  # type: ignore[no-untyped-def]
+    app: FastAPI,
+    host: str = "127.0.0.1",
+    headers: dict[str, str] | list[tuple[str, str]] | None = None,
+):
     transport = httpx.ASGITransport(app=app, client=(host, 12345))
     return httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers)
 
@@ -214,16 +218,16 @@ async def test_unknown_host_header_is_refused(app: FastAPI) -> None:
 async def test_trusted_proxy_identity_header(tmp_path: Path) -> None:
     config = make_config(
         tmp_path,
-        auth=AuthConfig(trusted_proxies=["10.0.0.0/8"], identity_header="Tailscale-User-Login"),
+        auth=AuthConfig(trusted_proxies=["10.0.0.0/8"], identity_header="Remote-User"),
     )
     application = create_app(config, start_background=False, store=Store(":memory:"))
     async with application.router.lifespan_context(application):
         await application.state.monitor.emit(_signal())
         secret = (tmp_path / "proxy-secret").read_text().strip()
-        who = {"Tailscale-User-Login": "tomas@example.com", "X-Monaitoring-Proxy-Secret": secret}
+        who = {"Remote-User": "alice@example.com", "X-Monaitoring-Proxy-Secret": secret}
         async with client(application, "203.0.113.9", who) as c:  # not a trusted proxy
             assert (await c.post("/api/incidents/1/ack")).status_code == 401
-        async with client(application, "10.1.2.3", {"Tailscale-User-Login": "x"}) as c:  # no secret
+        async with client(application, "10.1.2.3", {"Remote-User": "x"}) as c:  # no secret
             assert (await c.post("/api/incidents/1/ack")).status_code == 401
         async with client(
             application, "10.1.2.3", {**who, "X-Monaitoring-Proxy-Secret": "no"}
@@ -232,7 +236,104 @@ async def test_trusted_proxy_identity_header(tmp_path: Path) -> None:
         async with client(application, "10.1.2.3", {"X-Monaitoring-Proxy-Secret": secret}) as c:
             assert (await c.post("/api/incidents/1/ack")).status_code == 401  # no identity
         async with client(application, "10.1.2.3", who) as c:
-            assert (await c.post("/api/incidents/1/ack")).json()["ack_by"] == "tomas@example.com"
+            assert (await c.post("/api/incidents/1/ack")).json()["ack_by"] == "alice@example.com"
+
+
+REFUSED = "admin token required"
+
+
+async def test_the_users_own_proxy_is_told_why_the_login_is_refused(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = make_config(
+        tmp_path,
+        auth=AuthConfig(trusted_proxies=["10.0.0.0/8"], identity_header="Remote-User"),
+    )
+    application = create_app(config, start_background=False, store=Store(":memory:"))
+    ack = "/api/incidents/1/ack"
+
+    async def refusal(ip: str, headers: dict[str, str]) -> str:
+        async with client(application, ip, headers) as c:
+            response = await c.post(ack)
+            assert response.status_code == 401
+            return str(response.json()["detail"])
+
+    async with application.router.lifespan_context(application):
+        await application.state.monitor.emit(_signal())
+        secret = (tmp_path / "proxy-secret").read_text().strip()
+        right = {"X-Monaitoring-Proxy-Secret": secret}
+        # Missing, empty (Caddy with nobody logged in) and only spaces are all no login.
+        for name in ({}, {"Remote-User": ""}, {"Remote-User": "   "}, {"Remote_User": "root"}):
+            why = await refusal("10.1.2.3", {**right, **name})
+            assert "the proxy sent no user name in Remote-User" in why
+        why = await refusal("203.0.113.9", {**right, "Remote-User": "bob"})
+        assert "203.0.113.9" in why and "auth.trusted_proxies" in why
+        # Without the right secret the answer says nothing, so it cannot be used to guess.
+        guesses = ({}, {"X-Monaitoring-Proxy-Secret": ""}, {"X-Monaitoring-Proxy-Secret": "g" * 20})
+        for guess in guesses:
+            for ip in ("10.1.2.3", "203.0.113.9"):
+                for name in ({}, {"Remote-User": "bob"}):
+                    assert await refusal(ip, {**guess, **name}) == REFUSED
+    lines = [r.getMessage() for r in caplog.records if r.name == "monaitoring.auth"]
+    refused = [line for line in lines if "refused" in line]
+    assert len(refused) == 3, refused  # one per reason, not one per request
+    assert not any("g" * 20 in line or secret in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "sent",
+    ["{http.auth.user.id}", "{user}", "%{REMOTE_USER}s", "%{REMOTE_USER}e", "(null)"],
+)
+async def test_a_text_that_is_no_user_name_is_no_login(tmp_path: Path, sent: str) -> None:
+    """Caddy without a login step sends the placeholder itself, Apache `(null)`."""
+    config = make_config(
+        tmp_path,
+        auth=AuthConfig(trusted_proxies=["10.0.0.0/8"], identity_header="Remote-User"),
+    )
+    application = create_app(config, start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application):
+        await application.state.monitor.emit(_signal())
+        secret = (tmp_path / "proxy-secret").read_text().strip()
+        headers = {"X-Monaitoring-Proxy-Secret": secret, "Remote-User": sent}
+        async with client(application, "10.1.2.3", headers) as c:
+            response = await c.post("/api/incidents/1/ack")
+            assert response.status_code == 401
+            assert f"the proxy sent {sent} instead of a user name" in response.json()["detail"]
+        for name in ("bob", "a{b}", "bob (admin)", "{half"):
+            headers["Remote-User"] = name
+            async with client(application, "10.1.2.3", headers) as c:
+                assert (await c.post("/api/incidents/1/ack")).json()["ack_by"] == name
+
+
+async def test_two_user_names_in_one_request_are_no_login(tmp_path: Path) -> None:
+    """A proxy that adds its header to the one of the client: either name could be forged."""
+    config = make_config(
+        tmp_path,
+        auth=AuthConfig(trusted_proxies=["10.0.0.0/8"], identity_header="Remote-User"),
+    )
+    application = create_app(config, start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application):
+        await application.state.monitor.emit(_signal())
+        secret = (tmp_path / "proxy-secret").read_text().strip()
+
+        async def ack(*names: str) -> httpx.Response:
+            headers = [("X-Monaitoring-Proxy-Secret", secret)]
+            headers += [("Remote-User", name) for name in names]
+            async with client(application, "10.1.2.3", headers) as c:
+                return await c.post("/api/incidents/1/ack")
+
+        for names in (("root", "bob"), ("bob", "root"), ("", "bob")):
+            response = await ack(*names)
+            assert response.status_code == 401, names
+            assert "more than one user name in Remote-User" in response.json()["detail"]
+        assert (await ack("bob", "bob")).json()["ack_by"] == "bob"  # sent twice, no doubt
+
+
+async def test_the_proxy_reasons_need_an_identity_header_in_the_config(tmp_path: Path) -> None:
+    application = create_app(make_config(tmp_path), start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application):
+        async with client(application, "10.1.2.3", {"X-Monaitoring-Proxy-Secret": "x"}) as c:
+            assert (await c.post("/api/incidents/1/ack")).json()["detail"] == REFUSED
 
 
 def _signal():  # type: ignore[no-untyped-def]

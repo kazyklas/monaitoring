@@ -143,7 +143,8 @@
 ## State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
 ## creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.
 ## The proxy must send the secret in <state_dir>/proxy-secret as X-Monaitoring-Proxy-Secret
-## and strip any identity header a client sends itself (see the website docs, "Reverse proxy").
+## and set the identity header itself, replacing what a client sent. Complete examples for
+## Caddy, Authelia, nginx and Traefik: the website docs, "Behind a reverse proxy".
 #auth:
 #  trusted_proxies: [127.0.0.1]
 #  identity_header: Remote-User

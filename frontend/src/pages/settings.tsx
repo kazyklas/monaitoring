@@ -65,7 +65,7 @@ export function SettingsPage() {
           <label className="flex flex-col gap-1">
             <span className="text-fg-2">
               Admin token (from <code className="num">&lt;state_dir&gt;/admin-token</code>), stored in
-              this browser only. Not needed behind a trusted proxy.
+              this browser only. Behind a proxy that asks for a login, leave it empty.
             </span>
             <div className="flex gap-2">
               <input
