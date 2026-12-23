@@ -265,6 +265,54 @@ async def test_rows_of_an_older_version_are_redacted_once(tmp_path: Path) -> Non
     assert password not in _dump(path)
 
 
+async def test_a_v12_database_is_cleaned_again_with_the_new_rules(tmp_path: Path) -> None:
+    """Rows stored since the first cleanup can hold what the redactor did not know then."""
+    key = "glpat" + "-" + "a" * 20
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:12]:
+        conn.executescript(step)
+    conn.execute("DELETE FROM cleanups")  # the first cleanup finished long ago
+    conn.execute("PRAGMA user_version=12")
+    now = "2026-12-22T11:42:00.000000+00:00"
+    unit = "nightly.service"
+    first, later = f"{unit}: unit failed", f"push with {key} failed"
+    conn.execute(
+        "INSERT INTO incidents(id, fingerprint, title, severity, state, opened_at, down_since,"
+        " last_signal_at) VALUES (1,'f',?,'major','open',?,?,?)",
+        (f"{unit}: {later}", now, now, now),
+    )
+    conn.execute("INSERT INTO incident_subjects VALUES (1,'k',?,1,?,?,?)", (unit, now, later, now))
+    for text in (first, later):
+        conn.execute(
+            "INSERT INTO signals(ts, source, subject, status, severity, message, fingerprint,"
+            " details, incident_id) VALUES (?,'s',?,'failing','major',?,'f','{}',1)",
+            (now, unit, text),
+        )
+    conn.execute("INSERT INTO evidence VALUES (1,'unit_logs',?,1,?)", (later, now))
+    conn.execute(
+        "INSERT INTO messages(incident_id, ts, role, text) VALUES (1,?,'u',?)", (now, later)
+    )
+    result = {"summary": later, "affected": [unit]}
+    conn.execute(
+        "INSERT INTO diagnoses(incident_id, tier, provider, model, started_at, status, error,"
+        " result, tool_calls) VALUES (1,1,'p','m',?,'ok',?,?,?)",
+        (now, later, json.dumps(result), json.dumps([{"arguments": {"q": later}}])),
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert store.cleanup_pending("redact") and store.cleanup_pending("vacuum")
+    scrub_live(store, Redactor())
+    await scrub_history(store, Redactor)
+    # The title followed a later problem; it stays that problem's, without the key.
+    assert store.get_incident(1).title == f"{unit}: push with «redacted:token» failed"
+    store.close()
+    dump = _dump(path)
+    assert key not in dump and key.encode() not in _raw_bytes(tmp_path)
+
+
 async def test_a_failed_vacuum_is_retried_alone(tmp_path: Path) -> None:
     path = tmp_path / "m.db"
     _old_database(path, "correct-horse-battery")

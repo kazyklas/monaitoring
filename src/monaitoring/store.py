@@ -286,6 +286,10 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (notifier, incident_id)
     );
     """,
+    # v13: the redactor knows many more secrets, so the stored rows are cleaned once more.
+    """
+    INSERT OR IGNORE INTO cleanups VALUES ('redact'), ('vacuum');
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)

@@ -319,3 +319,23 @@ def test_report_says_in_one_line_that_it_cannot_read_the_token(
     [line] = capsys.readouterr().err.splitlines()
     assert str(missing) in line and "No such file or directory" in line
     assert "first start" in line
+
+
+def test_check_config_says_what_a_redact_file_removes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = tmp_path / "app.env"
+    env.write_text("LOG_LEVEL=warning\nDB_PASSWORD=not-a-real-value\nPORT=8080\n")
+    config = tmp_path / "config.yaml"
+    config.write_text(f"redact:\n  files: [{env}, {tmp_path / 'absent'}]\n")
+    with pytest.raises(SystemExit) as done:
+        main(["check-config", str(config)])
+    assert done.value.code == 0  # a file that cannot be read is a warning, not an error
+    out, err = capsys.readouterr()
+    assert (
+        "redact: app.env: 1 value is removed everywhere; not removed: LOG_LEVEL "
+        "(redact.values_from_all_keys removes them too); "
+        "not removed, shorter than 6 characters: PORT"
+    ) in out
+    assert "not-a-real-value" not in out + err
+    assert "cannot be read" in err

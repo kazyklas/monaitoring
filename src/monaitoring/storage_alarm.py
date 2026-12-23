@@ -183,7 +183,7 @@ async def open_store(
     running monitor sends them the all-clear.
     """
     path = config.server.state_dir / "monaitoring.db"
-    redact = Redactor.from_files(config.redact.files)
+    redact = Redactor.from_config(config)
     state = _NotOpen()
     alarm: StorageAlarm | None = None
     own: httpx.AsyncClient | None = None
