@@ -49,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["debian:12", "ubuntu:24.04", "almalinux:9", "fedora:latest"]
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04", "almalinux:9", "fedora:latest"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

@@ -171,7 +171,7 @@
           <h2 id="requirements">Requirements</h2>
           <ul>
             <li>Linux with <b>systemd</b> (the systemd, journal and OOM detectors use D-Bus and journald; the others work anywhere).</li>
-            <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module. You do not have to install Python yourself: <code>uv</code> takes your system's if it is new enough, and else downloads one (Debian 12, Ubuntu 22.04 and RHEL 9 are too old). Tested with 3.12 to 3.15. See <a href="#install-systemd">systemd service</a> for where it goes.</li>
+            <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module. Tested with 3.12 to 3.15. For the <a href="#install-systemd">systemd service</a> you do not have to install Python: <code>uv</code> brings its own (3.14, about 100 MB). Your system's Python is not used, so an upgrade of the distribution cannot break the service.</li>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
             <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
@@ -394,16 +394,21 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre id="install-uv" data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh</pre>
+<pre id="install-uv" data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh |
+  sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh</pre>
           </div>
           <p>
-            <b>2. Install monaitoring.</b> The three variables say where things go. <code>uv</code> takes your system's
-            Python if it is new enough, and else downloads one.
+            <b>2. Install monaitoring.</b> The first command gets Python 3.14 for the service, the second installs
+            monaitoring on it. The variables say where things go. Run both commands: because of the first one, a later
+            <a href="#systemd-update">update</a> of Python reaches the service. If <code>uv</code> answers
+            "unexpected argument", it is too old: run step 1 again.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre id="install-monaitoring" data-lang="sh">sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool install monaitoring</pre>
+<pre id="install-monaitoring" data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring</pre>
           </div>
           <p><b>3. Set it up.</b> Get the files from the repository:</p>
           <div class="code">
@@ -459,20 +464,25 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool install 'monaitoring[anthropic,apprise]'
+<pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool install --managed-python --python 3.14 'monaitoring[anthropic,apprise]'
 sudo systemctl restart monaitoring</pre>
           </div>
 
           <h4 id="systemd-update">Update</h4>
           <p>
-            Use the same three variables. Without them <code>uv</code> answers that monaitoring is not installed. The
-            last line shows the version that is installed now. Extras are kept.
+            This updates Python 3.14 and then monaitoring. Use the same variables. Without them <code>uv</code>
+            answers that monaitoring is not installed. The last line shows the version that is installed now. Extras
+            are kept. (Installed with an older version of these docs? Then see
+            <a href="#exec-203"><code>status=203/EXEC</code></a> first.)
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre id="install-update" data-lang="sh">sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool upgrade monaitoring
+<pre id="install-update" data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin --upgrade 3.14
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool upgrade monaitoring
 sudo systemctl restart monaitoring
 monaitoring --version</pre>
           </div>
@@ -480,6 +490,15 @@ monaitoring --version</pre>
             <code>uv</code> does not update the unit files. Copy them again from a new checkout when they have changed
             (<a href="#onfailure">the report unit too</a>).
           </p>
+          <p>
+            An older Python stays in <code>/opt/monaitoring/python</code> after it was updated, about 100 MB each time.
+            <code>ls /opt/monaitoring/python</code> shows them. Remove an old one only <em>after</em> the update and the
+            restart, because removing the one in use stops the service. Put your old version number in place of <code>3.14.9</code>:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python uninstall 3.14.9</pre>
+          </div>
 
           <h4 id="systemd-remove">Remove</h4>
           <p>This stops the service and removes the program, its Python and the units:</p>
@@ -490,8 +509,9 @@ sudo rm -rf /etc/systemd/system/monaitoring.service /etc/systemd/system/monaitor
   /etc/systemd/system/monaitoring-report@.service /etc/systemd/system/monaitoring-report@.service.d \
   /etc/systemd/system/service.d/10-monaitoring.conf
 sudo systemctl daemon-reload
-sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool uninstall monaitoring
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool uninstall monaitoring
 sudo rm -rf /opt/monaitoring              # the Python that uv leaves behind</pre>
           </div>
           <p>Your config and the history of incidents are still there. To delete them and the user too:</p>
@@ -535,11 +555,11 @@ sudo systemctl daemon-reload</pre>
           </div>
           <ul>
             <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user, so it can read the <code>root:monaitoring 0640</code> config (install the sysusers file first). It reads only <code>server.listen</code> and <code>server.port</code> from it, so a mistake elsewhere in the config does not break the hook; if the file cannot be read at all, it warns and tries <code>http://127.0.0.1:9130</code>.</li>
-            <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code>, handed over with <code>LoadCredential=</code>. Reaching the port is never enough to inject a failure.</li>
+            <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code> at its first start. The report unit reads that file (<code>--token-file</code>), as the same user. If you set <code>auth.hook_token_file</code> or another state folder, change the path in the unit. Reaching the port is never enough to inject a failure.</li>
             <li>A report that fails is not reported in turn, and <code>CollectMode=inactive-or-failed</code> keeps it out of <code>systemctl --failed</code>.</li>
             <li>monaitoring also scans systemd over D-Bus every 30 seconds, so units that failed while it was down (or early in boot, before the token existed) are still reported, healed units are cleared, and services that keep restarting are found by their restart count (3 restarts in 10 minutes).</li>
             <li>The report says how the unit ended, for example "exited with code 1", "ran out of memory" or "was killed (signal KILL)". This needs systemd 251 or newer. With an older report unit monaitoring asks systemd itself. Without D-Bus it says "unit entered failed state".</li>
-            <li><b>After an update</b>, copy <code>monaitoring-report@.service</code> again (the first command above, with your own <code>ExecStart=</code> path) and run <code>sudo systemctl daemon-reload</code>. The new file lets the unit start up to 10 times in 10 seconds, so a crash loop does not lose its last report. NixOS does this by itself.</li>
+            <li><b>After an update</b>, copy <code>monaitoring-report@.service</code> again (the first command above, with your own <code>ExecStart=</code> path) and run <code>sudo systemctl daemon-reload</code>. The new file reads the token itself: with the older file the hook did not work when monaitoring ran in a container with its own systemd, for example on Debian 12, Ubuntu 24.04 or AlmaLinux 9. It also lets the unit start up to 10 times in 10 seconds, so a crash loop does not lose its last report. NixOS does this by itself.</li>
             <li><code>detectors.systemd.ignore_units</code> silences known-broken units for the hook and the scan alike (the hook still answers 202, but nothing is opened).</li>
             <li>Units already <code>failed</code> when monaitoring starts (first install, or after it was down) each get an incident, but only <b>one</b> summary push names them ("3 units were already failed when monaitoring started"). From then on they behave like any other incident: a recovery is pushed, and so is failing again. A unit that fails after that first scan gets its own push.</li>
           </ul>
@@ -2034,14 +2054,13 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <h4 id="exec-203">The service does not start: <code>status=203/EXEC</code></h4>
           <p>
             <code>systemctl status monaitoring</code> shows this when systemd cannot start the program. Mostly the
-            user <code>monaitoring</code> may not read it or its Python. This command shows whether it can:
+            user <code>monaitoring</code> may not read it or its Python, or that Python is gone. This command shows whether it can:
             <code>sudo -u monaitoring /usr/local/bin/monaitoring --version</code>. Find your case, then run
             <code>sudo systemctl restart monaitoring</code>.
           </p>
           <ul>
-            <li><b>Installed without <code>UV_PYTHON_INSTALL_DIR</code></b> (an older version of these docs): <code>uv</code> may have put Python into <code>/root</code>. The new command alone answers "Executable already exists", and the service stays as it was. Run the <a href="#install-systemd">install command</a> with <code>--force</code> added. With <a href="#install-extras">extras</a>, name them again.</li>
+            <li><b>Installed with an older version of these docs:</b> the service's Python is in <code>/root</code>, or it is your system's, which an upgrade of the distribution removes. Run <a href="#install-systemd">step 2</a> with <code>--force</code> added to its second command (without it: "Executable already exists"). With <a href="#install-extras">extras</a>, name them again. Then <code>sudo rm -rf /opt/monaitoring/monaitoring</code> deletes the old copy.</li>
             <li><b>A strict <code>umask</code></b> (such as <code>077</code>) at install time: <code>/opt/monaitoring</code> is closed to other users. Run <code>sudo chmod -R a+rX /opt/monaitoring</code>. Do this after an update too.</li>
-            <li><b>The system's Python is gone</b>, for example after an upgrade of the distribution: run the install command with <code>--force</code> added.</li>
           </ul>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>

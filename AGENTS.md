@@ -188,7 +188,8 @@ with sudo, in a container where systemd is PID 1. Only the package name is repla
 wheel. It needs rootful podman, so it usually only runs in `install.yml`: on changes to the
 files it tests, once a week and by hand. It depends on servers of others (images,
 distribution packages, `uv`), so it is **not a required check**. Keep the block ids.
-`tests/test_install_docs.py` checks the commands without a container.
+`tests/test_install_docs.py` checks the commands without a container: among others, that the
+docs, the README and the landing page name one Python for the service, one that `ci.yml` tests.
 
 ### Website
 

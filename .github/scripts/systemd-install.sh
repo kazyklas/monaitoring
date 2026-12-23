@@ -26,10 +26,11 @@ for block in ("uv", "monaitoring", "setup", "service", "test", "hook", "update",
         sys.exit(f'the docs have no <pre id="install-{block}"> block')
     text = html.unescape(found[1])
     if block == "monaitoring":
-        old = "uv tool install monaitoring"
-        if old not in text:
-            sys.exit(f"the install block no longer says {old!r}")
-        text = text.replace(old, f"uv tool install {wheel}")
+        said = re.search(r"(uv tool install --managed-python --python (\S+)) monaitoring\b", text)
+        if not said:
+            sys.exit("the install block no longer says 'uv tool install ... monaitoring'")
+        text = text.replace(said[0], f"{said[1]} {wheel}")
+        (work / "python-version").write_text(said[2])
     # The hook block starts in the checkout and changes the folder itself.
     folder = checkout if block == "hook" else f"{checkout}/packaging/systemd"
     # set -v: the log shows the line that failed, as written (no token in it).
@@ -64,19 +65,19 @@ die() {
   return 1
 }
 
-# Each system brings its own Python, as a real server would. On Ubuntu only the minimal one,
-# which uv does not take.
+# Each system has its own Python, as a real server would: the service must not use it.
+# A real Ubuntu 26.04 has sudo-rs as its sudo, while its image would get the classic one.
 case $image in
-  *ubuntu*) python=python3-minimal ;;
-  *) python=python3 ;;
+  *ubuntu:26.04) sudo="sudo-rs" ;;
+  *) sudo=sudo ;;
 esac
 cat >"$work/Containerfile" <<EOF_IMAGE
 FROM $image
 RUN if command -v apt-get >/dev/null; then \\
       apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\
-        systemd systemd-sysv dbus sudo curl ca-certificates $python; \\
+        systemd systemd-sysv dbus $sudo curl ca-certificates python3; \\
     else \\
-      dnf install -y systemd dbus sudo util-linux shadow-utils $python && \\
+      dnf install -y systemd dbus sudo util-linux shadow-utils python3 && \\
       { command -v curl >/dev/null || dnf install -y curl; }; \\
     fi
 RUN useradd --create-home --shell /bin/bash tester && \\
@@ -93,6 +94,8 @@ for _ in $(seq 60); do
   sleep 2
 done
 case $state in running | degraded) ;; *) die "systemd is not up: $state" ;; esac
+# shellcheck disable=SC2016
+echo "$image: sudo is $(inside sh -c 'readlink -f "$(command -v sudo)"')"
 
 inside mkdir -p /home/tester/monaitoring /tmp/steps
 "${podman[@]}" cp "$root/packaging" "$name:/home/tester/monaitoring/packaging"
@@ -125,7 +128,7 @@ main_pid() { inside systemctl show -p MainPID --value monaitoring; }
 
 # The service's process: whose it is, and which program and Python it runs.
 check_process() {
-  local pid uid exe argv0
+  local pid uid exe argv0 version link
   pid=$(main_pid)
   [ "$pid" != 0 ] || die "the service has no process"
   # shellcheck disable=SC2016
@@ -140,10 +143,14 @@ check_process() {
   echo "python of the service: $exe"
   case $exe in
     /opt/monaitoring/python/*) ;;
-    # The system's Python is fine where it is new enough.
-    /usr/*) inside "$exe" -c 'import sys; sys.exit(sys.version_info < (3, 12))' ||
-      die "the system's Python is too old" ;;
     *) die "the service uses a Python that it should not: $exe" ;;
+  esac
+  # The folder of the minor version, not of one patch version: only then do updates arrive.
+  version=$(<"$work/python-version")
+  link=$(inside readlink /opt/monaitoring/tool/monaitoring/bin/python)
+  case $link in
+    "/opt/monaitoring/python/cpython-$version-"*) ;;
+    *) die "updates of Python would not reach the service: it points to $link" ;;
   esac
 }
 
@@ -155,13 +162,33 @@ run service
 step="waiting for the service"
 healthy
 run test
+echo # curl ends its answer without a line break
 [ "$output" = "[]" ] || die "the test message did not answer []"
 step="checking the process"
 check_process
 
 run hook
-step="the report unit"
-inside systemctl start monaitoring-report@install-test.service.service
+# What a user expects from the hook: a unit fails, monaitoring is told and opens an incident.
+step="the report of a failed unit"
+failing=monaitoring-ci-fails.service
+inside sh -c "printf '[Service]\nType=oneshot\nExecStart=/bin/false\n' >/etc/systemd/system/$failing"
+inside systemctl daemon-reload
+inside systemctl start --no-block "$failing"
+# The scan would find the unit by itself after a while: the request shows that the hook did.
+for _ in $(seq 60); do
+  log=$(inside journalctl -u monaitoring --no-pager || true)
+  incidents=$(inside curl -fs --max-time 5 http://127.0.0.1:9130/api/incidents || true)
+  if grep -q "POST /internal/unit-failed/${failing}[? ].*\" 202" <<<"$log" &&
+    grep -q "$failing" <<<"$incidents"; then
+    reported=yes
+    break
+  fi
+  sleep 1
+done
+[ "${reported:-}" = yes ] || die "the failed unit was not reported: no request or no incident"
+echo "the hook reported $failing"
+inside rm "/etc/systemd/system/$failing"
+inside systemctl daemon-reload
 
 step="before the update"
 before=$(main_pid)

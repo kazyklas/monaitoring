@@ -71,6 +71,13 @@ assert check "claude-code on PATH" (builtins.elem "claude-code" (map lib.getName
 assert check "a crash loop's last report is not dropped" (
   c.systemd.services."monaitoring-report@".unitConfig.StartLimitBurst == 10
 );
+assert check "the report unit reads the hook token itself" (
+  let
+    report = c.systemd.services."monaitoring-report@".serviceConfig;
+  in
+  !(report ? LoadCredential)
+  && lib.hasSuffix " --token-file /var/lib/monaitoring/hook-token" report.ExecStart
+);
 assert check "folder writable" (
   svc.serviceConfig.ReadWritePaths == [ "-/var/lib/monaitoring/claude" ]
 );
