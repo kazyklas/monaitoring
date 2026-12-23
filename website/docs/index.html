@@ -704,7 +704,7 @@ links:
               <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
               <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>For tier 2, the whole run including tool calls.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (claude-code: one run of the CLI). For tier 2, also the whole run including tool calls.</td></tr>
               <tr><td><code>max_tokens</code></td><td><code>1500</code></td><td>Answer length limit.</td></tr>
               <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run.</td></tr>
