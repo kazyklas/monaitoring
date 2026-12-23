@@ -5,7 +5,9 @@ tests pin the payload shapes, the trigger/resolve keys, error classification and
 secret ends up in an error or a log line.
 """
 
+import html
 import json
+import re
 import smtplib
 import socket
 import threading
@@ -19,7 +21,14 @@ import pytest
 from monaitoring.config import PAGING_TYPES, NotifierConfig, NotifyRules
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import Severity, Signal, SignalStatus, UserState
-from monaitoring.notifiers import Message, NotifierError, Outbox, build_notifiers, is_permanent
+from monaitoring.notifiers import (
+    Message,
+    NotifierError,
+    Outbox,
+    build_notifiers,
+    is_permanent,
+    render,
+)
 from monaitoring.notifiers.smtp import EmailNotifier
 from monaitoring.store import Store
 
@@ -613,6 +622,252 @@ async def test_email_connection_refused_is_retried() -> None:
     with pytest.raises(NotifierError) as err:
         await EmailNotifier("email:0", email).send(Message("test", "t", "b", "low", 0, {}))
     assert str(err.value) == "SMTP ConnectionRefusedError" and not is_permanent(err.value)
+
+
+# -- titles and long bodies (issue #42) ----------------------------------------------------
+
+NASTY_TITLE = "bank-sync\nTraceback\r\n\tValueError: boom\x07"
+CLEAN_TITLE = "bank-sync Traceback ValueError: boom"
+MARKUP_BODY = "<&" * 2500  # 5000 characters of `<` and `&`
+
+
+def assert_entities_intact(text: str) -> None:
+    """No `&` that does not start a full entity: a cut inside `&lt;` would otherwise reach
+    the channel as a broken sequence (Telegram answers such a message with a 400)."""
+    assert re.search(r"&(?!(?:amp|lt|gt);)", text) is None
+
+
+def old_row(store: Store, notifier: str) -> int:
+    """A row as written before titles were cleaned: line breaks in the title, a body of
+    5000 characters of `<` and `&`. Returns the incident id it belongs to."""
+    incident_id = opened(store).incident.id
+    store.enqueue_notification(
+        incident_id=incident_id,
+        ts=T0,
+        kind="opened",
+        priority="default",
+        notifier=notifier,
+        title=NASTY_TITLE,
+        body=MARKUP_BODY,
+        payload={},
+    )
+    return incident_id
+
+
+async def test_every_notifier_gets_a_single_line_title_and_survives_a_markup_body() -> None:
+    """Issue #42: no channel may see a line break in the title, and a long body of `<` and
+    `&` must be cut on the plain text, never inside an escaped sequence."""
+    cases: list[tuple[NotifierConfig, Any]] = [
+        (
+            ncfg("slack", url="https://hooks.slack.com/x"),
+            lambda req: json.loads(req.content)["blocks"][0]["text"]["text"],
+        ),
+        (
+            ncfg("discord", url="https://discord.com/api/webhooks/1/abc"),
+            lambda req: json.loads(req.content)["embeds"][0]["title"],
+        ),
+        (
+            ncfg("teams", url="https://example.logic.azure.com/x"),
+            lambda req: json.loads(req.content)["attachments"][0]["content"]["body"][0]["text"],
+        ),
+        (
+            ncfg("telegram", token=BOT, chat_id="42"),
+            lambda req: json.loads(req.content)["text"].split("</b>")[0][3:],
+        ),
+        (ncfg("pushover", token="t", user_key="u"), lambda req: form(req)["title"]),
+        (
+            ncfg("matrix", url="https://m.example", token="t", room_id="!r:m.example"),
+            lambda req: json.loads(req.content)["body"].split("\n")[0],
+        ),
+        (ncfg("ntfy", url="https://ntfy.example/t"), lambda req: json.loads(req.content)["title"]),
+        (
+            ncfg("gotify", url="https://gotify.example/", token="app-token"),
+            lambda req: json.loads(req.content)["title"],
+        ),
+        (
+            ncfg("webhook", url="https://hook.example/x"),
+            lambda req: json.loads(req.content)["title"],
+        ),
+        (
+            ncfg("pagerduty", token=PD_KEY),
+            lambda req: json.loads(req.content)["payload"]["summary"],
+        ),
+        (
+            ncfg("incidentio", url="https://api.incident.io/v2/alert_events/http/x", token="t"),
+            lambda req: json.loads(req.content)["title"],
+        ),
+        (ncfg("jsm", token="k"), lambda req: json.loads(req.content)["message"]),
+        (
+            ncfg("splunk_oncall", url="https://alert.victorops.com/x"),
+            lambda req: json.loads(req.content)["entity_display_name"],
+        ),
+    ]
+    for cfg, title_of in cases:
+        fake = Recorder()
+        store = Store(":memory:")
+        box = outbox(store, [cfg], fake)
+        incident_id = old_row(store, f"{cfg.type}:0")
+        assert await box.deliver_pending(T0) == 1, cfg.type
+        [req] = fake.requests
+        assert title_of(req) == CLEAN_TITLE, cfg.type
+        [row] = store.notifications_for(incident_id)
+        assert row.state == "sent", cfg.type
+        if cfg.type == "telegram":
+            # The escaped form on the wire may be longer than 4096: Telegram counts the
+            # text after the markup is parsed (see the dedicated test below).
+            assert_entities_intact(json.loads(req.content)["text"])
+        elif cfg.type == "slack":
+            assert_entities_intact(json.loads(req.content)["blocks"][1]["text"]["text"])
+        elif cfg.type == "matrix":
+            assert_entities_intact(json.loads(req.content)["formatted_body"])
+
+
+async def test_email_goes_out_for_a_row_written_before_titles_were_cleaned() -> None:
+    """Issue #42: smtplib refuses a Subject with a line break (ValueError), so such an
+    alert was repeated for 24 h and then dropped. It must go out as one clean line."""
+    stub = SmtpStub()
+    store = Store(":memory:")
+    email = ncfg(
+        "email",
+        smtp_host="127.0.0.1",
+        smtp_port=stub.port,
+        smtp_security="none",
+        from_address="mon@example.org",
+        to=["ops@example.org"],
+    )
+    box = outbox(store, [email], lambda r: httpx.Response(500))
+    incident_id = old_row(store, "email:0")
+    assert await box.deliver_pending(T0) == 1
+    [row] = store.notifications_for(incident_id)
+    assert row.state == "sent"
+    assert f"Subject: [monaitoring] {CLEAN_TITLE}" in stub.messages[0].decode()
+
+
+def test_render_folds_a_title_that_still_carries_line_breaks() -> None:
+    """Issue #42: an incident written before the fix keeps its line break in the database;
+    every push built from it must be one line."""
+    store = Store(":memory:")
+    event = opened(store)
+    old = event.incident.model_copy(update={"title": f"{event.incident.title}\nsecond\tline"})
+    title, _, _ = render(Event(EventKind.RECOVERED, old, True))
+    assert title == f"Recovered: {event.incident.title} second line"
+
+
+class _PlainOnly:
+    """A channel that refuses a message it cannot build (issue #42): a long body raises
+    ValueError, a short plain one goes through."""
+
+    name = "plainonly"
+    min_severity = Severity.MINOR
+    coalesce = False
+    pages = False
+
+    def __init__(self) -> None:
+        self.sent: list[Message] = []
+
+    async def send(self, message: Message) -> None:
+        self.sent.append(message)
+        if len(message.body) > 500:
+            raise ValueError("body too long for this channel")
+
+
+class _AlwaysBad:
+    """The same, but even the short plain form fails to build."""
+
+    name = "alwaysbad"
+    min_severity = Severity.MINOR
+    coalesce = False
+    pages = False
+
+    async def send(self, message: Message) -> None:
+        raise ValueError("cannot build this message")
+
+
+async def test_a_message_that_cannot_be_built_goes_out_in_a_short_plain_form(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue #42: a ValueError while a message is built never gets better by waiting, so
+    the outbox sends a short plain form of the alert instead of repeating — and logs it,
+    without the text of the alert."""
+    store = Store(":memory:")
+    stub = _PlainOnly()
+    box = Outbox(store, [stub], NotifyRules())
+    incident_id = old_row(store, "plainonly")
+    assert await box.deliver_pending(T0) == 1
+    [row] = store.notifications_for(incident_id)
+    assert row.state == "sent"
+    assert len(stub.sent) == 2  # the long form, then the short plain one
+    assert stub.sent[-1].title == CLEAN_TITLE
+    assert len(stub.sent[-1].body) == 500 and stub.sent[-1].body.endswith("…")
+    assert "notification 1 via plainonly failed (ValueError)" in caplog.text
+    assert NASTY_TITLE not in caplog.text and CLEAN_TITLE not in caplog.text
+    assert MARKUP_BODY[:16] not in caplog.text  # no piece of the body either
+
+
+async def test_a_message_that_cannot_be_built_is_not_repeated_until_the_ttl(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The plain form fails too: the row is given up on at once, not retried for 24 h,
+    and the give-up is logged like any other dropped notification."""
+    store = Store(":memory:")
+    box = Outbox(store, [_AlwaysBad()], NotifyRules())
+    incident_id = old_row(store, "alwaysbad")
+    assert await box.deliver_pending(T0) == 0
+    [row] = store.notifications_for(incident_id)
+    assert row.state == "failed" and row.last_error == "ValueError"
+    assert await box.deliver_pending(T0 + timedelta(seconds=1)) == 0  # not repeated
+    assert "giving up on notification 1 via alwaysbad: ValueError" in caplog.text
+    assert NASTY_TITLE not in caplog.text and CLEAN_TITLE not in caplog.text
+    assert MARKUP_BODY[:16] not in caplog.text
+
+
+async def test_enqueue_resolved_cleans_a_title_that_carries_line_breaks() -> None:
+    """Issue #42: a manual resolve builds its title from an incident title that can still
+    carry line breaks (old database rows); the row it writes must hold one line too."""
+    fake = Recorder(httpx.Response(200, json={"result": "success"}))
+    store = Store(":memory:")
+    box = outbox(store, [ncfg("splunk_oncall", url="https://alert.victorops.com/x")], fake)
+    event = opened(store)
+    incident = event.incident.model_copy(update={"title": "finance: HTTP 503\nsecond line"})
+    store.set_user_state(incident.id, UserState.DOWN)
+    assert box.enqueue_resolved(incident, "admin", T0) == 1
+    # The row itself holds one line, not just what the channels end up seeing.
+    [row] = store._all("SELECT title FROM notifications")
+    assert row["title"] == "Resolved: finance: HTTP 503 second line"
+    assert await box.deliver_pending(T0) == 1
+    body = json.loads(fake.requests[0].content)
+    assert body["entity_display_name"] == "Resolved: finance: HTTP 503 second line"
+
+
+async def test_telegram_cuts_the_plain_text_to_the_room_telegram_counts() -> None:
+    """Issue #42: Telegram counts the 4096 characters after the markup is parsed (an
+    entity like `&lt;` counts as one), so the plain text is cut to the room that is left
+    — the plain title, the plain link text and the two line breaks — and escaped after
+    it. The escaped form on the wire may therefore be longer than 4096."""
+    title = "t" * 40
+    body = "<&" * 2500
+
+    async def sent_text(base_url: str | None) -> str:
+        cfg = ncfg("telegram", token=BOT, chat_id="42", base_url=base_url)
+        fake = Recorder()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+        [notifier] = build_notifiers([cfg], client)
+        await notifier.send(Message("opened", title, body, "default", 1, {}))
+        return json.loads(fake.requests[0].content)["text"]
+
+    text = await sent_text(None)
+    assert_entities_intact(text)
+    plain_body = html.unescape(text.split("</b>\n", 1)[1])
+    assert len(plain_body) == 4096 - len(title) - 2  # no link: the title and two breaks
+    assert plain_body.endswith("…")
+    assert len(text) > 4096  # the cut is on the plain text, not on the escaped one
+
+    # A long link address is not counted: it travels in the markup, and the plain text
+    # still fits (the old special case for it is gone).
+    text = await sent_text("https://" + "u" * 300 + ".example")
+    assert_entities_intact(text)
+    plain_body = html.unescape(text.split("</b>\n", 1)[1].split('\n<a href="')[0])
+    assert len(plain_body) == 4096 - len(title) - len("Open in monaitoring") - 2
 
 
 # -- building ----------------------------------------------------------------------------

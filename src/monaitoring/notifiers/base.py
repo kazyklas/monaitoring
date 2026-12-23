@@ -198,3 +198,31 @@ def affected(message: Message) -> list[str]:
 
 def truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def escape_markup(text: str) -> str:
+    """Escape the characters that are markup in HTML (Telegram, Matrix) and mrkdwn (Slack).
+    `&` first, so the inserted entities are not escaped again."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def truncate_escaped(text: str, limit: int) -> str:
+    """`truncate`, but on the plain text and before the escaping: the cut never falls
+    inside an entity like `&lt;` or inside a tag (Telegram answers such a message with a
+    400, which counts as permanent, and the alert is dropped), and the escaped result
+    stays within `limit` characters."""
+    if limit < 1:
+        return ""
+    escaped = escape_markup(text)
+    if len(escaped) <= limit:
+        return escaped
+    # Escaping only grows the text, so the longest plain prefix that still fits (with
+    # room for the "…") is found by binary search over the prefix length.
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(escape_markup(text[:mid])) + 1 <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return escape_markup(text[:lo]) + "…"

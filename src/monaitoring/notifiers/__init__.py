@@ -12,6 +12,7 @@ import importlib
 import logging
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -19,7 +20,7 @@ import httpx
 
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
-from ..models import Incident, Severity, UserState, utcnow
+from ..models import Incident, Severity, UserState, one_line, utcnow
 from ..settle import describe as describe_host_event
 from ..store import OutboxRow, Store, is_storage_error
 from .base import (
@@ -73,6 +74,9 @@ BASELINE_LISTED = 20  # units named in the start-up summary; the rest are counte
 def render(event: Event) -> tuple[str, str, str]:
     """Return (title, body, priority) for an event."""
     inc = event.incident
+    # A title written before the fix can still carry line breaks (old database rows); no
+    # channel accepts those, so fold it here again.
+    title = one_line(inc.title, 200)
     affected = ", ".join(inc.affected) or "?"
     urgent = "urgent" if inc.severity is Severity.CRITICAL else "default"
     match event.kind:
@@ -82,7 +86,7 @@ def render(event: Event) -> tuple[str, str, str]:
             if n > BASELINE_LISTED:
                 shown += f" and {n - BASELINE_LISTED} more"
             if event.settle is not None:
-                title = (
+                summary = (
                     f"{n} problem{'s' if n != 1 else ''} still failing after the "
                     f"{describe_host_event(event.settle)}"
                 )
@@ -90,47 +94,47 @@ def render(event: Event) -> tuple[str, str, str]:
                     f"{shown}. Notifications were held while the host settled; problems that "
                     "recovered in that time are not listed. Each is tracked as its own incident."
                 )
-                return title, body, "default"
-            title = (
+                return summary, body, "default"
+            summary = (
                 f"{n} unit{'s were' if n != 1 else ' was'} already failed when monaitoring started"
             )
             body = (
                 f"{shown}. Each is tracked as its own incident. Units that are known to be "
                 "broken can be listed in detectors.systemd.ignore_units."
             )
-            return title, body, "default"
+            return summary, body, "default"
         case EventKind.RECOVERED:
             since = inc.recovered_at - inc.down_since if inc.recovered_at else None
             mins = max(1, round(since.total_seconds() / 60)) if since else 1
-            return f"Recovered: {inc.title}", f"Recovered after {mins} min", "low"
+            return f"Recovered: {title}", f"Recovered after {mins} min", "low"
         case EventKind.ESCALATED:
             return (
-                f"Worse: {inc.title}",
+                f"Worse: {title}",
                 f"Severity now {inc.severity}. Affected: {affected}",
                 urgent,
             )
         case EventKind.REOPENED:
             if event.diagnosis:
-                return f"Down again: {inc.title}", _diagnosis_body(event, affected), urgent
-            return f"Down again: {inc.title}", f"{inc.severity} · affected: {affected}", urgent
+                return f"Down again: {title}", _diagnosis_body(event, affected), urgent
+            return f"Down again: {title}", f"{inc.severity} · affected: {affected}", urgent
         case EventKind.FLAPPING:
             body = (
                 "Failing and recovering repeatedly. Further changes are folded into this "
                 "incident and stay silent until it is stable."
             )
-            return f"Flapping: {inc.title}", body, "default"
+            return f"Flapping: {title}", body, "default"
         case EventKind.EXPIRED:  # only on-call tools get this one
             return (
-                f"Closed without a recovery: {inc.title}",
+                f"Closed without a recovery: {title}",
                 "No more reports arrived, so monaitoring closed the incident.",
                 "low",
             )
         case EventKind.IMPROVED:
-            return f"New diagnosis: {inc.title}", _diagnosis_body(event, affected), "default"
+            return f"New diagnosis: {title}", _diagnosis_body(event, affected), "default"
         case _:
             if event.diagnosis:
-                return inc.title, _diagnosis_body(event, affected), urgent
-            return inc.title, f"{inc.severity} · affected: {affected}", urgent
+                return title, _diagnosis_body(event, affected), urgent
+            return title, f"{inc.severity} · affected: {affected}", urgent
 
 
 def _diagnosis_body(event: Event, affected: str) -> str:
@@ -447,7 +451,7 @@ class Outbox:
                 kind="resolved",
                 priority="low",
                 notifier=notifier.name,
-                title=f"Resolved: {incident.title}",
+                title=f"Resolved: {one_line(incident.title, 200)}",
                 body=f"Resolved by hand in monaitoring by {actor}.",
                 payload=incident.model_dump(mode="json"),
             )
@@ -479,7 +483,7 @@ class Outbox:
                         blocked = True
                         continue
                 try:
-                    await notifier.send(_message(row))
+                    await self._send(notifier, row)
                 except Exception as exc:  # delivery failures must never take the loop down
                     try:
                         self._failed(row, exc, now)
@@ -496,6 +500,31 @@ class Outbox:
             if blocked:
                 break  # the same rows would come up again
         return sent
+
+    async def _send(self, notifier: Notifier, row: OutboxRow) -> None:
+        message = _message(row)
+        try:
+            await notifier.send(message)
+            return
+        except (ValueError, TypeError) as exc:
+            # The notifier could not build a message from this row (a character its channel
+            # refuses, a shape it did not expect). Waiting never fixes that, so a short plain
+            # form of the alert goes out once instead of repeating.
+            # The logs name the row and the error, never the title or the body.
+            error = describe_error(exc)
+        plain = replace(
+            message, title=one_line(message.title, 200), body=one_line(message.body, 500)
+        )
+        try:
+            await notifier.send(plain)
+        except (ValueError, TypeError) as exc:
+            raise NotifierError(error, permanent=True) from exc
+        log.warning(
+            "notification %s via %s failed (%s); sent a short plain form",
+            row.id,
+            row.notifier,
+            error,
+        )
 
     def _record_sent(self, row_id: int, now: datetime) -> bool:
         try:
@@ -549,7 +578,9 @@ class Outbox:
 def _message(row: OutboxRow) -> Message:
     return Message(
         kind=row.kind,
-        title=row.title,
+        # Rows written before titles were cleaned can carry line breaks; whatever the row
+        # holds, every channel must see one clean line.
+        title=one_line(row.title, 250),
         body=row.body,
         priority=row.priority,
         incident_id=row.incident_id or 0,

@@ -15,7 +15,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator
 
-from .models import fingerprint
+from .models import fingerprint, incident_title
 from .redact import Redactor
 from .store import Store
 
@@ -41,7 +41,7 @@ def _incident(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str
     if first is None:
         return {"title": redact(row["title"]), "fingerprint": redact(row["fingerprint"])}
     message = redact(first["message"])
-    title = (f"{first['subject']}: {message}" if message else first["subject"])[:200]
+    title = incident_title(first["subject"], message)
     if message == first["message"]:
         # Nothing to clean in the first signal (or a run before a restart already did it):
         # go by the stored title itself.

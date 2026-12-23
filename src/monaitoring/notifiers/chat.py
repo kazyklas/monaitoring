@@ -19,11 +19,13 @@ from .base import (
     NotifierError,
     check_response,
     click_url,
+    escape_markup,
     host_name,
     json_or_empty,
     safe_detail,
     severity_of,
     truncate,
+    truncate_escaped,
 )
 
 TELEGRAM_API = "https://api.telegram.org"
@@ -78,9 +80,6 @@ class SlackNotifier(_Chat):
     """Slack incoming webhook with Block Kit. The webhook URL is the credential."""
 
     async def send(self, message: Message) -> None:
-        def esc(text: str) -> str:  # mrkdwn control characters
-            return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
         blocks: list[dict[str, Any]] = [
             {
                 "type": "header",
@@ -88,11 +87,15 @@ class SlackNotifier(_Chat):
             },
             {
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": truncate(esc(message.body), 3000)},
+                # Cut the plain text before it is escaped: a cut inside `&lt;` would show
+                # up as a broken entity in the message.
+                "text": {"type": "mrkdwn", "text": truncate_escaped(message.body, 3000)},
             },
             {
                 "type": "context",
-                "elements": [{"type": "mrkdwn", "text": esc(_context(message, self.host))}],
+                "elements": [
+                    {"type": "mrkdwn", "text": escape_markup(_context(message, self.host))}
+                ],
             },
         ]
         click = click_url(self.cfg.base_url, message)
@@ -200,13 +203,22 @@ class TelegramNotifier(_Chat):
     so request URLs are never logged (see `silence_http_request_logs`)."""
 
     async def send(self, message: Message) -> None:
-        text = f"<b>{html.escape(message.title)}</b>\n{html.escape(message.body)}"
         click = click_url(self.cfg.base_url, message)
+        title = truncate(message.title, 200)
+        link = "Open in monaitoring" if click else ""
+        # Telegram counts the 4096 characters after the markup is parsed (an entity like
+        # `&lt;` counts as one), so the plain text is cut to the room that is left — the
+        # plain title, the plain link text and the two line breaks — and escaped after
+        # it: a cut inside `&lt;` or inside a tag makes Telegram answer 400, which
+        # counts as permanent, and the alert is dropped. The escaped form on the wire
+        # may be longer; the link address is markup and is not counted.
+        room = 4096 - len(title) - len(link) - 2
+        text = f"<b>{escape_markup(title)}</b>\n{escape_markup(truncate(message.body, room))}"
         if click:
-            text += f'\n<a href="{html.escape(click, quote=True)}">Open in monaitoring</a>'
+            text += f'\n<a href="{html.escape(click, quote=True)}">{link}</a>'
         body: dict[str, Any] = {
             "chat_id": self.cfg.chat_id,
-            "text": truncate(text, 4096),
+            "text": text,
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True},
             "disable_notification": message.priority == "low",
@@ -271,10 +283,13 @@ class MatrixNotifier(_Chat):
 
     async def send(self, message: Message) -> None:
         click = click_url(self.cfg.base_url, message)
-        plain = f"{message.title}\n{message.body}" + (f"\n{click}" if click else "")
-        rich = f"<strong>{html.escape(message.title)}</strong><br>" + html.escape(
-            message.body
-        ).replace("\n", "<br>")
+        # Cut the plain text before it is escaped for the rich form: a cut inside an
+        # entity would show up as a broken `<` sequence in the message.
+        text = truncate(message.body, 4000)
+        plain = f"{message.title}\n{text}" + (f"\n{click}" if click else "")
+        rich = f"<strong>{escape_markup(message.title)}</strong><br>" + escape_markup(text).replace(
+            "\n", "<br>"
+        )
         if click:
             rich += f'<br><a href="{html.escape(click, quote=True)}">Open in monaitoring</a>'
         txn = (

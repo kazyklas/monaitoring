@@ -1557,7 +1557,7 @@ curl -X POST http://127.0.0.1:9130/api/events \
   -H "Authorization: Bearer $FINANCE_TOKEN" -H "Content-Type: application/json" \
   -d '{"subject": "bank-sync", "status": "ok"}'</pre>
           </div>
-          <p><code>status</code> is <code>failing</code> (default) or <code>ok</code>; <code>message</code> up to 2000 characters; <code>details</code> a small JSON object. Too many events answer 429 with <code>Retry-After</code>.</p>
+          <p><code>status</code> is <code>failing</code> (default) or <code>ok</code>; <code>message</code> up to 2000 characters, line breaks included; <code>details</code> a small JSON object. The incident title is one line made from the message: when the text starts with <code>Traceback (most recent call last)</code> it is the last non-empty line (<code>ValueError: boom</code>), otherwise the message with every run of white space and every control character folded to a single space. The full text stays in the signal and is shown on the incident page. Too many events answer 429 with <code>Retry-After</code>.</p>
           <p><b>Do not send secrets.</b> What you send is shown on the dashboard, which needs no login to read, and goes out in pushes. monaitoring removes the usual shapes only (such as <code>password=...</code> or a password in a URL) from <code>message</code> and <code>details</code>. A secret with no such shape gets through, unless it is in one of the <code>redact.files</code>. <code>subject</code> is never changed, so put nothing secret in it.</p>
 
           <h2 id="proxy">Behind a reverse proxy</h2>
