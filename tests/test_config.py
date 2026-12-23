@@ -1,11 +1,12 @@
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 
-from monaitoring.config import Config, ConfigError, load_config, parse_config
+from monaitoring.config import Config, ConfigError, load_config, parse_config, unknown_keys
 from monaitoring.notifier_ids import notifier_names
 
 DESIGN_DOC_MINIMAL = """
@@ -551,3 +552,39 @@ def test_made_up_names_avoid_the_chosen_ones() -> None:
         {"notify": [entry(), entry(), entry(name="ntfy"), entry(name="ntfy-3"), entry()]}
     )
     assert notifier_names(config.notify) == ["ntfy-2", "ntfy-4", "ntfy", "ntfy-3", "ntfy-5"]
+
+
+@pytest.mark.parametrize(
+    ("model", "emails"),
+    [
+        (None, False),
+        ({"provider": "openai"}, False),  # the default: a server on this host
+        ({"url": "http://192.168.1.5:8080/v1"}, False),
+        ({"url": "http://[::1]:8080/v1"}, False),
+        ({"url": "http://gpu-box:8080/v1"}, False),
+        ({"url": "http://models.home.arpa/v1"}, False),
+        ({"url": "http://myhost.internal/v1"}, False),
+        ({"url": "http://100.101.102.103:8080/v1"}, False),  # Tailscale
+        ({"url": "http://gpu.tail1234.ts.net/v1"}, False),
+        ({"url": "https://api.example.org/v1"}, True),
+        ({"url": "http://8.8.8.8/v1"}, True),
+        ({"provider": "anthropic"}, True),
+        ({"provider": "claude-code"}, True),
+        ({"fallbacks": [{"provider": "anthropic"}]}, True),
+    ],
+)
+def test_email_addresses_are_removed_when_a_model_is_hosted(
+    model: dict[str, Any] | None, emails: bool
+) -> None:
+    models = {"default": model} if model is not None else {}
+    assert Config.model_validate({"models": models}).redacts_emails() is emails
+    for choice in (True, False):  # the key wins
+        config = Config.model_validate({"models": models, "redact": {"emails": choice}})
+        assert config.redacts_emails() is choice
+
+
+def test_redact_keys_default_and_typos_warn(caplog: pytest.LogCaptureFixture) -> None:
+    config = Config()
+    assert config.redact.values_from_all_keys is False and config.redact.emails is None
+    typo = {"redact": {"values_from_all_key": True}}
+    assert unknown_keys(Config, typo) == ["redact.values_from_all_key"]

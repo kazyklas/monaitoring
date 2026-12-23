@@ -84,8 +84,27 @@ def _check_config(args: argparse.Namespace) -> int:
         # A warning, not a failure: check-config may run where the service does not (a CI
         # job, a shell without the unit's PATH), and the config itself is valid.
         print(f"monaitoring: warning: nixos.enabled: {NO_GIT}", file=sys.stderr)
+    _report_redact_files(config)
     print("config ok")
     return 0
+
+
+def _report_redact_files(config: Config) -> None:
+    """What each file of `redact.files` removes, so that nobody trusts a file that does
+    nothing. Names only, never values."""
+    from .redact import read_redact_file
+
+    for path in config.redact.files:
+        found = read_redact_file(path, config.redact.values_from_all_keys)
+        if found.problem:
+            # Not an error: check-config may run as a user who cannot read the service's files.
+            print(
+                f"monaitoring: warning: redact.files: {path} {found.problem}; run check-config "
+                "as the service's user to check this file",
+                file=sys.stderr,
+            )
+        else:
+            print(f"redact: {path.name}: {found.summary()}")
 
 
 def _read_hook_token(args: argparse.Namespace) -> str:

@@ -462,7 +462,7 @@ async def test_an_update_tells_nobody(tmp_path: Path, version: int) -> None:
     later.start(NTFY)
     await later.run(3600)
     assert later.got == [] and later.unheard() == 0
-    assert later.store.schema_version() == 12
+    assert later.store.schema_version() == len(MIGRATIONS)
 
 
 async def test_matrix_takes_a_changed_list_as_a_new_message(tmp_path: Path) -> None:

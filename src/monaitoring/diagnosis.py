@@ -275,9 +275,7 @@ class Diagnoser:
         fallbacks: dict[int, list[Provider]] | None = None,
     ) -> None:
         self.config = config
-        self.redactor: Callable[[], Callable[[str], str]] = lambda: Redactor.from_files(
-            config.redact.files
-        )
+        self.redactor: Callable[[], Callable[[str], str]] = lambda: Redactor.from_config(config)
         self.store = store
         self.toolbox = toolbox
         self._slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)

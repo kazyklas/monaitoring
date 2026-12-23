@@ -6,6 +6,7 @@ version with a newer config still starts. Typos are caught by the warning.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -624,6 +625,19 @@ class ProviderConfig(_Section):
             self.model = self.model or "claude-opus-5-5"
         return self  # claude-code: the CLI's default model unless `model` is set
 
+    def hosted(self) -> bool:
+        """Does what this provider is given leave the host's own network?"""
+        if self.provider != "openai":
+            return True
+        host = ((self.url.host if self.url else None) or "").strip("[]").rstrip(".").lower()
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            own = (".local", ".lan", ".internal", ".home.arpa", ".ts.net")
+            return "." in host and not host.endswith(own)
+        # False also for Tailscale's 100.64.0.0/10.
+        return address.is_global
+
     def uses_tools(self, tier: int) -> bool:
         if self.provider == "claude-code":
             return True  # its whole point; it has no other way to see the host
@@ -674,9 +688,14 @@ class DiagnosisConfig(_Section):
 
 
 class RedactConfig(_Section):
-    # Every value in these files (KEY=value env files, or whole secret files) is replaced by
-    # «redacted:name» before anything is stored, shown, sent or given to a model.
+    # Secrets in these files (KEY=value env files, or whole secret files) are replaced by
+    # «redacted:name» before anything is stored, shown, sent or given to a model. Clearly
+    # harmless values stay (redact.py).
     files: list[Path] = Field(default_factory=list)
+    # Every value in the files, also harmless ones such as LOG_LEVEL=warning.
+    values_from_all_keys: bool = False
+    # E-mail addresses lose the part before the "@". Unset: when a configured model is hosted.
+    emails: bool | None = None
 
 
 class DigestConfig(_Section):
@@ -1016,6 +1035,13 @@ class Config(_Section):
             if p.credentials_seed_file is not None and p.config_dir is None:
                 p.config_dir = (self.server.state_dir / "claude").absolute()
         return self
+
+    def redacts_emails(self) -> bool:
+        """`redact.emails`, or else: is any configured provider a hosted one?"""
+        if self.redact.emails is not None:
+            return self.redact.emails
+        tiers = [self.models.default, self.models.escalation]
+        return any(p.hosted() for t in tiers if t for p in t.chain())
 
     def claude_code_providers(self) -> list[ProviderConfig]:
         """Every claude-code provider in both tiers, fallbacks included."""

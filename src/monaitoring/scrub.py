@@ -1,9 +1,9 @@
-"""Redact the rows an older version stored before signals were cleaned at the entrance.
+"""Redact the rows an older version stored, with the rules of this one.
 
-Runs once: the store's migration leaves two marks. "redact" is removed when every table is
-done, "vacuum" when the file has been written anew without the old bytes. Cleaning a clean row
-changes nothing, so a restart in the middle simply starts again; a failed VACUUM (disk full) is
-retried alone.
+Runs once per migration that asks for it (v9, v13), which leaves two marks. "redact" is removed
+when every table is done, "vacuum" when the file has been written anew without the old bytes.
+Cleaning a clean row changes nothing, so a restart in the middle simply starts again; a failed
+VACUUM (disk full) is retried alone.
 """
 
 from __future__ import annotations
@@ -42,11 +42,13 @@ def _incident(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str
         return {"title": redact(row["title"]), "fingerprint": redact(row["fingerprint"])}
     message = redact(first["message"])
     title = incident_title(first["subject"], message)
-    if message == first["message"]:
-        # Nothing to clean in the first signal (or a run before a restart already did it):
-        # go by the stored title itself.
+    old = incident_title(first["subject"], first["message"])
+    cut = row["title"].endswith("…")  # a cut title can end in the middle of a secret
+    if message == first["message"] or (not cut and row["title"] != old):
+        # Nothing to clean in the first signal (or a run before a restart already did it),
+        # or the title has since followed another problem: go by the stored title itself.
         title = redact.around(row["title"], [first["subject"]])
-        if title == row["title"]:
+        if message == first["message"] and title == row["title"]:
             return {}
     return {
         "title": title,
@@ -102,6 +104,28 @@ def _digest(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
     }
 
 
+def _evidence(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
+    subjects = [s for _key, s, _failing in store.subjects_of(row["incident_id"])]
+    return {"content": redact.around(row["content"], subjects)}
+
+
+def _message(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
+    return {"text": redact(row["text"])}
+
+
+def _diagnosis(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
+    out = {"error": redact(row["error"])} if row["error"] else {}
+    for column in ("result", "tool_calls", "quote_check"):
+        if row[column]:
+            value = json.loads(row[column])
+            affected = value.get("affected") if isinstance(value, dict) else None
+            clean = redact.data(value)
+            if affected is not None:
+                clean["affected"] = affected  # holds subjects
+            out[column] = row[column] if clean == value else json.dumps(clean)
+    return out
+
+
 def _probe(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
     return {"error": redact(row["error"])}
 
@@ -115,6 +139,9 @@ TABLES: tuple[tuple[str, str, Clean], ...] = (
     ("signals", "1", _signal),
     ("incident_subjects", "1", _subject),
     ("digests", "1", _digest),
+    ("evidence", "1", _evidence),
+    ("messages", "1", _message),
+    ("diagnoses", "1", _diagnosis),
     ("probe_results", "error IS NOT NULL", _probe),
 )
 

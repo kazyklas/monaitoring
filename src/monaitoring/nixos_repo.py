@@ -548,6 +548,7 @@ def _term(subject: str) -> str:
 
 def _has_known_secret(redact: Callable[[str], str], text: str) -> bool:
     """A value from a secret file (or a token-shaped string) in proposed content. Generic
-    patterns (`passwordFile = ...`) are fine in a NixOS config; actual values are not."""
+    patterns (`passwordFile = ...`, an e-mail address) are fine in a NixOS config; actual values
+    are not."""
     marks = re.findall(r"«redacted:([^»]+)»", redact(text))
-    return any(m not in {"secret", "authorization"} for m in marks)
+    return any(m not in {"secret", "authorization", "email", "cookie"} for m in marks)

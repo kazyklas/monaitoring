@@ -194,7 +194,7 @@ class Monitor:
             known_notifiers(config.notify, config.server.state_dir),
         )
         self.outbox.metrics = self.metrics
-        self.redaction = RedactorCache(config.redact.files)
+        self.redaction = RedactorCache.from_config(config)
         self.outbox.redact = self.redact
         # `told`: whom the start already warned that the database cannot be written.
         self.storage = StorageAlarm(

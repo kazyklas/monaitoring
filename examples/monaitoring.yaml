@@ -188,11 +188,15 @@
 ## Free text about this host (setup, known quirks); the model reads it with every incident.
 #site_notes: /etc/monaitoring/site-notes.md
 
-## Values in these files are replaced by «redacted:NAME» before anything reaches a model,
-## the database, the dashboard or a push. Token, password and private-key patterns are always
-## caught. A changed file is read again within 60 s.
+## Secrets in these files are replaced by «redacted:NAME» before anything reaches a model,
+## the database, the dashboard or a push. Usual shapes (tokens, passwords, keys) are always
+## caught. A changed file is read again within 60 s. `check-config` says what each file removes.
 #redact:
 #  files: [/run/secrets/finance.env]
+##  Also remove harmless values such as LOG_LEVEL=warning (default false):
+#  #values_from_all_keys: true
+##  Hide the part of e-mail addresses before the "@" (unset: only with a hosted model):
+#  #emails: true
 
 ## A daily summary push, and a ping to an outside dead-man's switch while all is well.
 #digest:

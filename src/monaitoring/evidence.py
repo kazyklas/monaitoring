@@ -207,7 +207,7 @@ class Collector:
         self.vitals = vitals or VitalsReader([str(config.server.state_dir), "/"])
         self.nix_profiles = nix_profiles or NIX_PROFILES
         self.containers = containers
-        self.redactor: Callable[[], Redactor] = redactor or RedactorCache(config.redact.files)
+        self.redactor: Callable[[], Redactor] = redactor or RedactorCache.from_config(config)
 
     def site_notes(self) -> str:
         path = self.config.site_notes
