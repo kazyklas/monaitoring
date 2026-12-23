@@ -49,7 +49,7 @@ def test_check_config_error_is_clean_and_hides_secrets(
         main(["check-config", str(path)])
     err = capsys.readouterr().err
     assert exc.value.code == 2
-    assert "apps.0.token" in err
+    assert "apps[0].token" in err
     assert "change-me" not in err
     assert "Traceback" not in err
 

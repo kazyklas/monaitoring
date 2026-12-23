@@ -1,7 +1,8 @@
 """YAML configuration. Everything has a default.
 
 Unknown keys are ignored with a warning rather than rejected, so rolling back to an older
-version with a newer config still starts. Typos are caught by the warning.
+version with a newer config still starts. Typos are caught by the warning. The texts for
+people, with the line of the file, are made in config_errors.py.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-import yaml
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -26,7 +26,11 @@ from pydantic import (
     model_validator,
 )
 
+from . import config_errors
+from .config_errors import ConfigError, unknown_keys
 from .models import Severity
+
+__all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
 
 log = logging.getLogger(__name__)
 
@@ -496,7 +500,7 @@ class NotifierConfig(_Section):
         them, so a burst of journal errors does not wake anyone at 3 am. An explicit
         `min_severity` always wins; every other type keeps `minor`."""
         if isinstance(data, dict) and data.get("min_severity") is None:
-            paging = data.get("type") in PAGING_TYPES
+            paging = data.get("type") in tuple(PAGING_TYPES)  # also when it is a list
             data = {**data, "min_severity": Severity.MAJOR if paging else Severity.MINOR}
         return data
 
@@ -1034,7 +1038,7 @@ class Config(_Section):
     def _few_links(cls, links: dict[str, list[HttpUrl]]) -> dict[str, list[HttpUrl]]:
         for name, urls in links.items():
             if len(urls) > 10:
-                raise ValueError(f"links.{name}: at most 10 URLs")
+                raise ValueError(f"{name}: at most 10 URLs, remove some")
         return links
 
     @field_validator("probes")
@@ -1043,7 +1047,7 @@ class Config(_Section):
         seen: set[str] = set()
         for probe in probes:
             if probe.name in seen:
-                raise ValueError(f"duplicate probe name {probe.name!r}")
+                raise ValueError(f"duplicate probe name {probe.name!r}, give each its own name")
             seen.add(probe.name)
         return probes
 
@@ -1061,15 +1065,11 @@ class Config(_Section):
     def _unique_app_names(cls, apps: list[AppConfig]) -> list[AppConfig]:
         names = [a.name for a in apps]
         if len(set(names)) != len(names):
-            raise ValueError("duplicate app name")
-        return apps
-
-    @model_validator(mode="after")
-    def _unique_tokens(self) -> Config:
-        tokens = [a.token for a in self.apps]
+            raise ValueError("duplicate app name, give each app its own name")
+        tokens = [a.token for a in apps]
         if len(set(tokens)) != len(tokens):
-            raise ValueError("two apps share a token")
-        return self
+            raise ValueError("two apps share a token, make one each with `monaitoring gen-token`")
+        return apps
 
     @model_validator(mode="after")
     def _warn_pr_tier_without_tools(self) -> Config:
@@ -1123,55 +1123,33 @@ class Config(_Section):
         return self
 
 
-def unknown_keys(model: type[BaseModel], data: Any, prefix: str = "") -> list[str]:
-    """Dotted paths in `data` that `model` does not know. Used to warn about typos."""
-    if not isinstance(data, dict):
-        return []
-    found: list[str] = []
-    for key, value in data.items():
-        path = f"{prefix}{key}"
-        field = model.model_fields.get(key)
-        if field is None:
-            if not (prefix == "" and key in RESERVED_KEYS):
-                found.append(path)
-            continue
-        found += _nested_unknown(field.annotation, value, path)
-    return found
-
-
-def _nested_unknown(annotation: Any, value: Any, path: str) -> list[str]:
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return unknown_keys(annotation, value, f"{path}.")
-    args = getattr(annotation, "__args__", ())
-    if isinstance(value, list):
-        out: list[str] = []
-        for i, item in enumerate(value):
-            for arg in args:
-                if isinstance(arg, type) and issubclass(arg, BaseModel):
-                    out += unknown_keys(arg, item, f"{path}[{i}].")
-        return out
-    return []
-
-
-class ConfigError(Exception):
-    """Invalid configuration, with a message that is safe to print (no input values)."""
-
-
 def parse_config(data: Any) -> Config:
+    return _parse(data, None)
+
+
+def _parse(data: Any, document: config_errors.Document | None) -> Config:
     if data is None:
         data = {}
     if not isinstance(data, dict):
-        raise ConfigError("config must be a YAML mapping")
-    for path in unknown_keys(Config, data):
-        log.warning("config: unknown key %r ignored", path)
+        raise _not_sections(data, document)
+    for text in config_errors.warnings(Config, data, document, RESERVED_KEYS):
+        log.warning("%s", text if document else f"config: {text}")
     try:
         return Config.model_validate(data)
     except ValidationError as exc:
-        lines = [
-            f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
-            for err in exc.errors(include_input=False, include_url=False)
-        ]
-        raise ConfigError("invalid config:\n  " + "\n  ".join(lines)) from None
+        raise config_errors.validation_error(Config, data, exc, document) from None
+
+
+def _not_sections(data: Any, document: config_errors.Document | None) -> ConfigError:
+    where = "config"
+    if document is not None and document.node is not None:
+        where = f"{document.path}, line {document.node.start_mark.line + 1}"
+    held = "a list" if isinstance(data, list) else "a single value"
+    return ConfigError(
+        f"{where}: the file must be a YAML mapping, with sections such as `notify:` at the "
+        f"start of a line, but it holds {held}. Write a section name first, and a space "
+        "after each colon."
+    )
 
 
 def load_server_address(path: Path) -> ServerAddress:
@@ -1180,26 +1158,26 @@ def load_server_address(path: Path) -> ServerAddress:
     The OnFailure hook must keep working when an unrelated part of the config is invalid
     (a short app token, say): monaitoring itself reports that at startup.
     """
-    try:
-        data = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigError(f"cannot read {path}: {type(exc).__name__}") from None
+    data = config_errors.load_data(path, config_errors.read_text(path))
     server = data.get("server") if isinstance(data, dict) else None
     try:
         return ServerAddress.model_validate(server if isinstance(server, dict) else {})
     except ValidationError as exc:
         fields = ", ".join(f"server.{err['loc'][0]}" for err in exc.errors() if err["loc"])
-        raise ConfigError(f"invalid {fields or 'server'} in {path}") from None
+        raise ConfigError(
+            f"invalid {fields or 'server'} in {path} (check-config says why)"
+        ) from None
 
 
 def load_config(path: Path | None) -> Config:
     if path is None:
         return Config()
+    document = config_errors.load_document(path, Config, config_errors.read_text(path))
+    data = document.data
     try:
-        data = yaml.safe_load(path.read_text())
         mode = path.stat().st_mode
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigError(f"cannot read {path}: {type(exc).__name__}") from None
+    except OSError:  # gone since it was read
+        mode = 0
     secrets = ("apps", "notify", "heartbeat")
     if isinstance(data, dict) and any(data.get(k) for k in secrets) and mode & 0o007:
         log.warning(
@@ -1207,4 +1185,4 @@ def load_config(path: Path | None) -> Config:
             "URLs); run: chmod 0640 and give the service's group read access",
             path,
         )
-    return parse_config(data)
+    return _parse(data, document)

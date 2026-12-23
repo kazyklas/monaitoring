@@ -42,6 +42,7 @@ Read the relevant section before changing behaviour.
 | --- | --- |
 | `src/monaitoring/` | The Python package (layout: `uv_build`, `src/`). |
 | `src/monaitoring/config.py` | The whole YAML config schema (pydantic). Every key has a default. |
+| `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
 | `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `health`, `report`, `gen-token`. |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. It keeps cookies only for the redirects of one call. |
