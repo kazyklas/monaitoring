@@ -106,6 +106,26 @@ class ProbeConfig(_Section):
     # Where a person opens this service (the dashboard shows it as a link). Replaces the
     # URL found by discovery. Not probed.
     link: HttpUrl | None = None
+    # The service behind the URL, so that a failed probe joins the incident of its
+    # container or unit. Only needed when monaitoring does not find it by itself.
+    unit: str | None = Field(default=None, min_length=1, max_length=256)
+    container: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("unit")
+    @classmethod
+    def _service_unit(cls, unit: str | None) -> str | None:
+        if unit is None or unit.endswith(".service"):
+            return unit
+        others = ("socket", "timer", "mount", "automount", "target", "scope", "path")
+        if unit.endswith(tuple(f".{kind}" for kind in (*others, "slice", "device", "swap"))):
+            raise ValueError("`unit` must be a .service unit")
+        return f"{unit}.service"
+
+    @model_validator(mode="after")
+    def _one_of(self) -> ProbeConfig:
+        if self.unit and self.container:
+            raise ValueError("a probe takes `unit` or `container`, not both")
+        return self
 
 
 class ProbesDetector(_Section):

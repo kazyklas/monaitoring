@@ -42,10 +42,56 @@ class ContainerInfo:
     status: str  # "Up 2 hours (unhealthy)", "Exited (1) 3 minutes ago"
     exit_code: int | None
     image_id: str = ""  # the image the container runs, whatever its tag points to now
+    # What says which service it is (topology.py). Only these values of the labels are
+    # kept: the others can hold passwords.
+    unit: str = ""  # the label PODMAN_SYSTEMD_UNIT
+    compose: str = ""  # "project/service"
+    ports: tuple[tuple[str, int], ...] = ()  # published TCP ports: (address, port)
+    addresses: tuple[str, ...] = ()  # its own addresses in the engine's networks
 
     @property
     def unhealthy(self) -> bool:
         return "(unhealthy)" in self.status
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def parse_container(c: dict[str, Any]) -> ContainerInfo:
+    """One entry of `/containers/json`. Docker and Podman leave out, or set to null, what a
+    container does not have."""
+    names = c.get("Names") or []
+    name = str(names[0]).lstrip("/") if names else str(c.get("Id", ""))[:12]
+    status = str(c.get("Status", ""))
+    match = _EXIT_RE.search(status)
+    code = c.get("ExitCode")  # podman sets it; docker only in the status text
+    if code is None and match:
+        code = int(match.group(1))
+    labels = _dict(c.get("Labels"))
+    project = str(labels.get("com.docker.compose.project") or "")
+    service = str(labels.get("com.docker.compose.service") or "")
+    ports = c.get("Ports")
+    published = [
+        (str(p.get("IP") or ""), p["PublicPort"])
+        for p in (map(_dict, ports) if isinstance(ports, list) else ())
+        if isinstance(p.get("PublicPort"), int) and p.get("Type", "tcp") == "tcp"
+    ]
+    networks = _dict(_dict(c.get("NetworkSettings")).get("Networks"))
+    addresses = [str(_dict(n).get("IPAddress") or "") for n in networks.values()]
+    return ContainerInfo(
+        id=str(c.get("Id", "")),
+        name=name,
+        image=str(c.get("Image", "")),
+        state=str(c.get("State", "")).lower(),
+        status=status,
+        exit_code=int(code) if code is not None else None,
+        image_id=str(c.get("ImageID", "")),
+        unit=str(labels.get("PODMAN_SYSTEMD_UNIT") or ""),
+        compose=f"{project}/{service}" if project and service else "",
+        ports=tuple(published),
+        addresses=tuple(a for a in addresses if a),
+    )
 
 
 def socket_state(path: str) -> str:
@@ -353,27 +399,7 @@ class ContainerClient:
     async def ps(self) -> list[ContainerInfo]:
         if not self.available:
             return []
-        out: list[ContainerInfo] = []
-        for c in await self._list():
-            names = c.get("Names") or []
-            name = str(names[0]).lstrip("/") if names else str(c.get("Id", ""))[:12]
-            status = str(c.get("Status", ""))
-            match = _EXIT_RE.search(status)
-            code = c.get("ExitCode")  # podman sets it; docker only in the status text
-            if code is None and match:
-                code = int(match.group(1))
-            out.append(
-                ContainerInfo(
-                    id=str(c.get("Id", "")),
-                    name=name,
-                    image=str(c.get("Image", "")),
-                    state=str(c.get("State", "")).lower(),
-                    status=status,
-                    exit_code=int(code) if code is not None else None,
-                    image_id=str(c.get("ImageID", "")),
-                )
-            )
-        return out
+        return [parse_container(c) for c in await self._list()]
 
     async def images(self) -> list[dict[str, Any]]:
         """The raw image list (`Id`, `RepoTags`, `RepoDigests`, `Created`, `Size`)."""

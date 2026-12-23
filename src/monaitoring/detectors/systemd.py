@@ -391,7 +391,14 @@ class UnitScanDetector:
     name = "systemd-scan"
     RESTART_SOURCE = "systemd-restart"
 
-    def __init__(self, source: UnitSource, store: Store, cfg: SystemdSettings) -> None:
+    def __init__(
+        self,
+        source: UnitSource,
+        store: Store,
+        cfg: SystemdSettings,
+        listed: Callable[[list[str]], None] | None = None,
+    ) -> None:
+        self.listed = listed  # gets all unit names after every good poll (topology.py)
         self.source = source
         self.store = store
         self.cfg = cfg
@@ -452,6 +459,8 @@ class UnitScanDetector:
             self._missed = True
             self.looping = set()  # not known now, so a resolve by hand is allowed
             return []
+        if self.listed is not None:
+            self.listed([u.name for u in units])
         # After a long blind start "already failed when monaitoring started" may not be true.
         baseline = self._first_scan and time.monotonic() - self._first_try < BLIND_AFTER_S
         self._first_scan = False

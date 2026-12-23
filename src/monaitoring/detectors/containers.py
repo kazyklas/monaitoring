@@ -14,6 +14,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import httpx
@@ -38,7 +39,14 @@ LOST_MESSAGE = "container did not come back after the container engine was away"
 class ContainerDetector:
     name = "containers"
 
-    def __init__(self, cfg: ContainerSettings, client: ContainerClient, store: Store) -> None:
+    def __init__(
+        self,
+        cfg: ContainerSettings,
+        client: ContainerClient,
+        store: Store,
+        listed: Callable[[list[ContainerInfo]], None] | None = None,
+    ) -> None:
+        self.listed = listed  # gets the whole list after every good answer (topology.py)
         self.cfg = cfg
         self.interval_s = cfg.interval_s
         self.client = client
@@ -129,6 +137,8 @@ class ContainerDetector:
             found = await self.client.ps()
         except (httpx.HTTPError, ValueError):
             return self._engine_failed(now)
+        if self.listed is not None:
+            self.listed(found)
         # The first answer after a failure may come before the engine restarted everything.
         settling, self._failed, self._warned = self._failed > 0, 0, False
         if self._down:
