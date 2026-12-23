@@ -1,4 +1,4 @@
-"""Command line: `monaitoring run|check-config|health|report|gen-token`."""
+"""Command line: `monaitoring run|check-config|health|report|gen-token` and `--version`."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .config import Config, ConfigError, load_config, load_server_address
 
 DEFAULT_URL = "http://127.0.0.1:9130"
@@ -88,12 +89,24 @@ def _check_config(args: argparse.Namespace) -> int:
 
 
 def _read_hook_token(args: argparse.Namespace) -> str:
-    if args.token_file:
-        return Path(args.token_file).read_text().strip()
-    credentials = os.environ.get("CREDENTIALS_DIRECTORY")
-    if credentials:
-        return (Path(credentials) / "monaitoring-hook").read_text().strip()
-    raise ConfigError("no hook token: pass --token-file or run under LoadCredential=")
+    # `dest="hook_file"`: it holds a path, and error texts may name it.
+    if args.hook_file:
+        path = Path(args.hook_file)
+        next_step = "check that monaitoring runs, and run this command as its user"
+    elif credentials := os.environ.get("CREDENTIALS_DIRECTORY"):
+        # A report unit from before --token-file: systemd was to put a copy there.
+        path = Path(credentials) / "monaitoring-hook"
+        next_step = "copy the current monaitoring-report@.service, which reads the file itself"
+    else:
+        raise ConfigError("no hook token: pass --token-file or run under LoadCredential=")
+    try:
+        return path.read_text().strip()
+    except (OSError, UnicodeError) as exc:
+        why = exc.strerror if isinstance(exc, OSError) else "it is not text"
+        raise ConfigError(
+            f"cannot read the hook token {path}: {why}. monaitoring creates the token at its "
+            f"first start; {next_step}."
+        ) from exc
 
 
 def _base_url(args: argparse.Namespace) -> str:
@@ -195,6 +208,7 @@ def _gen_token(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="monaitoring")
+    parser.add_argument("--version", action="version", version=f"monaitoring {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="run the monitor")
@@ -213,7 +227,9 @@ def main(argv: list[str] | None = None) -> None:
     report.add_argument("unit")
     report.add_argument("--url", default=None, help=f"monaitoring base URL (default {DEFAULT_URL})")
     report.add_argument("--config", default=None, help="monaitoring config (for listen/port)")
-    report.add_argument("--token-file", default=None, help="file holding the hook token")
+    report.add_argument(
+        "--token-file", dest="hook_file", default=None, help="file holding the hook token"
+    )
     report.set_defaults(func=_report)
 
     token = sub.add_parser("gen-token", help="print a random token for an app")

@@ -483,13 +483,19 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
               <p>Install system-wide, create the user, drop in the config and the hardened unit. Install <code>git</code> too if you link your NixOS repository.</p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring
+<pre data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh |
+  sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+# A Python of its own, and everything where the service can read it.
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/systemd
 sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
 sudo systemd-sysusers
 sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
 sudoedit /etc/monaitoring/config.yaml      # first: alerts, checks, AI (all optional)
-sudo monaitoring check-config /etc/monaitoring/config.yaml
+sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml
 sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
 sudo mkdir -p /etc/systemd/system/monaitoring.service.d
 sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf

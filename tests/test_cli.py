@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import yaml
 
+from monaitoring import __version__
 from monaitoring.cli import main
 from monaitoring.config import Config
 
@@ -287,3 +288,34 @@ async def test_41_health_prints_why(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert (
         "monaitoring cannot check the network: no result for 10 minutes" in capsys.readouterr().err
     )
+
+
+def test_version(capsys: pytest.CaptureFixture[str]) -> None:
+    """The update steps of the docs use it to show that the update worked."""
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out == f"monaitoring {__version__}\n"
+
+
+@pytest.mark.parametrize("how", ["--token-file", "CREDENTIALS_DIRECTORY"])
+def test_report_says_in_one_line_that_it_cannot_read_the_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    how: str,
+) -> None:
+    """A unit file from before an update still hands the token over as a credential."""
+    missing = tmp_path / "monaitoring-hook"
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    args = ["report", "a.service"]
+    if how == "--token-file":
+        args += ["--token-file", str(missing)]
+    else:
+        monkeypatch.setenv(how, str(tmp_path))
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    [line] = capsys.readouterr().err.splitlines()
+    assert str(missing) in line and "No such file or directory" in line
+    assert "first start" in line

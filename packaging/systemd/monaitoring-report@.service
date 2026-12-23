@@ -1,5 +1,8 @@
 # Template unit: tells the running monaitoring that unit %i failed.
-# Needs the hook token, which monaitoring creates in its state directory on first start.
+# Needs the hook token, which monaitoring creates in its state directory on first start. The
+# unit runs as the file's owner and reads it itself: with LoadCredential= a container with its
+# own, older systemd got an empty folder, so the hook never worked there. Adjust --token-file
+# if you set auth.hook_token_file or another state folder.
 # Adjust ExecStart if `monaitoring` is installed elsewhere, and --config to your file
 # (the port and address are read from it, so they are never hard-coded here; nothing else
 # in the file is read or validated).
@@ -14,8 +17,7 @@ StartLimitBurst=10
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/monaitoring report %i --config /etc/monaitoring/config.yaml
-LoadCredential=monaitoring-hook:/var/lib/monaitoring/hook-token
+ExecStart=/usr/local/bin/monaitoring report %i --config /etc/monaitoring/config.yaml --token-file /var/lib/monaitoring/hook-token
 # The static service account, not DynamicUser=: the config is root:monaitoring 0640, and a
 # dynamic user is not in that group, so it could not read the listen address and port.
 User=monaitoring

@@ -616,8 +616,9 @@ in
       };
       serviceConfig = hardening // {
         Type = "oneshot";
-        ExecStart = "${exe} report %i --config ${configPath}";
-        LoadCredential = "monaitoring-hook:${stateDir}/hook-token";
+        # The unit runs as the file's owner. Not LoadCredential=: a NixOS container with an
+        # older systemd would get an empty folder.
+        ExecStart = "${exe} report %i --config ${configPath} --token-file ${stateDir}/hook-token";
         User = "monaitoring";
         Group = "monaitoring";
         RemoveIPC = true;

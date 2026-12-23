@@ -561,3 +561,11 @@ def test_r3_nit_python_dash_m_monaitoring_works() -> None:
 def systemd_detectors(m: Monitor) -> list[Any]:
     """Only the systemd ones: the others (journal, disks, network) read this real host."""
     return [d for d in m.detectors if d.name.startswith("systemd")]
+
+
+def test_the_report_unit_reads_the_token_file_itself() -> None:
+    """`LoadCredential=` gives an empty folder to a system container with an older systemd,
+    so the hook never worked there. The unit runs as the file's owner and needs no copy."""
+    service = unit_file(SYSTEMD / "monaitoring-report@.service")["Service"]
+    assert "LoadCredential" not in service
+    assert service["ExecStart"].endswith(" --token-file /var/lib/monaitoring/hook-token")
