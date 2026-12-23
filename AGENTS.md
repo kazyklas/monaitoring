@@ -71,7 +71,7 @@ Read the relevant section before changing behaviour.
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
-| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build, image start test), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
+| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
 
@@ -110,6 +110,8 @@ uv run ruff format --check .        # formatting; fix with: uv run ruff format .
 uv run mypy                         # strict, over src/
 uv run pytest                       # whole suite, a few seconds
 uv run pytest tests/test_detectors.py -k dns    # a subset
+# The reverse proxy examples of the docs with the real programs (skipped without them):
+nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl -c uv run pytest tests/test_proxy_examples.py
 uv run monaitoring check-config examples/monaitoring.yaml
 MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
 ```
@@ -263,6 +265,8 @@ Observed in the code; follow them.
 - pytest with `asyncio_mode = "auto"`: write `async def test_...` directly.
 - Prefer real components over mocks: `tests/conftest.py`'s `live_server` runs the app
   under a real uvicorn server with an in-memory store, and the tests talk HTTP to it.
+- The `<pre id="proxy-...">` blocks of the docs are run by `tests/test_proxy_examples.py`
+  against real proxies. Change the block, not a copy in the test; CI's `nix` job runs it.
 - Put tests next to their topic (`test_detectors.py`, `test_notifiers.py`, `test_api.py`,
   `test_config.py`, `test_cli.py`, `test_store.py`, ...). A bug fix comes with a test that
   fails without it.

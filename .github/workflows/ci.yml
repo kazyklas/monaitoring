@@ -57,6 +57,14 @@ jobs:
       # Fails when frontend/package-lock.json changed without updating npmDepsHash in
       # nix/package.nix (nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json).
       - run: nix build .#monaitoring -L
+      # The reverse proxy examples of the docs, with the Caddy, nginx and Traefik of flake.lock.
+      # "require" turns a skipped test into a failed one.
+      - uses: astral-sh/setup-uv@v5
+      - run: >-
+          nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl
+          -c uv run pytest tests/test_proxy_examples.py
+        env:
+          MONAITORING_PROXY_TESTS: require
 
   # Never publish an image that was not started (#108). amd64 only.
   image:

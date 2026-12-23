@@ -85,9 +85,9 @@ class AuthConfig(_Section):
     # Identity from a reverse proxy is trusted only when ALL of these hold: the TCP peer is in
     # `trusted_proxies`, the request carries the proxy secret (X-Monaitoring-Proxy-Secret, from
     # `proxy_secret_file`, default <state_dir>/proxy-secret), and the identity header is set.
-    # The proxy must also strip any identity header the client sends itself.
+    # The proxy must set that header itself, replacing whatever the client sent.
     trusted_proxies: list[str] = Field(default_factory=list)  # IPs or CIDRs
-    identity_header: str | None = None  # e.g. Tailscale-User-Login, Remote-User
+    identity_header: str | None = None  # e.g. Remote-User
     proxy_secret_file: Path | None = None
 
     @model_validator(mode="after")

@@ -13,6 +13,7 @@ import ipaddress
 import logging
 import os
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import HTTPException, Request
@@ -53,6 +54,16 @@ def bearer(request: Request) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
+def _not_a_name(identity: str) -> bool:
+    """What a proxy sends when its variable is not set: Caddy without a login step passes
+    the placeholder on as text (`{http.auth.user.id}`), Apache sends `(null)`."""
+    return (
+        (identity.startswith("{") and identity.endswith("}"))
+        or (identity.startswith("%{") and "}" in identity)
+        or identity == "(null)"
+    )
+
+
 def _client_ip(request: Request) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     if request.client is None:
         return None
@@ -75,6 +86,7 @@ class Auth:
             ipaddress.ip_network(n, strict=False) for n in cfg.trusted_proxies
         ]
         self._identity_header = cfg.identity_header
+        self._logged: set[str] = set()  # reasons for a refused proxy login, one line each
         self._proxy_secret: bytes | None = None
         if cfg.identity_header:
             secret = load_or_create_token(cfg.proxy_secret_file or state_dir / "proxy-secret")
@@ -94,15 +106,70 @@ class Auth:
             # processes from claiming an identity.
             ip = _client_ip(request)
             secret = request.headers.get(PROXY_SECRET_HEADER, "")
-            identity = request.headers.get(self._identity_header, "").strip()
+            names = self._names(request)
+            identity = names[0] if len(names) == 1 else ""
             if (
                 ip
                 and identity
+                and not _not_a_name(identity)
                 and any(ip in net for net in self._networks)
                 and self._matches(self._proxy_secret, secret)
             ):
                 return identity[:200]
         return None
+
+    def _names(self, request: Request) -> list[str]:
+        """The different user names in the request. More than one: the proxy added its header
+        to the one the client sent, and nobody can say which of them is right."""
+        sent = request.headers.getlist(self._identity_header or "")
+        return list(dict.fromkeys(name.strip() for name in sent))
+
+    def proxy_refusal(self, request: Request, redact: Callable[[str], str]) -> str | None:
+        """Why the login of the user's own proxy was refused, for a request that
+        `admin_actor` turned down. Only a request with the right proxy secret is told
+        anything, so the answer cannot help to guess the secret."""
+        if not self._identity_header or self._proxy_secret is None:
+            return None
+        secret = request.headers.get(PROXY_SECRET_HEADER)
+        if secret is None:
+            return None
+        if not self._matches(self._proxy_secret, secret):
+            self._log_once(
+                "secret",
+                "a request has a wrong or empty X-Monaitoring-Proxy-Secret; the proxy must "
+                "send the text of the proxy-secret file",
+            )
+            return None
+        ip = _client_ip(request)
+        if ip is None:
+            return None
+        if not any(ip in net for net in self._networks):
+            why = f"the proxy's address {ip} is not in auth.trusted_proxies"
+            self._log_once("address", why)
+            return f"{why}; add it there and restart monaitoring"
+        names = self._names(request)
+        if len(names) > 1:
+            why = f"the proxy sent more than one user name in {self._identity_header}"
+            self._log_once("names", why)
+            return f"{why}; it must replace the header that the client sent, not add another"
+        identity = names[0] if names else ""
+        if not identity:
+            why = f"the proxy sent no user name in {self._identity_header}"
+            self._log_once("name", why)
+            return f"{why}; check that the proxy asks for a login and passes the name on"
+        if _not_a_name(identity):
+            # Text from outside: redacted, then cut, and no control characters in the log.
+            shown = "".join(c for c in redact(identity) if c.isprintable())[:80]
+            why = f"the proxy sent {shown} instead of a user name"
+            self._log_once("placeholder", why)
+            return f"{why}; add the login step to its config"
+        return None
+
+    def _log_once(self, reason: str, text: str) -> None:
+        """Anybody can send requests, so each reason is logged once and not per request."""
+        if reason not in self._logged:
+            self._logged.add(reason)
+            log.warning("proxy login refused: %s (logged once)", text)
 
     def hook_ok(self, request: Request) -> bool:
         return self._matches(self._hook, bearer(request))

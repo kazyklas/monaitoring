@@ -40,7 +40,16 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     } catch {
       /* not JSON */
     }
-    if (resp.status === 401) detail = "Needs the admin token (Settings) or a trusted proxy login.";
+    // monaitoring says more than "admin token required" only to the user's own proxy: show that.
+    // A 401 with no `detail` comes from somewhere else, such as the proxy's own login.
+    if (resp.status === 401) {
+      const elsewhere = detail === resp.statusText;
+      if (elsewhere && headers.Authorization)
+        // The browser sends the saved token in place of the proxy's password.
+        detail = "Refused before monaitoring. If your proxy asks for a password, remove the admin token under Settings.";
+      else if (elsewhere || detail === "admin token required")
+        detail = "Needs the admin token (Settings) or a trusted proxy login.";
+    }
     throw new ApiError(resp.status, detail);
   }
   if (resp.status === 204) return undefined as T;

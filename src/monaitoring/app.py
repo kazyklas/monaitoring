@@ -1089,7 +1089,8 @@ def admin_actor(request: Request, monitor: MonitorDep) -> str:
     check_same_origin(request)
     actor = monitor.auth.admin_actor(request)
     if actor is None:
-        raise HTTPException(401, "admin token required", headers={"WWW-Authenticate": "Bearer"})
+        why = monitor.auth.proxy_refusal(request, monitor.redact) or "admin token required"
+        raise HTTPException(401, why, headers={"WWW-Authenticate": "Bearer"})
     return actor
 
 
