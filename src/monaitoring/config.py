@@ -622,7 +622,7 @@ class DiagnosisConfig(_Section):
 
 class RedactConfig(_Section):
     # Every value in these files (KEY=value env files, or whole secret files) is replaced by
-    # «redacted:name» before any prompt, and in the evidence the dashboard shows.
+    # «redacted:name» before anything is stored, shown, sent or given to a model.
     files: list[Path] = Field(default_factory=list)
 
 

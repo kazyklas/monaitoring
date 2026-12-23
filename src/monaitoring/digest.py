@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -36,6 +37,7 @@ def build(
     certs: dict[str, CertStatus],
     cert_warn_days: int,
     disk_warn_percent: float,
+    redact: Callable[[str], str] = str,
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
@@ -82,9 +84,10 @@ def build(
     soonest: tuple[float, str] | None = None
     for target, c in sorted(certs.items()):
         days = c.days_left(now)
-        cert_rows.append({"target": target, "days_left": days, "error": c.error})
-        if c.error and "rejected" in c.error:
-            warnings.append(f"certificate of {target}: {c.error}")
+        error = redact(c.error) if c.error else c.error
+        cert_rows.append({"target": target, "days_left": days, "error": error})
+        if error and "rejected" in error:
+            warnings.append(f"certificate of {target}: {error}")
         elif days is not None:
             if days < cert_warn_days * 2:
                 warnings.append(f"certificate of {target} expires in {max(0, days):.0f} days")

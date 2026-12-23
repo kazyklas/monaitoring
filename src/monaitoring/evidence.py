@@ -19,7 +19,7 @@ from .config import Config
 from .containers import ContainerClient, describe_container
 from .host import NIX_PROFILES, Journal, Vitals, VitalsReader, recent_changes
 from .models import Incident
-from .redact import Redactor
+from .redact import Redactor, RedactorCache
 from .settle import describe as describe_host_event
 from .store import Store
 
@@ -154,6 +154,7 @@ class Collector:
         nix_profiles: Path | None = None,
         containers: ContainerClient | None = None,
         nixos: NixosRepo | None = None,
+        redactor: Callable[[], Redactor] | None = None,
     ) -> None:
         self.nixos = nixos
         self.config = config
@@ -163,9 +164,7 @@ class Collector:
         self.vitals = vitals or VitalsReader([str(config.server.state_dir), "/"])
         self.nix_profiles = nix_profiles or NIX_PROFILES
         self.containers = containers
-
-    def redactor(self) -> Redactor:
-        return Redactor.from_files(self.config.redact.files)
+        self.redactor: Callable[[], Redactor] = redactor or RedactorCache(config.redact.files)
 
     def site_notes(self) -> str:
         path = self.config.site_notes

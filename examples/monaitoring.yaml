@@ -183,7 +183,8 @@
 #site_notes: /etc/monaitoring/site-notes.md
 
 ## Values in these files are replaced by «redacted:NAME» before anything reaches a model,
-## the database or the dashboard. Token, password and private-key patterns are always caught.
+## the database, the dashboard or a push. Token, password and private-key patterns are always
+## caught. A changed file is read again within 60 s.
 #redact:
 #  files: [/run/secrets/finance.env]
 

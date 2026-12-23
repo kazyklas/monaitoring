@@ -487,6 +487,7 @@ class Diagnoser:
                 error = f"unusable reply: {type(exc).__name__}"
             else:
                 error = f"model call failed: {type(exc).__name__}"
+            error = self.redactor()(error)
             self.store.finish_diagnosis(
                 diag_id,
                 status="failed",

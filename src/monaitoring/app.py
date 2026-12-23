@@ -72,7 +72,8 @@ from .providers import (
     build_provider,
     credential_source,
 )
-from .redact import Redactor
+from .redact import RedactorCache
+from .scrub import scrub_history, scrub_live
 from .settle import Settle, SettleStatus
 from .store import Store
 from .tools import ToolBox
@@ -119,6 +120,8 @@ class Monitor:
         )
         self.outbox = Outbox(store, build_notifiers(config.notify, client), config.notify_rules)
         self.outbox.metrics = self.metrics
+        self.redaction = RedactorCache(config.redact.files)
+        self.outbox.redact = self.redact
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
@@ -157,12 +160,7 @@ class Monitor:
         self._build_detectors()
         unit_props = units if hasattr(units, "unit_properties") else None
         self.nixos: NixosRepo | None = (
-            NixosRepo(
-                config.nixos,
-                config.server.state_dir,
-                client,
-                lambda: Redactor.from_files(config.redact.files),
-            )
+            NixosRepo(config.nixos, config.server.state_dir, client, self.redaction)
             if config.nixos.enabled
             else None
         )
@@ -174,6 +172,7 @@ class Monitor:
             vitals=self.vitals_reader,
             containers=self.containers,
             nixos=self.nixos,
+            redactor=self.redaction,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -206,6 +205,7 @@ class Monitor:
             },
         )
         self.diagnoser.metrics = self.metrics
+        self.diagnoser.redactor = self.redaction
         # "Opened" pushes held back until the diagnosis is ready (or notify_wait_s passed).
         self._held: dict[int, Event] = {}
         self._running: set[int] = set()  # incidents with an investigation in progress
@@ -262,6 +262,7 @@ class Monitor:
                 failures_to_open=det.probes.failures_to_open,
                 timeout_s=det.probes.timeout_s,
                 observe=self.metrics.probe_result,
+                redact=self.redact,
             )
             self.detectors.append(self.probe_detector)
         if det.tls.enabled and (self.config.probes or self.discovery.enabled):
@@ -277,13 +278,17 @@ class Monitor:
             self.detectors.append(DnsDetector(det.dns))
         if det.resources.enabled:
             self.detectors.append(
-                ResourcesDetector(det.resources, self.disk_paths, journal=self.journal)
+                ResourcesDetector(
+                    det.resources, self.disk_paths, journal=self.journal, redact=self.redact
+                )
             )
             self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
         if det.network.enabled:
             self.detectors.append(NetworkDetector(det.network))
         if det.journal.enabled and self.journal.available:
-            self.detectors.append(JournalDetector(det.journal, self.journal, self.store))
+            self.detectors.append(
+                JournalDetector(det.journal, self.journal, self.store, redact=self.redact)
+            )
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(ContainerDetector(det.containers, self.containers, self.store))
@@ -353,7 +358,16 @@ class Monitor:
         hits.append(now)
         return True
 
+    def redact(self, text: str) -> str:
+        return self.redaction()(text)
+
     async def emit(self, signal: Signal) -> None:
+        # Cleaned here, once, before anything is stored, shown or sent. `source` and
+        # `subject` stay as they are: they are the identity of the problem.
+        redact = self.redaction()
+        signal = signal.model_copy(
+            update={"message": redact(signal.message), "details": redact.data(signal.details)}
+        )
         # The engine is synchronous, so signals cannot interleave on the event loop.
         events = self.engine.process(signal)
         self.metrics.signals.labels(signal.source, signal.status.value).inc()
@@ -508,7 +522,7 @@ class Monitor:
         except Exception as exc:
             # Only ProviderError messages are known to be safe to show (no URLs, no keys).
             reason = str(exc) if isinstance(exc, ProviderError) and str(exc) else None
-            answer = f"(no answer: {reason or type(exc).__name__})"
+            answer = f"(no answer: {self.redact(reason or type(exc).__name__)})"
             log.warning("follow-up on #%d failed: %s", incident_id, type(exc).__name__)
         self.store.add_message(incident_id, "assistant", answer, utcnow())
         self.bus.publish("message", {"id": incident_id})
@@ -531,6 +545,7 @@ class Monitor:
             certs=self.tls.status if self.tls else {},
             cert_warn_days=cfg.detectors.tls.warn_days,
             disk_warn_percent=cfg.detectors.resources.disk_percent,
+            redact=self.redact,
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]
@@ -756,6 +771,8 @@ def create_app(
             source = await DbusUnits.connect()
         monitor = Monitor(config, db, client, source)
         app.state.monitor = monitor
+        # Before anything is sent or served: titles and waiting pushes of an older version.
+        scrub_live(db, monitor.redaction())
         tasks: list[asyncio.Task[None]] = []
         if start_background:
             await monitor.check_claude_code()
@@ -772,6 +789,7 @@ def create_app(
                 asyncio.create_task(monitor.sweep_forever()),
                 asyncio.create_task(monitor.prune_forever()),
                 asyncio.create_task(monitor.vitals_forever()),
+                asyncio.create_task(scrub_history(db, monitor.redaction)),
             ]
             if monitor.discovery.enabled:
                 tasks.append(asyncio.create_task(monitor.discovery_forever()))
@@ -1041,7 +1059,8 @@ def create_app(
             try:
                 await notifier.send(message)
             except Exception as exc:
-                out.append(TestResult(notifier=notifier.name, ok=False, error=describe_error(exc)))
+                error = monitor.redact(describe_error(exc))
+                out.append(TestResult(notifier=notifier.name, ok=False, error=error))
             else:
                 out.append(TestResult(notifier=notifier.name, ok=True))
         return out

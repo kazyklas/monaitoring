@@ -241,9 +241,17 @@ MIGRATIONS: list[str] = [
     ALTER TABLE incidents ADD COLUMN host_event_id INTEGER
         REFERENCES host_events(id) ON DELETE SET NULL;
     """,
+    # v9: rows written before signals were redacted are cleaned once, in the background
+    # (scrub.py). A row here is removed when its step has finished: rewriting the rows, then
+    # writing the file anew.
+    """
+    CREATE TABLE cleanups (name TEXT PRIMARY KEY);
+    INSERT INTO cleanups VALUES ('redact'), ('vacuum');
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
+VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
 
 
 def _ts(value: datetime) -> str:
@@ -1141,6 +1149,62 @@ class Store:
     def incidents_opened_since(self, since: datetime) -> list[Incident]:
         rows = self._all("SELECT * FROM incidents WHERE opened_at>=? ORDER BY id", (_ts(since),))
         return [self._incident(r) for r in rows]
+
+    # -- one-off cleanups ----------------------------------------------------------------
+    # Table and column names come from scrub.py, never from input.
+
+    def cleanup_pending(self, name: str) -> bool:
+        return self._one("SELECT 1 FROM cleanups WHERE name=?", (name,)) is not None
+
+    def finish_cleanup(self, name: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM cleanups WHERE name=?", (name,))
+
+    def overwrite_deleted(self) -> None:
+        """Zero what is freed from now on, so less old text is left if `vacuum` fails."""
+        with self._lock:
+            self._conn.execute("PRAGMA secure_delete=ON")
+
+    def vacuum(self) -> None:
+        """Write the file anew and empty the write-ahead log. Rewritten rows leave their old
+        bytes in unused parts of pages, which `secure_delete` does not reach. The temporary
+        copy is kept in memory: a container with a read-only root has nowhere to put it. A
+        large one goes to a temporary file instead, so a small machine cannot run out of
+        memory here, and again at every start after that."""
+        with self._lock:
+            pages, page_size = (
+                self._conn.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("page_count", "page_size")
+            )
+            if pages * page_size <= VACUUM_IN_MEMORY:
+                self._conn.execute("PRAGMA temp_store=MEMORY")
+            try:
+                self._conn.execute("VACUUM")
+            finally:
+                self._conn.execute("PRAGMA temp_store=DEFAULT")
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def rows_after(self, table: str, after: int, limit: int, where: str = "1") -> list[sqlite3.Row]:
+        return self._all(
+            f"SELECT rowid AS row_id, * FROM {table} WHERE rowid>? AND {where}"
+            " ORDER BY rowid LIMIT ?",
+            (after, limit),
+        )
+
+    def first_signal(self, incident_id: int) -> sqlite3.Row | None:
+        return self._one(
+            "SELECT source, subject, message FROM signals WHERE incident_id=? ORDER BY id LIMIT 1",
+            (incident_id,),
+        )
+
+    def rewrite_rows(self, table: str, rows: list[tuple[int, dict[str, str]]]) -> None:
+        """One transaction for many rows: a commit (and its fsync) per row takes seconds."""
+        if not rows:
+            return
+        with self._tx() as c:
+            for row_id, values in rows:
+                columns = ", ".join(f"{name}=?" for name in values)
+                c.execute(f"UPDATE {table} SET {columns} WHERE rowid=?", (*values.values(), row_id))
 
     # -- retention -----------------------------------------------------------------------
 

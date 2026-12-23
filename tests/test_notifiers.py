@@ -1,12 +1,16 @@
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
+import pytest
 
-from monaitoring.config import NotifierConfig, NotifyRules
+from monaitoring.app import Monitor
+from monaitoring.config import Config, NotifierConfig, NotifyRules, ServerConfig
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import Outbox, build_notifiers, render
+from monaitoring.notifiers.smtp import EmailNotifier
 from monaitoring.store import Store
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
@@ -245,3 +249,41 @@ async def test_ntfy_without_a_token_sends_no_authorization_header() -> None:
     box.enqueue(opened(store), T0)
     await box.deliver_pending(T0)
     assert "authorization" not in seen[0].headers
+
+
+async def test_ntfy_email_and_webhook_bodies_are_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    password = "correct-horse-battery"
+    sent: list[str] = []
+    monkeypatch.setattr(EmailNotifier, "_deliver", lambda self, mail: sent.append(mail.as_string()))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content.decode())
+        return httpx.Response(200)
+
+    config = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        notify=[
+            cfg(),
+            cfg("webhook", "https://hook.example/x"),
+            NotifierConfig(
+                type="email", smtp_host="h", from_address="a@example.org", to=["b@example.org"]
+            ),
+        ],
+    )
+    store = Store(":memory:")
+    monitor = Monitor(config, store, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await monitor.emit(
+        Signal(
+            source="app:backup",
+            subject="nightly",
+            status=SignalStatus.FAILING,
+            message=f"login failed, password={password}",
+        )
+    )
+    assert await monitor.outbox.deliver_pending() == 3
+    assert len(sent) == 3
+    for body in sent:
+        assert password not in body
+        assert "nightly" in body

@@ -773,7 +773,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>redact.files</code></td><td><code>[]</code></td><td>Every value in these files (<code>KEY=value</code> env files or whole secret files) becomes <code>«redacted:NAME»</code> before any prompt, the database or the dashboard.</td></tr>
+              <tr><td><code>redact.files</code></td><td><code>[]</code></td><td>Every value in these files (<code>KEY=value</code> env files or whole secret files) becomes <code>«redacted:NAME»</code> before any prompt, the database, the dashboard or a push. A changed file is read again within 60 s. See <a href="#security">what is cleaned</a>.</td></tr>
               <tr><td><code>digest.enabled</code></td><td><code>false</code></td><td>Send a daily summary.</td></tr>
               <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>Host local time.</td></tr>
               <tr><td><code>digest.when_quiet</code></td><td><code>true</code></td><td>Also send "all good" on a quiet day, so a missing digest means something.</td></tr>
@@ -1511,6 +1511,7 @@ curl -X POST http://127.0.0.1:9130/api/events \
   -d '{"subject": "bank-sync", "status": "ok"}'</pre>
           </div>
           <p><code>status</code> is <code>failing</code> (default) or <code>ok</code>; <code>message</code> up to 2000 characters; <code>details</code> a small JSON object. Too many events answer 429 with <code>Retry-After</code>.</p>
+          <p><b>Do not send secrets.</b> What you send is shown on the dashboard, which needs no login to read, and goes out in pushes. monaitoring removes the usual shapes only (such as <code>password=...</code> or a password in a URL) from <code>message</code> and <code>details</code>. A secret with no such shape gets through, unless it is in one of the <code>redact.files</code>. <code>subject</code> is never changed, so put nothing secret in it.</p>
 
           <h2 id="proxy">Behind a reverse proxy</h2>
           <p><code>server.allowed_hosts</code> adds the proxy's public name; the loopback names always stay allowed so the hook keeps working. To let the proxy authenticate users (Tailscale, Authelia):</p>
@@ -1560,7 +1561,11 @@ auth:
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
             <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
-            <li><b>Secrets stay secret.</b> Redaction before storage, display and prompts; notifier and heartbeat URLs are never logged; config warnings if the file is world-readable.</li>
+            <li><b>Secrets are removed at the entrance.</b> Programs write passwords into their logs. So every signal (from a detector, a log line or an app) is cleaned before it is saved, shown or sent. That covers the message and all details. Probe errors, certificate errors in the digest, error texts of notifiers and everything given to a model are cleaned too.</li>
+            <li><b>What is removed.</b> Every value from the files in <code>redact.files</code>, and the usual shapes: tokens, API keys, private keys, passwords in URLs, <code>password=...</code> lines, and details with a name such as <code>password</code> or <code>token</code>. A secret with no such shape that is in no file is <b>not</b> found. List your secret files in <code>redact.files</code>.</li>
+            <li><b>What is not changed.</b> The name of the watched thing (unit, container, probe, app <code>subject</code>), because it says which problem it is. Your own config, such as a probe URL, is shown as you wrote it: do not put a password there.</li>
+            <li><b>Rows from older versions</b> are cleaned once, on the first start after the update. The database file is then written anew, so the old text is not left in it. This needs free disk space about the size of the database (over 128 MB, also that much room in <code>/var/tmp</code> or <code>/tmp</code>), and monaitoring pauses for about a second per 100 MB. If it fails, the log says so and the next start tries again. Pushes already delivered, your backups and your journal keep the old text. Change a password that may have been shown.</li>
+            <li><b>Other secrets.</b> Notifier and heartbeat URLs are never logged, and monaitoring warns if a config file with secrets is world-readable.</li>
           </ul>
           <p>Found a vulnerability? Please report it privately through <a href="https://github.com/kazyklas/monaitoring/security/advisories/new">GitHub security advisories</a> rather than a public issue.</p>
 

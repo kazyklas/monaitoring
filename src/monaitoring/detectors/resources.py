@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from ..config import ResourcesDetector as ResourcesSettings
@@ -24,7 +25,9 @@ class ResourcesDetector:
         *,
         reader: VitalsReader | None = None,
         journal: Journal | None = None,
+        redact: Callable[[str], str] = str,
     ) -> None:
+        self.redact = redact
         self.cfg = cfg
         self.interval_s = cfg.interval_s
         self.reader = reader or VitalsReader(disk_paths)
@@ -105,7 +108,8 @@ class ResourcesDetector:
                     severity=Severity.MAJOR,
                     ts=now,
                     cause_marker="oom",
-                    details={"line": line[-300:]},
+                    # Redact before cutting: half a secret no longer looks like one.
+                    details={"line": self.redact(line)[-300:]},
                 )
             )
         return out

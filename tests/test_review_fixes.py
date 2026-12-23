@@ -75,9 +75,8 @@ async def test_follow_up_question_is_redacted_before_store_and_model(
 ) -> None:
     secret = tmp_path / "env"
     secret.write_text("BANK_TOKEN=tok-9f8e7d6c5b4a\n")
-    async with start(tmp_path, hits) as app:
+    async with start(tmp_path, hits, secrets=(secret,)) as app:
         m = mon(app)
-        m.config.redact.files.append(secret)
         tier1 = FakeProvider("openai", [json.dumps(GOOD), "answer with tok-9f8e7d6c5b4a"])
         m.diagnoser.tiers[1] = tier1
         await m.emit(failing())
