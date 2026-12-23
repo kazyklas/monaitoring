@@ -121,6 +121,11 @@ All milestones of the design are implemented (alerts, AI diagnosis, dashboard, t
 tools, release packaging), plus metrics, the Images page and native on-call and chat
 notifiers. No release is tagged yet.
 
+## Security
+
+Report a security problem privately, as
+[SECURITY.md](https://github.com/kazyklas/monaitoring/blob/main/SECURITY.md) says.
+
 ## Contributing
 
 Issues and pull requests are welcome. Read
