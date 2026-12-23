@@ -7,6 +7,7 @@ an error message; callers scrub it from anything they show.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -14,6 +15,8 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from .config import Forge, NixosConfig
+
+OPEN_LIMIT_S = 30.0  # for the whole API call
 
 
 class ForgeError(Exception):
@@ -89,10 +92,16 @@ class ForgeApi:
         """Open the request; returns its web URL."""
         url, headers, body = self.request(pr, token)
         try:
-            resp = await http.post(
-                url, json=body, headers=headers, timeout=30, follow_redirects=False
-            )
-        except httpx.HTTPError as exc:
+            # httpx's own timeout restarts with every byte of the reply.
+            async with asyncio.timeout(OPEN_LIMIT_S):
+                resp = await http.post(
+                    url,
+                    json=body,
+                    headers=headers,
+                    timeout=OPEN_LIMIT_S,
+                    follow_redirects=False,
+                )
+        except (httpx.HTTPError, TimeoutError) as exc:
             raise ForgeError(f"opening the {self.noun} failed ({type(exc).__name__})") from None
         try:
             data = resp.json()

@@ -66,13 +66,13 @@ class _Chat:
     def url(self) -> str:
         url = self.cfg.secret_url()
         if url is None:
-            raise NotifierError("url_file could not be read")
+            raise NotifierError("url_file could not be read", channel=True)
         return url
 
     def token(self) -> str:
         token = self.cfg.secret_token()
         if not token:
-            raise NotifierError("token_file could not be read")
+            raise NotifierError("token_file could not be read", channel=True)
         return token
 
 
@@ -251,7 +251,7 @@ class PushoverNotifier(_Chat):
     async def send(self, message: Message) -> None:
         user = self.cfg.secret_user_key()
         if not user:
-            raise NotifierError("user_key_file could not be read")
+            raise NotifierError("user_key_file could not be read", channel=True)
         form: dict[str, Any] = {
             "token": self.token(),
             "user": user,

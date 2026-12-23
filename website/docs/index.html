@@ -665,7 +665,7 @@ links:
               <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
               <tr><td><code>username</code>, <code>password</code> / <code>password_file</code></td><td>none</td><td>email: SMTP login (optional).</td></tr>
               <tr><td><code>from_address</code>, <code>to</code></td><td>none, <code>[]</code></td><td>email: sender and up to 50 recipients.</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>15</code></td><td>Per request or SMTP session (1–120) for the native integrations.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>15</code></td><td>Per request or SMTP session (1–120) for the native integrations. One send as a whole may take 30 s, or this long if it is higher (all notifiers).</td></tr>
             </tbody>
           </table></div>
 
@@ -704,7 +704,7 @@ links:
               <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
               <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>For tier 2, the whole run including tool calls.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (claude-code: one run of the CLI). For tier 2, also the whole run including tool calls.</td></tr>
               <tr><td><code>max_tokens</code></td><td><code>1500</code></td><td>Answer length limit.</td></tr>
               <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run.</td></tr>
@@ -895,7 +895,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
-            <li><b>Nothing is lost.</b> Pushes go through a database outbox, retried with backoff for up to 24 hours, so a down ntfy delays an alert instead of losing it. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
+            <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. Each notifier sends on its own, so a dead one does not delay the others (see <a href="#notifiers">Notifiers</a>). ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
             <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped or monaitoring cannot save to its database, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone.</li>
             <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is. While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A damaged database needs a restart after you have repaired or deleted it.</li>
             <li><b>Also at start.</b> If the database cannot be opened or written when monaitoring starts (for example the disk is completely full), it sends the same message, waits, and tries again every 15 seconds. It watches nothing and the web page does not answer until it can start. A restart during this time sends the message again.</li>
@@ -1291,10 +1291,23 @@ services.monaitoring = {
             messages as ntfy, digest included; email follows up in the thread of an incident's first message.
           </p>
           <p>
-            <b>Retries.</b> A 5xx, a timeout or a rate limit is retried with backoff (10 s doubling, up to 15 min; a longer
-            <code>Retry-After</code> or Telegram's and Discord's <code>retry_after</code> is honoured) for <code>notify_rules.delivery_ttl_s</code> (24 h). A 4xx (wrong
-            key, deleted webhook, unknown chat) fails at once and shows in <code>/api/health</code>. Retries are safe:
-            on-call tools de-duplicate by key, Matrix messages reuse their transaction id.
+            <b>Each notifier sends on its own.</b> A slow or dead one delays only its own messages. One send may take 30 s as a
+            whole, or <code>timeout_s</code> if you set it higher, also when the service keeps answering a little at a time. The URLs
+            of one Apprise notifier are sent one after another and share this limit; give a slow service a notifier of its own.
+          </p>
+          <p>
+            <b>Retries.</b> When a notifier does not work (no answer, no connection, a 5xx or a rate limit), monaitoring lets it
+            rest and keeps its messages. It tries again after 20 s, 40 s, 80 s, 160 s and then every 5 minutes, with one message.
+            A new alert does not wait that long: it is tried at once if the last try is more than 30 s old. When one message gets
+            through, the waiting ones follow right away. So after a short outage a message is at most about 5 minutes late.
+          </p>
+          <p>
+            A <code>Retry-After</code> (or Telegram's and Discord's <code>retry_after</code>) is obeyed for the whole notifier, up
+            to 15 minutes, and new alerts wait too. A message is given up after <code>notify_rules.delivery_ttl_s</code> (24 h),
+            also if it was never tried because the notifier was resting. A 4xx (wrong key, deleted webhook, unknown chat) is
+            given up at once. Given-up messages show in <code>/api/health</code>. Retries are safe for on-call tools, which
+            de-duplicate by key, and for Matrix, which reuses its transaction id. Elsewhere a message whose send was cut off may
+            arrive twice.
           </p>
           <p>
             <b>Secrets.</b> Every credential can come from a file read at send time (<code>token_file</code>,
@@ -1305,7 +1318,8 @@ services.monaitoring = {
             <code>smtp_security: none</code>.
           </p>
           <p>
-            <b>Test.</b> <b>Settings → Send test</b> (or <code>POST /api/notify/test</code>) sends to every notifier.
+            <b>Test.</b> <b>Settings → Send test</b> (or <code>POST /api/notify/test</code>) sends to every notifier at the same time,
+            each with the same limit.
             On-call tools get a low-priority alert (PagerDuty <code>info</code>, JSM <code>P5</code>, a Splunk On-Call
             <code>INFO</code> timeline entry that pages no one) that is resolved straight away.
           </p>
@@ -1657,6 +1671,9 @@ auth:
           <p>A notifier still holds an address from an example or from the docs. The first text is for ntfy, the second for everything else. Put your own there. For ntfy.sh, run <code>monaitoring gen-token --topic</code>. See <a href="#cfg-notify">notify</a> for the refused values. If you already ran with such a topic, pick a new one: others could read your alerts.</p>
           <h4>No pushes arrive</h4>
           <p>Use <b>Send test notification</b>, then check <code>GET /api/health</code>: <code>degraded</code> means deliveries were dropped after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
+          <h4>The log says "notifications via ... are not getting through"</h4>
+          <p>That notifier does not work just now; the brackets say why. The others go on. Its messages are kept and go out when it works again, which the log says too (<code>work again</code>). The line comes at most once an hour. The name is the <code>type</code> and the position in <code>notify</code>, counted from 0 (<code>ntfy:0</code>).</p>
+          <p>"an earlier message is still hanging": an email or Apprise send has not ended. An email session is cut off by monaitoring; a name lookup or a connection attempt ends by itself. Apprise cannot be cut off: if a service keeps its answer open for ever, that one Apprise notifier sends nothing more until you restart monaitoring.</p>
           <h4>No push after a reboot or <code>nixos-rebuild switch</code></h4>
           <p>That is the <a href="#settle">settle period</a>: 15 minutes after a boot, 5 after a switch. The dashboard banner says when notifications resume; what is still failing then arrives in one summary. Shorten it with <code>settle.boot_s</code> / <code>rebuild_s</code>, send critical incidents at once with <code>settle.notify_critical</code>, or turn it off with <code>settle.enabled: false</code>.</p>
           <h4>Rebuilds are not noticed (only boots)</h4>

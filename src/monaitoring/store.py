@@ -1137,18 +1137,36 @@ class Store:
                 (incident_id, notifier),
             ).rowcount
 
-    def due_notifications(self, now: datetime, limit: int = 50) -> list[OutboxRow]:
+    def due_notifications(
+        self,
+        now: datetime,
+        limit: int = 50,
+        *,
+        notifier: str | None = None,
+        new_since: datetime | None = None,
+    ) -> list[OutboxRow]:
         """The oldest pending row per (notifier, incident), if it is due.
 
         A newer row never overtakes an older one that is still waiting for its retry, so
         the last message a notifier delivers for an incident is always the latest one.
+        Rows that failed less often come first: one that always fails cannot hold up the
+        others. With `new_since`, only rows never tried that became due after that time.
         """
+        where = "next_attempt_at<=?"
+        params: list[Any] = []
+        heads = "state='pending'"
+        if notifier is not None:
+            heads += " AND notifier=?"
+            params.append(notifier)
+        params.append(_ts(now))
+        if new_since is not None:
+            where += " AND attempts=0 AND next_attempt_at>?"
+            params.append(_ts(new_since))
         rows = self._all(
-            "SELECT n.* FROM notifications n WHERE n.state='pending' AND n.next_attempt_at<=?"
-            " AND n.id=(SELECT MIN(m.id) FROM notifications m WHERE m.state='pending'"
-            " AND m.notifier=n.notifier AND m.incident_id IS n.incident_id)"
-            " ORDER BY n.id LIMIT ?",
-            (_ts(now), limit),
+            "SELECT * FROM notifications WHERE id IN (SELECT MIN(id) FROM notifications"
+            f" WHERE {heads} GROUP BY notifier, incident_id) AND {where}"
+            " ORDER BY attempts, id LIMIT ?",
+            (*params, limit),
         )
         return [
             OutboxRow(
@@ -1165,6 +1183,33 @@ class Store:
             )
             for r in rows
         ]
+
+    def pending_notifiers(self) -> list[str]:
+        rows = self._all("SELECT DISTINCT notifier FROM notifications WHERE state='pending'")
+        return [r["notifier"] for r in rows]
+
+    def release_retries(self, notifier: str, now: datetime) -> None:
+        """Make this notifier's failed rows due. A row that was never tried keeps its time:
+        it waits for something else."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE notifications SET next_attempt_at=? WHERE state='pending'"
+                " AND notifier=? AND attempts>0 AND next_attempt_at>?",
+                (_ts(now), notifier, _ts(now)),
+            )
+
+    def expire_notifications(self, notifier: str, before: datetime, error: str) -> int:
+        """Give up on this notifier's pending rows created before `before`, without
+        counting an attempt."""
+        where = "state='pending' AND notifier=? AND ts<=?"
+        params = (notifier, _ts(before))
+        if self._one(f"SELECT 1 FROM notifications WHERE {where} LIMIT 1", params) is None:
+            return 0
+        with self._tx() as c:
+            return c.execute(
+                f"UPDATE notifications SET state='failed', last_error=? WHERE {where}",
+                (error[:500], *params),
+            ).rowcount
 
     def active_incident_counts(self) -> dict[tuple[str, str], int]:
         """(state, severity) -> number of incidents that are not resolved yet."""

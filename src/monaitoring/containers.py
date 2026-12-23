@@ -307,7 +307,12 @@ class ContainerClient:
 
     async def _get(self, path: str, **params: Any) -> httpx.Response:
         assert self._client is not None
-        resp = await self._client.get(path, params=params)
+        try:
+            # For the whole answer: the client's timeout restarts with every byte.
+            async with asyncio.timeout(self.timeout_s):
+                resp = await self._client.get(path, params=params)
+        except TimeoutError:
+            raise httpx.ReadTimeout(f"no complete answer in {self.timeout_s:g} s") from None
         resp.raise_for_status()
         return resp
 

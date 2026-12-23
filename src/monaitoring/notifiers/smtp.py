@@ -7,14 +7,16 @@ incident, later ones reply to it.
 
 from __future__ import annotations
 
-import asyncio
 import smtplib
+import socket
 import ssl
+from contextlib import suppress
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 from ..config import NotifierConfig
 from .base import Message, NotifierError, click_url, host_name, incident_key
+from .thread import OneThread
 
 DEFAULT_PORTS = {"starttls": 587, "tls": 465, "none": 25}
 
@@ -28,6 +30,7 @@ class EmailNotifier:
         self.min_severity = cfg.min_severity
         self.cfg = cfg
         self.host = cfg.source or host_name()
+        self._thread = OneThread(name)
 
     def build(self, message: Message) -> EmailMessage:
         mail = EmailMessage()
@@ -58,22 +61,31 @@ class EmailNotifier:
 
     async def send(self, message: Message) -> None:
         mail = self.build(message)
-        await asyncio.to_thread(self._deliver, mail)
+        # Test messages have no row, so nothing may take one for a retry of another.
+        key = (message.outbox_id, message.title, message.body) if message.outbox_id else object()
+        sessions: list[smtplib.SMTP] = []
+        await self._thread.run(
+            key, lambda: self._deliver(mail, sessions), lambda: _hang_up(sessions)
+        )
 
-    def _deliver(self, mail: EmailMessage) -> None:
+    def _deliver(self, mail: EmailMessage, sessions: list[smtplib.SMTP]) -> None:
         cfg = self.cfg
         host = cfg.smtp_host or ""
         port = cfg.smtp_port or DEFAULT_PORTS[cfg.smtp_security]
         context = ssl.create_default_context()
         password = cfg.secret_password()
         if (cfg.password_file or cfg.password) and not password:
-            raise NotifierError("password_file could not be read")
+            raise NotifierError("password_file could not be read", channel=True)
         try:
-            smtp: smtplib.SMTP
-            if cfg.smtp_security == "tls":
-                smtp = smtplib.SMTP_SSL(host, port, timeout=cfg.timeout_s, context=context)
+            # Made in two steps: `_hang_up` needs the object while it is still connecting.
+            tls = cfg.smtp_security == "tls"
+            kind = smtplib.SMTP_SSL if tls else smtplib.SMTP
+            smtp: smtplib.SMTP = kind.__new__(kind)
+            sessions.append(smtp)
+            if tls:
+                smtp.__init__(host, port, timeout=cfg.timeout_s, context=context)  # type: ignore[misc]
             else:
-                smtp = smtplib.SMTP(host, port, timeout=cfg.timeout_s)
+                smtp.__init__(host, port, timeout=cfg.timeout_s)  # type: ignore[misc]
             with smtp:
                 if cfg.smtp_security == "starttls":
                     smtp.starttls(context=context)
@@ -89,10 +101,23 @@ class EmailNotifier:
         except smtplib.SMTPResponseException as exc:
             # 5xx is final (bad login, relay denied); 4xx is "try again later".
             code = exc.smtp_code
-            raise NotifierError(f"SMTP {code}", permanent=500 <= code < 600) from None
+            permanent = 500 <= code < 600
+            raise NotifierError(
+                f"SMTP {code}", permanent=permanent, channel=not permanent
+            ) from None
         except ssl.SSLCertVerificationError:
             raise NotifierError("SMTP TLS certificate not trusted", permanent=True) from None
         except (smtplib.SMTPException, OSError) as exc:
             # Connection refused, timeouts, a dropped session: worth retrying. The text of
             # these can name the host, so only the type is reported.
-            raise NotifierError(f"SMTP {type(exc).__name__}") from None
+            raise NotifierError(f"SMTP {type(exc).__name__}", channel=True) from None
+
+
+def _hang_up(sessions: list[smtplib.SMTP]) -> None:
+    """End a session from outside, so that the thread that reads from it can finish."""
+    for smtp in sessions:
+        sock = getattr(smtp, "sock", None)
+        if isinstance(sock, socket.socket):
+            # The plain socket call: the TLS object belongs to the other thread.
+            with suppress(OSError):
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)

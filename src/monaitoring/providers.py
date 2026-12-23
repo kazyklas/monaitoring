@@ -98,10 +98,12 @@ class OpenAIProvider:
 
     async def _post(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
         try:
-            return await self.client.post(
-                self.url, json=body, headers=headers, timeout=self.cfg.timeout_s
-            )
-        except httpx.HTTPError as exc:
+            # httpx's own timeout restarts with every byte of the reply.
+            async with asyncio.timeout(self.cfg.timeout_s):
+                return await self.client.post(
+                    self.url, json=body, headers=headers, timeout=self.cfg.timeout_s
+                )
+        except (httpx.HTTPError, TimeoutError) as exc:
             raise ProviderError(type(exc).__name__) from None
 
     async def complete(
@@ -247,7 +249,11 @@ class AnthropicProvider:
                     if tools is not None and tools.exhausted:
                         kwargs["tool_choice"] = {"type": "none"}
                 try:
-                    response = await client.beta.messages.create(**kwargs)
+                    # The SDK's timeout is httpx's: it restarts with every byte.
+                    async with asyncio.timeout(self.cfg.timeout_s):
+                        response = await client.beta.messages.create(**kwargs)
+                except TimeoutError:
+                    raise ProviderError("TimeoutError") from None
                 except anthropic.APIStatusError as exc:
                     raise ProviderError(f"HTTP {exc.status_code}") from None
                 except anthropic.APIError as exc:  # connection, timeout, response validation

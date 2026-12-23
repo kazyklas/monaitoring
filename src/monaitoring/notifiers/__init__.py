@@ -33,6 +33,7 @@ from .base import (
     click_url,
     parse_retry_after,
 )
+from .channel import MAX_BACKOFF_S, ChannelState, send_within
 from .chat import (
     DiscordNotifier,
     MatrixNotifier,
@@ -48,6 +49,7 @@ from .oncall import (
     SplunkOnCallNotifier,
 )
 from .smtp import EmailNotifier
+from .thread import OneThread
 
 if TYPE_CHECKING:
     from ..metrics import Metrics
@@ -62,6 +64,7 @@ __all__ = [
     "describe_error",
     "is_permanent",
     "render",
+    "send_within",
 ]
 
 log = logging.getLogger(__name__)
@@ -241,6 +244,7 @@ class AppriseNotifier:
         self.name = name
         self.min_severity = cfg.min_severity
         self.cfg = cfg
+        self._thread = OneThread(name)
 
     async def send(self, message: Message) -> None:
         try:
@@ -249,16 +253,26 @@ class AppriseNotifier:
             raise AppriseError(
                 "apprise is not installed: monaitoring[apprise]", permanent=True
             ) from None
-        obj = apprise.Apprise()
-        for url in self.cfg.urls:
-            obj.add(url)
         body = message.body
         click = click_url(self.cfg.base_url, message)
         if click:
             body += f"\n{click}"
-        ok = await obj.async_notify(body=body, title=message.title)
-        if not ok:
-            raise AppriseError("delivery failed")
+
+        def notify() -> None:
+            # Not `async_notify`, no `async_mode` and (Apprise 2) no `service_timeout`:
+            # each of them sends from a thread pool, which a stop of the program waits
+            # for. The limit is the one around `send()`.
+            options: dict[str, Any] = {"async_mode": False}
+            if hasattr(apprise.AppriseAsset, "_service_timeout"):
+                options["service_timeout"] = 0
+            obj = apprise.Apprise(asset=apprise.AppriseAsset(**options))
+            for url in self.cfg.urls:
+                obj.add(url)
+            if not obj.notify(body=body, title=message.title):
+                raise AppriseError("delivery failed")
+
+        key = (message.outbox_id, message.title, message.body) if message.outbox_id else object()
+        await self._thread.run(key, notify)
 
 
 class WebhookNotifier:
@@ -323,9 +337,6 @@ def build_notifiers(cfgs: list[NotifierConfig], client: httpx.AsyncClient) -> li
     return out
 
 
-MAX_BACKOFF_S = 900
-
-
 def describe_error(exc: BaseException) -> str:
     """A short error that is safe to store, log and serve: never the URL, which can hold a
     secret (a webhook token, a private ntfy topic). httpx puts the full URL in its messages;
@@ -357,6 +368,17 @@ def is_permanent(exc: BaseException) -> bool:
     )
 
 
+def is_channel_error(exc: BaseException) -> bool:
+    """Is it the channel that does not work (no answer, no connection, 5xx, 429), and not
+    something about this one message? An error we do not know counts for the message only,
+    so that a bug of ours cannot silence a channel."""
+    if is_permanent(exc):
+        return False
+    if isinstance(exc, NotifierError):
+        return exc.channel or exc.retry_after is not None
+    return isinstance(exc, AppriseError | httpx.HTTPStatusError | httpx.TransportError)
+
+
 class Outbox:
     def __init__(self, store: Store, notifiers: list[Notifier], rules: NotifyRules) -> None:
         self.store = store
@@ -368,6 +390,7 @@ class Outbox:
         # Results of send attempts that the database did not take, by row id: None for sent,
         # else when to try again. Without this a full disk repeats a push every few seconds.
         self._unsaved: dict[int, datetime | None] = {}
+        self._channels: dict[str, ChannelState] = {}
 
     def enqueue(self, event: Event, now: datetime | None = None) -> int:
         """Queue one notification per notifier whose severity filter accepts the incident.
@@ -459,52 +482,129 @@ class Outbox:
         return queued
 
     async def deliver_pending(self, now: datetime | None = None) -> int:
-        """Deliver everything that is due. Returns how many notifications were sent."""
-        now = now or utcnow()
+        """Deliver everything that is due, to all channels at the same time. Returns how
+        many notifications were sent."""
+        clock = utcnow if now is None else lambda: now
+        self._drop_orphans(clock())
+        results = await asyncio.gather(
+            *(self._deliver_channel(name, clock) for name in self.notifiers),
+            return_exceptions=True,
+        )
         sent = 0
-        # Each round handles the head of every (notifier, incident) queue once; a row that
-        # succeeds exposes the next one, a row that fails moves into the future or is closed.
-        for _ in range(200):
-            rows = self.store.due_notifications(now)
-            if not rows:
-                break
-            blocked = False
-            for row in rows:
-                notifier = self.notifiers.get(row.notifier)
-                if notifier is None:
-                    self.store.mark_failed_attempt(row.id, "notifier no longer configured", None)
-                    continue
-                if row.id in self._unsaved:
-                    retry_at = self._unsaved[row.id]
-                    if retry_at is None:  # sent: only the note that it was is missing
-                        blocked |= not self._record_sent(row.id, now)
-                        continue
-                    if now < retry_at:
-                        blocked = True
-                        continue
-                try:
-                    await self._send(notifier, row)
-                except Exception as exc:  # delivery failures must never take the loop down
-                    try:
-                        self._failed(row, exc, now)
-                        self._unsaved.pop(row.id, None)
-                    except sqlite3.DatabaseError as failure:
-                        if not is_storage_error(failure):
-                            raise
-                        self._unsaved[row.id] = now + timedelta(seconds=MAX_BACKOFF_S)
-                        blocked = True
-                else:
-                    self._count(row.notifier, "sent")
-                    sent += 1
-                    blocked |= not self._record_sent(row.id, now)
-            if blocked:
-                break  # the same rows would come up again
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            sent += result
         return sent
+
+    def _drop_orphans(self, now: datetime) -> None:
+        """Close the rows of notifiers that are no longer in the config."""
+        for name in self.store.pending_notifiers():
+            if name in self.notifiers:
+                continue
+            for _ in range(200):
+                rows = self.store.due_notifications(now, notifier=name)
+                if not rows:
+                    break
+                for row in rows:
+                    self.store.mark_failed_attempt(row.id, "notifier no longer configured", None)
+
+    async def _deliver_channel(self, name: str, clock: Callable[[], datetime]) -> int:
+        notifier = self.notifiers[name]
+        state = self._channels.setdefault(name, ChannelState(name))
+        sent = 0
+        async with state.lock:
+            # Each round handles the head of every incident's queue once; a row that
+            # succeeds exposes the next one, a row that fails moves into the future or is
+            # closed.
+            for _ in range(200):
+                now = clock()
+                since = None
+                if state.resting(now):
+                    since = state.new_alerts_since(now)
+                    if since is None:
+                        break
+                # After a failure one message is tried first, and only then the rest.
+                limit = 1 if state.failures else 50
+                rows = self.store.due_notifications(now, limit, notifier=name, new_since=since)
+                if not rows:
+                    break
+                blocked = False
+                for row in rows:
+                    if row.id in self._unsaved:
+                        retry_at = self._unsaved[row.id]
+                        if retry_at is None:  # sent: only the note that it was is missing
+                            blocked |= not self._record_sent(row.id, clock())
+                            continue
+                        if clock() < retry_at:
+                            blocked = True
+                            continue
+                    started = clock()
+                    try:
+                        await self._send(notifier, row)
+                    except Exception as exc:  # delivery failures must never take the loop down
+                        ended = clock()
+                        pause_until = None
+                        if is_channel_error(exc):
+                            error = self.redact(describe_error(exc))
+                            pause_until = state.failed(started, ended, error, retry_after(exc))
+                            blocked = True
+                        try:
+                            self._failed(row, exc, ended, pause_until)
+                            self._unsaved.pop(row.id, None)
+                        except sqlite3.DatabaseError as failure:
+                            if not is_storage_error(failure):
+                                raise
+                            later = ended + timedelta(seconds=MAX_BACKOFF_S)
+                            self._unsaved[row.id] = pause_until or later
+                            blocked = True
+                        if pause_until is not None:
+                            break
+                    else:
+                        self._count(row.notifier, "sent")
+                        sent += 1
+                        blocked |= not self._record_sent(row.id, clock())
+                        if state.succeeded():
+                            self._release(name, clock())
+                if blocked:
+                    break  # the same rows would come up again, or the channel rests
+            if state.resting(clock()):
+                self._expire(state, clock())
+        return sent
+
+    def _release(self, name: str, now: datetime) -> None:
+        """The channel works: what waits for a retry does not have to wait any longer."""
+        try:
+            self.store.release_retries(name, now)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise  # else they go at their own time
+
+    def _expire(self, state: ChannelState, now: datetime) -> None:
+        """A resting channel tries few rows, but none may wait for ever."""
+        ttl = self.rules.delivery_ttl_s
+        try:
+            dropped = self.store.expire_notifications(
+                state.name,
+                now - timedelta(seconds=ttl),
+                f"not sent within {ttl} s: {state.error}",
+            )
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return
+        if not dropped:
+            return
+        log.error(
+            "giving up on %s waiting notification(s) via %s: %s", dropped, state.name, state.error
+        )
+        for _ in range(dropped):
+            self._count(state.name, "dropped")
 
     async def _send(self, notifier: Notifier, row: OutboxRow) -> None:
         message = _message(row)
         try:
-            await notifier.send(message)
+            await send_within(notifier, message)
             return
         except (ValueError, TypeError) as exc:
             # The notifier could not build a message from this row (a character its channel
@@ -516,7 +616,7 @@ class Outbox:
             message, title=one_line(message.title, 200), body=one_line(message.body, 500)
         )
         try:
-            await notifier.send(plain)
+            await send_within(notifier, plain)
         except (ValueError, TypeError) as exc:
             raise NotifierError(error, permanent=True) from exc
         log.warning(
@@ -539,7 +639,11 @@ class Outbox:
         self._unsaved.pop(row_id, None)
         return True
 
-    def _failed(self, row: OutboxRow, exc: Exception, now: datetime) -> None:
+    def _failed(
+        self, row: OutboxRow, exc: Exception, now: datetime, pause_until: datetime | None
+    ) -> None:
+        """`pause_until` is set when the whole channel rests: the row waits as long as the
+        channel does, and the channel's own log line speaks for it."""
         error = self.redact(describe_error(exc))
         expired = (now - row.created_at).total_seconds() >= self.rules.delivery_ttl_s
         if is_permanent(exc) or expired:
@@ -548,30 +652,47 @@ class Outbox:
             self._count(row.notifier, "dropped")
             return
         self._count(row.notifier, "retry")
-        delay = min(10 * 2 ** (row.attempts + 1), MAX_BACKOFF_S)
-        asked = retry_after(exc)
-        if asked is not None:
-            # Honour a longer Retry-After (rate limits), still within the backoff cap.
-            delay = min(max(delay, int(asked) + 1), MAX_BACKOFF_S)
-        log.warning(
-            "notification %s via %s failed (%s); retry in %ss", row.id, row.notifier, error, delay
-        )
-        self.store.mark_failed_attempt(row.id, error, now + timedelta(seconds=delay))
+        if pause_until is None:
+            delay = min(10 * 2 ** min(row.attempts + 1, 10), MAX_BACKOFF_S)
+            log.warning(
+                "notification %s via %s failed (%s); retry in %ss",
+                row.id,
+                row.notifier,
+                error,
+                delay,
+            )
+            pause_until = now + timedelta(seconds=delay)
+        self.store.mark_failed_attempt(row.id, error, pause_until)
 
     def _count(self, notifier: str, outcome: str) -> None:
         if self.metrics is not None:
             self.metrics.deliveries.labels(notifier, outcome).inc()
 
     async def run_forever(self, interval_s: float = 5) -> None:
+        """One loop for each channel, so that a slow one delays nobody else."""
+        await asyncio.gather(
+            self._repeat(None, interval_s),
+            *(self._repeat(name, interval_s) for name in self.notifiers),
+        )
+
+    async def _repeat(self, name: str | None, interval_s: float) -> None:
+        """The loop of one channel; without a name, of the rows that have no channel."""
+        broken = False
         while True:
             try:
-                await self.deliver_pending()
+                if name is None:
+                    self._drop_orphans(utcnow())
+                else:
+                    await self._deliver_channel(name, utcnow)
                 if self.metrics is not None:
                     self.metrics.loop_done("outbox")
+                broken = False
             except asyncio.CancelledError:
                 raise
             except Exception:
-                log.exception("outbox pass failed")
+                if not broken:  # once, not every few seconds
+                    log.exception("outbox pass failed (%s)", name or "unconfigured notifiers")
+                broken = True
             await asyncio.sleep(interval_s)
 
 
