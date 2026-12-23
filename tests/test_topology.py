@@ -213,6 +213,32 @@ def test_a_container_that_is_gone_is_remembered_and_a_running_one_wins() -> None
     assert probe_of(t, "cloud") == t.service_of("container", "web")
 
 
+def test_the_one_that_ran_last_has_the_port() -> None:
+    probes = [probe("cloud", "http://localhost:8080/"), probe("ip", "http://10.88.0.5/")]
+    where: dict[str, Any] = {"ports": (("", 8080),), "addresses": ("10.88.0.5",)}
+    t = topo([box("old", **where)], probes=probes)
+    t.saw_containers([box("new", **where)])  # "old" is gone, "new" took over
+    t.saw_containers([box("new", state="exited")])  # and crashed: neither runs now
+    for name in ("cloud", "ip"):
+        assert probe_of(t, name) == t.service_of("container", "new")
+    # A stopped container can be listed with its ports (Podman).
+    t = topo([box("old", **where)], probes=probes)
+    t.saw_containers([box("old", state="exited", **where), box("new", **where)])
+    t.saw_containers([box("old", state="exited", **where), box("new", state="exited", **where)])
+    assert probe_of(t, "cloud") == t.service_of("container", "new")
+    # Two that ran at the same time stay ambiguous, also when both are gone.
+    a, b = box("a", ports=(("192.0.2.10", 80),)), box("b", ports=(("192.0.2.11", 80),))
+    t = topo([a, b], probes=[probe("host", "http://myhost/")])
+    t.saw_containers([])
+    assert probe_of(t, "host") is None
+
+
+@pytest.mark.parametrize("suffix", ["socket", "slice", "device", "swap", "automount", "timer"])
+def test_probe_unit_must_be_a_service(suffix: str) -> None:
+    with pytest.raises(ValidationError):
+        probe("a", unit=f"foo.{suffix}")
+
+
 def test_the_memory_of_gone_containers_has_a_limit() -> None:
     t = topo([box("first", compose="p/s")])
     for i in range(GONE_LIMIT + 1):

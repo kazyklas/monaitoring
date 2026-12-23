@@ -22,7 +22,7 @@ import heapq
 import re
 from collections import deque
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from ..config import JournalDetector as JournalSettings
@@ -30,7 +30,7 @@ from ..host import Journal
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..oomkills import is_reported_kill
 from ..store import Store
-from .journalwatch import LogRead, logged_at
+from .journalwatch import LogRead
 
 SOURCE = "journal"
 # Patterns that point at a shared cause, so the incident joins e.g. the DNS one.
@@ -78,6 +78,13 @@ def _subject(entry: dict[str, str]) -> str:
     if entry["transport"] == "kernel":
         return "kernel"
     return entry["identifier"] or "unknown"
+
+
+def _logged_at(entry: dict[str, str], now: datetime) -> datetime:
+    try:
+        return min(now, datetime.fromtimestamp(int(entry["ts"]) / 1e6, UTC))
+    except (ValueError, OverflowError, OSError):
+        return now
 
 
 class JournalDetector:
@@ -151,7 +158,7 @@ class JournalDetector:
             lowered = e["message"].lower()
             pattern = next((p for p in self.cfg.patterns if p.lower() in lowered), None)
             if pattern:
-                logged = logged_at(e, now)
+                logged = _logged_at(e, now)
                 written[subject] = max(logged, written.get(subject, logged))
             if pattern and subject not in hit_pattern:
                 # Redact before cutting: half a secret no longer looks like one.
@@ -165,11 +172,11 @@ class JournalDetector:
             if self._ignored(subject) or not self._counts(e) or self._left_out(e):
                 continue
             # Lines read late count at their own time, or an hour of them looks like a burst.
-            at = logged_at(e, now) if self._error_read.late else now
+            at = _logged_at(e, now) if self._error_read.late else now
             times = self._errors.setdefault(subject, deque())
             times.append(at)
             newest = self._newest.setdefault(subject, [])
-            heapq.heappush(newest, logged_at(e, now))
+            heapq.heappush(newest, _logged_at(e, now))
             if len(newest) > self.cfg.errors_to_open:
                 heapq.heappop(newest)
             while at - times[0] > window:

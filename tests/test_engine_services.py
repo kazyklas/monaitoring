@@ -42,7 +42,13 @@ def make() -> tuple[Store, Engine]:
     topology = topo(
         [box("web", ports=(("", 8080),)), box("shop-db-1", compose="shop/db")],
         [WEB],
-        [probe("cloud", "http://localhost:8080/"), probe("web"), probe("db")],
+        [
+            probe("cloud", "http://localhost:8080/"),
+            probe("web"),
+            probe("db"),
+            probe("wiki", "http://localhost:8080/wiki"),
+            probe("shop", "http://localhost:8080/shop"),
+        ],
     )
     return store, Engine(store, NotifyRules(), service_of=topology.service_of)
 
@@ -216,12 +222,13 @@ def test_the_same_thing_comes_before_the_same_service() -> None:
     store, engine = make()
     engine.process(one("probe"))
     engine.process(one("probe", 10, OK))
-    engine.process(one("journal", 20))  # silently opens #1 again
-    assert len(store.list_incidents()) == 1
-    engine.process(one("container", 30))
-    engine.process(one("probe", 40))
-    assert len(store.list_incidents()) == 1
+    # Another incident in which the service fails: two containers lost with the engine.
+    for name in ("shop-db-1", "web"):
+        engine.process(one("container", 20, subject=name, marker="container-engine:lost"))
+    assert store.failing_keys(2) == ["container:shop-db-1", "container:web"]
+    engine.process(one("probe", 30))
     assert store.get_incident(1).state is IncidentState.OPEN
+    assert store.failing_keys(1) == ["probe:cloud"]
 
 
 # -- log errors ----------------------------------------------------------------------------
@@ -284,13 +291,12 @@ def test_an_oom_kill_does_not_eat_the_recovery() -> None:
     """A kill has no "ok": it must not stay until it expires, which sends no "Recovered"."""
     store, engine = make()
     events = engine.process(one("container"))
-    events += engine.process(one("oom", 10, subject=WEB, message="killed", since=0))
+    events += engine.process(one("oom", 10, subject=WEB, message="killed"))
     events += engine.process(one("container", 100, OK))
     events += engine.sweep(at(300))
     assert pushes(events) == ["opened", "recovered"]
-    # Read late, after the service is healthy: history only.
-    assert engine.process(one("oom", 320, subject=WEB, message="killed", since=50)) == []
-    assert len(store.list_incidents()) == 1
+    # Another kill after "Recovered" was sent is news.
+    assert pushes(engine.process(one("oom", 320, subject=WEB, message="killed"))) == ["reopened"]
 
 
 def test_a_restart_in_the_middle(tmp_path: Path) -> None:
@@ -406,3 +412,115 @@ async def test_the_detectors_tell_the_topology_what_they_see(tmp_path: Path) -> 
     service_of = monitor.topology.service_of
     assert service_of("probe", "web") == service_of("container", "web")
     assert service_of("systemd", WEB) == service_of("container", "web")
+
+
+# -- errors while the service starts again ---------------------------------------------------
+
+
+@pytest.mark.parametrize("in_it", [False, True])
+def test_errors_at_start_up_do_not_delay_recovered(in_it: bool) -> None:
+    store, engine = make()
+    events = engine.process(one("container"))
+    if in_it:
+        events += engine.process(one("journal", 5, since=1))
+    events += engine.process(one("container", 60, OK))
+    events += engine.process(one("journal", 70, since=65))
+    events += engine.sweep(at(200))
+    events += engine.process(one("journal", 210, since=65))  # still in the log's window
+    assert pushes(events) == ["opened", "recovered"]
+    assert store.get_incident(1).state is IncidentState.RECOVERED
+    assert len(store.list_incidents()) == 1
+    # Errors written after "Recovered" count.
+    assert pushes(engine.process(one("journal", 500, since=490)))
+
+
+def test_a_muted_incident_swallows_no_errors() -> None:
+    store, engine = make()
+    engine.process(one("container"))
+    engine.process(one("container", 60, OK))
+    store.mute_incident(1, FOREVER)
+    assert pushes(engine.process(one("journal", 70, since=50))) == ["opened"]
+
+
+# -- two websites behind one container -------------------------------------------------------
+
+
+def site(name: str, t: float, status: SignalStatus = FAIL) -> Signal:
+    return one("probe", t, status, subject=name, message="HTTP 502")
+
+
+def test_a_second_website_that_fails_later_is_told() -> None:
+    store, engine = make()
+    engine.process(site("wiki", 0))
+    engine.process(site("wiki", 3590))
+    assert pushes(engine.process(site("shop", 3600))) == ["opened"]
+
+
+def test_a_second_website_after_a_recovery_is_told() -> None:
+    store, engine = make()
+    engine.process(site("wiki", 0))
+    engine.process(site("wiki", 3600, OK))
+    assert pushes(engine.process(site("shop", 3630))) == ["opened"]
+    assert pushes(engine.sweep(at(3800))) == ["recovered"]
+
+
+def test_websites_that_fail_together_are_one_incident() -> None:
+    store, engine = make()
+    engine.process(site("wiki", 0))
+    assert pushes(engine.process(site("shop", 200))) == []
+    assert len(store.list_incidents()) == 1
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_crashed_container_explains_its_websites(back: bool) -> None:
+    store, engine = make()
+    engine.process(one("container"))
+    engine.process(site("wiki", 60))
+    for t in range(300, 3600, 300):
+        engine.process(site("wiki", t))
+    if back:
+        engine.process(one("container", 3500, OK))
+    assert pushes(engine.process(site("shop", 3600))) == []
+    assert len(store.list_incidents()) == 1
+
+
+# -- a kill that is read late ----------------------------------------------------------------
+
+DB = "db.service"
+
+
+def kill(t: float) -> Signal:
+    return one("oom", t, subject=DB, message="out of memory", marker="oom")
+
+
+def test_a_late_kill_names_the_reason_of_the_recovery() -> None:
+    store, engine = make()
+    events = engine.process(one("systemd", subject=DB, message="unit entered failed state"))
+    events += engine.process(one("systemd", 20, OK, subject=DB))
+    events += engine.process(kill(40))
+    recovered = engine.sweep(at(200))
+    assert pushes(events) == ["opened"]
+    assert [(e.kind.value, e.incident.title) for e in recovered] == [
+        ("recovered", f"{DB}: out of memory")
+    ]
+    assert len(store.list_incidents()) == 1
+    assert store.failing_keys(1) == []
+
+
+@pytest.mark.parametrize("why", ["muted", "told"])
+def test_a_late_kill_opens_its_own_incident(why: str) -> None:
+    store, engine = make()
+    engine.process(one("systemd", subject=DB, message="unit entered failed state"))
+    engine.process(one("systemd", 20, OK, subject=DB))
+    if why == "muted":
+        store.mute_incident(1, FOREVER)
+    else:
+        engine.sweep(at(200))
+    assert pushes(engine.process(kill(220))) == ["opened"]
+
+
+def test_a_late_kill_does_not_hide_in_a_minor_incident() -> None:
+    store, engine = make()
+    engine.process(one("journal", subject=DB, message="12 errors in 5 min"))
+    engine.process(one("journal", 900, OK, subject=DB))
+    assert pushes(engine.process(kill(920))) == ["opened"]

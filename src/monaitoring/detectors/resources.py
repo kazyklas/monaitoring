@@ -18,7 +18,7 @@ from ..host import Journal, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..oomkills import GREP, find_kill
-from .journalwatch import LogRead, logged_at
+from .journalwatch import LogRead
 from .pressure import MEMORY_MARKER
 
 OOM_SOURCE = "oom"
@@ -41,13 +41,6 @@ def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
         for p in problems
         if p.kind != "waiting"
     ]
-
-
-def _note_time(
-    written: dict[str, datetime], subject: str, entry: dict[str, str], now: datetime
-) -> None:
-    logged = logged_at(entry, now)
-    written[subject] = max(logged, written.get(subject, logged))
 
 
 class ResourcesDetector:
@@ -175,7 +168,6 @@ class ResourcesDetector:
             self._kill_count = counted[0]
         kills: dict[str, tuple[str, str]] = {}  # subject -> (message, journal line)
         by_name: set[str] = set()  # the subjects that are what was killed
-        written: dict[str, datetime] = {}  # when the newest line about each was logged
         named = False
         complete = True  # the journal has said all it can about the kills counted so far
         if self.journal is not None and self.journal.available:
@@ -193,13 +185,11 @@ class ResourcesDetector:
                     named = True
                     by_name.add(kill[0])
                     kills.setdefault(kill[0], (kill[1], entry["message"]))
-                    _note_time(written, kill[0], entry, now)
             for entry in await self._read(self._daemon_read, now, grep=GREP):
                 kill = find_kill(entry)
                 if kill:
                     by_name.add(kill[0])
                     kills.setdefault(kill[0], (kill[1], entry["message"]))
-                    _note_time(written, kill[0], entry, now)
         unnamed = self._count_unnamed(now, rose, named, complete)
         if unnamed:
             processes = "1 process" if unnamed == 1 else f"{unnamed} processes"
@@ -219,7 +209,6 @@ class ResourcesDetector:
                 ts=now,
                 cause_marker="oom",
                 headline=subject in by_name,
-                since=written.get(subject),
                 # Redact before cutting: half a secret no longer looks like one.
                 details={"line": self.redact(line)[-300:]} if line else {},
             )

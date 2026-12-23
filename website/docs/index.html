@@ -931,8 +931,11 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li id="one-service"><b>One broken service is one incident.</b> Say the container <code>nextcloud</code> crashes. Its container, its systemd unit, its log and its website check all start to fail, one after the other. You get one incident and one message, and the incident page lists all four. One exception: if the log errors come first, they are a small (minor) problem, and the crash sends a second message, "Worse".
               <ul>
                 <li>The title names what says the most: an out-of-memory kill, then the container or unit, then the website check, then the log.</li>
-                <li>When the container, the unit and the website check are fine again, the log errors are closed too. Lines written before that do not open a new problem. New errors do.</li>
+                <li>When the container, the unit and the website check are fine again, the log errors are closed too.</li>
+                <li>A service often logs errors while it starts. Log lines written before "Recovered" is sent belong to the old outage. They are kept in the history and send nothing. Errors written later count.</li>
                 <li>The container is often back before the website is. If the website check fails before "Recovered" was sent, the same incident opens again, without a new message.</li>
+                <li>Memory kills are often read late. A kill read before "Recovered" is sent goes into that incident, so the message names the reason. A muted incident never takes in late log lines or kills.</li>
+                <li>Two website checks of one service are one incident only if its container or unit is failing too (or did in the last 5 minutes), or the outage began less than 5 minutes ago. Otherwise a second broken page would go unnoticed.</li>
                 <li>If you muted the log errors of a service and then it crashes, you still get a message. Two services stay two incidents, also two services of one Compose project.</li>
                 <li>When monaitoring is not sure that two things belong together, it sends two messages (<a href="#two-alerts">how to help it</a>).</li>
               </ul>
@@ -1966,6 +1969,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li>A <b>website check</b>: its <code>container</code> or <code>unit</code> key; else its URL (a port that one container publishes on this machine, or a container's own address); else its name (the same as a container, a Compose service or a unit).</li>
           </ul>
           <p>If a website check sends its own alert, add <code>container:</code> or <code>unit:</code> to it (<a href="#cfg-probes">probes</a>). This also helps after a restart of monaitoring: a stopped container no longer says which port it had.</p>
+          <p>Two website checks behind the same proxy or container can send two alerts: one failed page says nothing about another (<a href="#one-service">when they are one incident</a>).</p>
           <p>Some things are never put together by service: certificates, DNS, disks, apps, and the logs of <code>docker.service</code>, <code>podman.service</code>, <code>containerd.service</code> and <code>user@….service</code>, which hold the lines of many programs. A new symptom joins only an incident that had news in the last 5 minutes (<code>notify_rules.cause_window_s</code>). A check that keeps failing counts as news.</p>
           <h4>Actions return 401</h4>
           <p>Without a proxy login: paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings. With a <a href="#proxy">proxy login</a>, the message says more:</p>

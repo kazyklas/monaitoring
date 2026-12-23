@@ -35,7 +35,7 @@ _ANY_ADDRESS = ("", "0.0.0.0", "::")
 class _Container:
     info: ContainerInfo  # for ports and addresses: from the last time it ran
     listed: bool  # in the last container list
-    up: bool  # it was running then
+    ran: int  # the number of the last list in which it ran, 0: never seen running
 
     @property
     def service(self) -> str:
@@ -44,9 +44,11 @@ class _Container:
         return f"container:{self.info.name}"
 
 
-def _running_first(found: list[_Container]) -> list[_Container]:
-    """For ports and addresses: who has one now wins over who had it before."""
-    return [c for c in found if c.up] or found
+def _ran_last(found: list[_Container]) -> list[_Container]:
+    """For ports and addresses: the one that ran last has them. Several that ran at the
+    same time all stay."""
+    last = max((c.ran for c in found), default=0)
+    return [c for c in found if c.ran == last]
 
 
 def _listed_first(found: list[_Container]) -> list[_Container]:
@@ -82,27 +84,30 @@ class Topology:
         self.hostname = hostname.lower()
         self._containers: OrderedDict[str, _Container] = OrderedDict()
         self._units: frozenset[str] = frozenset()
+        self._lists = 0  # how many container lists were seen
         self._reindex()
 
     # -- what the detectors saw ------------------------------------------------------------
 
     def saw_containers(self, found: list[ContainerInfo]) -> None:
         """The whole container list, after every good answer of the engine."""
+        self._lists += 1
         listed = {info.name for info in found}
         for name, old in self._containers.items():
             if name not in listed:
-                self._containers[name] = _Container(old.info, listed=False, up=False)
+                self._containers[name] = replace(old, listed=False)
         for info in found:
             up = info.state in _UP
-            old_entry = self._containers.pop(info.name, None)
-            if old_entry is not None and not up:
-                # A stopped container is listed without its ports and addresses.
+            before = self._containers.pop(info.name, None)
+            if before is not None and not up:
+                # A stopped container can be listed without its ports and addresses.
                 info = replace(
                     info,
-                    ports=info.ports or old_entry.info.ports,
-                    addresses=info.addresses or old_entry.info.addresses,
+                    ports=info.ports or before.info.ports,
+                    addresses=info.addresses or before.info.addresses,
                 )
-            self._containers[info.name] = _Container(info, listed=True, up=up)
+            ran = self._lists if up else before.ran if before is not None else 0
+            self._containers[info.name] = _Container(info, listed=True, ran=ran)
         gone = [name for name, c in self._containers.items() if not c.listed]
         for name in gone[: max(0, len(gone) - GONE_LIMIT)]:
             del self._containers[name]
@@ -195,14 +200,14 @@ class Topology:
             ip != "" and (ipaddress.ip_address(ip).is_loopback or ip in map(_ip, self.addresses()))
         )
         if not local:
-            return _running_first(self._at.get(ip, [])) if ip else []
+            return _ran_last(self._at.get(ip, [])) if ip else []
         if host == "localhost":
             reaches: tuple[str, ...] | None = (*_ANY_ADDRESS, "127.0.0.1", "::1")
         elif ip:
             reaches = (*_ANY_ADDRESS, ip)
         else:
             reaches = None  # the host name: which of the addresses it is, we do not ask
-        return _running_first(
+        return _ran_last(
             [c for on, c in self._publishing.get(port, []) if reaches is None or on in reaches]
         )
 

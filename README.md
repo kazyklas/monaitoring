@@ -12,8 +12,9 @@ once per problem.
   expiring TLS certificates and network loss. Plain code, no AI. Caddy and Traefik routes
   become probes on their own.
 - **Folds** signals into one incident per problem (a broken service's container, unit, log
-  and website check are one), with reopen, flapping and shared-cause handling. After a boot or a NixOS rebuild
-  it stays quiet while the host settles, then sends one summary of what is still broken.
+  and website check are one), with reopen, flapping and shared-cause handling, so you get
+  one push per problem. After a boot or a NixOS rebuild it stays quiet while the host
+  settles, then sends one summary of what is still broken.
 - **Diagnoses** every incident with a model you choose (local OpenAI-compatible server,
   Anthropic API, or a Claude subscription through Claude Code), from a redacted evidence
   bundle. Every quoted log line is checked against the evidence.

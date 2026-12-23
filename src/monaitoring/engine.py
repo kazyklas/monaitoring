@@ -11,12 +11,16 @@ Rules, in one place:
 - A symptom of a service (`service_of`, see topology.py) joins the incident of that service
   that saw a signal in the last `cause_window_s`: an incident that is only about it, or one
   in which the service already fails with something at least as telling. Never a muted one,
-  never a muted thing, never a failure to resolve a name.
+  never a muted thing, never a failure to resolve a name. A second website of a service
+  explains nothing about the first: it joins only if a container or unit of the service
+  fails there too (or did within `cause_window_s`), or the outage is that young.
 - A failure within `reopen_window_s` of recovery reopens the same incident. A symptom of a
   service whose recovery is less than `cause_window_s` old and not told yet opens that
   incident again, without a message.
 - When everything of a service that can say "ok" is healthy, its log errors and kills are
-  cleared with it, and log lines written before that only go into the history.
+  cleared with it. Log lines written before "Recovered" is sent belong to that outage and
+  only go into the history. A kill read before then names the reason in that "Recovered".
+  A muted incident swallows neither.
 - Recovery pushes wait `recovery_holddown_s` (the whole reopen window while flapping), so
   the user's last push never says "recovered" while the thing is down.
 - Baseline signals (problems that predate this start of monaitoring) open incidents as
@@ -50,7 +54,7 @@ from .models import (
     incident_title,
     normalise_message,
 )
-from .store import Store, is_storage_error
+from .store import Store, Watched, is_storage_error
 
 if TYPE_CHECKING:
     from .settle import Settle
@@ -61,8 +65,10 @@ log = logging.getLogger(__name__)
 # sources that can belong to a service are here.
 TELLING = {"oom": 3, "container": 2, "systemd": 2, "systemd-restart": 2, "probe": 1, "journal": 0}
 # Sources that report what happened and seldom or never "ok": when the service is healthy
-# again, they must not keep its incident open.
+# again they must not keep its incident open, and they never open it again by themselves.
 FOLLOWERS = ("journal", "oom")
+# What runs behind a website.
+BEHIND = ("container", "systemd", "systemd-restart")
 
 
 def _source(key: str, subject: str) -> str:
@@ -153,8 +159,14 @@ class Engine:
 
         service = self.service_of(signal.source, signal.subject)
         incident = self.store.find_active_by_key(key)
-        if service and signal.since and self._only_old_lines(signal, service, incident):
-            return []
+        if signal.source == "journal" and service and signal.since:
+            if self._only_old_lines(signal, service, incident):
+                return []
+        if incident is None and signal.source == "oom" and service:
+            if key not in self.store.muted_keys(now):
+                late = self._late_kill(signal, service)
+                if late is not None:
+                    return late
 
         if incident is None and signal.cause_marker:
             since = now - timedelta(seconds=self.rules.cause_window_s)
@@ -184,7 +196,7 @@ class Engine:
                 self._hold_for_summary(incident.id)  # e.g. left unannounced by a crash
             return self._join(incident, signal)
 
-        if joinable and signal.source != "oom":  # a kill alone cannot say "ok" again
+        if joinable and signal.source not in FOLLOWERS:
             assert service is not None
             resumed = self._recovering_of_service(signal, service)
             if resumed is not None:
@@ -221,13 +233,31 @@ class Engine:
             self._hold_for_summary(incident.id)
         return [Event(EventKind.OPENED, incident, notify=not muted and not held, quiet=quiet)]
 
-    def _about(self, subjects: list[tuple[str, str, bool]], service: str) -> list[tuple[str, bool]]:
-        """(source, failing) of the subjects that belong to `service`."""
+    def _about(self, subjects: list[Watched], service: str) -> list[tuple[str, Watched]]:
+        """(source, subject) of what belongs to `service`."""
         return [
-            (_source(key, subject), failing)
-            for key, subject, failing in subjects
-            if self.service_of(_source(key, subject), subject) == service
+            (_source(w.key, w.subject), w)
+            for w in subjects
+            if self.service_of(_source(w.key, w.subject), w.subject) == service
         ]
+
+    def _explains(
+        self, incident: Incident, mine: list[tuple[str, Watched]], signal: Signal
+    ) -> bool:
+        """Whether a failing website belongs to an incident in which another website of its
+        service fails (or failed, once it recovered). One check says nothing about another:
+        there must be a container or unit behind both, or both must fail at about the same
+        time. Else the second problem would go unnoticed."""
+        recovered = incident.state is IncidentState.RECOVERED
+        if signal.source != "probe" or not any(
+            source == "probe" and w.key != signal.key and (w.failing or recovered)
+            for source, w in mine
+        ):
+            return True
+        since = signal.ts - timedelta(seconds=self.rules.cause_window_s)
+        return incident.down_since >= since or any(
+            source in BEHIND and (w.failing or w.seen >= since) for source, w in mine
+        )
 
     def _active_of_service(self, signal: Signal, service: str) -> Incident | None:
         """The incident a symptom of `service` belongs to: one that is only about the
@@ -239,10 +269,10 @@ class Engine:
         for incident_id in sorted(groups, reverse=True):
             mine = self._about(groups[incident_id], service)
             only = len(mine) == len(groups[incident_id])
-            if not only and not any(f and TELLING.get(s, 0) >= telling for s, f in mine):
+            if not only and not any(w.failing and TELLING.get(s, 0) >= telling for s, w in mine):
                 continue
             incident = self.store.get_incident(incident_id, signal.ts)
-            if incident.muted:
+            if incident.muted or not self._explains(incident, mine, signal):
                 continue
             if only:
                 return incident
@@ -255,30 +285,51 @@ class Engine:
         since = signal.ts - timedelta(seconds=self.rules.cause_window_s)
         groups = self.store.recovered_subjects(since)
         for incident_id in sorted(groups, reverse=True):
-            if len(self._about(groups[incident_id], service)) == len(groups[incident_id]):
+            mine = self._about(groups[incident_id], service)
+            if len(mine) == len(groups[incident_id]):
                 incident = self.store.get_incident(incident_id, signal.ts)
-                if not incident.muted:
+                if not incident.muted and self._explains(incident, mine, signal):
                     return incident
         return None
 
+    def _late_kill(self, signal: Signal, service: str) -> list[Event] | None:
+        """A kill is often read after its service runs again. While "Recovered" is not sent
+        yet, it goes into that incident and names the reason there."""
+        incident = self._recovering_of_service(signal, service)
+        # A notifier for major problems only would never hear of a kill in a minor one.
+        if incident is None or incident.severity.rank < signal.severity.rank:
+            return None
+        self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
+        self.store.clear_subject(incident.id, signal.key, signal.ts)  # it is over already
+        self.store.add_signal(signal, incident.id)
+        incident = self._set_title(incident, signal)
+        return [Event(EventKind.UPDATED, incident, False)]
+
     def _only_old_lines(self, signal: Signal, service: str, active: Incident | None) -> bool:
-        """Whether this failure rests on lines written before its service was healthy
-        again. A log keeps its lines for minutes; they are not a new problem."""
+        """Whether these log errors rest on lines of an outage that is over: everything of
+        the service that can say "ok" is healthy, and they were written before that, or
+        before "Recovered" is sent (a service logs errors while it starts)."""
         assert signal.since is not None
         if active is not None and signal.key in self.store.failing_keys(active.id):
             return False
-        healed: dict[int, list[tuple[bool, datetime]]] = {}
-        for incident_id, key, subject, failing, seen in self.store.cleared_since(signal.since):
-            source = _source(key, subject)
-            if key == signal.key or self.service_of(source, subject) == service:
-                healed.setdefault(incident_id, []).append((failing, seen))
-        for incident_id, mine in sorted(healed.items(), reverse=True):
-            if any(failing for failing, _ in mine):
+        # "Recovered" waits at most `reopen_window_s`: older outages cannot explain them.
+        earliest = signal.since - timedelta(seconds=self.rules.reopen_window_s)
+        for incident_id, subjects in sorted(
+            self.store.cleared_since(earliest).items(), reverse=True
+        ):
+            mine = self._about(subjects, service)
+            if not any(source not in FOLLOWERS for source, _ in mine):
+                continue  # only the log: new lines are news
+            if any(w.failing for _, w in mine):
                 continue
-            when = max(seen for _, seen in mine)
-            if when < signal.since:
+            incident = self.store.get_incident(incident_id, signal.ts)
+            over = max(w.seen for _, w in mine)
+            if incident.recovered_at is not None:
+                holddown = timedelta(seconds=self._holddown(incident, signal.ts))
+                over = incident.recovered_at + holddown
+            if incident.muted or over < signal.since:
                 continue
-            noted = (incident_id, signal.key, when)
+            noted = (incident_id, signal.key, over)
             if noted not in self._old_lines:
                 self.store.add_signal(signal, incident_id)
                 self._old_lines.append(noted)
@@ -334,13 +385,13 @@ class Engine:
         if service is None:
             return False
         subjects = self.store.subjects_of(incident_id)
-        if len(self._about(subjects, service)) != len(subjects):
-            return False
         telling = TELLING.get(signal.source, 0)
         return all(
-            TELLING.get(_source(key, subject), 0) < telling
+            self.service_of(_source(key, subject), subject) == service
+            and (
+                not failing or key == signal.key or TELLING.get(_source(key, subject), 0) < telling
+            )
             for key, subject, failing in subjects
-            if failing and key != signal.key
         )
 
     def _set_title(self, incident: Incident, signal: Signal) -> Incident:

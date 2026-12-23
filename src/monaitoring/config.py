@@ -116,7 +116,8 @@ class ProbeConfig(_Section):
     def _service_unit(cls, unit: str | None) -> str | None:
         if unit is None or unit.endswith(".service"):
             return unit
-        if unit.endswith((".socket", ".timer", ".mount", ".target", ".scope", ".path")):
+        others = ("socket", "timer", "mount", "automount", "target", "scope", "path")
+        if unit.endswith(tuple(f".{kind}" for kind in (*others, "slice", "device", "swap"))):
             raise ValueError("`unit` must be a .service unit")
         return f"{unit}.service"
 
