@@ -8,6 +8,7 @@ from typing import Any
 from .detectors.tls import CertStatus
 from .host import Vitals
 from .models import IncidentState, Severity
+from .settle import describe as describe_host_event
 from .store import Store
 
 LISTED = 10
@@ -60,6 +61,9 @@ def build(
             lines.append(f"- and {len(incidents) - LISTED} more")
     else:
         lines.append("No incidents in the last 24 h.")
+    host_events = list(reversed(store.host_events(since, limit=LISTED)))
+    if host_events:
+        lines.append("Host: " + ", ".join(describe_host_event(e) for e in host_events))
     older_open = [i for i in open_now if i.opened_at < since]
     if older_open:
         lines.append(
@@ -113,5 +117,6 @@ def build(
         "warnings": warnings,
         "disks": disks,
         "certificates": cert_rows,
+        "host_events": [e.model_dump(mode="json") for e in host_events],
     }
     return title, "\n".join(lines)[:3000], data

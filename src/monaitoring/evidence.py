@@ -20,6 +20,7 @@ from .containers import ContainerClient, describe_container
 from .host import NIX_PROFILES, Journal, Vitals, VitalsReader, recent_changes
 from .models import Incident
 from .redact import Redactor
+from .settle import describe as describe_host_event
 from .store import Store
 
 if TYPE_CHECKING:
@@ -228,6 +229,13 @@ class Collector:
         rows = self.store.signals_for(incident.id)[-50:]
         out = [f"incident: {incident.title}", f"severity: {incident.severity}"]
         out.append(f"affected: {', '.join(incident.affected)}")
+        if incident.host_event is not None:
+            # Lets the model say "this is the boot / the rebuild" instead of guessing.
+            ev = incident.host_event
+            out.append(
+                f"host event: {describe_host_event(ev, at=incident.opened_at)} "
+                f"({ev.kind} at {_fmt_ts(ev.ts)})"
+            )
         for s in rows:
             detail = f" {s.details}" if s.details else ""
             out.append(f"{_fmt_ts(s.ts)} {s.source}:{s.subject} {s.status} {s.message}{detail}")

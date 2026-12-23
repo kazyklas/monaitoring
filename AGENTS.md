@@ -45,6 +45,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
 | `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `report`, `gen-token`. |
 | `src/monaitoring/engine.py` | Incident engine: signals to incidents, reopen, flapping, cause folding. |
+| `src/monaitoring/settle.py` | Settle periods: boot and NixOS rebuild watchers (pluggable `HostWatcher`), the quiet window the engine asks about, incident attribution. Tests in `tests/test_settle.py`; they point the watchers at temp dirs (the `conftest.py` autouse fixture keeps the real `/proc` and `/run/current-system` out of every other test). |
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. |
 | `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `tools.py`, `redact.py` | AI diagnosis: evidence bundle, quote check, model providers, read-only tools, redaction. |
@@ -303,7 +304,7 @@ why anything that looks relevant was skipped. The PR template
 - [ ] `examples/monaitoring.yaml`: a commented example with a one-line explanation.
 - [ ] `packaging/container/config.yaml` if the container needs a different default.
 - [ ] The docs feature section and the configuration reference (`#cfg-server`, `#cfg-probes`, `#cfg-detectors`, `#cfg-discovery`, `#cfg-notify`,
-      `#cfg-models`, `#cfg-apps`, `#cfg-other`).
+      `#cfg-settle`, `#cfg-models`, `#cfg-apps`, `#cfg-nixos`, `#cfg-other`).
 - [ ] NixOS: `services.monaitoring.settings` is free-form YAML, so plain config keys need no
       module change. Add a module option only for service-level needs (below).
 

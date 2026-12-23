@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import { clock, duration } from "@/lib/format";
 import type { IncidentRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { HostEventBadge } from "./settle";
 import { SeverityBadge, StateBadge } from "./status";
 
 export function IncidentItem({ inc }: { inc: IncidentRow }) {
@@ -32,6 +33,7 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
         <SeverityBadge severity={inc.severity} />
         <StateBadge state={inc.state} muted={inc.muted} />
         {inc.flapping && <span className="text-xs text-warn">flapping</span>}
+        {inc.host_event && <HostEventBadge ev={inc.host_event} openedAt={inc.opened_at} />}
         <span className="num ml-auto text-xs text-fg-2">#{inc.id}</span>
       </div>
       <div className="mt-1 text-sm">{inc.summary ?? inc.title}</div>

@@ -746,6 +746,28 @@ class ImagesConfig(_Section):
     ignore: list[str] = Field(default_factory=list)  # image references, fnmatch patterns
 
 
+class SettleConfig(_Section):
+    """A quiet period after the host boots or a NixOS configuration is activated (switch or
+    test). Detectors keep running and incidents still open (red on the dashboard), but
+    nothing is sent and no model runs until it ends; then whatever is still failing is
+    announced in one summary, and things that recovered meanwhile stay silent."""
+
+    enabled: bool = True
+    # After a host boot (the kernel's boot time; a restart of monaitoring is not a boot).
+    boot_s: int = Field(default=900, ge=0, le=6 * 3600)
+    # After a NixOS switch: only changed units restart, and most are back within seconds.
+    rebuild_s: int = Field(default=300, ge=0, le=6 * 3600)
+    # Incidents that open this long after a boot or rebuild are tagged with it (dashboard,
+    # evidence for the model), also once the quiet period is over.
+    attribute_s: int = Field(default=1800, ge=0, le=24 * 3600)
+    # Critical incidents notify (and page) during the quiet period as usual.
+    notify_critical: bool = False
+
+    def window(self, kind: str) -> int:
+        """Seconds of quiet after a host event of this kind."""
+        return self.boot_s if kind == "boot" else self.rebuild_s
+
+
 class RetentionConfig(_Section):
     probe_days: int = 7
     probe_hourly_days: int = 90
@@ -771,6 +793,7 @@ class Config(_Section):
     nixos: NixosConfig = Field(default_factory=NixosConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     images: ImagesConfig = Field(default_factory=ImagesConfig)
+    settle: SettleConfig = Field(default_factory=SettleConfig)
     # Dashboard links per service name (`jellyfin`, `nas.service`, a container name): one URL
     # or a list. Replaces the links found by discovery for that service; [] hides them.
     links: dict[LinkName, list[HttpUrl]] = Field(default_factory=dict)

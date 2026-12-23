@@ -6,13 +6,28 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from monaitoring import settle
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
 from monaitoring.store import Store
+
+
+@pytest.fixture(autouse=True)
+def _no_real_host_events(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The settle watchers read /proc and /run/current-system. On a machine that booted or
+    switched minutes ago that would hold every notification the tests expect; point them at
+    an empty directory instead (settle tests pass their own paths)."""
+    empty = tmp_path_factory.mktemp("no-host")
+    monkeypatch.setattr(settle, "PROC_DIR", empty)
+    monkeypatch.setattr(settle, "CURRENT_SYSTEM", empty / "current-system")
+    monkeypatch.setattr(settle, "NIX_PROFILES", empty)
 
 
 @dataclass

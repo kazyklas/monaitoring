@@ -21,6 +21,26 @@ export interface Incident {
   user_state: "down" | "recovered" | null;
   muted: boolean;
   muted_until: string | null;
+  /** The boot or NixOS rebuild this incident opened shortly after (settle.attribute_s). */
+  host_event: HostEvent | null;
+}
+
+export interface HostEvent {
+  id: number;
+  /** "boot" or "rebuild" */
+  kind: string;
+  ts: string;
+  /** "host boot", "NixOS rebuild to generation 42", ... */
+  detail: string;
+}
+
+/** GET /api/settle: notifications are held after a boot or rebuild until `until`. */
+export interface SettleStatus {
+  enabled: boolean;
+  active: boolean;
+  until: string | null;
+  cause: HostEvent | null;
+  notify_critical: boolean;
 }
 
 export interface IncidentRow extends Incident {
@@ -227,6 +247,8 @@ export interface Mute {
   key: string;
   until: string;
   by: string | null;
+  /** No end: stays until cleared. */
+  forever: boolean;
 }
 
 export interface ToolCall {
@@ -265,6 +287,13 @@ export interface Settings {
   tools: string[];
   containers: string | null;
   nixos: NixosRepoStatus | null;
+  settle: {
+    enabled: boolean;
+    boot_s: number;
+    rebuild_s: number;
+    attribute_s: number;
+    notify_critical: boolean;
+  };
 }
 
 export interface NixosRepoStatus {

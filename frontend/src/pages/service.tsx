@@ -27,10 +27,11 @@ export function ServicePage() {
   const checks = data.daily.reduce((a, b) => a + b.checks, 0);
   const ok = data.daily.reduce((a, b) => a + b.ok, 0);
 
-  async function mute() {
+  async function mute(forever = false) {
+    if (forever && !window.confirm(`Never notify about ${s.name} again?`)) return;
     try {
-      await api.post("/api/mutes", { key: s.key, hours: 24 });
-      setMsg("Muted for 24 h.");
+      await api.post("/api/mutes", forever ? { key: s.key, forever: true } : { key: s.key, hours: 24 });
+      setMsg(forever ? "Muted until you clear it in Settings." : "Muted for 24 h.");
       await reload();
     } catch (e) {
       setMsg(e instanceof Error ? e.message : String(e));
@@ -48,6 +49,9 @@ export function ServicePage() {
         {s.url && <span className="num truncate text-xs text-fg-2">{s.url}</span>}
         <Button size="sm" className="ml-auto" onClick={() => void mute()} disabled={s.status === "muted"}>
           <BellOff /> Mute 24 h
+        </Button>
+        <Button size="sm" onClick={() => void mute(true)} disabled={s.status === "muted"}>
+          <BellOff /> Mute forever
         </Button>
       </div>
       {msg && <p className="text-sm text-fg-2">{msg}</p>}

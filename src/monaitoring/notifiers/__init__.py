@@ -18,6 +18,7 @@ import httpx
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
 from ..models import Incident, Severity, UserState, utcnow
+from ..settle import describe as describe_host_event
 from ..store import OutboxRow, Store
 from .base import (
     PAGE_KINDS,
@@ -78,6 +79,16 @@ def render(event: Event) -> tuple[str, str, str]:
             shown = ", ".join(event.subjects[:BASELINE_LISTED])
             if n > BASELINE_LISTED:
                 shown += f" and {n - BASELINE_LISTED} more"
+            if event.settle is not None:
+                title = (
+                    f"{n} problem{'s' if n != 1 else ''} still failing after the "
+                    f"{describe_host_event(event.settle)}"
+                )
+                body = (
+                    f"{shown}. Notifications were held while the host settled; problems that "
+                    "recovered in that time are not listed. Each is tracked as its own incident."
+                )
+                return title, body, "default"
             title = (
                 f"{n} unit{'s were' if n != 1 else ' was'} already failed when monaitoring started"
             )

@@ -13,6 +13,10 @@ Rules, in one place:
   the user's last push never says "recovered" while the thing is down.
 - Baseline signals (problems that predate this start of monaitoring) open incidents as
   usual, but the next sweep announces all of them in one summary push.
+- During a settle period (after a host boot or a NixOS rebuild, see settle.py) incidents
+  open as usual but nothing is announced and no diagnosis starts; when it ends, whatever is
+  still failing goes out in one summary (the baseline summary, with the host event as its
+  cause), and what recovered meanwhile stays silent.
 """
 
 from __future__ import annotations
@@ -20,11 +24,14 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .config import NotifyRules
-from .models import Incident, IncidentState, Signal, SignalStatus, UserState
+from .models import HostEvent, Incident, IncidentState, Severity, Signal, SignalStatus, UserState
 from .store import Store
+
+if TYPE_CHECKING:
+    from .settle import Settle
 
 
 class EventKind(StrEnum):
@@ -53,20 +60,42 @@ class Event:
     # Not for the user (muted), but an on-call page raised before the mute must still be
     # resolved, or it stays open in PagerDuty & co. forever.
     page_only: bool = False
+    # BASELINE only: the ids behind `subjects`.
+    incident_ids: tuple[int, ...] = ()
+    # BASELINE only: the boot or rebuild whose settle period this summary closes.
+    settle: HostEvent | None = None
+    # Opened or reopened during a settle period: no diagnosis yet (it starts when the
+    # period ends and the incident is still failing).
+    quiet: bool = False
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)
 
 
 class Engine:
-    def __init__(self, store: Store, rules: NotifyRules, ttl: dict[str, int] | None = None) -> None:
+    def __init__(
+        self,
+        store: Store,
+        rules: NotifyRules,
+        ttl: dict[str, int] | None = None,
+        settle: Settle | None = None,
+    ) -> None:
         self.store = store
         self.rules = rules
+        self.settle = settle
+        # The host event of the settle period seen by the last sweep (None: not settling).
+        self._settling: HostEvent | None = None
         # Sources that only ever push failures (apps, hooks) have no "ok" signal; their
         # subjects recover after this many seconds of silence. Maps key prefix -> seconds.
         self.ttl: dict[str, int] = dict(ttl or {})
         # Incidents opened by baseline signals, waiting for the summary push in sweep().
         self._baseline: list[int] = []
+
+    def _quiet(self, severity: Severity, now: datetime) -> bool:
+        return self.settle is not None and self.settle.quiet_for(severity, now)
+
+    def _settle_active(self, now: datetime) -> bool:
+        return self.settle is not None and self.settle.active(now)
 
     def process(self, signal: Signal) -> list[Event]:
         if signal.status is SignalStatus.FAILING:
@@ -83,8 +112,10 @@ class Engine:
         if incident is None and signal.cause_marker:
             since = now - timedelta(seconds=self.rules.cause_window_s)
             incident = self.store.find_active_by_marker(signal.cause_marker, since)
+        quiet = self._quiet(signal.severity, now)
         if incident is not None:
-            if signal.baseline and incident.user_state is None and not incident.muted:
+            unannounced = incident.user_state is None and not incident.muted
+            if (signal.baseline or quiet) and unannounced:
                 self._hold_for_summary(incident.id)  # e.g. left unannounced by a crash
             return self._join(incident, signal)
 
@@ -92,11 +123,13 @@ class Engine:
             key, now - timedelta(seconds=self.rules.reopen_window_s)
         )
         if recovered is not None:
-            return self._reopen(recovered, signal)
+            return self._reopen(recovered, signal, quiet)
 
         title = f"{signal.subject}: {signal.message}" if signal.message else signal.subject
         muted = self.store.muted_keys(now).get(key) is not None
-        held = signal.baseline and not muted  # announced by the next sweep, in one summary
+        # Announced in one summary: by the next sweep, or when the settle period ends.
+        held = (signal.baseline or quiet) and not muted
+        cause = self.settle.cause_of(now) if self.settle is not None else None
         incident = self.store.create_incident(
             fingerprint=signal.fingerprint,
             title=title[:200],
@@ -107,11 +140,12 @@ class Engine:
             message=signal.message,
             cause_marker=signal.cause_marker,
             user_state=None if muted or held else UserState.DOWN,
+            host_event_id=cause.id if cause else None,
         )
         self.store.add_signal(signal, incident.id)
         if held:
             self._hold_for_summary(incident.id)
-        return [Event(EventKind.OPENED, incident, notify=not muted and not held)]
+        return [Event(EventKind.OPENED, incident, notify=not muted and not held, quiet=quiet)]
 
     def _hold_for_summary(self, incident_id: int) -> None:
         if incident_id not in self._baseline:
@@ -128,13 +162,14 @@ class Engine:
         if signal.severity.rank > incident.severity.rank:
             self.store.raise_severity(incident.id, signal.severity)
             updated = self.store.get_incident(incident.id, signal.ts)
-            notify = not updated.muted
+            # Settling: a worse state is told by the summary at the end (or the next push).
+            notify = not updated.muted and not self._quiet(signal.severity, signal.ts)
             if notify:
                 self.store.set_user_state(incident.id, UserState.DOWN)
             return [Event(EventKind.ESCALATED, updated, notify=notify)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
 
-    def _reopen(self, incident: Incident, signal: Signal) -> list[Event]:
+    def _reopen(self, incident: Incident, signal: Signal, quiet: bool = False) -> list[Event]:
         now = signal.ts
         self.store.set_state(incident.id, IncidentState.OPEN, now)
         self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
@@ -154,10 +189,14 @@ class Engine:
         else:
             notify = needs_word and not updated.muted
             kind = EventKind.REOPENED
+        if notify and quiet:
+            # Settling: if it is still down when the period ends, the summary says so.
+            notify = False
+            self._hold_for_summary(incident.id)
         if notify:
             self.store.set_user_state(incident.id, UserState.DOWN)
             updated = self.store.get_incident(incident.id, now)
-        return [Event(kind, updated, notify=notify)]
+        return [Event(kind, updated, notify=notify, quiet=quiet)]
 
     # -- ok ------------------------------------------------------------------------------
 
@@ -236,24 +275,49 @@ class Engine:
         of one each. Each stays its own incident and behaves normally from here on. Incidents
         that recovered or were muted in the meantime are left out: the user was never told
         about them, so there is nothing to take back (a muted one is announced when its mute
-        ends, like any other)."""
+        ends, like any other).
+
+        During a settle period nothing goes out; the incidents wait. When it ends, the same
+        summary covers everything still failing that the user has not heard about as down,
+        with the boot or rebuild as its cause. That includes incidents held by an earlier run
+        of monaitoring (restarted inside the period), which is why the store is asked too."""
+        if self.settle is not None:
+            status = self.settle.status(now)
+            if status.active:
+                self._settling = status.cause
+                return []
+        cause, self._settling = self._settling, None
         held, self._baseline = self._baseline, []
+        if cause is not None:
+            held += [i.id for i in self.store.unannounced_incidents() if i.id not in held]
         told: list[Incident] = []
         for incident_id in held:
             incident = self.store.get_incident(incident_id, now)
             active = incident.state in (IncidentState.OPEN, IncidentState.DIAGNOSED)
-            if active and incident.user_state is None and not incident.muted:
+            if active and incident.user_state is not UserState.DOWN and not incident.muted:
                 self.store.set_user_state(incident_id, UserState.DOWN)
                 told.append(incident)
         if not told:
             return []
         first = self.store.get_incident(told[0].id, now)
         subjects = tuple(i.affected[0] for i in told if i.affected)
-        return [Event(EventKind.BASELINE, first, notify=True, subjects=subjects)]
+        return [
+            Event(
+                EventKind.BASELINE,
+                first,
+                notify=True,
+                subjects=subjects,
+                incident_ids=tuple(i.id for i in told),
+                settle=cause,
+            )
+        ]
 
     def _announce_unmuted(self, now: datetime) -> list[Event]:
         """An incident that opened while muted and is still down when the mute ends has never
-        been announced; the user would otherwise never hear about it."""
+        been announced; the user would otherwise never hear about it. Not while the host is
+        settling: the summary at the end of the period covers these too."""
+        if self._settle_active(now):
+            return []
         out: list[Event] = []
         for incident in self.store.unannounced_incidents():
             if self.store.is_muted(incident.id, now):

@@ -125,3 +125,32 @@ def test_migration_v2_adds_the_incident_mute_column(tmp_path: Path) -> None:
     Store(path).close()
     cols = [r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(incidents)")]
     assert "muted_until" in cols
+
+
+def test_migration_v8_adds_host_events_to_an_older_database(tmp_path: Path) -> None:
+    """A v7 database (before settle periods) keeps its incidents and gains host_events."""
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in range(7):
+        for statement in _split(MIGRATIONS[step]):
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version=7")
+    ts = "2026-12-22T11:42:00.000000+00:00"
+    conn.execute(
+        "INSERT INTO incidents(fingerprint, title, severity, state, opened_at, down_since,"
+        " last_signal_at) VALUES ('f', 'old', 'major', 'open', ?, ?, ?)",
+        (ts, ts, ts),
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 8
+    assert store.get_incident(1).host_event is None
+    event = store.add_host_event("boot", T0, "host boot", "boot:abc", "abc")
+    assert event is not None
+    assert store.add_host_event("boot", T0, "host boot", "boot:abc", "abc") is None  # once
+    assert store.last_host_event_ref("boot") == "abc"
+    assert [e.detail for e in store.host_events(T0 - timedelta(days=1))] == ["host boot"]

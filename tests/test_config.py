@@ -319,3 +319,19 @@ def test_journal_container_stderr_defaults_to_level() -> None:
     assert cfg.detectors.journal.container_stderr == "count"
     with pytest.raises(ConfigError, match="container_stderr"):
         parse_config({"detectors": {"journal": {"container_stderr": "always"}}})
+
+
+def test_settle_defaults_bounds_and_typos(caplog: pytest.LogCaptureFixture) -> None:
+    cfg = Config().settle
+    assert cfg.enabled is True
+    assert (cfg.boot_s, cfg.rebuild_s, cfg.attribute_s) == (900, 300, 1800)
+    assert cfg.notify_critical is False
+    assert cfg.window("boot") == 900 and cfg.window("rebuild") == 300
+    assert parse_config({"settle": {"boot_s": 0, "rebuild_s": 0}}).settle.boot_s == 0
+    with pytest.raises(ConfigError, match="boot_s"):
+        parse_config({"settle": {"boot_s": -1}})
+    with pytest.raises(ConfigError, match="rebuild_s"):
+        parse_config({"settle": {"rebuild_s": 7 * 3600}})
+    with caplog.at_level(logging.WARNING):
+        parse_config({"settle": {"boot_seconds": 60}})
+    assert "settle.boot_seconds" in caplog.text
