@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ConfidenceMeter } from "@/components/charts";
 import { CopyLine } from "@/components/copy";
+import { NotFound, Part } from "@/components/errors";
 import { HostEventBadge, hostEventText, isForever } from "@/components/settle";
 import { SeverityBadge, StateBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { api, ApiError } from "@/lib/api";
 import { clock, duration, full, ms } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
+import { servicePath } from "@/lib/service-path";
 import type { Diagnosis, IncidentDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -49,14 +51,23 @@ function toolCallsText(diagnoses: Diagnosis[]): string {
 export function IncidentPage() {
   const { id } = useParams();
   const incidentId = Number(id);
-  const { data, error, reload } = useLiveQuery<IncidentDetail>(
-    `/api/incidents/${incidentId}`,
+  // "abc" or a number too large for the database is no incident: do not even ask.
+  const valid = /^\d+$/.test(id ?? "") && Number.isSafeInteger(incidentId);
+  const { data, error, status, reload } = useLiveQuery<IncidentDetail>(
+    valid ? `/api/incidents/${incidentId}` : null,
     ["incident", "diagnosis", "message"],
     (d) => d.id === incidentId,
   );
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
+  if (!valid || (!data && status === 404 && error === "no such incident")) {
+    return (
+      <NotFound title="Incident not found" to="/incidents" back="Back to all incidents">
+        There is no incident "{id}". Old incidents are deleted after a while.
+      </NotFound>
+    );
+  }
   if (error && !data) return <p className="text-bad">{error}</p>;
   if (!data) return <p className="text-fg-2">Loading...</p>;
   const inc = data.incident;
@@ -89,14 +100,21 @@ export function IncidentPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">
-            {inc.affected.map((a, i) => (
-              <span key={a}>
-                {i > 0 && ", "}
-                <Link to={`/services/${encodeURIComponent(a)}`} className="hover:underline">
-                  {a}
-                </Link>
-              </span>
-            ))}
+            {inc.affected.map((a, i) => {
+              const to = servicePath(a, data.signals);
+              return (
+                <span key={a}>
+                  {i > 0 && ", "}
+                  {to ? (
+                    <Link to={to} className="hover:underline">
+                      {a}
+                    </Link>
+                  ) : (
+                    a
+                  )}
+                </span>
+              );
+            })}
           </h1>
           <SeverityBadge severity={inc.severity} />
           <StateBadge state={inc.state} muted={inc.muted} />
@@ -190,12 +208,20 @@ export function IncidentPage() {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="flex min-w-0 flex-col gap-4">
-          <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />
-          <Evidence evidence={withToolCalls(data)} />
+          <Part>
+            <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />
+          </Part>
+          <Part>
+            <EvidenceWithToolCalls data={data} />
+          </Part>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
-          <Chat data={data} />
-          <Timeline data={data} />
+          <Part>
+            <Chat data={data} />
+          </Part>
+          <Part>
+            <Timeline data={data} />
+          </Part>
         </div>
       </div>
     </div>
@@ -336,9 +362,10 @@ function looksLikeCommand(s: string): boolean {
   return /^`[^`]+`$/.test(s.trim()) || /^(sudo |systemctl |journalctl |curl |getent |nix|docker |podman |ip |dig |resolvectl )/.test(s.trim());
 }
 
-function withToolCalls(data: IncidentDetail): Record<string, string> {
+/** A component, so that a crash while reading the tool calls stays in the evidence card. */
+function EvidenceWithToolCalls({ data }: { data: IncidentDetail }) {
   const calls = toolCallsText(data.diagnoses);
-  return calls ? { ...data.evidence, tool_calls: calls } : data.evidence;
+  return <Evidence evidence={calls ? { ...data.evidence, tool_calls: calls } : data.evidence} />;
 }
 
 function stripTicks(s: string): string {

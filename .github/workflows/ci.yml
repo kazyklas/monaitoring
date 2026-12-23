@@ -36,6 +36,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build   # type-checks, then builds into src/monaitoring/web
+      - run: npm test
       - uses: actions/upload-artifact@v4
         with:
           name: dashboard
