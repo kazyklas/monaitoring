@@ -1292,7 +1292,8 @@ services.monaitoring = {
           </p>
           <p>
             <b>Each notifier sends on its own.</b> A slow or dead one delays only its own messages. One send may take 30 s as a
-            whole, or <code>timeout_s</code> if you set it higher, also when the service keeps answering a little at a time.
+            whole, or <code>timeout_s</code> if you set it higher, also when the service keeps answering a little at a time. The URLs
+            of one Apprise notifier are sent one after another and share this limit; give a slow service a notifier of its own.
           </p>
           <p>
             <b>Retries.</b> When a notifier does not work (no answer, no connection, a 5xx or a rate limit), monaitoring lets it
