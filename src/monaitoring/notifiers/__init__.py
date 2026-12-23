@@ -25,12 +25,13 @@ from ..engine import Event, EventKind
 from ..models import CHECKS_MARKER, Incident, Severity, UserState, one_line, utcnow
 from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
-from ..store import OutboxRow, Store, is_storage_error
+from ..store import OPEN_PROBLEMS, OutboxRow, Store, is_storage_error
 from .base import (
     ADDRESS_STATUSES,
     PAGE_KINDS,
     REFUSED_STATUSES,
     RETRYABLE_CLIENT_STATUSES,
+    TRIGGER_KINDS,
     Message,
     Notifier,
     NotifierError,
@@ -83,6 +84,19 @@ TEXT_STATUSES = (403, None)
 REFUSALS_KEPT = 1000  # messages whose refusals are counted
 CHANNEL_WARNING = "channel_failing"  # the message kind: "alerts via X are not arriving"
 WARN_AGAIN = timedelta(hours=24)
+LIST_AGAIN = timedelta(hours=24)  # after a list of open problems was given up
+LIST_TITLE_CHARS = 80  # of one incident in that list
+# Messages that say something is down. Only these reach a chat channel or webhook that had
+# not heard of an incident.
+DOWN_EVENTS = frozenset(
+    {
+        EventKind.OPENED,
+        EventKind.REOPENED,
+        EventKind.ESCALATED,
+        EventKind.FLAPPING,
+        EventKind.BASELINE,
+    }
+)
 
 
 def render(event: Event) -> tuple[str, str, str]:
@@ -180,6 +194,33 @@ def _payload(event: Event) -> dict[str, Any]:
     return event.incident.model_dump(mode="json") | {"diagnosis": event.diagnosis}
 
 
+def render_open_problems(
+    incidents: list[Incident], redact: Callable[[str], str]
+) -> tuple[str, str, str, dict[str, Any]]:
+    """(title, body, priority, payload) of the list a new chat channel or webhook gets."""
+    worst_first = sorted(incidents, key=lambda i: (-i.severity.rank, i.id))
+    n = len(worst_first)
+    title = f"{n} problem{'s are' if n != 1 else ' is'} open right now"
+    titles = [one_line(redact(i.title), 200) for i in worst_first]
+    lines = [one_line(t, LIST_TITLE_CHARS) for t in titles[:BASELINE_LISTED]]
+    if n > BASELINE_LISTED:
+        lines.append(f"and {n - BASELINE_LISTED} more")
+    lines.append(
+        "You get this list because this channel is new, or its settings changed."
+        " Details are in the dashboard."
+    )
+    worst = worst_first[0].severity
+    payload = {
+        "severity": worst.value,
+        "incidents": [
+            {"id": i.id, "title": t, "severity": i.severity.value}
+            for i, t in zip(worst_first, titles, strict=True)
+        ],
+    }
+    priority = "urgent" if worst is Severity.CRITICAL else "default"
+    return title, "\n".join(lines), priority, payload
+
+
 def _endpoint(cfg: NotifierConfig) -> str:
     url = cfg.secret_url()
     if url is None:
@@ -223,6 +264,7 @@ _TAGS = {
     "digest": "newspaper",
     "test": "bell",
     CHANNEL_WARNING: "warning",
+    OPEN_PROBLEMS: "clipboard",
 }
 
 
@@ -438,6 +480,9 @@ class Outbox:
         self._unsaved: dict[int, datetime | None] = {}
         self._channels: dict[str, ChannelState] = {}
         self._refused: dict[int, int] = {}  # how often each waiting row was refused
+        # By notifier: the list of open problems as it was last tried (after it got through:
+        # in the form that was accepted), and the incidents it listed.
+        self._listed: dict[str, tuple[OutboxRow, list[int]]] = {}
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -457,6 +502,9 @@ class Outbox:
 
         With `not_before` the rows wait until then, in the database, so a crash cannot lose
         them. `rewrite_held()` can send them earlier.
+
+        A chat channel or webhook that has not heard of an incident (`unheard`) gets only
+        news that it is down; an on-call tool gets everything, so that no page stays open.
         """
         if not (event.notify or event.page_only):
             return 0
@@ -464,6 +512,11 @@ class Outbox:
         now = now or utcnow()
         title, body, priority = render(event)
         inc = event.incident
+        down = event.kind in DOWN_EVENTS
+        told = event.incident_ids if event.kind is EventKind.BASELINE else (inc.id,)
+        payload = _payload(event)
+        if event.kind is EventKind.BASELINE:
+            payload["covers"] = list(told)  # for a sync while the summary still waits
         queued = 0
         for notifier in self.notifiers.values():
             if inc.severity.rank < notifier.min_severity.rank:
@@ -472,6 +525,9 @@ class Outbox:
                 continue
             if not notifier.pages and not event.notify:
                 continue
+            if not notifier.pages and not down and self.store.is_unheard(notifier.name, inc.id):
+                continue
+            pages_it = notifier.pages and event.kind.value in TRIGGER_KINDS
             if notifier.coalesce:
                 self.store.supersede_pending(inc.id, notifier.name)
             self.store.enqueue_notification(
@@ -482,11 +538,81 @@ class Outbox:
                 notifier=notifier.name,
                 title=title,
                 body=body,
-                payload=_payload(event),
+                payload=payload,
                 not_before=not_before,
+                heard=told if down or pages_it else (),
             )
             queued += 1
         return queued
+
+    def tell_unheard(self, now: datetime) -> None:
+        """Tell the notifiers about the open problems they have not heard of: a chat channel
+        or webhook gets one list, an on-call tool one page for each. Called by the sweep."""
+        self.sync()
+        for name, notifier in self.notifiers.items():
+            incidents = self._listable(notifier, now)
+            if not incidents:
+                continue
+            if notifier.pages:
+                for incident in incidents:
+                    self._page_unheard(name, incident, now)
+            elif not self.store.has_open_list(name, now - LIST_AGAIN):
+                title, body, priority, payload = render_open_problems(incidents, self.redact)
+                self.store.enqueue_notification(
+                    incident_id=None,
+                    ts=now,
+                    kind=OPEN_PROBLEMS,
+                    priority=priority,
+                    notifier=name,
+                    title=title,
+                    body=body,
+                    payload=payload,
+                )
+
+    def _listable(self, notifier: Notifier, now: datetime) -> list[Incident]:
+        return [
+            i
+            for i in self.store.unheard_down(notifier.name, now)
+            if not i.muted and i.severity.rank >= notifier.min_severity.rank
+        ]
+
+    def _page_unheard(self, name: str, incident: Incident, now: datetime) -> None:
+        latest = self.store.latest_diagnosis(incident.id)
+        event = Event(
+            EventKind.OPENED,
+            incident,
+            notify=False,
+            page_only=True,
+            diagnosis=latest.result if latest else None,
+        )
+        title, body, priority = render(event)
+        self.store.supersede_pending(incident.id, name)
+        self.store.enqueue_notification(
+            incident_id=incident.id,
+            ts=now,
+            kind=event.kind.value,
+            priority=priority,
+            notifier=name,
+            title=title,
+            body=body,
+            payload=_payload(event),
+            heard=(incident.id,),
+        )
+
+    def _write_list_again(
+        self, notifier: Notifier, row: OutboxRow, now: datetime
+    ) -> OutboxRow | None:
+        """The list as it is true now, just before a try. None when nothing is left of it:
+        the row is then dropped."""
+        incidents = self._listable(notifier, now)
+        if not incidents:
+            self.store.drop_notification(row.id)
+            self._listed.pop(notifier.name, None)
+            return None
+        title, body, priority, payload = render_open_problems(incidents, self.redact)
+        row = replace(row, title=title, body=body, priority=priority, payload=payload)
+        self._listed[notifier.name] = (row, [i.id for i in incidents])
+        return row
 
     def rewrite_held(
         self, incident_id: int, diagnosis: dict[str, Any] | None = None, *, send: bool
@@ -737,18 +863,23 @@ class Outbox:
                     if row.id in self._unsaved:
                         retry_at = self._unsaved[row.id]
                         if retry_at is None:  # sent: only the note that it was is missing
-                            blocked |= not self._record_sent(row.id, clock())
+                            blocked |= not self._record_sent(row, clock())
                             continue
                         if clock() < retry_at:
                             blocked = True
                             continue
+                    if row.kind == OPEN_PROBLEMS:
+                        current = self._write_list_again(notifier, row, clock())
+                        if current is None:
+                            continue
+                        row = current
                     started = clock()
                     # A message that was itself refused twice goes short the third time: a
                     # firewall in front of the service may refuse words in it. Then full
                     # again. A message that was never refused always goes in full.
                     short = notifier.coalesce and self._refused.get(row.id, 0) % 3 == 2
                     try:
-                        await self._send(notifier, row, short)
+                        accepted = await self._send(notifier, row, short)
                     except Exception as exc:  # delivery failures must never take the loop down
                         ended = clock()
                         pause_until = None
@@ -782,7 +913,9 @@ class Outbox:
                         self._count(row.notifier, "sent")
                         self._refused.pop(row.id, None)
                         sent += 1
-                        blocked |= not self._record_sent(row.id, clock())
+                        if row.kind == OPEN_PROBLEMS:
+                            self._note_accepted(row, accepted)
+                        blocked |= not self._record_sent(row, clock())
                         if state.succeeded():
                             self._release(name, clock())
                 if blocked:
@@ -816,6 +949,7 @@ class Outbox:
                 state.name,
                 now - timedelta(seconds=ttl),
                 f"not sent within {ttl} s: {state.error}",
+                now,
             )
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
@@ -829,8 +963,9 @@ class Outbox:
         for _ in range(dropped):
             self._count(state.name, "dropped")
 
-    async def _send(self, notifier: Notifier, row: OutboxRow, short: bool) -> None:
-        """One try for one row. `short` sends the short form from the start."""
+    async def _send(self, notifier: Notifier, row: OutboxRow, short: bool) -> Message:
+        """One try for one row. `short` sends the short form from the start. Returns the
+        message in the form that got through."""
         message = _message(row)
         if short:
             message = _short(message)
@@ -865,7 +1000,7 @@ class Outbox:
                 row.notifier,
                 self.redact(describe_error(exc)),
             )
-            return
+            return _short(message)
         else:
             if short:
                 log.warning(
@@ -873,7 +1008,7 @@ class Outbox:
                     row.id,
                     row.notifier,
                 )
-            return
+            return message
         plain = replace(
             message, title=one_line(message.title, 200), body=one_line(message.body, 500)
         )
@@ -887,10 +1022,31 @@ class Outbox:
             row.notifier,
             error,
         )
+        return plain
 
-    def _record_sent(self, row_id: int, now: datetime) -> bool:
+    def _note_accepted(self, row: OutboxRow, message: Message) -> None:
+        """Keep the list as the service took it, which may be a shorter form, so that the
+        stored row says what was sent."""
+        _, listed = self._listed[row.notifier]
+        accepted = replace(
+            row,
+            title=message.title,
+            body=message.body,
+            priority=message.priority,
+            payload=message.payload,
+        )
+        self._listed[row.notifier] = (accepted, listed)
+
+    def _record_sent(self, row: OutboxRow, now: datetime) -> bool:
+        row_id = row.id
         try:
-            self.store.mark_sent(row_id, now)
+            accepted, listed = self._listed.get(row.notifier, (None, []))
+            if accepted is not None and accepted.id == row_id:
+                late = self._recovered_meanwhile(row.notifier, listed, now)
+                self.store.mark_list_sent(accepted, now, listed, late)
+                del self._listed[row.notifier]
+            else:
+                self.store.mark_sent(row_id, now)
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
@@ -900,6 +1056,35 @@ class Outbox:
             return False
         self._unsaved.pop(row_id, None)
         return True
+
+    def _recovered_meanwhile(
+        self, name: str, listed: list[int], now: datetime
+    ) -> list[dict[str, Any]]:
+        """The "Recovered" messages this notifier missed: of incidents it was just told are
+        open, while the others heard of their end as the list was on its way."""
+        out = []
+        for incident_id in listed:
+            # No longer unheard: it came back since, and that was sent as usual.
+            if not self.store.is_unheard(name, incident_id):
+                continue
+            incident = self.store.get_incident(incident_id, now)
+            if incident.user_state is not UserState.RECOVERED or incident.muted:
+                continue
+            event = Event(EventKind.RECOVERED, incident, notify=True)
+            title, body, priority = render(event)
+            out.append(
+                {
+                    "incident_id": incident_id,
+                    "ts": now,
+                    "kind": event.kind.value,
+                    "priority": priority,
+                    "notifier": name,
+                    "title": title,
+                    "body": body,
+                    "payload": _payload(event),
+                }
+            )
+        return out
 
     def _failed(
         self, row: OutboxRow, exc: Exception, now: datetime, pause_until: datetime | None
@@ -911,7 +1096,7 @@ class Outbox:
         if (isinstance(exc, NotifierError) and exc.final) or expired:
             self._refused.pop(row.id, None)
             log.error("giving up on notification %s via %s: %s", row.id, row.notifier, error)
-            self.store.mark_failed_attempt(row.id, error, None)
+            self.store.mark_failed_attempt(row.id, error, None, now)
             self._count(row.notifier, "dropped")
             return
         self._count(row.notifier, "retry")
