@@ -1,14 +1,16 @@
 """Resources: disk, memory, GPU temperature, and OOM kills.
 
 Kills are read from the journal (kernel, systemd-oomd, earlyoom). The kernel's own counter
-catches the kernel kills the journal does not show.
+catches the kernel kills the journal does not show. It says so only after the journal could be
+read, or when the time of the kill is too old to be read at all.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from ..config import ResourcesDetector as ResourcesSettings
@@ -17,6 +19,7 @@ from ..host import Journal, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..oomkills import GREP, parse_kill
+from .journalwatch import LogRead
 from .pressure import MEMORY_MARKER
 
 OOM_SOURCE = "oom"
@@ -55,18 +58,22 @@ class ResourcesDetector:
         redact: Callable[[str], str] = str,
         memory_users: Callable[[], Awaitable[str]] | None = None,
         proc: Path = Path("/proc"),
+        health: list[LogRead] | None = None,
     ) -> None:
         self.redact = redact
         self.cfg = cfg
         self.interval_s = cfg.interval_s
         self.reader = reader or VitalsReader(disk_paths)
         self.journal = journal if cfg.oom else None
-        self._oom_since: datetime | None = None
+        self._kernel_read = LogRead("kernel kills", cfg.interval_s)
+        self._daemon_read = LogRead("systemd-oomd and earlyoom kills", cfg.interval_s)
+        self._health = [] if health is None else health  # the reads made, for the watch
         self.memory_users = memory_users
         self._users: str | None = None  # named once per problem, kept while memory is high
         self.proc = proc
         self._kill_count: int | None = None
-        self._unnamed = 0  # kernel kills waiting one check for their journal line
+        # Kernel kills waiting for their journal line: (when counted, how many).
+        self._unnamed: list[tuple[datetime, int]] = []
 
     async def check(self) -> list[Signal]:
         now = utcnow()
@@ -127,6 +134,30 @@ class ResourcesDetector:
         out += await self._oom(now)
         return out
 
+    async def _read(
+        self, log_read: LogRead, now: datetime, **query: object
+    ) -> list[dict[str, str]]:
+        assert self.journal is not None
+        if log_read not in self._health:
+            self._health.append(log_read)
+        fetch = partial(self.journal.entries, **query)  # type: ignore[arg-type]
+        return await log_read.read(now, lambda since, until: fetch(since=since, until=until)) or []
+
+    def _count_unnamed(self, now: datetime, rose: int, named: bool, complete: bool) -> int:
+        """How many counted kills to report as unnamed now."""
+        new = [(now, rose)] if rose else []
+        if named:
+            self._unnamed = [] if complete else new
+            return 0
+        if complete:
+            due, self._unnamed = self._unnamed, new  # one check for the line to arrive
+        else:
+            # Its line may still be read, unless the time of the kill is out of reach.
+            waiting = self._unnamed + new
+            due = [k for k in waiting if now - k[0] > self._kernel_read.limit]
+            self._unnamed = waiting[len(due) :]
+        return sum(n for _, n in due)
+
     async def _oom(self, now: datetime) -> list[Signal]:
         if not self.cfg.oom:
             return []
@@ -139,29 +170,35 @@ class ResourcesDetector:
             self._kill_count = counted[0]
         kills: dict[str, tuple[str, str]] = {}  # subject -> (message, journal line)
         named = False
+        complete = True  # the journal has said all it can about the kills counted so far
         if self.journal is not None and self.journal.available:
-            since = self._oom_since or now - timedelta(seconds=self.interval_s)
-            self._oom_since = now
-            lines = await self.journal.read(
-                since=since, until=now, grep="Killed process [0-9]+ \\(", lines=200
+            lines = await self._read(
+                self._kernel_read,
+                now,
+                grep="Killed process [0-9]+ \\(",
+                lines=200,
+                matches=("_TRANSPORT=kernel",),  # anybody can log the words
             )
-            for line in lines or []:
-                m = _KILLED.search(line)
+            complete = self._kernel_read.complete
+            for entry in lines:
+                m = _KILLED.search(entry["message"])
                 if m:
                     named = True
                     message = f"out of memory: kernel killed {m.group(2)}"
-                    kills.setdefault(m.group(2), (message, line))
-            for entry in await self.journal.entries(since=since, until=now, grep=GREP) or []:
+                    kills.setdefault(m.group(2), (message, entry["message"]))
+            for entry in await self._read(self._daemon_read, now, grep=GREP):
                 kill = parse_kill(entry)
                 if kill:
                     kills.setdefault(kill[0], (kill[1], entry["message"]))
-        unnamed, self._unnamed = self._unnamed, 0
-        if not named:
-            self._unnamed = rose
-            if unnamed:
-                processes = "1 process" if unnamed == 1 else f"{unnamed} processes"
-                message = f"out of memory: the kernel killed {processes} (not named in the journal)"
-                kills.setdefault("unknown process", (message, ""))
+        unnamed = self._count_unnamed(now, rose, named, complete)
+        if unnamed:
+            processes = "1 process" if unnamed == 1 else f"{unnamed} processes"
+            lost = not complete or self._kernel_read.lost
+            why = "the system log could not be read" if lost else "not named in the journal"
+            message = f"out of memory: the kernel killed {processes} ({why})"
+            kills.setdefault("unknown process", (message, ""))
+        if complete:
+            self._kernel_read.lost = False
         return [
             Signal(
                 source=OOM_SOURCE,

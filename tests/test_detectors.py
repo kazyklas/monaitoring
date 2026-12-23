@@ -1027,17 +1027,24 @@ class KillJournal:
     available = True
 
     def __init__(self, *entries: tuple[str, str, str], kernel: list[str] | None = None) -> None:
-        self.rows = [
-            {"unit": u, "identifier": i, "message": m, "container": "", "transport": "", "ts": "0"}
-            for u, i, m in entries
-        ]
+        self.rows = [(u, i, m) for u, i, m in entries]
         self.kernel = kernel or []
-
-    async def read(self, **kw: object) -> list[str]:
-        return self.kernel
+        self.ts = 0
 
     async def entries(self, **kw: object) -> list[dict[str, str]]:
-        return self.rows
+        self.ts += 1  # every read finds them newly written
+        rows = [("", "kernel", m) for m in self.kernel] if kw.get("matches") else self.rows
+        return [
+            {
+                "unit": u,
+                "identifier": i,
+                "message": m,
+                "container": "",
+                "transport": "",
+                "ts": str(self.ts),
+            }
+            for u, i, m in rows
+        ]
 
 
 def killer_detector(journal: KillJournal, proc: Path) -> ResourcesDet:

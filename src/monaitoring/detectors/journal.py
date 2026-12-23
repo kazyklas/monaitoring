@@ -6,22 +6,26 @@ access logs (every health check) to stderr. For those lines the level written in
 decides (`container_stderr`, see `container_line_is_error`).
 
 Polled (every `interval_s`) rather than followed, which costs one short journalctl run per
-cycle and never leaves a process behind. Entries are de-duplicated by their realtime stamp,
-so the overlap between two polls is never counted twice.
+cycle and never leaves a process behind. The two reads, errors and patterns, each keep their
+own window and mark (`journalwatch.LogRead`): a failed one is read again with the next check,
+and entries are de-duplicated by their realtime stamp.
 """
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import re
 from collections import deque
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from functools import partial
 
 from ..config import JournalDetector as JournalSettings
 from ..host import Journal
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..store import Store
+from .journalwatch import LogRead
 
 SOURCE = "journal"
 # Patterns that point at a shared cause, so the incident joins e.g. the DNS one.
@@ -71,6 +75,13 @@ def _subject(entry: dict[str, str]) -> str:
     return entry["identifier"] or "unknown"
 
 
+def _logged_at(entry: dict[str, str], now: datetime) -> datetime:
+    try:
+        return min(now, datetime.fromtimestamp(int(entry["ts"]) / 1e6, UTC))
+    except (ValueError, OverflowError, OSError):
+        return now
+
+
 class JournalDetector:
     name = "journal"
 
@@ -80,14 +91,16 @@ class JournalDetector:
         journal: Journal,
         store: Store,
         redact: Callable[[str], str] = str,
+        health: list[LogRead] | None = None,
     ) -> None:
         self.redact = redact
         self.cfg = cfg
         self.interval_s = cfg.interval_s
         self.journal = journal
         self.store = store
-        self._since: datetime | None = None
-        self._last_ts = 0
+        self._error_read = LogRead("errors", cfg.interval_s)
+        self._match_read = LogRead("patterns", cfg.interval_s)
+        self._health = [] if health is None else health  # the reads made, for the watch
         self._errors: dict[str, deque[datetime]] = {}
         self._last_error: dict[str, datetime] = {}
         self._started = utcnow()
@@ -102,31 +115,24 @@ class JournalDetector:
         mode = self.cfg.container_stderr
         return mode == "count" or (mode == "level" and container_line_is_error(entry["message"]))
 
-    def _fresh(self, entries: list[dict[str, str]] | None) -> list[dict[str, str]]:
-        out = []
-        for e in entries or []:
-            try:
-                ts = int(e["ts"])
-            except ValueError:
-                continue
-            if ts > self._last_ts:
-                out.append(e)
-        return out
+    async def _read(
+        self, log_read: LogRead, now: datetime, **query: object
+    ) -> list[dict[str, str]]:
+        if log_read not in self._health:
+            self._health.append(log_read)
+        fetch = partial(self.journal.entries, **query)  # type: ignore[arg-type]
+        return await log_read.read(now, lambda since, until: fetch(since=since, until=until)) or []
 
     async def check(self) -> list[Signal]:
         if not self.journal.available:
             return []
         now = utcnow()
-        since = self._since or now - timedelta(seconds=self.interval_s)
-        self._since = now
-        errors = self._fresh(await self.journal.entries(since=since, until=now, priority=3))
-        matches = (
-            self._fresh(await self.journal.entries(since=since, until=now, grep=self._pattern_re))
-            if self._pattern_re
-            else []
-        )
-        for e in errors + matches:
-            self._last_ts = max(self._last_ts, int(e["ts"]))
+        errors = await self._read(self._error_read, now, priority=3)
+        complete = self._error_read.complete
+        matches = []
+        if self._pattern_re:
+            matches = await self._read(self._match_read, now, grep=self._pattern_re)
+            complete = complete and self._match_read.complete
 
         window = timedelta(seconds=self.cfg.window_s)
         signals: list[Signal] = []
@@ -140,12 +146,22 @@ class JournalDetector:
             if pattern and subject not in hit_pattern:
                 # Redact before cutting: half a secret no longer looks like one.
                 hit_pattern[subject] = (pattern, self.redact(e["message"])[:300])
+                if len(e["message"]) > 4096:
+                    await asyncio.sleep(0)  # hundreds of very long lines: let others run
             self._last_error[subject] = now
+        bursts: dict[str, int] = {}
         for e in errors:
             subject = _subject(e)
             if self._ignored(subject) or not self._counts(e):
                 continue
-            self._errors.setdefault(subject, deque()).append(now)
+            # Lines read late count at their own time, or an hour of them looks like a burst.
+            at = _logged_at(e, now) if self._error_read.late else now
+            times = self._errors.setdefault(subject, deque())
+            times.append(at)
+            while at - times[0] > window:
+                times.popleft()
+            if len(times) >= self.cfg.errors_to_open:
+                bursts[subject] = max(len(times), bursts.get(subject, 0))
             self._last_error[subject] = now
 
         for subject, (pattern, line) in hit_pattern.items():
@@ -166,23 +182,25 @@ class JournalDetector:
                 times.popleft()
             if not times:
                 del self._errors[subject]
-                continue
-            if len(times) >= self.cfg.errors_to_open and subject not in hit_pattern:
+            count = max(len(times), bursts.get(subject, 0))  # also a burst of a missed time
+            if count >= self.cfg.errors_to_open and subject not in hit_pattern:
                 minutes = self.cfg.window_s // 60
                 signals.append(
                     Signal(
                         source=SOURCE,
                         subject=subject,
                         status=SignalStatus.FAILING,
-                        message=f"{len(times)} errors in {minutes} min",
+                        message=f"{count} errors in {minutes} min",
                         severity=Severity.MINOR,
                         ts=now,
                     )
                 )
 
         # Quiet long enough: clear. Subjects from before a restart count from the start.
+        # Nothing is called quiet while part of the log has not been read.
         quiet = timedelta(seconds=self.cfg.quiet_s)
-        for _incident_id, _key, subject in self.store.active_failing_keys(f"{SOURCE}:"):
+        failing = self.store.active_failing_keys(f"{SOURCE}:") if complete else []
+        for _incident_id, _key, subject in failing:
             last = self._last_error.get(subject, self._started)
             if now - last >= quiet:
                 signals.append(

@@ -29,7 +29,14 @@ from .detectors.dns import SystemResolver, make_resolver
 from .detectors.systemd import SystemdUnavailable
 from .evidence import fold_repeats, format_vitals, newest
 from .fetch import INCOMPLETE, fetch
-from .host import NIX_PROFILES, Journal, VitalsReader, group_lines, recent_changes
+from .host import (
+    NIX_PROFILES,
+    Journal,
+    JournalError,
+    VitalsReader,
+    group_lines,
+    recent_changes,
+)
 from .models import utcnow
 
 if TYPE_CHECKING:
@@ -409,11 +416,12 @@ class ToolBox:
         minutes = self._int(args, "since_minutes", 60, 1, 1440)
         lines = self._int(args, "lines", 200, 1, 500)
         assert self.journal is not None
-        got = await self.journal.read(
-            unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=lines * 4
-        )
-        if got is None:
-            raise ToolError("journal unavailable")
+        try:
+            got = await self.journal.read(
+                unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=lines * 4
+            )
+        except JournalError:
+            raise ToolError("the system log could not be read") from None
         return "\n".join(newest(got, lines)) or "(no entries)"
 
     async def _t_search_logs(self, args: dict[str, Any]) -> str:
@@ -423,11 +431,17 @@ class ToolBox:
         minutes = self._int(args, "since_minutes", 60, 1, 360)
         unit = await self._unit(args) if args.get("unit") else None
         assert self.journal is not None
-        got = await self.journal.read(
-            unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=SEARCH_READ, grep=pattern
-        )
-        if got is None:
-            raise ToolError("journal unavailable (or the pattern is not a valid expression)")
+        try:
+            got = await self.journal.read(
+                unit=unit,
+                since=utcnow() - timedelta(minutes=minutes),
+                lines=SEARCH_READ,
+                grep=pattern,
+            )
+        except JournalError:
+            raise ToolError(
+                "the system log could not be read (or the pattern is not a valid expression)"
+            ) from None
         matches = fold_repeats(group_lines(got))
         if len(matches) > SEARCH_RESULTS:
             older = len(matches) - SEARCH_RESULTS

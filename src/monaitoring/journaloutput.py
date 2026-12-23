@@ -135,12 +135,15 @@ async def _head(stream: asyncio.StreamReader, limit: int) -> bytes:
     return kept
 
 
-async def _stop(proc: asyncio.subprocess.Process) -> None:
-    """Kill a child that still runs. Waits for it, but not for ever: a process stuck on a
-    dead disk cannot be killed."""
+def kill(proc: asyncio.subprocess.Process) -> None:
     if proc.returncode is None:
         with suppress(ProcessLookupError):
             proc.kill()
+
+
+async def _reap(proc: asyncio.subprocess.Process) -> None:
+    """Wait for a child that has ended or been killed, but not for ever: a process stuck on a
+    dead disk cannot be killed."""
 
     async def reap() -> None:
         assert proc.stdout is not None and proc.stderr is not None
@@ -176,8 +179,8 @@ async def run_bounded(
                 out.errors = (await errors).decode(errors="replace").strip()
                 out.returncode = await proc.wait()
     finally:
+        kill(proc)  # before anything is awaited: a second cancel must not leave it running
         errors.cancel()
-        with suppress(asyncio.CancelledError):
-            await asyncio.wait([errors])
-        await _stop(proc)
+        await asyncio.wait([errors])
+        await _reap(proc)
     return out

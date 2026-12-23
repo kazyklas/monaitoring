@@ -109,14 +109,20 @@ async def test_resources_reports_oom_kills_from_the_kernel_journal() -> None:
     class J:
         available = True
 
-        async def read(self, **kw: Any) -> list[str]:
-            return [
-                "2026-12-22T10:00:00+0100 myhost kernel: Out of memory: Killed process 4711 (llama-server) total-vm:1kB",  # noqa: E501
-                "2026-12-22T10:00:01+0100 myhost kernel: Out of memory: Killed process 4712 (llama-server) total-vm:1kB",  # noqa: E501
-            ]
-
         async def entries(self, **kw: Any) -> list[dict[str, str]]:
-            return []
+            if not kw.get("matches"):
+                return []
+            return [
+                {
+                    "unit": "",
+                    "identifier": "kernel",
+                    "transport": "kernel",
+                    "container": "",
+                    "message": f"Out of memory: Killed process {pid} (llama-server) total-vm:1kB",
+                    "ts": str(pid),
+                }
+                for pid in (4711, 4712)
+            ]
 
     det = ResourcesDet(ResourcesDetector(), ["/"], reader=FakeReader(10), journal=J())  # type: ignore[arg-type]
     oom = [s for s in await det.check() if s.source == "oom"]

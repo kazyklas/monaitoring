@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from .config import Config
 from .containers import ContainerClient, describe_container
-from .host import NIX_PROFILES, Journal, Vitals, VitalsReader, recent_changes
+from .host import NIX_PROFILES, Journal, JournalError, Vitals, VitalsReader, recent_changes
 from .models import Incident
 from .redact import Redactor, RedactorCache
 from .settle import describe as describe_host_event
@@ -331,11 +331,12 @@ class Collector:
             return ""
         out: list[str] = []
         for unit in units[:3]:
-            lines = await self.journal.read(
-                unit=unit, since=start - timedelta(minutes=30), until=now, lines=2000
-            )
-            if lines is None:
-                out.append(f"## {unit}\n(journal unavailable)")
+            try:
+                lines = await self.journal.read(
+                    unit=unit, since=start - timedelta(minutes=30), until=now, lines=2000
+                )
+            except JournalError:
+                out.append(f"## {unit}\n(the system log could not be read)")
                 continue
             out.append(f"## {unit}\n" + "\n".join(newest(lines, UNIT_LOG_LINES)))
         return "\n\n".join(out)
@@ -343,14 +344,15 @@ class Collector:
     async def _host_errors(self, start: datetime, now: datetime) -> str:
         if not self.journal.available:
             return ""
-        lines = await self.journal.read(
-            since=start - timedelta(minutes=5),
-            until=min(now, start + timedelta(minutes=5)),
-            priority=3,
-            lines=1000,
-        )
-        if lines is None:
-            return "(journal unavailable)"
+        try:
+            lines = await self.journal.read(
+                since=start - timedelta(minutes=5),
+                until=min(now, start + timedelta(minutes=5)),
+                priority=3,
+                lines=1000,
+            )
+        except JournalError:
+            return "(the system log could not be read)"
         return "\n".join(newest(lines, HOST_ERROR_LINES))
 
     def _probe_history(self, probes: list[str]) -> str:
