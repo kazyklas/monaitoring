@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import stat
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from monaitoring.config import (
     parse_config,
 )
 from monaitoring.diagnosis import Diagnoser
-from monaitoring.host import VitalsReader
+from monaitoring.host import Journal, VitalsReader
 from monaitoring.models import Incident, IncidentState, Severity, utcnow
 from monaitoring.providers import (
     SEED_HASH_FILE,
@@ -716,3 +717,52 @@ async def test_claude_code_live(tmp_path: Path) -> None:  # pragma: no cover
         )
         assert [c.name for c in session.calls] == ["resource_snapshot"]
         assert "done" in got.text.lower()
+
+
+def journal_newest_first(tmp_path: Path, rows: list[str]) -> Journal:
+    """A journalctl like the new ones: oldest first, but newest first with --reverse or
+    with --grep and --lines together. `rows` are whole entries, oldest first."""
+    (tmp_path / "rows.json").write_text(json.dumps(rows))
+    exe = tmp_path / "journalctl"
+    exe.write_text(
+        f"#!{sys.executable} -I\n"
+        "import json, sys\n"
+        f"rows = json.load(open({str(tmp_path / 'rows.json')!r}))\n"
+        "args = sys.argv[1:]\n"
+        "n = next(int(a[8:]) for a in args if a.startswith('--lines='))\n"
+        "newest = '--reverse' in args or any(a.startswith('--grep=') for a in args)\n"
+        "for row in (rows[::-1][:n] if newest else rows[-n:]):\n"
+        "    print(row)\n"
+    )
+    exe.chmod(0o755)
+    return Journal(str(exe))
+
+
+async def test_a_search_keeps_the_newest_matches_in_time_order(tmp_path: Path) -> None:
+    rows = [f"2026-12-22T11:42:00+0100 myhost app[1]: match {i:04}" for i in range(412)]
+    out = await toolbox(journal=journal_newest_first(tmp_path, rows)).call(
+        "search_logs", {"pattern": "match"}
+    )
+    head, *lines = out.splitlines()
+    assert head == "[212 older matches omitted; use a shorter since_minutes or a unit]"
+    assert lines == rows[-200:]
+
+
+async def test_a_search_that_hits_the_read_limit_says_at_least(tmp_path: Path) -> None:
+    rows = [f"2026-12-22T11:42:00+0100 myhost app[1]: m{i:04}" for i in range(1500)]
+    out = await toolbox(journal=journal_newest_first(tmp_path, rows)).call(
+        "search_logs", {"pattern": "m"}
+    )
+    assert out.startswith("[at least 800 older matches omitted;")
+    assert out.splitlines()[-1] == rows[-1]
+
+
+async def test_the_lines_of_one_message_stay_together(tmp_path: Path) -> None:
+    rows = [
+        "2026-12-22T11:42:00+0100 myhost app[1]: first\n    more of the first",
+        "2026-12-22T11:43:00+0100 myhost app[1]: second\n    more of the second",
+    ]
+    journal = journal_newest_first(tmp_path, rows)
+    got = await journal.read(since=utcnow(), grep="more")
+    assert got == "\n".join(rows).splitlines()
+    assert await journal.read(since=utcnow()) == got

@@ -298,7 +298,7 @@ async def test_journal_entries_carry_the_container_name(tmp_path: Path) -> None:
     ]
     exe = tmp_path / "journalctl"
     out = tmp_path / "out.json"
-    out.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    out.write_text("\n".join(json.dumps(r) for r in rows[::-1]) + "\n")  # --reverse
     args = tmp_path / "args"
     exe.write_text(f'#!/bin/sh\necho "$@" > {args}\ncat {out}\n')
     exe.chmod(0o755)

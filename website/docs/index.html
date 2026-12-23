@@ -964,7 +964,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <tbody>
               <tr><td><code>unit_status</code></td><td>State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, ExecStart). Only units on this host.</td></tr>
               <tr><td><code>unit_logs</code></td><td>Journal of one unit, newest lines last, repeated lines folded.</td></tr>
-              <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit.</td></tr>
+              <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit. The matches are in time order, newest last. The newest 200 are kept (of at most 1,000 read); the result says how many older ones were left out.</td></tr>
               <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only hosts monaitoring already probes, or loopback; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
               <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies.</td></tr>
               <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>

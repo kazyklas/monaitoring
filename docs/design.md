@@ -171,7 +171,7 @@ The model never gets a shell. Each tool is a fixed operation with validated argu
 | --- | --- | --- |
 | `unit_status` | Unit state over D-Bus | Unit name matching a known unit |
 | `unit_logs` | Journal for one unit | Unit, time window ≤ 24 h, max 500 lines |
-| `search_logs` | Journal search by pattern | Pattern, window ≤ 6 h |
+| `search_logs` | Journal search by pattern, matches in time order | Pattern, window ≤ 6 h, newest 200 matches |
 | `http_check` | GET with timing | Host must be a known probe target or loopback |
 | `dns_check` | Resolve via system and public resolvers | Hostname |
 | `container_info` | State and recent logs | Known container |

@@ -230,6 +230,18 @@ async def _run(argv: list[str], timeout_s: float) -> str | None:
     return out.decode(errors="replace")
 
 
+def group_lines(lines: list[str]) -> list[str]:
+    """Physical lines of `journalctl` output as whole entries: the further lines of a message
+    with several lines are indented and belong to the line before them."""
+    entries: list[list[str]] = []
+    for line in lines:
+        if entries and line.startswith(" "):
+            entries[-1].append(line)
+        else:
+            entries.append([line])
+    return ["\n".join(e) for e in entries]
+
+
 class Journal:
     """Reads the journal through journalctl. All arguments are validated here."""
 
@@ -258,6 +270,7 @@ class Journal:
             "--no-pager",
             "--quiet",
             "--output=short-iso",
+            "--reverse",  # --grep with --lines implies it in some versions only: always ask
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 2000))}",
         ]
@@ -276,7 +289,8 @@ class Journal:
         out = await _run(argv, self.timeout_s)
         if out is None:
             return None
-        return [ln for ln in out.splitlines() if ln and not ln.startswith("-- ")]
+        kept = [ln for ln in out.splitlines() if ln and not ln.startswith("-- ")]
+        return [ln for entry in reversed(group_lines(kept)) for ln in entry.split("\n")]
 
     async def entries(
         self,
@@ -297,6 +311,7 @@ class Journal:
             "--no-pager",
             "--quiet",
             "--output=json",
+            "--reverse",
             "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME",
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 5000))}",
@@ -335,7 +350,7 @@ class Journal:
                     "ts": str(raw.get("__REALTIME_TIMESTAMP") or "0"),
                 }
             )
-        return entries
+        return entries[::-1]  # oldest first
 
 
 def describe(obj: Any) -> str:
