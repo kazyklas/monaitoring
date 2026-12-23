@@ -33,6 +33,7 @@ from pydantic import (
 from . import config_errors
 from .config_errors import ConfigError, unknown_keys
 from .models import Severity
+from .short_forms import Words, written_out
 
 __all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
 
@@ -48,6 +49,11 @@ LinkName = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 class _Section(BaseModel):
     # Never echo input values in validation errors: they can be tokens.
     model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _short_forms(cls, data: Any) -> Any:
+        return written_out(cls, data) if isinstance(data, dict) else data
 
 
 class ServerAddress(_Section):
@@ -210,7 +216,7 @@ class AuthConfig(_Section):
     # `trusted_proxies`, the request carries the proxy secret (X-Monaitoring-Proxy-Secret, from
     # `proxy_secret_file`, default <state_dir>/proxy-secret), and the identity header is set.
     # The proxy must set that header itself, replacing whatever the client sent.
-    trusted_proxies: list[str] = Field(default_factory=list)  # IPs or CIDRs
+    trusted_proxies: Annotated[list[str], Words] = Field(default_factory=list)  # IPs or CIDRs
     identity_header: str | None = None  # e.g. Remote-User
     proxy_secret_file: Path | None = None
 
@@ -262,8 +268,10 @@ class ProbesDetector(_Section):
 class DnsDetector(_Section):
     enabled: bool = True
     # Empty by default: an offline-by-design host must not alert forever on a made-up name.
-    names: list[str] = Field(default_factory=list)
-    public_resolvers: list[str] = Field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
+    names: Annotated[list[str], Words] = Field(default_factory=list)
+    public_resolvers: Annotated[list[str], Words] = Field(
+        default_factory=lambda: ["1.1.1.1", "9.9.9.9"]
+    )
     interval_s: float = Field(default=60, ge=1)
     failures_to_open: int = Field(default=2, ge=1)
 
@@ -280,7 +288,7 @@ class SystemdDetector(_Section):
     auto_restart_polls: int = Field(default=3, ge=2)
     # Units (fnmatch patterns) that are known to be broken and must never be reported,
     # neither by the scan nor by the OnFailure hook.
-    ignore_units: list[str] = Field(default_factory=list)
+    ignore_units: Annotated[list[str], Words] = Field(default_factory=list)
 
 
 class ResourcesDetector(_Section):
@@ -331,7 +339,7 @@ class NetworkDetector(_Section):
     enabled: bool = True
     interval_s: float = Field(default=60, ge=1)
     # Interfaces that must exist and be up, e.g. tailscale0, wg0.
-    vpn_interfaces: list[str] = Field(default_factory=list)
+    vpn_interfaces: Annotated[list[str], Words] = Field(default_factory=list)
 
 
 class JournalDetector(_Section):
@@ -345,7 +353,7 @@ class JournalDetector(_Section):
     patterns: list[str] = Field(
         default_factory=lambda: ["Name or service not known", "Out of memory", "I/O error"]
     )
-    ignore_units: list[str] = Field(default_factory=list)  # fnmatch patterns
+    ignore_units: Annotated[list[str], Words] = Field(default_factory=list)  # fnmatch
     # Podman's and Docker's journald log drivers write every line a container prints on
     # stderr at priority err, so access logs (health checks) and INFO lines looked like
     # errors. level: count a container line only if its own level is error or worse (or it
@@ -374,7 +382,7 @@ class ContainersDetector(_Section):
     )
     restarts_to_open: int = Field(default=3, ge=1)
     restart_window_s: int = 600
-    ignore: list[str] = Field(default_factory=list)  # container names, fnmatch patterns
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # container names, fnmatch
 
 
 class DetectorsConfig(_Section):
@@ -394,7 +402,7 @@ class ProxyDiscovery(_Section):
     # Path probed on each discovered host; per-host overrides for apps whose / errors.
     path: str = Field(default="/", pattern=r"^/")
     paths: dict[str, str] = Field(default_factory=dict)  # host -> path, e.g. llama: /health
-    ignore: list[str] = Field(default_factory=list)  # host names, fnmatch patterns
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # host names, fnmatch
     severity: Severity = Severity.MAJOR
 
 
@@ -537,7 +545,7 @@ class NotifierConfig(_Section):
     password: str | None = None
     password_file: Path | None = None
     from_address: str | None = Field(default=None, pattern=_EMAIL)
-    to: list[Annotated[str, StringConstraints(pattern=_EMAIL)]] = Field(
+    to: Annotated[list[Annotated[str, StringConstraints(pattern=_EMAIL)]], Words] = Field(
         default_factory=list, max_length=50
     )
     timeout_s: float = Field(default=15, ge=1, le=120)  # per request or SMTP session
@@ -548,6 +556,15 @@ class NotifierConfig(_Section):
         if name is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", name):
             raise ValueError("use 1 to 40 letters, digits, '.', '_' or '-' (no spaces)")
         return name
+
+    @field_validator("chat_id", mode="before")
+    @classmethod
+    def _number_as_text(cls, value: Any) -> Any:
+        """Telegram shows a chat id as a number. Only this key takes one: YAML reads `0123`
+        as 83 and `12:30` as 750, so elsewhere a wrong value would be taken in silence."""
+        if type(value) is int and abs(value) < 10**20:
+            return str(value)
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -889,7 +906,9 @@ class NixosConfig(_Section):
     # Which tiers may propose a fix (with pr_enabled): 1 (the default model) and 2 (the
     # escalation model), each with its fallbacks. Tier 1 on `tools: auto` then gets the
     # nixos_* tools, and only those.
-    pr_tiers: list[Tier] = Field(default_factory=lambda: list(TIERS), min_length=1)
+    pr_tiers: Annotated[list[Tier], Words] = Field(
+        default_factory=lambda: list(TIERS), min_length=1
+    )
     # Where pull requests are opened. Default: detected from the repository host
     # (github.com, gitlab.com or a host with "gitlab" in it, codeberg.org or a host with
     # "gitea"/"forgejo" in it); set it for any other self-hosted instance.
@@ -1027,7 +1046,7 @@ class ImagesConfig(_Section):
     # major (16.6) and in a higher one (17.2). False hides the new majors: they usually need
     # a migration, a bump in the same major usually does not.
     majors: bool = True
-    ignore: list[str] = Field(default_factory=list)  # image references, fnmatch patterns
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # images, fnmatch
 
 
 class SettleConfig(_Section):
@@ -1081,13 +1100,6 @@ class Config(_Section):
     # Dashboard links per service name (`jellyfin`, `nas.service`, a container name): one URL
     # or a list. Replaces the links found by discovery for that service; [] hides them.
     links: dict[LinkName, list[HttpUrl]] = Field(default_factory=dict)
-
-    @field_validator("links", mode="before")
-    @classmethod
-    def _links_as_lists(cls, value: Any) -> Any:
-        if isinstance(value, dict):
-            return {k: [v] if isinstance(v, str) else v for k, v in value.items()}
-        return value
 
     @field_validator("links")
     @classmethod

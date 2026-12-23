@@ -42,6 +42,7 @@ Read the relevant section before changing behaviour.
 | --- | --- |
 | `src/monaitoring/` | The Python package (layout: `uv_build`, `src/`). |
 | `src/monaitoring/config.py` | The whole YAML config schema (pydantic). Every key has a default. |
+| `src/monaitoring/short_forms.py` | Turns short ways of writing a value into the long way before pydantic checks it: empty sections, one value for a list, `90%`, `5m`, `14d`. |
 | `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
 | `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `health`, `report`, `gen-token`. |
@@ -326,6 +327,10 @@ Observed in the code; follow them.
   (`extra="ignore"`, `hide_input_in_errors=True`). **Every key has a safe default** and
   bounds (`Field(ge=..., le=...)`). Unknown keys warn instead of failing, so a rollback
   with a newer config still starts.
+- The name of a config key says how it may be written (`short_forms.py`): `_s` takes `5m`,
+  `_days` takes `14d`, `_percent` takes `90%`; end a key so only if that is what it holds. A
+  list of single words (host names, units, addresses) is marked `Words`: a text with a space
+  or a comma in it is then refused as several values.
 - Secrets never live in the config if avoidable: use a `*_file` key (`token_file`,
   `api_key_file`, `url_file`) read at use time. Secrets never appear in logs, error text,
   the database or the public API (`/api/settings` strips them). Notifier and webhook URLs

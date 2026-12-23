@@ -35,7 +35,7 @@
 #  #  url_file: /etc/monaitoring/teams-workflow
 #  #- type: telegram                  # bot from @BotFather, added to the chat
 #  #  token_file: /etc/monaitoring/telegram-bot
-#  #  chat_id: "-1001234567890"
+#  #  chat_id: -1001234567890
 #  #- type: pushover
 #  #  token_file: /etc/monaitoring/pushover-app
 #  #  user_key_file: /etc/monaitoring/pushover-user
@@ -64,10 +64,10 @@
 #  #systemd:
 ##       Units that are known to be broken: never reported, by the scan or the OnFailure hook.
 #  #  ignore_units: []   # e.g. ["sshd-keygen@*.service"]
-#  #journal:   { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"], container_stderr: level }
+#  #journal:   { errors_to_open: 10, window_s: 5m, ignore_units: ["noisy.service"], container_stderr: level }
 ##       A burst of errors sends a message only when 10 of its lines are new for their source.
 ##       Other bursts have severity info: shown, but sent only to `min_severity: info`.
-##       An incident about new errors is over after quiet_s (900) without a burst of them.
+##       An incident about new errors is over after quiet_s (15m) without a burst of them.
 ##       Containers' stderr arrives at priority err: level (default) counts only lines whose own
 ##       level is error or worse; count: every line; ignore: none (patterns still match).
 #  #resources: { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
@@ -142,7 +142,7 @@
 #  - name: finance
 #    token: <paste the generated token>
 #    max_severity: major        # events are clamped to this
-#    expire_after_s: 3600       # auto-recover after this much silence
+#    expire_after_s: 1h         # auto-recover after this much silence
 
 ## State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
 ## creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.
@@ -159,9 +159,9 @@
 ## After a host boot or a NixOS rebuild (switch or test): incidents open as usual, but nothing
 ## is sent and no model runs for this long; then one summary lists what is still failing.
 #settle:
-#  boot_s: 900             # 15 min after the kernel booted (a restart of monaitoring is not a boot)
-#  rebuild_s: 300          # 5 min after /run/current-system changed
-#  attribute_s: 1800       # tag incidents opened this long after a boot or rebuild
+#  boot_s: 15m             # after the kernel booted (a restart of monaitoring is not a boot)
+#  rebuild_s: 5m           # after /run/current-system changed
+#  attribute_s: 30m        # tag incidents opened this long after a boot or rebuild
 #  notify_critical: false  # true: critical incidents notify and page at once
 #  #enabled: false         # turn it all off
 
@@ -186,7 +186,7 @@
 #  #forge: gitlab        # github | gitlab | gitea (Forgejo too); detected from the host
 #  #api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
 #  #max_prs_per_day: 3
-#  #refresh_s: 900
+#  #refresh_s: 15m
 
 ## Free text about this host (setup, known quirks); the model reads it with every incident.
 #site_notes: /etc/monaitoring/site-notes.md
@@ -215,7 +215,7 @@
 #  enabled: true
 #  registry_check: true          # HEAD requests to the registries, each tag every 12 h;
 ##                                  version tags (postgres:16.4) also get newer versions
-#  check_interval_s: 43200
+#  check_interval_s: 12h
 #  majors: true                  # also show newer major versions (17.2 for 16.4)
 #  ignore: ["localhost/*"]       # fnmatch on the image reference
 

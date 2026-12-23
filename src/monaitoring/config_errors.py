@@ -50,21 +50,21 @@ class ConfigError(Exception):
 # -- the types of the config classes --------------------------------------------------------
 
 
-def _plain(annotation: Any) -> list[Any]:
+def plain_types(annotation: Any) -> list[Any]:
     """The types a value may have: `Annotated` and unions (also `X | None`) taken apart."""
     origin = get_origin(annotation)
     if origin is Annotated:
-        return _plain(get_args(annotation)[0])
+        return plain_types(get_args(annotation)[0])
     if origin is Union or origin is types.UnionType:
-        return [t for arg in get_args(annotation) for t in _plain(arg)]
+        return [t for arg in get_args(annotation) for t in plain_types(arg)]
     return [annotation]
 
 
-def _is_model(kind: Any) -> bool:
+def is_model(kind: Any) -> bool:
     return isinstance(kind, type) and issubclass(kind, BaseModel)
 
 
-def _known(model: type[BaseModel]) -> dict[str, Any]:
+def known_keys(model: type[BaseModel]) -> dict[str, Any]:
     """Every name a key of this section may have, with its type."""
     names: dict[str, Any] = {}
     for name, field in model.model_fields.items():
@@ -76,9 +76,21 @@ def _known(model: type[BaseModel]) -> dict[str, Any]:
     return names
 
 
+def is_one_entry(annotation: Any, value: Any) -> bool:
+    """A section written where a list of sections is expected: the one entry of that list.
+
+    Not a table with a name per entry (`nextcloud: {url: ...}`): there no key of an entry
+    stands directly in it."""
+    kind = plain_types(annotation)[0]
+    if not is_model(kind) or not isinstance(value, dict):
+        return False
+    known = known_keys(kind)
+    return any(key in known and not isinstance(item, dict) for key, item in value.items())
+
+
 def _models_in(annotation: Any) -> Iterator[type[BaseModel]]:
-    for kind in _plain(annotation):
-        if _is_model(kind):
+    for kind in plain_types(annotation):
+        if is_model(kind):
             yield kind
         else:
             for arg in get_args(kind):
@@ -87,7 +99,7 @@ def _models_in(annotation: Any) -> Iterator[type[BaseModel]]:
 
 def _sections(model: type[BaseModel], path: str = "") -> Iterator[tuple[str, type[BaseModel]]]:
     yield path, model
-    for name, annotation in _known(model).items():
+    for name, annotation in known_keys(model).items():
         for child in _models_in(annotation):
             yield from _sections(child, f"{path}.{name}" if path else name)
 
@@ -97,10 +109,10 @@ def _walk(
 ) -> list[tuple[Loc, type[BaseModel]]]:
     """Keys in `value` that the type does not know, each with the class of its section."""
     best: list[tuple[Loc, type[BaseModel]]] | None = None
-    for kind in _plain(annotation):
+    for kind in plain_types(annotation):
         found: list[tuple[Loc, type[BaseModel]]] = []
-        if _is_model(kind) and isinstance(value, dict):
-            known = _known(kind)
+        if is_model(kind) and isinstance(value, dict):
+            known = known_keys(kind)
             for key, item in value.items():
                 if key in known:
                     found += _walk(known[key], item, (*loc, key), reserved)
@@ -109,6 +121,9 @@ def _walk(
         elif get_origin(kind) is list and isinstance(value, list):
             for i, item in enumerate(value):
                 found += _walk(get_args(kind)[0], item, (*loc, i), reserved)
+        elif get_origin(kind) is list and is_one_entry(get_args(kind)[0], value):
+            # No `[0]` in the path: the file has none, and the line is looked up along it.
+            found = _walk(get_args(kind)[0], value, loc, reserved)
         elif get_origin(kind) is dict and isinstance(value, dict):
             for key, item in value.items():
                 found += _walk(get_args(kind)[1], item, (*loc, key), reserved)
@@ -124,7 +139,7 @@ def _walk(
 
 
 def _all_keys(root: type[BaseModel]) -> set[str]:
-    return {name for _, model in _sections(root) for name in _known(model)}
+    return {name for _, model in _sections(root) for name in known_keys(model)}
 
 
 def _shown(name: Any, keys: set[str]) -> str:
@@ -153,6 +168,17 @@ def _dotted(loc: Loc, keys: set[str]) -> str:
         else:
             out += f".{_shown(part, keys)}" if out else _shown(part, keys)
     return out
+
+
+def _section_lists(root: type[BaseModel]) -> set[str]:
+    """The keys that hold a list of sections (`probes`, `notify`, ...)."""
+    return {
+        name
+        for _, model in _sections(root)
+        for name, annotation in known_keys(model).items()
+        for kind in plain_types(annotation)
+        if get_origin(kind) is list and is_model(plain_types(get_args(kind)[0])[0])
+    }
 
 
 def unknown_keys(model: type[BaseModel], data: Any) -> list[str]:
@@ -190,15 +216,23 @@ def _user() -> str:
         return f"number {os.geteuid()}"
 
 
+class SeveralLines(str):
+    """A text without quotes that goes on in the next line. YAML joins the lines with spaces;
+    where a list is expected, they are entries without their dashes."""
+
+
 class _Loader(yaml.SafeLoader):
     def construct_object(self, node: yaml.Node, deep: bool = False) -> Any:
         try:
-            return super().construct_object(node, deep=deep)
+            value = super().construct_object(node, deep=deep)
         except (ValueError, KeyError, AttributeError, OverflowError):
             # What PyYAML lets through for `2026-02-30` or `!!int abc`, without a line.
             raise yaml.constructor.ConstructorError(
                 None, None, "bad value", node.start_mark
             ) from None
+        if isinstance(value, str) and isinstance(node, yaml.ScalarNode) and node.style is None:
+            return SeveralLines(value) if node.end_mark.line > node.start_mark.line else value
+        return value
 
 
 class Document:
@@ -538,10 +572,10 @@ def _hint(root: type[BaseModel], model: type[BaseModel], loc: Loc) -> str:
     if _ODD_SPACE.search(key):
         return f"This line{_ODD_SPACE_TEXT}"
     if len(key) <= MAX_HINTED_KEY:
-        close = difflib.get_close_matches(key, _known(model), n=1)
+        close = difflib.get_close_matches(key, known_keys(model), n=1)
         if close:
             return f'Did you mean "{close[0]}"?'
-        places = [path for path, section in _sections(root) if key in _known(section)]
+        places = [path for path, section in _sections(root) if key in known_keys(section)]
         if 0 < len(places) <= 3:
             names = [f'"{path}.{key}"' if path else f'"{key}" at the top level' for path in places]
             return f"Did you mean {' or '.join(names)}?"
@@ -552,10 +586,13 @@ def validation_error(
     root: type[BaseModel], data: Any, exc: ValidationError, document: Document | None
 ) -> ConfigError:
     keys = _all_keys(root)
+    sections = _section_lists(root)
     grouped: dict[Loc, list[tuple[str, Any, Any]]] = {}
     for error in exc.errors(include_input=False, include_url=False):
         loc, value, entry = _in_file(data, error["loc"], error["type"])
-        grouped.setdefault(loc, []).append((_reason(error, loc, value, entry), error, value))
+        grouped.setdefault(loc, []).append(
+            (_reason(error, loc, value, entry, sections), error, value)
+        )
     found: list[tuple[int, str]] = []
     for loc, errors in grouped.items():
         texts = list(dict.fromkeys(text for text, _, _ in errors))
@@ -588,7 +625,19 @@ def _in_file(data: Any, loc: Loc, kind: str) -> tuple[Loc, Any, Any]:
     return tuple(found), value, entry
 
 
-def _reason(error: Any, loc: Loc, value: Any, entry: Any) -> str:
+_NOT_A_NUMBER = ("int_type", "int_parsing", "float_type", "float_parsing", "finite_number")
+
+
+def _span(seconds: float) -> str:
+    """A limit in the largest unit that holds it exactly: "1 minute", not "60"."""
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= size and not seconds % size:
+            count = int(seconds // size)
+            return f"{count} {unit}{'s' if count > 1 else ''}"
+    return f"{seconds:g} second{'' if seconds == 1 else 's'}"
+
+
+def _reason(error: Any, loc: Loc, value: Any, entry: Any, sections: set[str]) -> str:
     """What is wrong and what to do, never with the value itself."""
     kind, message, limits = error["type"], error["msg"], error.get("ctx") or {}
     key = loc[-1] if loc and isinstance(loc[-1], str) else ""
@@ -611,7 +660,22 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any) -> str:
             f"example {example}"
         )
     if kind == "list_type":
-        return 'this must be a list. Put each entry on its own line, starting with "- ".'
+        # One value or one section is already read as a list (short_forms.py).
+        if key in sections and isinstance(value, dict):
+            return (
+                'this must be a list. Start each entry with "- ". A name goes inside the '
+                'entry, as "name: ...".'
+            )
+        text = "" if key in sections or not isinstance(value, str) else value.strip()
+        if text and text[0] != "-" and not isinstance(value, SeveralLines) and "\n" not in value:
+            return (
+                "this looks like several values. Write them as a list, in [ ] with a comma "
+                "between: [one, two]."
+            )
+        return (
+            'this must be a list. Put each entry on its own line, starting with "- " (a dash '
+            "and a space)."
+        )
     if kind in ("model_type", "model_attributes_type", "dict_type"):
         if isinstance(value, str) and _ODD_SPACE.search(value):
             return f"this section{_ODD_SPACE_TEXT}"
@@ -619,14 +683,26 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any) -> str:
             'this must hold "key: value" lines. Write them below it, further in, with a space '
             "after each colon."
         )
-    if kind in ("int_type", "int_parsing", "float_type", "float_parsing", "finite_number"):
+    if kind in _NOT_A_NUMBER:
+        if key.endswith("_percent"):
+            return "write a number above 0 and at most 100, for example 90"
+        if key.endswith("_s"):
+            return "write seconds, or for example 5m, 2h or 1d."
+        if key.endswith("_days"):
+            return "write a number of days, for example 14 or 14d."
         return "this must be a number. Write only the number, without %, units or letters."
     if kind == "int_from_float":
+        if key.endswith("_s"):
+            return (
+                "write whole seconds, or for example 5m or 2h. Parts of a second do not work here."
+            )
         return "this must be a whole number. Remove the part after the point."
     if kind in ("literal_error", "enum"):
         return _choices(key, str(limits.get("expected", "")), value)
     if kind in ("bool_type", "bool_parsing"):
         return "write true or false."
+    if key == "chat_id" and kind in ("string_type", "string_pattern_mismatch"):
+        return "write the number of the chat, such as -1001234567890, or @channelname."
     if kind == "string_type" and isinstance(value, list | dict):
         return "this must be one value, not a list or a section. Write it behind the colon."
     if kind == "string_type":
@@ -635,6 +711,12 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any) -> str:
         return "this must be text. Put the value in quotes."
     if kind == "path_type":
         return "this must be the path of a file or folder. Write it in quotes."
+    if key.endswith("_s") and kind in ("greater_than_equal", "greater_than", "less_than_equal"):
+        if kind == "less_than_equal":
+            return f"write at most {_span(limits['le'])}."
+        if kind == "greater_than":
+            return "write a time longer than 0, for example 10s."
+        return f"write at least {_span(limits['ge'])}." if limits["ge"] else "write 0 or more."
     if kind == "greater_than_equal":
         return f"the smallest number allowed is {limits['ge']}. Write a larger one."
     if kind == "greater_than":
@@ -653,7 +735,6 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any) -> str:
     if kind == "string_pattern_mismatch":
         forms = {
             "at": 'write a time as "08:00", in quotes.',
-            "chat_id": "write the number of the chat, in quotes, or @channelname.",
             "room_id": 'write the room id, in quotes: "!name:server".',
             "path": "write a path that starts with /.",
             "from_address": "write one e-mail address, such as monaitoring@myhost.lan",
@@ -662,7 +743,7 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any) -> str:
         }
         if key in forms:
             return forms[key]
-        if len(loc) > 1 and loc[-2] == "to":
+        if "to" in loc[-2:]:  # one address may be written without a list
             return "write one e-mail address per entry, such as you@myhost.lan"
     return f"{message}. See {_DOCS} for what belongs here."
 
