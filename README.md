@@ -100,7 +100,7 @@ Every key has a default. The annotated example is
 | Troubleshooting | [#troubleshooting](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#troubleshooting) |
 
 The design and its reasoning are in the
-[design doc](https://github.com/kazyklas/monaitoring/blob/main/monaitoring%20AI%20monitoring%20for%20Linux%20hosts%20%E2%80%94%20design%20doc.md).
+[design doc](https://github.com/kazyklas/monaitoring/blob/main/docs/design.md).
 
 ## Status
 

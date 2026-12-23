@@ -71,7 +71,7 @@ def toolbox(
     )
     return ToolBox(
         journal=journal
-        or FakeJournal([f"2026-12-22T11:42:00+0100 beast finance[1]: token={secret}"]),
+        or FakeJournal([f"2026-12-22T11:42:00+0100 myhost finance[1]: token={secret}"]),
         units=FakeUnits(),
         unit_names=names,
         containers=None,

@@ -83,7 +83,7 @@ async def test_pagerduty_triggers_and_resolves_one_alert_per_incident() -> None:
     store = Store(":memory:")
     box = outbox(
         store,
-        [ncfg("pagerduty", token=PD_KEY, base_url="https://mon.example", source="beast")],
+        [ncfg("pagerduty", token=PD_KEY, base_url="https://mon.example", source="myhost")],
         fake,
     )
     event = opened(store, "finance", Severity.MAJOR)
@@ -97,10 +97,10 @@ async def test_pagerduty_triggers_and_resolves_one_alert_per_incident() -> None:
     assert trigger["event_action"] == "trigger" and resolve["event_action"] == "resolve"
     assert trigger["routing_key"] == PD_KEY  # in the body, never in the URL
     assert trigger["dedup_key"] == resolve["dedup_key"]
-    assert trigger["dedup_key"].startswith("monaitoring:beast:1:")
+    assert trigger["dedup_key"].startswith("monaitoring:myhost:1:")
     payload = trigger["payload"]
     assert payload["severity"] == "error"  # major
-    assert payload["source"] == "beast" and payload["component"] == "finance"
+    assert payload["source"] == "myhost" and payload["component"] == "finance"
     assert trigger["links"] == [
         {"href": "https://mon.example/incidents/1", "text": "Incident in monaitoring"}
     ]

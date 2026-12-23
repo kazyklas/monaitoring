@@ -365,7 +365,7 @@ in
       path = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        example = "hosts/beast";
+        example = "hosts/myhost";
         description = "Where this host's configuration lives in the repository (a hint for the model).";
       };
 

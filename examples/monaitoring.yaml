@@ -145,7 +145,7 @@ models:
 #   enabled: true
 #   repo: https://github.com/me/nixos-config   # or file:///etc/nixos; no credentials here
 #   # branch: main                              # default: the remote's default branch
-#   path: hosts/beast                           # where this host's configuration lives
+#   path: hosts/myhost                          # where this host's configuration lives
 #   token_file: /etc/monaitoring/github-token   # private repo / pull requests; never in the URL
 #   pr_enabled: false                           # needs token_file and an https:// URL
 #   # pr_tiers: [1, 2]     # tiers that may open one (default both); [2] = tier 2 only

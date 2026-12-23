@@ -442,7 +442,7 @@ services.monaitoring = {
     notify = [ { type = "ntfy"; url = "https://ntfy.sh/my-topic"; token_file = "/run/agenix/ntfy"; } ];
   };
   # Optional: the repository this host is built from, as context for the model.
-  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
+  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
   # Optional: your Claude subscription for a claude-code provider (allow the unfree CLI).
   # claudeCredentialsFile = "/home/me/.claude/.credentials.json";
 };</pre>
@@ -560,7 +560,7 @@ models:
 nixos:                               # the repo this host is built from
   enabled: true
   repo: https://github.com/me/nixos-config
-  path: hosts/beast
+  path: hosts/myhost
   # pr_enabled: true                 # the models may open a PR (GitHub, GitLab, Gitea)
   # pr_tiers: [1, 2]                 # which tiers; [2] keeps it to tier 2
 
