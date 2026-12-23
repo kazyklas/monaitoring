@@ -55,8 +55,11 @@ from .models import (
     Signal,
     SignalStatus,
     UserState,
+    has_earlier_note,
     incident_title,
     normalise_message,
+    waits_for_summary,
+    without_earlier_note,
 )
 from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
 
@@ -278,13 +281,14 @@ class Engine:
         hourly. They do not fail there, so they cannot keep it open."""
         mark = (incident.id, signal.key)
         last = self._noted.get(mark)
-        if last and last[0] == signal.message and signal.ts - last[1] < SIGNAL_LOG_REFRESH:
+        said = without_earlier_note(signal.message)
+        if last and last[0] == said and signal.ts - last[1] < SIGNAL_LOG_REFRESH:
             return
         self.store.add_signal(signal, incident.id)
         self._noted.pop(mark, None)
         if len(self._noted) >= 256:
             del self._noted[next(iter(self._noted))]
-        self._noted[mark] = (signal.message, signal.ts)
+        self._noted[mark] = (said, signal.ts)
 
     def _end_info(self, kept: int, signal: Signal, service: str | None) -> list[Event]:
         """`signal` went into incident `kept`. An `info` incident about the same thing, or
@@ -501,6 +505,19 @@ class Engine:
             for key, subject, failing in subjects
         )
 
+    def _retime(self, incident_id: int, signal: Signal) -> None:
+        """A failure that comes back: the title must not give the time of an old line for a
+        new one, and says the time of one that was written before the start. Titles that only
+        differ in this are otherwise taken to be the same (`normalise_message`)."""
+        incident = self.store.get_incident(incident_id, signal.ts)
+        title = incident_title(signal.subject, signal.message)
+        if (
+            title != incident.title
+            and (has_earlier_note(title) or has_earlier_note(incident.title))
+            and self.store.subjects_of(incident_id)[0][0] == signal.key
+        ):
+            self.store.set_title(incident_id, title)
+
     def _set_title(self, incident: Incident, signal: Signal) -> Incident:
         title = incident_title(signal.subject, signal.message)
         if normalise_message(title) == normalise_message(incident.title):
@@ -517,6 +534,7 @@ class Engine:
             self._set_title(incident, signal)  # what fails now, not what failed first
         else:
             self._retitle(incident, signal)
+        self._retime(incident.id, signal)
         flaps = self.store.record_reopen(incident.id, now, self.rules.flap_window_s)
         flapping = flaps >= self.rules.flap_threshold
         newly_flapping = flapping and not incident.flapping
@@ -613,6 +631,8 @@ class Engine:
             for incident_id, key, subject in self.store.stale_failing(
                 [prefix], now - timedelta(seconds=ttl)
             ):
+                if waits_for_summary(self.store.get_incident(incident_id, now)):
+                    continue
                 note = f"no reports for {ttl} s, closed without a recovery"
                 out += self.close_without_recovery(incident_id, key, subject, note, now)
         return out

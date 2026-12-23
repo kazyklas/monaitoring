@@ -38,6 +38,7 @@ from .models import (
     UserState,
     incident_title,
     utcnow,
+    without_earlier_note,
 )
 from .notifier_ids import Changes, Known, match, match_old_names
 
@@ -798,7 +799,8 @@ class Store:
             ).fetchone()
             if row is None:
                 return True
-            changed = row["last_message"] != signal.message
+            said = without_earlier_note(row["last_message"])
+            changed = said != without_earlier_note(signal.message)
             stale = signal.ts - datetime.fromisoformat(row["last_logged_at"]) >= SIGNAL_LOG_REFRESH
             if changed or stale:
                 c.execute(
@@ -1826,17 +1828,23 @@ class Store:
         )
         return int(row["n"]) if row else 0
 
-    def learning_started(self) -> datetime | None:
-        row = self._one("SELECT value FROM meta WHERE name=?", (LEARNING_STARTED,))
-        return _dt(row["value"]) if row else None
+    def meta(self, name: str) -> str | None:
+        row = self._one("SELECT value FROM meta WHERE name=?", (name,))
+        return str(row["value"]) if row else None
 
-    def start_learning(self, when: datetime) -> None:
+    def set_meta(self, name: str, value: str) -> None:
         with self._tx() as c:
             c.execute(
                 "INSERT INTO meta VALUES (?,?)"
                 " ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-                (LEARNING_STARTED, _ts(when)),
+                (name, value),
             )
+
+    def learning_started(self) -> datetime | None:
+        return _dt(self.meta(LEARNING_STARTED))
+
+    def start_learning(self, when: datetime) -> None:
+        self.set_meta(LEARNING_STARTED, _ts(when))
 
     # -- one-off cleanups ----------------------------------------------------------------
     # Table and column names come from scrub.py, never from input.

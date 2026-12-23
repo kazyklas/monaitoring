@@ -35,7 +35,7 @@ from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
 from .detectors.http_probe import HttpProbeDetector
 from .detectors.journal import JournalDetector
-from .detectors.journalwatch import JournalWatchDetector, LogRead
+from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
@@ -87,7 +87,7 @@ from .providers import (
 from .redact import RedactorCache
 from .scrub import scrub_history, scrub_live
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
-from .settle import Settle, SettleStatus
+from .settle import Settle, SettleStatus, boot_id, boot_time
 from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
 from .tools import ToolBox
@@ -218,6 +218,8 @@ class Monitor:
         with _storage_may_fail("look for a boot or rebuild"):
             self.poll_settle(utcnow())
         self.journal = Journal()
+        # How far the system log was read: the detectors go on there after a stop.
+        self.log_position = LogPosition(store, boot=boot_id(), booted=boot_time(), now=utcnow())
         self.disk_paths = list(
             dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
         )
@@ -397,6 +399,7 @@ class Monitor:
                     memory_users=lambda: describe_memory_users(containers=self.containers),
                     redact=self.redact,
                     health=log_reads,
+                    position=self.log_position,
                 )
             )
             self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
@@ -415,6 +418,7 @@ class Monitor:
                     redact=self.redact,
                     health=log_reads,
                     kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
+                    position=self.log_position,
                 )
             )
         # "Cannot read the system log" is reported again on every check while true. If nothing
@@ -1199,6 +1203,8 @@ def create_app(
         try:
             yield
         finally:
+            # First: how far the log was read, and that this is a clean stop.
+            monitor.log_position.stop(utcnow())
             if watchdog is not None:
                 watchdog.disarm()
             tasks += list(monitor._tasks)

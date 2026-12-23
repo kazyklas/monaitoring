@@ -18,7 +18,7 @@ from ..host import Journal, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..oomkills import GREP, find_kill
-from .journalwatch import LogRead
+from .journalwatch import LogPosition, LogRead, logged_at
 from .pressure import MEMORY_MARKER
 
 OOM_SOURCE = "oom"
@@ -57,6 +57,7 @@ class ResourcesDetector:
         memory_users: Callable[[], Awaitable[str]] | None = None,
         proc: Path = Path("/proc"),
         health: list[LogRead] | None = None,
+        position: LogPosition | None = None,
     ) -> None:
         self.redact = redact
         self.cfg = cfg
@@ -66,6 +67,10 @@ class ResourcesDetector:
         self._kernel_read = LogRead("kernel kills", cfg.interval_s)
         self._daemon_read = LogRead("systemd-oomd and earlyoom kills", cfg.interval_s)
         self._health = [] if health is None else health  # the reads made, for the watch
+        self.position = position
+        if position is not None and self.journal is not None and self.journal.available:
+            for log_read in (self._kernel_read, self._daemon_read):
+                position.follow(log_read, utcnow())
         self.memory_users = memory_users
         self._users: str | None = None  # named once per problem, kept while memory is high
         self.proc = proc
@@ -132,6 +137,16 @@ class ResourcesDetector:
         out += await self._oom(now)
         return out
 
+    def handed_over(self) -> None:
+        """The engine has the signals of the last check: how far it read can be saved."""
+        self._kernel_read.confirm()
+        self._daemon_read.confirm()
+        if self.position is not None:
+            self.position.save(utcnow())
+
+    def _earlier(self, logged: datetime, now: datetime) -> tuple[str, dict[str, str]]:
+        return self.position.earlier(logged, now) if self.position is not None else ("", {})
+
     async def _read(
         self, log_read: LogRead, now: datetime, **query: object
     ) -> list[dict[str, str]]:
@@ -169,6 +184,12 @@ class ResourcesDetector:
         kills: dict[str, tuple[str, str]] = {}  # subject -> (message, journal line)
         by_name: set[str] = set()  # the subjects that are what was killed
         named = False
+        written: dict[str, datetime] = {}  # when the newest line about a kill was written
+
+        def seen(subject: str, entry: dict[str, str]) -> None:
+            logged = logged_at(entry, now)
+            written[subject] = max(logged, written.get(subject, logged))
+
         complete = True  # the journal has said all it can about the kills counted so far
         if self.journal is not None and self.journal.available:
             lines = await self._read(
@@ -184,19 +205,26 @@ class ResourcesDetector:
                 if kill:
                     named = True
                     by_name.add(kill[0])
+                    seen(kill[0], entry)
                     kills.setdefault(kill[0], (kill[1], entry["message"]))
             for entry in await self._read(self._daemon_read, now, grep=GREP):
                 kill = find_kill(entry)
                 if kill:
                     by_name.add(kill[0])
+                    seen(kill[0], entry)
                     kills.setdefault(kill[0], (kill[1], entry["message"]))
+        found: dict[str, tuple[str, dict[str, str]]] = {}  # subject -> (message, details)
+        for subject, (message, line) in kills.items():
+            earlier, more = self._earlier(written[subject], now)
+            # Redact before cutting: half a secret no longer looks like one.
+            found[subject] = (message + earlier, {"line": self.redact(line)[-300:]} | more)
         unnamed = self._count_unnamed(now, rose, named, complete)
         if unnamed:
             processes = "1 process" if unnamed == 1 else f"{unnamed} processes"
             lost = not complete or self._kernel_read.lost
             why = "the system log could not be read" if lost else "not named in the journal"
             message = f"out of memory: the kernel killed {processes} ({why})"
-            kills.setdefault("unknown process", (message, ""))
+            found.setdefault("unknown process", (message, {}))
         if complete:
             self._kernel_read.lost = False
         return [
@@ -209,8 +237,7 @@ class ResourcesDetector:
                 ts=now,
                 cause_marker="oom",
                 headline=subject in by_name,
-                # Redact before cutting: half a secret no longer looks like one.
-                details={"line": self.redact(line)[-300:]} if line else {},
+                details=details,
             )
-            for subject, (message, line) in kills.items()
+            for subject, (message, details) in found.items()
         ]

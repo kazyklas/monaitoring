@@ -8,6 +8,7 @@ the first real error out of the window.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -234,7 +235,7 @@ class Collector:
         ]
         probes = [s for k, s, _ in subjects if k.startswith("probe:")]
         containers = [s for k, s, _ in subjects if k.startswith("container:")]
-        start = incident.down_since
+        start = self._began(incident)
         # A log source need not be a unit of the system: systemd is not asked about those.
         logged = [s for s in units if journal_matches(s) is None]
 
@@ -266,6 +267,16 @@ class Collector:
             if text:
                 parts[name] = redact(text)
         return parts
+
+    def _began(self, incident: Incident) -> datetime:
+        """When the trouble began. A log line from before the start of monaitoring is older
+        than its incident, and what was logged around that line explains it."""
+        began = incident.down_since
+        for s in self.store.signals_for(incident.id):
+            if s.source in ("journal", "oom") and s.ts >= incident.down_since:
+                with contextlib.suppress(KeyError, TypeError, ValueError):
+                    began = min(began, datetime.fromisoformat(s.details["logged_at"]))
+        return began
 
     async def _nixos_config(self, subjects: list[str]) -> str:
         if self.nixos is None:
