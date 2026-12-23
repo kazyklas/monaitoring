@@ -1,103 +1,311 @@
-# Release on a version tag (v0.2.0): the Python package to PyPI, the image to GHCR (signed).
+# Release on a version tag (v0.2.0): the Python package to PyPI, the image to GHCR (signed) and
+# a page under "Releases". The order: check, tests, build, try what was built, then publish.
+# Only a pushed tag publishes. A run by hand or for a pull request is a dry run: it stops before
+# the publishing jobs. How to release and what to do when a job fails: AGENTS.md, "Release".
 #
-# PyPI uses trusted publishing: add this repository and workflow (environment "pypi") as a
-# trusted publisher of the `monaitoring` project on pypi.org first. No token is stored here.
+# PyPI uses trusted publishing: this repository, this workflow and the environment "pypi" are
+# the trusted publisher of the `monaitoring` project on pypi.org. No token is stored here.
 name: release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/scripts/release*
+      - Containerfile
+      - pyproject.toml
+      - packaging/container/**
+  workflow_dispatch:
 
 # Jobs that publish something ask for more themselves.
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash # with pipefail: `docker save | gzip` must not hide a failed `docker save`
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A newer push to a pull request replaces its dry run. A run for a tag is never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  dist:
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to see whether the commit is on main
+          persist-credentials: false
+      - name: The version is fit for a release, and a pushed tag names it
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          version=$(python3 -I .github/scripts/release.py check ${TAG:+--tag "$TAG"})
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tagged commit is on main
+        if: github.event_name == 'push'
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "The tagged commit is not on main: delete the tag and tag a commit of main." >&2
+            exit 1
+          fi
+
+  # The same jobs as for every commit. A pull request runs ci.yml anyway.
+  tests:
+    needs: check
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  # Built once: the files that are tried are the files that are published. No caches anywhere
+  # here, so that nothing from another run gets into a release.
+  wheel:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          package-manager-cache: false
       - name: Build the dashboard into the package
         working-directory: frontend
         run: npm ci && npm run build
-      - uses: astral-sh/setup-uv@v5
-      - name: Check the tag matches the version
-        run: test "v$(uv version --short)" = "${GITHUB_REF_NAME}"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       - run: uv build
-      - name: The wheel must contain the dashboard
-        run: unzip -l dist/*.whl | grep -q 'monaitoring/web/index.html'
-      - uses: actions/upload-artifact@v4
+      - name: The wheel and the sdist have this version and the dashboard
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          unzip -l "dist/monaitoring-$VERSION-py3-none-any.whl" | grep 'monaitoring/web/index.html'
+          tar -tzf "dist/monaitoring-$VERSION.tar.gz" | grep 'monaitoring/web/index.html'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
 
-  pypi:
-    needs: dist
+  try:
+    needs: [check, wheel]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        # The oldest and the newest Python that pyproject.toml names.
+        python: ["3.12", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: Install both files with pip, start and ask /api/health
+        env:
+          IMAGE: docker.io/library/python:${{ matrix.python }}-slim
+          VERSION: ${{ needs.check.outputs.version }}
+        run: .github/scripts/release-wheel-test.sh "$IMAGE" dist "$VERSION"
+
+  # Each platform on a machine of its own kind, so both are started before anybody gets them.
+  image:
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          docker build -f Containerfile -t "monaitoring:$ARCH" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Start it
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          packaging/container/start-test.sh "monaitoring:$ARCH"
+          said=$(docker run --rm --network none "monaitoring:$ARCH" --version)
+          test "$said" = "monaitoring $VERSION"
+      - name: Save the image that was started
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: docker save "monaitoring:$ARCH" | gzip > "image-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  # The push of the ghcr job, into a registry that is thrown away with this machine. So a dry
+  # run shows whether podman and skopeo of the runner can put the two images together.
+  manifest:
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: images/
+          merge-multiple: true
+      - name: A registry on this machine
+        run: >-
+          docker run -d -p 127.0.0.1:5000:5000
+          docker.io/library/registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+      - name: Push both platforms as one image, and give it more tags
+        env:
+          TLS_VERIFY: "false"
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          name=localhost:5000/monaitoring
+          .github/scripts/release-image.sh push "$name:$VERSION" digest \
+            images/image-amd64.tar.gz images/image-arm64.tar.gz
+          .github/scripts/release-image.sh tag "$name" "$(cat digest)" also-1 also-2
+      - name: The image that people would pull starts, and kept its health check
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          image=localhost:5000/monaitoring:$VERSION
+          docker pull "$image"
+          docker image inspect --format '{{json .Config.Healthcheck}}' "$image" | grep monaitoring
+          packaging/container/start-test.sh "$image"
+
+  # From here on things are public. One after the other, each only when all before it worked.
+  # PyPI cannot be taken back, so it comes first.
+  pypi:
+    needs: [check, tests, wheel, try, image, manifest]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: pypi
     permissions:
-      id-token: write
+      contents: read
+      id-token: write # trusted publishing and the proof of origin
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Record where the files were built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-  image:
+  ghcr:
+    needs: [check, pypi]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-      id-token: write   # keyless cosign signature
+      id-token: write # keyless cosign signature and the proof of origin
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@v5
+          fetch-depth: 0 # all tags, as they are now
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-      # Never publish an image that was not started (#108). The push below reuses these
-      # amd64 layers from the builder's cache.
-      - name: Build the amd64 image for the start test
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Containerfile
-          platforms: linux/amd64
-          load: true
-          tags: monaitoring:start-test
-      - run: packaging/container/start-test.sh monaitoring:start-test
-      - id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Containerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-      - uses: sigstore/cosign-installer@v3
+          pattern: image-*
+          path: images/
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Log in to the registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Push the image under its version
+        id: push
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          .github/scripts/release-image.sh push "ghcr.io/$GITHUB_REPOSITORY:$VERSION" digest \
+            images/image-amd64.tar.gz images/image-arm64.tar.gz
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
       - name: Sign the image
-        run: cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}"
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/$GITHUB_REPOSITORY@$DIGEST"
+      - name: Record where the image was built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+      # Last, so that `latest` never names an image without signature.
+      - name: Move the other tags to it
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          tags=$(git tag --list | python3 -I .github/scripts/release.py tags "$VERSION")
+          # The first line is the version itself, which is pushed already.
+          # shellcheck disable=SC2046
+          .github/scripts/release-image.sh tag "ghcr.io/$GITHUB_REPOSITORY" "$DIGEST" \
+            $(echo "$tags" | tail -n +2)
 
-  nix:
+  github-release:
+    needs: [check, ghcr]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v31
-      - run: nix build .#monaitoring -L
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # all tags, as they are now
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - name: Create the page under "Releases"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.ghcr.outputs.digest }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          (cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
+          options=$(git tag --list | python3 -I .github/scripts/release.py page "$VERSION")
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --generate-notes --notes "Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\`" \
+            $options dist/*.whl dist/*.tar.gz dist/SHA256SUMS

@@ -15,7 +15,7 @@ let
     src = lib.cleanSource ../frontend;
     nodejs = nodejs_22;
     # Update with: nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json
-    npmDepsHash = "sha256-8t3gu4sIv8lSZxMZBKrFRtZw/1fz+Dq+8Di8gyXpNmg=";
+    npmDepsHash = "sha256-GnfAXiYUCI2HOI9bTESTuZuPZg5TURxFciFKbD7GvTM=";
     buildPhase = ''
       runHook preBuild
       npx tsc -b
