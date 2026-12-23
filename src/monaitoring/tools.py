@@ -27,9 +27,16 @@ import httpx
 from .containers import ContainerClient, describe_container
 from .detectors.dns import SystemResolver, make_resolver
 from .detectors.systemd import SystemdUnavailable
-from .evidence import format_vitals, newest
+from .evidence import fold_repeats, format_vitals, newest
 from .fetch import INCOMPLETE, fetch
-from .host import NIX_PROFILES, Journal, VitalsReader, recent_changes
+from .host import (
+    NIX_PROFILES,
+    Journal,
+    JournalError,
+    VitalsReader,
+    group_lines,
+    recent_changes,
+)
 from .models import utcnow
 
 if TYPE_CHECKING:
@@ -38,6 +45,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
+SEARCH_READ = 1000  # matches read for one search
+SEARCH_RESULTS = 200  # matches given to the model
 HTTP_BODY_BYTES = 8 * 1024  # enough for the 1500 characters that http_check shows
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}\.(service|socket|timer|mount|target|path)$")
 _HOST_RE = re.compile(
@@ -88,7 +97,8 @@ SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "search_logs",
         "Search the whole journal for a case-insensitive pattern (regular expression), "
-        "optionally limited to one unit.",
+        "optionally limited to one unit. Matches are in time order, newest last; the newest "
+        "200 are kept.",
         _schema(
             {
                 "pattern": {"type": "string", "maxLength": 200},
@@ -406,11 +416,12 @@ class ToolBox:
         minutes = self._int(args, "since_minutes", 60, 1, 1440)
         lines = self._int(args, "lines", 200, 1, 500)
         assert self.journal is not None
-        got = await self.journal.read(
-            unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=lines * 4
-        )
-        if got is None:
-            raise ToolError("journal unavailable")
+        try:
+            got = await self.journal.read(
+                unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=lines * 4
+            )
+        except JournalError:
+            raise ToolError("the system log could not be read") from None
         return "\n".join(newest(got, lines)) or "(no entries)"
 
     async def _t_search_logs(self, args: dict[str, Any]) -> str:
@@ -420,12 +431,27 @@ class ToolBox:
         minutes = self._int(args, "since_minutes", 60, 1, 360)
         unit = await self._unit(args) if args.get("unit") else None
         assert self.journal is not None
-        got = await self.journal.read(
-            unit=unit, since=utcnow() - timedelta(minutes=minutes), lines=1000, grep=pattern
-        )
-        if got is None:
-            raise ToolError("journal unavailable (or the pattern is not a valid expression)")
-        return "\n".join(newest(got, 200)) or "(no matches)"
+        try:
+            got = await self.journal.read(
+                unit=unit,
+                since=utcnow() - timedelta(minutes=minutes),
+                lines=SEARCH_READ,
+                grep=pattern,
+            )
+        except JournalError:
+            raise ToolError(
+                "the system log could not be read (or the pattern is not a valid expression)"
+            ) from None
+        matches = fold_repeats(group_lines(got))
+        if len(matches) > SEARCH_RESULTS:
+            older = len(matches) - SEARCH_RESULTS
+            # A full read: there are probably more that were never looked at.
+            least = "at least " if len(group_lines(got)) >= SEARCH_READ else ""
+            matches = [
+                f"[{least}{older} older matches omitted; use a shorter since_minutes or a unit]",
+                *matches[-SEARCH_RESULTS:],
+            ]
+        return "\n".join(matches) or "(no matches)"
 
     def _allowed_url(self, url: str) -> str:
         try:

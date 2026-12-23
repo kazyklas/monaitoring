@@ -29,6 +29,7 @@ from monaitoring import containers, digest
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
 from monaitoring.config import DnsDetector as DnsSettings
+from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import PressureDetector as PressureSettings
 from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import SystemdDetector as SystemdSettings
@@ -37,6 +38,7 @@ from monaitoring.detectors import systemd as systemd_module
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.dns import DnsDetector, SystemResolver
 from monaitoring.detectors.http_probe import HttpProbeDetector
+from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.pressure import PressureDetector as PressureDet
 from monaitoring.detectors.resources import ResourcesDetector as ResourcesDet
 from monaitoring.detectors.systemd import (
@@ -52,7 +54,7 @@ from monaitoring.detectors.systemd import (
 from monaitoring.disks import DiskProblem
 from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector, format_vitals
-from monaitoring.host import Vitals, VitalsReader
+from monaitoring.host import Journal, Vitals, VitalsReader
 from monaitoring.memstat import SwapRate
 from monaitoring.memusers import describe_memory_users
 from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
@@ -1025,17 +1027,24 @@ class KillJournal:
     available = True
 
     def __init__(self, *entries: tuple[str, str, str], kernel: list[str] | None = None) -> None:
-        self.rows = [
-            {"unit": u, "identifier": i, "message": m, "container": "", "transport": "", "ts": "0"}
-            for u, i, m in entries
-        ]
+        self.rows = [(u, i, m) for u, i, m in entries]
         self.kernel = kernel or []
-
-    async def read(self, **kw: object) -> list[str]:
-        return self.kernel
+        self.ts = 0
 
     async def entries(self, **kw: object) -> list[dict[str, str]]:
-        return self.rows
+        self.ts += 1  # every read finds them newly written
+        rows = [("", "kernel", m) for m in self.kernel] if kw.get("matches") else self.rows
+        return [
+            {
+                "unit": u,
+                "identifier": i,
+                "message": m,
+                "container": "",
+                "transport": "",
+                "ts": str(self.ts),
+            }
+            for u, i, m in rows
+        ]
 
 
 def killer_detector(journal: KillJournal, proc: Path) -> ResourcesDet:
@@ -1826,3 +1835,23 @@ def test_the_daily_summary_names_a_disk_that_does_not_answer() -> None:
     )
     assert "Disks: /mnt/nas does not answer" in body
     assert data["warnings"] == ["disk /mnt/nas does not answer"]
+
+
+async def test_journal_entries_of_a_search_are_oldest_first(tmp_path: Path) -> None:
+    rows = [
+        json.dumps({"_SYSTEMD_UNIT": "app.service", "MESSAGE": m, "__REALTIME_TIMESTAMP": t})
+        for m, t in (("segfault first", "1"), ("segfault second", "2"))
+    ]
+    exe = tmp_path / "journalctl"
+    (tmp_path / "old").write_text("\n".join(rows) + "\n")
+    (tmp_path / "new").write_text("\n".join(rows[::-1]) + "\n")
+    # Newest first for --grep with --lines, as new versions do without being asked.
+    exe.write_text(
+        f'#!/bin/sh\ncase "$*" in *--grep=*) cat {tmp_path}/new;; *) cat {tmp_path}/old;; esac\n'
+    )
+    exe.chmod(0o755)
+    detector = JournalDetector(
+        JournalSettings(patterns=["segfault"]), Journal(str(exe)), Store(":memory:")
+    )
+    [sig] = await detector.check()
+    assert sig.details["line"] == "segfault first"

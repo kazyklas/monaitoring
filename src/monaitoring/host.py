@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import time
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,12 +22,27 @@ from typing import Any
 from pydantic import BaseModel
 
 from .disks import WAIT_S, DiskProblem, DiskReader, DiskUsage
+from .journaloutput import (
+    KILL_WAIT_S,
+    LEFT_OUT,
+    MAX_JSON_LINE,
+    MAX_MESSAGE_BYTES,
+    MAX_TEXT_LINE,
+    LongLine,
+    Output,
+    clean,
+    kill,
+    run_bounded,
+)
 from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
 
 log = logging.getLogger(__name__)
 
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
+_MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+")
 NIX_PROFILES = Path("/nix/var/nix/profiles")
+MAX_TEXT_OUTPUT_LINES = 20_000  # journalctl counts entries, one entry can have many lines
+OLDER_OMITTED = "[older lines omitted: the read reached its size limit]"
 
 
 class GpuInfo(BaseModel):
@@ -222,20 +238,41 @@ async def _run(argv: list[str], timeout_s: float) -> str | None:
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout_s)
     except TimeoutError:
-        proc.kill()
-        await proc.wait()
         return None
-    if proc.returncode not in (0, 1):  # journalctl returns 1 for "no entries" on some versions
+    finally:  # also when the caller is cancelled
+        if proc.returncode is None:
+            kill(proc)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(proc.wait(), KILL_WAIT_S)
+    if proc.returncode not in (0, 1):
         return None
     return out.decode(errors="replace")
 
 
+def group_lines(lines: list[str]) -> list[str]:
+    """Physical lines of `journalctl` output as whole entries: the further lines of a message
+    with several lines are indented and belong to the line before them."""
+    entries: list[list[str]] = []
+    for line in lines:
+        if entries and line.startswith(" "):
+            entries[-1].append(line)
+        else:
+            entries.append([line])
+    return ["\n".join(e) for e in entries]
+
+
+class JournalError(Exception):
+    """The journal could not be read. Not the same as: there is nothing in it."""
+
+
 class Journal:
-    """Reads the journal through journalctl. All arguments are validated here."""
+    """Reads the journal through journalctl. All arguments are validated here. A read that
+    fails raises `JournalError`."""
 
     def __init__(self, exe: str | None = None, timeout_s: float = 15) -> None:
         self.exe = exe or shutil.which("journalctl")
         self.timeout_s = timeout_s
+        self._said: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -250,14 +287,16 @@ class Journal:
         priority: int | None = None,
         lines: int = 300,
         grep: str | None = None,
-    ) -> list[str] | None:
+    ) -> list[str]:
         if self.exe is None:
-            return None
+            raise JournalError("journalctl not found")
         argv = [
             self.exe,
             "--no-pager",
             "--quiet",
             "--output=short-iso",
+            "--reverse",  # --grep with --lines implies it in some versions only: always ask
+            "--all",  # or a coloured line is "[123B blob data]"
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 2000))}",
         ]
@@ -273,10 +312,9 @@ class Journal:
             if not 0 < len(grep) <= 200 or "\n" in grep:
                 raise ValueError("invalid pattern")
             argv += ["--case-sensitive=false", f"--grep={grep}"]
-        out = await _run(argv, self.timeout_s)
-        if out is None:
-            return None
-        return [ln for ln in out.splitlines() if ln and not ln.startswith("-- ")]
+        out = await self._output(argv, MAX_TEXT_LINE, MAX_TEXT_OUTPUT_LINES)
+        text = await asyncio.to_thread(_text_lines, out.lines)
+        return [OLDER_OMITTED, *text] if out.truncated else text
 
     async def entries(
         self,
@@ -286,17 +324,21 @@ class Journal:
         priority: int | None = None,
         grep: str | None = None,
         lines: int = 2000,
-    ) -> list[dict[str, str]] | None:
+        matches: tuple[str, ...] = (),
+    ) -> list[dict[str, str]]:
         """Journal entries as dicts (unit, identifier, transport, container, message, realtime
-        usec), or None. `container` is set for lines a container log driver wrote (Podman's and
-        Docker's journald drivers add CONTAINER_NAME)."""
+        usec). `matches` are fixed field matches such as `_TRANSPORT=kernel`. `container` is
+        set for lines a container log driver wrote (Podman's and Docker's journald drivers add
+        CONTAINER_NAME)."""
         if self.exe is None:
-            return None
+            raise JournalError("journalctl not found")
         argv = [
             self.exe,
             "--no-pager",
             "--quiet",
             "--output=json",
+            "--reverse",
+            "--all",  # or a field over 4096 bytes is null
             "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME",
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 5000))}",
@@ -309,33 +351,102 @@ class Journal:
             if not 0 < len(grep) <= 2000 or "\n" in grep:
                 raise ValueError("invalid pattern")
             argv += ["--case-sensitive=false", f"--grep={grep}"]
-        out = await _run(argv, self.timeout_s)
-        if out is None:
-            return None
-        entries: list[dict[str, str]] = []
-        for line in out.splitlines():
+        for match in matches:
+            if not _MATCH_RE.fullmatch(match):
+                raise ValueError("invalid match")
+            argv.append(match)
+        most = max(1, min(lines, 5000))
+        out = await self._output(argv, MAX_JSON_LINE, most)
+        if len(out.lines) >= most:  # journalctl stops there without saying so
+            self._say_once("count", f"a journal read found {most} entries, older ones are left out")
+        entries, long = await asyncio.to_thread(_json_entries, out.lines)
+        if long:
+            self._say_once("long", "a journal line was longer than 64 KiB, its text is left out")
+        return entries
+
+    async def _output(self, argv: list[str], max_line: int, max_lines: int) -> Output:
+        try:
+            out = await run_bounded(
+                argv, timeout_s=self.timeout_s, max_line=max_line, max_lines=max_lines
+            )
+        except TimeoutError:
+            raise JournalError(f"journalctl gave no answer in {self.timeout_s:g} s") from None
+        except OSError as exc:
+            raise JournalError(f"cannot run journalctl ({type(exc).__name__})") from None
+        if out.truncated:
+            if out.truncated == "size":
+                self._say_once(
+                    "size", "a journal read was more than 16 MiB, older lines are left out"
+                )
+            return out
+        # journalctl returns 1 for "no entries" with --grep, but also for errors, which it
+        # prints. A damaged file that it skips ("..., ignoring") is no failure.
+        errors = [ln for ln in out.errors.splitlines() if ln.strip() and "ignoring" not in ln]
+        if out.returncode not in (0, 1) or (out.returncode == 1 and errors):
+            raise JournalError(errors[0] if errors else f"journalctl returned {out.returncode}")
+        return out
+
+    def _say_once(self, kind: str, text: str) -> None:
+        if kind not in self._said:
+            self._said.add(kind)
+            log.warning("%s (said once)", text)
+
+
+def _text_lines(raw: list[bytes | LongLine]) -> list[str]:
+    """The physical lines of a newest-first read, oldest entry first."""
+    kept: list[str] = []
+    for item in raw:
+        if isinstance(item, LongLine):
+            text = item.head.decode(errors="replace")
+            if text.startswith(" "):  # a further line of a message
+                line = " " * (len(text) - len(text.lstrip(" "))) + LEFT_OUT
+            else:  # no part of the message: half a secret no longer looks like one
+                before, colon, _ = text.partition(": ")
+                line = clean(before) + colon + LEFT_OUT if colon else LEFT_OUT
+        else:
+            # journalctl shows a tab as 8 spaces unless --all, which is needed to get
+            # coloured lines at all.
+            line = clean(item.decode(errors="replace").replace("\t", " " * 8))
+        if line and not line.startswith("-- "):
+            kept.append(line)
+    return [ln for entry in reversed(group_lines(kept)) for ln in entry.split("\n")]
+
+
+def _json_entries(raw_lines: list[bytes | LongLine]) -> tuple[list[dict[str, str]], bool]:
+    """(entries oldest first, whether one was too long to keep its text)."""
+    entries: list[dict[str, str]] = []
+    long = False
+    for line in raw_lines:
+        message: Any = ""
+        if isinstance(line, LongLine):
+            raw: Any = line.fields
+            long = True
+        else:
             try:
                 raw = json.loads(line)
             except ValueError:
                 continue
             if not isinstance(raw, dict):
                 continue
-            message = raw.get("MESSAGE", "")
-            if isinstance(message, list):  # binary message: a list of byte values
-                message = bytes(v for v in message if isinstance(v, int) and 0 <= v < 256).decode(
-                    errors="replace"
-                )
-            entries.append(
-                {
-                    "unit": str(raw.get("_SYSTEMD_UNIT") or ""),
-                    "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
-                    "transport": str(raw.get("_TRANSPORT") or ""),
-                    "container": str(raw.get("CONTAINER_NAME") or ""),
-                    "message": str(message),
-                    "ts": str(raw.get("__REALTIME_TIMESTAMP") or "0"),
-                }
+            message = raw.get("MESSAGE") or ""  # null: journalctl left it out
+        if isinstance(message, list):  # binary message: a list of byte values
+            message = bytes(v for v in message if isinstance(v, int) and 0 <= v < 256).decode(
+                errors="replace"
             )
-        return entries
+        message = clean(str(message))
+        if len(message) > MAX_MESSAGE_BYTES // 4 and len(message.encode()) > MAX_MESSAGE_BYTES:
+            message, long = "", True
+        entries.append(
+            {
+                "unit": str(raw.get("_SYSTEMD_UNIT") or ""),
+                "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
+                "transport": str(raw.get("_TRANSPORT") or ""),
+                "container": str(raw.get("CONTAINER_NAME") or ""),
+                "message": message,
+                "ts": str(raw.get("__REALTIME_TIMESTAMP") or "0"),
+            }
+        )
+    return entries[::-1], long
 
 
 def describe(obj: Any) -> str:

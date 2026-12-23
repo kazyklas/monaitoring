@@ -33,6 +33,7 @@ from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
 from .detectors.http_probe import HttpProbeDetector
 from .detectors.journal import JournalDetector
+from .detectors.journalwatch import JournalWatchDetector, LogRead
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
@@ -51,7 +52,7 @@ from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
 from .fetch import fetch
-from .host import Journal, Vitals, VitalsReader
+from .host import Journal, JournalError, Vitals, VitalsReader
 from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
 from .memstat import read_pressure
@@ -92,6 +93,7 @@ SWEEP_INTERVAL_S = 15
 PRUNE_INTERVAL_S = 3600
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
+FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
 # Longest wait for a diagnosis; a larger notify_wait_s (even `.inf`) is no usable time.
 MAX_HOLD_S = 24 * 3600
 
@@ -325,6 +327,7 @@ class Monitor:
             self.detectors.append(self.tls)
         if det.dns.enabled and det.dns.names:
             self.detectors.append(DnsDetector(det.dns))
+        log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         if det.resources.enabled:
             self.detectors.append(
                 ResourcesDetector(
@@ -335,6 +338,7 @@ class Monitor:
                     journal=self.journal,
                     memory_users=lambda: describe_memory_users(containers=self.containers),
                     redact=self.redact,
+                    health=log_reads,
                 )
             )
             self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
@@ -346,8 +350,16 @@ class Monitor:
             self.detectors.append(NetworkDetector(det.network))
         if det.journal.enabled and self.journal.available:
             self.detectors.append(
-                JournalDetector(det.journal, self.journal, self.store, redact=self.redact)
+                JournalDetector(
+                    det.journal, self.journal, self.store, redact=self.redact, health=log_reads
+                )
             )
+        # "Cannot read the system log" is reported again on every check while true. If nothing
+        # reads any more (journalctl gone, the detectors switched off), it closes quietly.
+        self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
+        reads_log = det.journal.enabled or (det.resources.enabled and det.resources.oom)
+        if reads_log and self.journal.available:
+            self.detectors.append(JournalWatchDetector(log_reads))
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(ContainerDetector(det.containers, self.containers, self.store))
@@ -1085,6 +1097,8 @@ def create_app(
                 )
             except ValueError:
                 lines = None
+            except JournalError:
+                lines = ["(the system log could not be read)"]
             if lines is not None:
                 logs = [monitor.collector.redactor()(ln) for ln in lines]
         return dashboard.service_detail(monitor.store, now, match, logs)
