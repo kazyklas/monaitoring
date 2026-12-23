@@ -13,7 +13,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -37,7 +37,7 @@ from .models import (
     UserState,
     utcnow,
 )
-from .notifier_ids import Known, match, match_old_names
+from .notifier_ids import Changes, Known, match, match_old_names
 
 MIGRATIONS: list[str] = [
     # v1
@@ -276,10 +276,22 @@ MIGRATIONS: list[str] = [
     ALTER TABLE notifications ADD COLUMN forgiven INTEGER NOT NULL DEFAULT 0;
     INSERT INTO cleanups VALUES ('notifier-names');
     """,
+    # v12: the incidents a notifier has not heard of, because it was added or its address
+    # changed while they were open. Empty in normal use.
+    """
+    CREATE TABLE unheard (
+        notifier TEXT NOT NULL,
+        incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+        PRIMARY KEY (notifier, incident_id)
+    );
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
 OLD_NAMES = "notifier-names"  # the mark in `cleanups` of migration v11
+OPEN_PROBLEMS = "open_problems"  # the message kind: the list a new notifier gets
+# A waiting message of one of these kinds tells its notifier about the incident anyway.
+_TELLS_DOWN = ("opened", "reopened", "escalated", "flapping", "improved", "baseline")
 RESTART_DAYS = 2  # only the last 24 h are shown
 VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
 # After a failed write, saving counts as working again only if this much new data fits and
@@ -1152,24 +1164,77 @@ class Store:
         body: str,
         payload: dict[str, Any],
         not_before: datetime | None = None,
+        heard: Sequence[int] = (),
     ) -> int:
+        """`heard`: incidents this message tells the notifier about."""
         with self._tx() as c:
-            cur = c.execute(
-                "INSERT INTO notifications(incident_id, ts, kind, priority, notifier, title, body,"
-                " payload, next_attempt_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            _heard(c, notifier, heard)
+            return _insert_notification(
+                c,
+                incident_id=incident_id,
+                ts=ts,
+                kind=kind,
+                priority=priority,
+                notifier=notifier,
+                title=title,
+                body=body,
+                payload=payload,
+                not_before=not_before,
+            )
+
+    # -- what a notifier has not heard of -------------------------------------------------
+
+    def is_unheard(self, notifier: str, incident_id: int) -> bool:
+        query = "SELECT 1 FROM unheard WHERE notifier=? AND incident_id=?"
+        return self._one(query, (notifier, incident_id)) is not None
+
+    def unheard_down(self, notifier: str, now: datetime) -> list[Incident]:
+        """The open incidents that are known to be down and that this notifier was not
+        told about."""
+        rows = self._all(
+            "SELECT i.* FROM unheard u JOIN incidents i ON i.id=u.incident_id"
+            " WHERE u.notifier=? AND i.state IN ('open','diagnosed') AND i.user_state=?"
+            " ORDER BY i.id",
+            (notifier, UserState.DOWN.value),
+        )
+        return [self._incident(r, now) for r in rows]
+
+    def has_open_list(self, notifier: str, failed_after: datetime) -> bool:
+        """Does a list wait for this notifier, or was one given up since `failed_after`?"""
+        return (
+            self._one(
+                "SELECT 1 FROM notifications WHERE kind=? AND notifier=? AND (state='pending'"
+                " OR (state='failed' AND forgiven=0 AND next_attempt_at>?)) LIMIT 1",
+                (OPEN_PROBLEMS, notifier, _ts(failed_after)),
+            )
+            is not None
+        )
+
+    def mark_list_sent(
+        self,
+        row: OutboxRow,
+        now: datetime,
+        listed: Sequence[int],
+        late: Sequence[dict[str, Any]],
+    ) -> None:
+        """The list got through: its incidents are heard of, and the row takes the text that
+        was sent (`row`; it is written again before each try). `late` are the messages that
+        are due because of that (keyword arguments of `enqueue_notification`)."""
+        with self._tx() as c:
+            _mark_sent(c, row.id, now)
+            c.execute(
+                "UPDATE notifications SET priority=?, title=?, body=?, payload=? WHERE id=?",
                 (
-                    incident_id,
-                    _ts(ts),
-                    kind,
-                    priority,
-                    notifier,
-                    title,
-                    body,
-                    json.dumps(payload, default=str),
-                    _ts(not_before or ts),
+                    row.priority,
+                    row.title,
+                    row.body,
+                    json.dumps(row.payload, default=str),
+                    row.id,
                 ),
             )
-            return int(cur.lastrowid or 0)
+            _heard(c, row.notifier, listed)
+            for message in late:
+                _insert_notification(c, **message)
 
     def supersede_pending(self, incident_id: int, notifier: str) -> int:
         """A newer state message makes older pending ones for the same incident pointless.
@@ -1248,8 +1313,18 @@ class Store:
 
     def sync_notifiers(self, known: list[Known]) -> None:
         """Bring the stored rows to the names of this config: renamed notifiers keep their
-        messages, those of gone ones are cancelled and kept under a name of their own. One
-        transaction; nothing is written when nothing changed."""
+        messages, those of gone ones are cancelled and kept under a name of their own, and
+        what a new one has not heard of is noted in `unheard`. One transaction; with nothing
+        changed, only a list of open problems that still waits is dropped."""
+        # A list that still waits was written by the last run; a new one is written when the
+        # checks of this run had time to find what is over by now.
+        waiting = "kind=? AND state='pending'"
+        if self._one(f"SELECT 1 FROM notifications WHERE {waiting}", (OPEN_PROBLEMS,)):
+            with self._tx() as c:
+                c.execute(
+                    f"UPDATE notifications SET state='superseded' WHERE {waiting}",
+                    (OPEN_PROBLEMS,),
+                )
         old_names = self.cleanup_pending(OLD_NAMES)
         stored = [
             Known(r["name"], bool(r["chosen"]), r["type"], r["fingerprint"], r["position"])
@@ -1310,6 +1385,9 @@ class Store:
                     "UPDATE notifications SET title=?, body=?, payload=? WHERE id=?",
                     (title, body, json.dumps(payload | {"notifier": new}), row["id"]),
                 )
+            # After an update from a version without the table `notifiers` the channels
+            # are old ones, so nobody is new.
+            _sync_unheard(c, changes, () if old_names else changes.new)
             c.execute("DELETE FROM notifiers")
             c.executemany(
                 "INSERT INTO notifiers(name, chosen, type, fingerprint, position)"
@@ -1434,7 +1512,9 @@ class Store:
         with self._tx() as c:
             c.execute(f"UPDATE notifications SET state='superseded' WHERE {where}", (about,))
 
-    def expire_notifications(self, notifier: str, before: datetime, error: str) -> int:
+    def expire_notifications(
+        self, notifier: str, before: datetime, error: str, now: datetime
+    ) -> int:
         """Give up on this notifier's pending rows created before `before`, without
         counting an attempt."""
         where = "state='pending' AND notifier=? AND ts<=?"
@@ -1443,8 +1523,9 @@ class Store:
             return 0
         with self._tx() as c:
             return c.execute(
-                f"UPDATE notifications SET state='failed', last_error=? WHERE {where}",
-                (error[:500], *params),
+                "UPDATE notifications SET state='failed', last_error=?, next_attempt_at=?"
+                f" WHERE {where}",
+                (error[:500], _ts(now), *params),
             ).rowcount
 
     def active_incident_counts(self) -> dict[tuple[str, str], int]:
@@ -1480,24 +1561,25 @@ class Store:
 
     def mark_sent(self, notification_id: int, now: datetime) -> None:
         with self._tx() as c:
-            c.execute(
-                "UPDATE notifications SET state='sent', attempts=attempts+1, last_error=NULL,"
-                " next_attempt_at=? WHERE id=?",
-                (_ts(now), notification_id),
-            )
+            _mark_sent(c, notification_id, now)
 
     def mark_failed_attempt(
-        self, notification_id: int, error: str, retry_at: datetime | None
+        self,
+        notification_id: int,
+        error: str,
+        retry_at: datetime | None,
+        now: datetime | None = None,
     ) -> None:
-        """Schedule a retry, or give up for good when `retry_at` is None."""
+        """Schedule a retry, or give up for good when `retry_at` is None. A row that was
+        given up keeps the time of that in `next_attempt_at`."""
         with self._tx() as c:
             c.execute(
                 "UPDATE notifications SET attempts=attempts+1, last_error=?, state=?,"
-                " next_attempt_at=COALESCE(?, next_attempt_at) WHERE id=?",
+                " next_attempt_at=? WHERE id=?",
                 (
                     error[:500],
                     "pending" if retry_at else "failed",
-                    _ts(retry_at) if retry_at else None,
+                    _ts(retry_at or now or utcnow()),
                     notification_id,
                 ),
             )
@@ -1656,6 +1738,10 @@ class Store:
             restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
             c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
             c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
+            c.execute(
+                "DELETE FROM unheard WHERE incident_id IN"
+                " (SELECT id FROM incidents WHERE state='resolved')"
+            )
             # Sent notifications of live incidents are history too; keep a year like incidents.
             c.execute(
                 "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
@@ -1708,6 +1794,86 @@ class Store:
         with self._tx() as c:
             cur = c.execute("DELETE FROM image_checks WHERE checked_at<?", (_ts(before),))
         return cur.rowcount
+
+
+def _insert_notification(
+    c: sqlite3.Connection,
+    *,
+    incident_id: int | None,
+    ts: datetime,
+    kind: str,
+    priority: str,
+    notifier: str,
+    title: str,
+    body: str,
+    payload: dict[str, Any],
+    not_before: datetime | None = None,
+) -> int:
+    cur = c.execute(
+        "INSERT INTO notifications(incident_id, ts, kind, priority, notifier, title, body,"
+        " payload, next_attempt_at) VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            incident_id,
+            _ts(ts),
+            kind,
+            priority,
+            notifier,
+            title,
+            body,
+            json.dumps(payload, default=str),
+            _ts(not_before or ts),
+        ),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def _mark_sent(c: sqlite3.Connection, notification_id: int, now: datetime) -> None:
+    c.execute(
+        "UPDATE notifications SET state='sent', attempts=attempts+1, last_error=NULL,"
+        " next_attempt_at=? WHERE id=?",
+        (_ts(now), notification_id),
+    )
+
+
+def _heard(c: sqlite3.Connection, notifier: str, incident_ids: Sequence[int]) -> None:
+    c.executemany(
+        "DELETE FROM unheard WHERE notifier=? AND incident_id=?",
+        [(notifier, incident_id) for incident_id in incident_ids],
+    )
+
+
+def _sync_unheard(c: sqlite3.Connection, changes: Changes, new: Sequence[str]) -> None:
+    """Rows follow a renamed notifier and go with a removed one. A notifier at a new place
+    has not heard of any incident that is not resolved, unless a message about it waits."""
+    rows = c.execute("SELECT notifier, incident_id FROM unheard").fetchall()
+    # All at once: two entries that change places must not collide in the primary key.
+    c.execute("DELETE FROM unheard")
+    c.executemany(
+        "INSERT OR IGNORE INTO unheard VALUES (?,?)",
+        [(changes.new_name(r[0]), r[1]) for r in rows if r[0] not in changes.gone],
+    )
+    marks = ",".join("?" for _ in _TELLS_DOWN)
+    for name in new:
+        # A list that the old address refused does not hold back the one for the new.
+        c.execute(
+            "UPDATE notifications SET forgiven=1 WHERE kind=? AND notifier=? AND state='failed'",
+            (OPEN_PROBLEMS, name),
+        )
+        told: set[int] = set()
+        for row in c.execute(
+            "SELECT incident_id, payload FROM notifications WHERE state='pending'"
+            f" AND notifier=? AND kind IN ({marks})",
+            (name, *_TELLS_DOWN),
+        ).fetchall():
+            told.add(row[0])
+            covers = _json_object(row[1]).get("covers")  # the start-up summary
+            if isinstance(covers, list):
+                told.update(covers)
+        open_ids = c.execute("SELECT id FROM incidents WHERE state!='resolved'").fetchall()
+        c.executemany(
+            "INSERT OR IGNORE INTO unheard VALUES (?,?)",
+            [(name, r[0]) for r in open_ids if r[0] not in told],
+        )
 
 
 def _host_event(row: sqlite3.Row) -> HostEvent:

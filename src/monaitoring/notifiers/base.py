@@ -42,7 +42,8 @@ class Notifier(Protocol):
     name: str
     min_severity: Severity
     # True for human-facing channels: only the latest state of an incident is worth sending.
-    # False for machine consumers, which get every event, in order.
+    # False for machine consumers, which get every event, in order (but, like chat channels,
+    # no end of a problem they were never told about).
     coalesce: bool
     # True for on-call tools (PagerDuty, incident.io, ...): they get only PAGE_KINDS, and a
     # resolve even when the user muted the incident or resolved it by hand.

@@ -52,6 +52,9 @@ class Changes:
 
     renamed: dict[str, str]  # old name -> new name, only those that differ
     gone: dict[str, str]  # old name -> why its waiting messages are cancelled
+    # Names of the config that send to a place the last run did not send to: added,
+    # replaced, or with a changed address or key.
+    new: tuple[str, ...] = ()
 
     def new_name(self, old: str) -> str:
         return removed_name(old) if old in self.gone else self.renamed.get(old, old)
@@ -146,7 +149,17 @@ def match(old: Sequence[Known], new: Sequence[Known]) -> Changes:
             pairs.update({a.name: b.name for a, b in zip(left, right, strict=True)})
         else:
             gone.update({k.name: UNCLEAR if right else REMOVED for k in left})
-    return Changes({a: b for a, b in pairs.items() if a != b}, gone)
+    # A pair is the same place unless both fingerprints are known and differ: without the
+    # key file nobody can say that an address changed.
+    before = {k.name: k.fingerprint for k in old}
+    partner = {after: before[was] for was, after in pairs.items()}
+    places = tuple(
+        k.name
+        for k in new
+        if k.name not in partner
+        or (partner[k.name] and k.fingerprint and partner[k.name] != k.fingerprint)
+    )
+    return Changes({a: b for a, b in pairs.items() if a != b}, gone, places)
 
 
 def match_old_names(names: Sequence[str], new: Sequence[Known]) -> Changes:

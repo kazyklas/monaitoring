@@ -96,6 +96,9 @@ log = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_S = 15
 PRUNE_INTERVAL_S = 3600
+# No list of open problems for a new notifier this soon after a start: the checks must first
+# find what is over by now.
+LIST_AFTER_S = 60
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
@@ -177,6 +180,7 @@ class Monitor:
         # Events whose push could not be stored; queued again once saving works.
         self._unqueued: list[Event] = []
         self._heartbeat_broken = ""  # the notifiers the last skipped heartbeat was about
+        self._lists_from = time.monotonic() + LIST_AFTER_S
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
@@ -946,10 +950,18 @@ class Monitor:
                 self.poll_settle(utcnow())
                 for event in self.engine.sweep(utcnow()):
                     self.dispatch(event)
+                self.tell_new_notifiers(utcnow())
                 self.metrics.loop_done("sweep")
             except Exception as exc:
                 if self.metrics.loop_failed("sweep", exc):
                     log.exception("sweep failed")
+
+    def tell_new_notifiers(self, now: datetime) -> None:
+        """After the events of a sweep were handed on. Not while the host settles (its
+        summary comes first), and not while a push still waits for the database."""
+        settling = self.config.settle.enabled and self.settle.active(now)
+        if time.monotonic() >= self._lists_from and not settling and not self._unqueued:
+            self.outbox.tell_unheard(now)
 
     async def prune_forever(self) -> None:
         r = self.config.retention

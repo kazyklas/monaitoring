@@ -368,3 +368,19 @@ def test_a_version_10_database_gets_the_notifier_table_and_the_mark(tmp_path: Pa
     assert store.cleanup_pending("notifier-names")  # its rows still need their new name
     assert store._all("SELECT * FROM notifiers") == []
     assert store._all("SELECT notifier, forgiven FROM notifications")[0]["forgiven"] == 0
+
+
+def test_a_v11_database_gets_the_table_unheard(tmp_path: Path) -> None:
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:11]:
+        for statement in _split(step):
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version=11")
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 12
+    assert store._all("SELECT notifier, incident_id FROM unheard") == []

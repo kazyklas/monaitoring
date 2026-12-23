@@ -5,6 +5,7 @@ the digest included. Apprise still covers the long tail of other services.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import secrets
 from typing import Any
@@ -297,6 +298,10 @@ class MatrixNotifier(_Chat):
             if message.outbox_id
             else f"monaitoring-test-{secrets.token_hex(8)}"
         )
+        if message.kind == "open_problems":
+            # This one is written again before each try. Under the old id the server would
+            # keep the old text, and the new one would be lost.
+            txn += "-" + hashlib.sha256(plain.encode()).hexdigest()[:16]
         room = quote(self.cfg.room_id or "", safe="")
         url = f"{self.url().rstrip('/')}/_matrix/client/v3/rooms/{room}/send/m.room.message/{txn}"
         body = {

@@ -927,7 +927,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
-            <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. So does a wrong key or a "not found" from a restarting proxy. Each notifier sends on its own, so a dead one does not delay the others (see <a href="#notifiers">Notifiers</a>). An alert that <a href="#ai">waits for the AI diagnosis</a> is in the outbox too, so a crash or a power cut does not lose it. It shows as <i>pending</i> on the incident page. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
+            <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. So does a wrong key or a "not found" from a restarting proxy. Each notifier sends on its own, so a dead one does not delay the others (see <a href="#notifiers">Notifiers</a>). An alert that <a href="#ai">waits for the AI diagnosis</a> is in the outbox too, so a crash or a power cut does not lose it. It shows as <i>pending</i> on the incident page. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order (except the ones a new webhook <a href="#new-notifier">has no use for</a>).</li>
+            <li><b>A new notifier is told what is broken.</b> Add or replace a notifier while something is down, and it gets one list of the open problems. An on-call tool gets one alert for each. See <a href="#new-notifier">A new notifier</a>.</li>
             <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when a notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), when messages had to be given up, when monaitoring cannot save to its database, or when <a href="#self-checks">one of its own checks stopped working</a>, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone. <code>reason</code> says which.</li>
             <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is. While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A damaged database needs a restart after you have repaired or deleted it.</li>
             <li><b>Also at start.</b> If the database cannot be opened or written when monaitoring starts (for example the disk is completely full), it sends the same message, waits, and tries again every 15 seconds. It watches nothing and the web page does not answer until it can start. A restart during this time sends the message again.</li>
@@ -1361,12 +1362,13 @@ services.monaitoring = {
           <p>Waiting and old messages belong to a notifier. When you change the config, the next start sorts them out:</p>
           <ul>
             <li><b>Moved or renamed</b>, same address and settings: its messages follow it.</li>
-            <li><b>Address or key corrected:</b> its waiting messages go to the new one. An entry that you gave a
+            <li><b>Address or key corrected:</b> its waiting messages go to the new one, and it is <a href="#new-notifier">told
+              about the other open problems</a>. An entry that you gave a
               <code>name</code> must keep that name and its type. For entries without a name, it works when the number of
               changed entries of that type is the same before and after; the new entry may get a name in the same change.</li>
             <li><b>Removed</b>, or changed to another <code>type</code>: its waiting messages are cancelled. Its history stays
               under a name like <code>ntfy (removed)</code> and no longer counts as a failure. An empty <code>notify</code> list
-              cancels all of them.</li>
+              cancels all of them. An entry that takes its place is <a href="#new-notifier">new</a>.</li>
           </ul>
           <p>
             A name you chose says which channel it is. If you change <code>alice</code> to <code>bob</code>, or drop the name,
@@ -1380,8 +1382,9 @@ services.monaitoring = {
           <p>
             To recognise an address again, monaitoring stores a keyed hash of each entry, never the address. The key is in
             <code>notifier-key</code> in the state directory. Settings that are read from a file count by the file's path, so
-            a new key in the same file changes nothing. If the key file is lost or cannot be used, monaitoring still starts
-            and goes by names and order.
+            a new key in the same file changes nothing. If the key file cannot be used, monaitoring still starts
+            and goes by names and order, and calls no notifier new. If you delete the key file, a new one is made and every
+            entry looks changed: each one is told about the open problems once.
           </p>
           <p>
             <b>Updating from an older version.</b> Notifiers used to be called by type and position, for example
@@ -1423,7 +1426,8 @@ services.monaitoring = {
             to 15 minutes, and new alerts wait too. A message is given up after <code>notify_rules.delivery_ttl_s</code> (24 h),
             refused or not, also if it was never tried because the notifier was resting. After a restart of monaitoring every
             waiting message is tried at once, so a corrected key works right away. Retries are safe for on-call tools, which
-            de-duplicate by key, and for Matrix, which reuses its transaction id. Elsewhere a message whose send was cut off may
+            de-duplicate by key, and for Matrix, which reuses its transaction id (for the list of a new notifier only while its
+            text is the same). Elsewhere a message whose send was cut off may
             arrive twice.
           </p>
           <p>
@@ -1437,7 +1441,10 @@ services.monaitoring = {
             <li>One message a day, "Alerts to ntfy are not arriving", goes to your other notifiers that are working. On-call
               tools do not get it. It is sent after a failed try once both are true, so it can come a few minutes later
               than the red health check. A webhook gets it as the event <code>channel_failing</code>; its
-              <code>incident</code> field holds the <code>notifier</code> and <code>since</code>.</li>
+              <code>incident</code> field holds the <code>notifier</code> and <code>since</code>. The list for a
+              <a href="#new-notifier">new webhook</a> is the event <code>open_problems</code>; its <code>incident</code> field
+              holds the worst <code>severity</code> and <code>incidents</code>, each with <code>id</code>, <code>title</code>
+              and <code>severity</code>.</li>
           </ul>
           <p>
             The first message that gets through ends all of this. <b>Send test</b> counts too: if the test arrives, the waiting
@@ -1463,6 +1470,32 @@ services.monaitoring = {
             the service has them; Apprise covers the rest (Rocket.Chat, Mattermost, Zulip, Signal, SMS gateways…). Grafana
             OnCall OSS is not supported (archived in March 2026). Opsgenie customers can point <code>jsm</code> at
             <code>https://api.opsgenie.com</code> until Opsgenie's end of support on 5 April 2027.
+          </p>
+          <h3 id="new-notifier">A new notifier</h3>
+          <p>
+            A notifier is new when it sends to a place that the last run did not send to: you added it, replaced another one,
+            or corrected its address. It hears what is broken right now, and that also shows that it works. The same goes for
+            any change of its settings, except <code>name</code>, <code>min_severity</code>, <code>timeout_s</code> and
+            <code>base_url</code>. Moving or renaming an entry sends nothing.
+          </p>
+          <ul>
+            <li><b>Chat, push, email and webhooks</b> get one message, "3 problems are open right now", with a line for each:
+              the worst first, at most 20, then "and 5 more". It is built again before every try, so it is still true when the
+              notifier was down for hours. If everything has recovered by then, nothing is sent. It ends with "You get this list
+              because this channel is new, or its settings changed. Details are in the dashboard."</li>
+            <li><b>On-call tools</b> get the normal alert for each open problem instead.</li>
+            <li>Only problems that reach the notifier's <code>min_severity</code> and are not muted count. A muted one is listed
+              when its mute ends. When nothing is open, nothing is sent.</li>
+            <li>It comes about a minute after the start, so that the checks can first find what is over by now, and after the
+              <a href="#settle">quiet period</a> of a boot or rebuild.</li>
+            <li>A chat channel or webhook hears no "Recovered" or new diagnosis for a problem it was never told is down.
+              An on-call tool always gets its resolve.</li>
+            <li>A message that was already waiting for this notifier arrives anyway, and that problem is not listed again.</li>
+            <li>If the list is refused for good, or given up after <code>notify_rules.delivery_ttl_s</code> (24 h), the next one comes 24 hours later at the earliest.
+              <b>Send test</b> or a corrected address does not wait for that.</li>
+          </ul>
+          <p>
+            Updating monaitoring by itself sends nothing.
           </p>
 
           <h2 id="digest">Daily digest and heartbeat</h2>
@@ -1831,7 +1864,7 @@ auth:
           <h4>Rebuilds are not noticed (only boots)</h4>
           <p>The service cannot read <code>/run/current-system</code> or <code>/nix/var/nix/profiles</code>: in a container, mount <code>/nix/var/nix/profiles</code> read-only. <code>GET /api/host-events</code> lists what was seen. <code>nixos-rebuild boot</code> is deliberately not an event.</p>
           <h4>The incident page says a push was "cancelled"</h4>
-          <p>The message was waiting when you changed <code>notify</code>, and its notifier is gone, or monaitoring could not tell which entry took over. Nothing else to do; give each entry a <a href="#notifier-names">name</a> so that it follows the next change.</p>
+          <p>The message was waiting when you changed <code>notify</code>, and its notifier is gone, or monaitoring could not tell which entry took over. A <a href="#new-notifier">new entry</a> is told about the problems that are still open. Give each entry a <a href="#notifier-names">name</a> so that it follows the next change.</p>
           <h4>A notifier test fails</h4>
           <p>A failed test changes nothing; a test that arrives sends the waiting messages at once. The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
           <h4>A page stays open in PagerDuty or another on-call tool</h4>
