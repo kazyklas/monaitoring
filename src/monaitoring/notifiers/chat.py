@@ -45,6 +45,8 @@ def _colour(message: Message) -> int:
     sev = severity_of(message)
     if sev is Severity.CRITICAL:
         return _RED
+    if sev is Severity.INFO:
+        return _BLUE
     return _ORANGE if sev is Severity.MAJOR else _YELLOW
 
 
@@ -157,7 +159,7 @@ class TeamsNotifier(_Chat):
             else "Attention"
             if sev is Severity.CRITICAL
             else "Warning"
-            if sev
+            if sev and sev is not Severity.INFO
             else "Default"
         )
         facts = [{"title": "Host", "value": self.host}]

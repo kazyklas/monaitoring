@@ -19,7 +19,7 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
         aria-hidden
         className={cn(
           "absolute inset-y-2 left-1.5 w-[3px] rounded-full",
-          !active || inc.muted
+          !active || inc.muted || inc.severity === "info"
             ? "bg-track"
             : inc.severity === "critical"
               ? "bg-bad"
@@ -31,7 +31,7 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{inc.affected.join(", ") || inc.title}</span>
         <SeverityBadge severity={inc.severity} />
-        <StateBadge state={inc.state} muted={inc.muted} />
+        <StateBadge state={inc.state} muted={inc.muted} info={inc.severity === "info"} />
         {inc.flapping && <span className="text-xs text-warn">flapping</span>}
         {inc.host_event && <HostEventBadge ev={inc.host_event} openedAt={inc.opened_at} />}
         <span className="num ml-auto text-xs text-fg-2">#{inc.id}</span>
@@ -43,7 +43,7 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
       <div className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-fg-2">
         <span>since {clock(inc.down_since)}</span>
         <span>
-          {active ? "down for " : "lasted "}
+          {inc.severity === "info" ? "seen for " : active ? "down for " : "lasted "}
           <span className="num">{duration(inc.down_since, inc.recovered_at ?? inc.resolved_at)}</span>
         </span>
         {inc.confidence != null && (

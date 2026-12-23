@@ -2060,7 +2060,7 @@ async def test_many_kills_are_no_burst_of_kernel_errors(tmp_path: Path) -> None:
     both = Both(SystemLog(*[killed("redis") for _ in range(12)]), tmp_path)
     await both.run()
     assert both.incidents() == [(NAMED, ["redis"])]
-    assert "kernel" not in both.journal._last_error  # no "last error" either
+    assert "kernel" not in both.journal._any_burst  # no burst either
 
 
 @pytest.mark.parametrize("order", ORDERS)

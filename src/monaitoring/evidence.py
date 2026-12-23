@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from .config import Config
 from .containers import ContainerClient, describe_container
 from .host import NIX_PROFILES, Journal, JournalError, Vitals, VitalsReader, recent_changes
+from .logsources import journal_matches
 from .models import Incident
 from .redact import Redactor, RedactorCache
 from .settle import describe as describe_host_event
@@ -234,6 +235,8 @@ class Collector:
         probes = [s for k, s, _ in subjects if k.startswith("probe:")]
         containers = [s for k, s, _ in subjects if k.startswith("container:")]
         start = incident.down_since
+        # A log source need not be a unit of the system: systemd is not asked about those.
+        logged = [s for s in units if journal_matches(s) is None]
 
         steps: dict[str, Callable[[], Awaitable[str]]] = {
             "site_notes": self._async(self.site_notes),
@@ -241,9 +244,9 @@ class Collector:
                 list(dict.fromkeys(units + containers + probes))
             ),
             "signals": self._async(lambda: self._signals(incident)),
-            "unit_state": lambda: self._unit_state(units),
+            "unit_state": lambda: self._unit_state(logged),
             "unit_logs": lambda: self._unit_logs(units, start, now),
-            "dependencies": lambda: self._dependencies(units),
+            "dependencies": lambda: self._dependencies(logged),
             "host_errors": lambda: self._host_errors(start, now),
             "probe_history": self._async(lambda: self._probe_history(probes)),
             "containers": lambda: self._containers(containers),
@@ -334,11 +337,13 @@ class Collector:
             return ""
         out: list[str] = []
         for unit in units[:3]:
+            matches = journal_matches(unit)
+            query: dict[str, Any] = {"unit": unit} if matches is None else {"matches": matches}
             try:
                 lines = await self.journal.read(
-                    unit=unit, since=start - timedelta(minutes=30), until=now, lines=2000
+                    since=start - timedelta(minutes=30), until=now, lines=2000, **query
                 )
-            except JournalError:
+            except (JournalError, ValueError):  # ValueError: a name journalctl cannot take
                 out.append(f"## {unit}\n(the system log could not be read)")
                 continue
             out.append(f"## {unit}\n" + "\n".join(newest(lines, UNIT_LOG_LINES)))

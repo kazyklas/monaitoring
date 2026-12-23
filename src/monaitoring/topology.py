@@ -19,13 +19,12 @@ from urllib.parse import urlsplit
 
 from .config import ProbeConfig
 from .containers import ContainerInfo
+from .logsources import SHARED_UNITS, container_of
 
 # Containers that are gone are remembered: `--rm` removes a container that crashed, and its
 # probe fails only after that. At most this many, the longest gone are forgotten first.
 GONE_LIMIT = 500
 UNIT_SOURCES = ("systemd", "systemd-restart", "journal", "oom")
-# Units that carry the logs of many programs: never one service.
-SHARED_UNITS = ("docker.service", "podman.service", "containerd.service")
 CONTAINER_PREFIXES = ("podman-", "docker-", "container-")
 _UP = ("running", "restarting", "paused")
 _ANY_ADDRESS = ("", "0.0.0.0", "::")
@@ -144,6 +143,8 @@ class Topology:
         """An id that is the same for all watched things of one service, or None."""
         if source == "container":
             return self._container(subject)
+        if source == "journal" and (name := container_of(subject)):
+            return self._container(name)
         if source in UNIT_SOURCES:
             return self._unit(subject)
         if source == "probe":

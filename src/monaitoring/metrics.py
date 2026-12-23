@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 # and histogram series that nobody queries, nearly doubling the series count.
 disable_created_metrics()  # type: ignore[no-untyped-call]
 
-SEVERITIES = ("minor", "major", "critical")
+SEVERITIES = ("info", "minor", "major", "critical")
 ACTIVE_STATES = ("open", "diagnosed", "recovered")
 EVENT_KINDS = (
     "opened",

@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .logsources import is_covered
 from .models import (
     FOREVER,
     DiagnosisRecord,
@@ -290,8 +291,24 @@ MIGRATIONS: list[str] = [
     """
     INSERT OR IGNORE INTO cleanups VALUES ('redact'), ('vacuum');
     """,
+    # v14: the kinds of log lines that are known for each source (only their hashes,
+    # logpatterns.py), and when the journal detector began to learn them.
+    """
+    CREATE TABLE journal_patterns (
+        source TEXT NOT NULL,
+        pattern TEXT NOT NULL,
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        PRIMARY KEY (source, pattern)
+    );
+    CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """,
 ]
 
+PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
+PATTERNS_PER_SOURCE = 500
+PATTERNS_KEPT = 20_000
+LEARNING_STARTED = "journal_learning_started"  # in `meta`
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
 OLD_NAMES = "notifier-names"  # the mark in `cleanups` of migration v11
 OPEN_PROBLEMS = "open_problems"  # the message kind: the list a new notifier gets
@@ -328,6 +345,13 @@ def is_storage_error(exc: BaseException) -> bool:
         return False
     # SQLite's generic code is what it gives for a wrong statement.
     return getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR
+
+
+def _severity_clause(info: bool | None) -> tuple[str, tuple[str, ...]]:
+    """For a query on `incidents i`: only severity `info` (True) or all others (False)."""
+    if info is None:
+        return "", ()
+    return (" AND i.severity=?" if info else " AND i.severity!=?"), (Severity.INFO.value,)
 
 
 def _ts(value: datetime) -> str:
@@ -597,9 +621,15 @@ class Store:
         service: str | None = None,
         since: datetime | None = None,
         limit: int = 200,
+        info: bool | None = None,
     ) -> list[Incident]:
+        """`info`: True for those of severity `info` only, False for all others, so that
+        many of one kind cannot push the other out of the `limit`."""
         where: list[str] = []
         params: list[Any] = []
+        if info is not None:
+            where.append("severity=?" if info else "severity!=?")
+            params.append(Severity.INFO.value)
         if states:
             where.append(f"state IN ({','.join('?' * len(states))})")
             params += [s.value for s in states]
@@ -618,28 +648,36 @@ class Store:
         params.append(limit)
         return [self._incident(r) for r in self._all(query, tuple(params))]
 
-    def find_active_by_key(self, key: str) -> Incident | None:
+    def find_active_by_key(self, key: str, info: bool | None = None) -> Incident | None:
+        """`info` as in `list_incidents`, here and in the two searches below."""
+        only, params = _severity_clause(info)
         row = self._one(
             "SELECT i.* FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
-            " WHERE s.key=? AND i.state IN ('open','diagnosed') ORDER BY i.id DESC LIMIT 1",
-            (key,),
+            f" WHERE s.key=? AND i.state IN ('open','diagnosed'){only} ORDER BY i.id DESC LIMIT 1",
+            (key, *params),
         )
         return self._incident(row) if row else None
 
-    def find_active_by_marker(self, marker: str, since: datetime) -> Incident | None:
+    def find_active_by_marker(
+        self, marker: str, since: datetime, info: bool | None = None
+    ) -> Incident | None:
+        only, params = _severity_clause(info)
         row = self._one(
-            "SELECT * FROM incidents WHERE cause_marker=? AND state IN ('open','diagnosed')"
-            " AND last_signal_at>=? ORDER BY id DESC LIMIT 1",
-            (marker, _ts(since)),
+            "SELECT i.* FROM incidents i WHERE i.cause_marker=? AND i.state IN ('open','diagnosed')"
+            f" AND i.last_signal_at>=?{only} ORDER BY i.id DESC LIMIT 1",
+            (marker, _ts(since), *params),
         )
         return self._incident(row) if row else None
 
-    def find_recovered_by_key(self, key: str, since: datetime) -> Incident | None:
+    def find_recovered_by_key(
+        self, key: str, since: datetime, info: bool | None = None
+    ) -> Incident | None:
+        only, params = _severity_clause(info)
         row = self._one(
             "SELECT i.* FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
-            " WHERE s.key=? AND i.state='recovered' AND i.recovered_at>=?"
+            f" WHERE s.key=? AND i.state='recovered' AND i.recovered_at>=?{only}"
             " ORDER BY i.id DESC LIMIT 1",
-            (key, _ts(since)),
+            (key, _ts(since), *params),
         )
         return self._incident(row) if row else None
 
@@ -685,6 +723,20 @@ class Store:
         return self._subjects_by_incident(
             "i.state='recovered' AND i.user_state='down' AND i.recovered_at>=?", (_ts(since),)
         )
+
+    def active_info_subjects(self) -> dict[int, list[Watched]]:
+        """The subjects of the active incidents of severity `info`."""
+        return self._subjects_by_incident(
+            "i.state IN ('open','diagnosed') AND i.severity=?", (Severity.INFO.value,)
+        )
+
+    def subject_message(self, incident_id: int, key: str) -> str:
+        """What `key` last said in this incident."""
+        row = self._one(
+            "SELECT last_message FROM incident_subjects WHERE incident_id=? AND key=?",
+            (incident_id, key),
+        )
+        return str(row["last_message"]) if row else ""
 
     def cleared_since(self, since: datetime) -> dict[int, list[Watched]]:
         """The same for the incidents, active or just recovered, in which something became
@@ -817,6 +869,16 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE incidents SET severity=? WHERE id=?", (severity.value, incident_id))
 
+    def promote(self, incident_id: int, severity: Severity, when: datetime) -> None:
+        """An `info` incident got worse: the outage that counts starts now, and how often the
+        known noise came and went before says nothing about it (it is not flapping)."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE incidents SET severity=?, down_since=?, reopen_times='[]', flapping=0 "
+                "WHERE id=?",
+                (severity.value, _ts(when), incident_id),
+            )
+
     def set_title(self, incident_id: int, title: str) -> None:
         with self._tx() as c:
             c.execute("UPDATE incidents SET title=? WHERE id=?", (title, incident_id))
@@ -947,18 +1009,22 @@ class Store:
         rows = self._all("SELECT key, until FROM mutes WHERE until>?", (_ts(now),))
         return {r["key"]: datetime.fromisoformat(r["until"]) for r in rows}
 
+    def key_muted(self, key: str, now: datetime) -> bool:
+        return is_covered(key, self.muted_keys(now))
+
     def is_muted(self, incident_id: int, now: datetime) -> bool:
         """Muted by an incident-level mute, or because every subject is muted as a service."""
         row = self._one(
-            "SELECT i.muted_until>? AS incident_muted,"
-            " (SELECT COUNT(*) FROM incident_subjects WHERE incident_id=i.id) AS total,"
-            " (SELECT COUNT(*) FROM incident_subjects s JOIN mutes m ON m.key=s.key AND m.until>?"
-            "  WHERE s.incident_id=i.id) AS muted FROM incidents i WHERE i.id=?",
-            (_ts(now), _ts(now), incident_id),
+            "SELECT muted_until>? AS incident_muted FROM incidents WHERE id=?",
+            (_ts(now), incident_id),
         )
         if row is None:
             return False
-        return bool(row["incident_muted"]) or bool(row["total"] and row["muted"] == row["total"])
+        if row["incident_muted"]:
+            return True
+        keys = [k for k, _, _ in self.subjects_of(incident_id)]
+        muted = self.muted_keys(now) if keys else {}
+        return bool(keys) and all(is_covered(k, muted) for k in keys)
 
     # -- host events ---------------------------------------------------------------------
 
@@ -1207,6 +1273,17 @@ class Store:
             (incident_id,),
         )
         return [(r["key"], r["subject"], bool(r["failing"])) for r in rows]
+
+    def service_keys(self) -> list[tuple[str, str]]:
+        """As `subject_keys`, without the log sources that only ever had `info` incidents:
+        their errors are no service of the host."""
+        rows = self._all(
+            "SELECT DISTINCT s.key, s.subject FROM incident_subjects s"
+            " JOIN incidents i ON i.id=s.incident_id"
+            " WHERE NOT (substr(s.key,1,8)='journal:' AND i.severity=?)",
+            (Severity.INFO.value,),
+        )
+        return [(r["key"], r["subject"]) for r in rows]
 
     def subject_keys(self) -> list[tuple[str, str]]:
         """Every (key, subject) that ever had an incident still in the store."""
@@ -1694,8 +1771,72 @@ class Store:
         ]
 
     def incidents_opened_since(self, since: datetime) -> list[Incident]:
-        rows = self._all("SELECT * FROM incidents WHERE opened_at>=? ORDER BY id", (_ts(since),))
+        """Also those whose present outage began since then: an `info` incident that got
+        worse, or one that came back."""
+        rows = self._all("SELECT * FROM incidents WHERE down_since>=? ORDER BY id", (_ts(since),))
         return [self._incident(r) for r in rows]
+
+    # -- what the journal detector knows ---------------------------------------------------
+
+    def journal_patterns(self, source: str, now: datetime) -> dict[str, tuple[datetime, datetime]]:
+        """hash -> (first seen, last seen) of the kinds of lines known for a source."""
+        rows = self._all(
+            "SELECT pattern, first_seen, last_seen FROM journal_patterns"
+            " WHERE source=? AND last_seen>=?",
+            (source, _ts(now - PATTERN_KEEP)),
+        )
+        of = datetime.fromisoformat
+        return {r["pattern"]: (of(r["first_seen"]), of(r["last_seen"])) for r in rows}
+
+    def save_journal_patterns(self, rows: list[tuple[str, str]], now: datetime) -> None:
+        """(source, hash) pairs that are known and were part of a burst at `now`. The
+        longest unseen go first when there are too many."""
+        if not rows:
+            return
+        newest_first = "ORDER BY last_seen DESC, rowid DESC LIMIT -1 OFFSET ?"
+        with self._tx() as c:
+            c.executemany(
+                "INSERT INTO journal_patterns VALUES (?,?,?,?)"
+                " ON CONFLICT(source, pattern) DO UPDATE SET last_seen=excluded.last_seen",
+                [(source, pattern, _ts(now), _ts(now)) for source, pattern in rows],
+            )
+            for source in {source for source, _ in rows}:
+                c.execute(
+                    "DELETE FROM journal_patterns WHERE rowid IN (SELECT rowid FROM"
+                    f" journal_patterns WHERE source=? {newest_first})",
+                    (source, PATTERNS_PER_SOURCE),
+                )
+            c.execute(
+                "DELETE FROM journal_patterns WHERE rowid IN"
+                f" (SELECT rowid FROM journal_patterns {newest_first})",
+                (PATTERNS_KEPT,),
+            )
+
+    def subject_seen(self, key: str, since: datetime) -> bool:
+        """Whether an incident recorded something about `key` at or after `since`."""
+        query = "SELECT 1 FROM incident_subjects WHERE key=? AND last_seen>=? LIMIT 1"
+        return self._one(query, (key, _ts(since))) is not None
+
+    def minor_incidents(self, key: str, since: datetime) -> int:
+        """How many incidents of severity `minor` with `key` began since `since`."""
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE s.key=? AND i.severity=? AND i.down_since>=?",
+            (key, Severity.MINOR.value, _ts(since)),
+        )
+        return int(row["n"]) if row else 0
+
+    def learning_started(self) -> datetime | None:
+        row = self._one("SELECT value FROM meta WHERE name=?", (LEARNING_STARTED,))
+        return _dt(row["value"]) if row else None
+
+    def start_learning(self, when: datetime) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO meta VALUES (?,?)"
+                " ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                (LEARNING_STARTED, _ts(when)),
+            )
 
     # -- one-off cleanups ----------------------------------------------------------------
     # Table and column names come from scrub.py, never from input.
@@ -1801,6 +1942,8 @@ class Store:
             restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
             c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
             c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
+            pattern_cutoff = _ts(now - PATTERN_KEEP)
+            c.execute("DELETE FROM journal_patterns WHERE last_seen<?", (pattern_cutoff,))
             c.execute(
                 "DELETE FROM unheard WHERE incident_id IN"
                 " (SELECT id FROM incidents WHERE state='resolved')"

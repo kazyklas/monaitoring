@@ -1,6 +1,7 @@
 // Mirrors the public API (see /docs for the OpenAPI schema).
 
-export type Severity = "minor" | "major" | "critical";
+/** "info" is shown here only; no channel gets it by default. */
+export type Severity = "info" | "minor" | "major" | "critical";
 export type IncidentState = "open" | "diagnosed" | "recovered" | "resolved";
 export type ServiceStatus = "ok" | "degraded" | "down" | "muted" | "unknown";
 
@@ -164,6 +165,10 @@ export interface Overview {
   diagnosis_enabled: boolean;
   failing: FailingNotifier[];
   checks?: BrokenCheck[];
+  /** Log sources with an open incident of severity info; none of the numbers count those. */
+  quiet_log_sources?: number;
+  /** Until then no burst of log errors sends a message; null when that time is over. */
+  log_learning_until?: string | null;
 }
 
 export interface EvidenceItem {
