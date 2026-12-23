@@ -354,6 +354,9 @@ class NotifierConfig(_Section):
     working unchanged; the validator checks that each type has what it needs."""
 
     type: NotifierType
+    # What messages, Settings and metrics call this entry; unique. Default: the type, then
+    # `ntfy-2`, `ntfy-3` (notifier_ids.notifier_names).
+    name: str | None = None
     # The endpoint: ntfy topic URL, webhook URL, Gotify / Matrix server URL, Slack, Discord or
     # Teams webhook, Splunk On-Call REST endpoint, incident.io alert source URL. Optional
     # for pagerduty, jsm and telegram, where it replaces the public API (PagerDuty's EU
@@ -393,6 +396,13 @@ class NotifierConfig(_Section):
         default_factory=list, max_length=50
     )
     timeout_s: float = Field(default=15, ge=1, le=120)  # per request or SMTP session
+
+    @field_validator("name")
+    @classmethod
+    def _plain_name(cls, name: str | None) -> str | None:
+        if name is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", name):
+            raise ValueError("use 1 to 40 letters, digits, '.', '_' or '-' (no spaces)")
+        return name
 
     @model_validator(mode="before")
     @classmethod
@@ -930,6 +940,15 @@ class Config(_Section):
                 raise ValueError(f"duplicate probe name {probe.name!r}")
             seen.add(probe.name)
         return probes
+
+    @field_validator("notify")
+    @classmethod
+    def _unique_notifier_names(cls, entries: list[NotifierConfig]) -> list[NotifierConfig]:
+        names = [n.name for n in entries if n.name is not None]
+        double = next((n for n in names if names.count(n) > 1), None)
+        if double is not None:
+            raise ValueError(f"two entries are called '{double}', each needs its own name")
+        return entries
 
     @field_validator("apps")
     @classmethod

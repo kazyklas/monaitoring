@@ -194,7 +194,7 @@ async def test_manual_resolve_resolves_the_pagerduty_alert(tmp_path: Path, hits:
     assert page[0]["dedup_key"] == page[1]["dedup_key"]
     assert [b["event_action"] for b in test] == ["trigger", "resolve"]  # resolved at once
     assert test[0]["payload"]["severity"] == "info"
-    assert tested == [{"notifier": "pagerduty:0", "ok": True, "error": None}]
+    assert tested == [{"notifier": "pagerduty", "ok": True, "error": None}]
 
 
 async def test_cross_origin_post_is_refused_even_with_credentials(app: FastAPI) -> None:
@@ -426,7 +426,7 @@ async def test_probe_errors_and_digest_are_redacted(app: FastAPI, hits: Hits) ->
 
 async def test_notifier_error_texts_are_redacted(app: FastAPI) -> None:
     class Broken:
-        name = "webhook:0"
+        name = "webhook"
         min_severity = Severity.MINOR
         coalesce = False
         pages = False
@@ -435,7 +435,7 @@ async def test_notifier_error_texts_are_redacted(app: FastAPI) -> None:
             raise NotifierError(f"refused: password={PASSWORD}")
 
     m = monitor(app)
-    m.outbox.notifiers = {"webhook:0": Broken()}
+    m.outbox.notifiers = {"webhook": Broken()}
     await m.emit(_signal())
     await m.outbox.deliver_pending()
     assert PASSWORD not in (m.store.notifications_for(1)[0].last_error or "")

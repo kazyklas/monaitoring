@@ -56,7 +56,7 @@ def two(store: Store, handler, **rules) -> Outbox:  # type: ignore[no-untyped-de
     return outbox(store, [cfg("webhook", DEAD), cfg("webhook", GOOD)], handler, **rules)
 
 
-def rows(store: Store, notifier: str = "webhook:0") -> list[tuple[str, int, str | None]]:
+def rows(store: Store, notifier: str = "webhook") -> list[tuple[str, int, str | None]]:
     got = store._all(
         "SELECT state, attempts, last_error FROM notifications WHERE notifier=? ORDER BY id",
         (notifier,),
@@ -362,12 +362,12 @@ async def test_a_mail_server_that_hangs_leaves_no_thread_behind(
         fill(store, box, 1)
         try:
             await box.deliver_pending(T0)
-            await until(lambda: not any(t.name == "email:0" for t in threading.enumerate()))
+            await until(lambda: not any(t.name == "email" for t in threading.enumerate()))
         finally:
             server.close()
             for task in handlers:
                 task.cancel()
-    assert rows(store, "email:0")[0][:2] == ("pending", 1)
+    assert rows(store, "email")[0][:2] == ("pending", 1)
     gc.collect()  # asyncio reports an error nobody looked at when the future is freed
     assert "never retrieved" not in caplog.text
 
@@ -389,9 +389,9 @@ async def test_apprise_sends_from_one_thread_that_does_not_hold_up_a_stop() -> N
         server = threading.Thread(target=serve, args=(listener,), name="server", daemon=True)
         server.start()
         url = f"json://127.0.0.1:{listener.getsockname()[1]}/x"
-        notifier = AppriseNotifier("apprise:0", NotifierConfig(type="apprise", urls=[url]))
+        notifier = AppriseNotifier("apprise", NotifierConfig(type="apprise", urls=[url]))
         await notifier.send(Message("test", "t", "b", "low", 0, {}))
     assert arrived.is_set()
-    assert ("apprise:0", True) in threads
+    assert ("apprise", True) in threads
     # A thread of a pool is not a daemon: the program could not stop while it hangs.
     assert not [name for name, daemon in threads if "ThreadPoolExecutor" in name]

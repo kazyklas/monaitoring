@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from monaitoring.config import Config, ConfigError, load_config, parse_config
+from monaitoring.notifier_ids import notifier_names
 
 DESIGN_DOC_MINIMAL = """
 models:
@@ -527,3 +528,26 @@ def test_the_compose_proxy_socket_is_tried_first_by_default() -> None:
         "/run/podman/podman.sock",
         "/var/run/docker.sock",
     ]
+
+
+def test_notifier_names_are_checked_and_unique() -> None:
+    def entry(name: str) -> dict[str, str]:
+        return {"type": "ntfy", "url": "https://ntfy.test/t", "name": name}
+
+    ok = parse_config({"notify": [entry("Phone_2.home-" + "x" * 27), entry("b")]})
+    assert [n.name for n in ok.notify][1] == "b"
+    for bad in ("", "x" * 41, "two words", "ntfy:0", "ntfy (removed)", "a\n"):
+        with pytest.raises(ConfigError, match=r"notify\.0\.name: .*1 to 40 letters.*no spaces"):
+            parse_config({"notify": [entry(bad)]})
+    with pytest.raises(ConfigError, match="two entries are called 'a', each needs its own name"):
+        parse_config({"notify": [entry("a"), entry("a")]})
+
+
+def test_made_up_names_avoid_the_chosen_ones() -> None:
+    def entry(**kw: str) -> dict[str, str]:
+        return {"type": "ntfy", "url": "https://ntfy.test/t", **kw}
+
+    config = parse_config(
+        {"notify": [entry(), entry(), entry(name="ntfy"), entry(name="ntfy-3"), entry()]}
+    )
+    assert notifier_names(config.notify) == ["ntfy-2", "ntfy-4", "ntfy", "ntfy-3", "ntfy-5"]

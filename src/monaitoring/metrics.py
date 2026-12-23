@@ -40,6 +40,7 @@ from prometheus_client.registry import Collector
 
 from . import __version__
 from .models import utcnow
+from .notifier_ids import notifier_names
 
 if TYPE_CHECKING:
     from .app import Monitor
@@ -180,9 +181,9 @@ class Metrics:
             ["notifier", "outcome"],
             registry=r,
         )
-        for i, n in enumerate(config.notify):
+        for name in notifier_names(config.notify):
             for outcome in DELIVERY_OUTCOMES:
-                self.deliveries.labels(f"{n.type}:{i}", outcome)
+                self.deliveries.labels(name, outcome)
 
         self.app_events = Counter(
             "monaitoring_app_events_total",
@@ -298,8 +299,8 @@ class StateCollector(Collector):
         )
         yield GaugeMetricFamily(
             "monaitoring_notifications_failed",
-            "Notifications given up on since their notifier last delivered one (> 0 means "
-            "/api/health reports degraded).",
+            "Notifications given up on since their notifier, one in the config, last "
+            "delivered one or passed a test (> 0 means /api/health reports degraded).",
             value=failed,
         )
 

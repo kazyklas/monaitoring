@@ -116,9 +116,13 @@ def build(
         lines.append(
             f"Certificates: {len(cert_rows)} checked, next expiry in {soonest[0]:.0f} days"
         )
-    _pending, failed = store.notification_counts()
-    if failed:
-        warnings.append(f"{failed} notification{'s' if failed != 1 else ''} could not be delivered")
+    given_up = store.given_up()
+    if given_up:
+        failed = sum(given_up.values())
+        warnings.append(
+            f"{failed} notification{'s' if failed != 1 else ''} via {', '.join(given_up)} "
+            "could not be delivered"
+        )
     if warnings:
         lines.append("Warnings:")
         lines += [f"- {w}" for w in warnings]

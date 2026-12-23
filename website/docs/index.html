@@ -663,6 +663,7 @@ links:
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
+              <tr><td><code>name</code></td><td>the type, then <code>ntfy-2</code>, …</td><td>What Settings, the incident page, logs and metrics call this entry. Up to 40 letters, digits, <code>.</code>, <code>_</code> or <code>-</code>; no two the same. See <a href="#notifier-names">Names</a>.</td></tr>
               <tr><td><code>type</code></td><td>required</td><td><code>pagerduty</code>, <code>incidentio</code>, <code>jsm</code>, <code>splunk_oncall</code>, <code>slack</code>, <code>discord</code>, <code>teams</code>, <code>telegram</code>, <code>pushover</code>, <code>matrix</code>, <code>email</code>, <code>ntfy</code>, <code>gotify</code>, <code>apprise</code> or <code>webhook</code>.</td></tr>
               <tr><td><code>url</code> / <code>url_file</code></td><td>see description</td><td>The endpoint. Required for ntfy (topic URL), gotify and matrix (server URL), webhook, slack, discord, teams (webhook URL), splunk_oncall (REST endpoint URL) and incidentio (alert source URL). Optional for pagerduty (e.g. <code>https://events.eu.pagerduty.com/v2/enqueue</code>), jsm (e.g. <code>https://api.opsgenie.com</code>) and telegram (a self-hosted Bot API server). <code>url_file</code> wins and is read at send time; use it for webhook URLs, which are credentials.</td></tr>
               <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The type's secret: ntfy access token (optional), Gotify application token, PagerDuty integration (routing) key, incident.io alert source token, JSM API key, Telegram bot token, Pushover application token, Matrix access token. <code>token_file</code> wins and is read at send time.</td></tr>
@@ -1310,6 +1311,45 @@ services.monaitoring = {
             the key and the alert (default: the machine's host name), so two monitors can share one service. Chat, push and email get the same
             messages as ntfy, digest included; email follows up in the thread of an incident's first message.
           </p>
+          <h3 id="notifier-names">Names</h3>
+          <p>
+            Every notifier has a name. You see it in Settings, on the incident page, in the log and in the metrics. Set it with
+            <code>name</code>: up to 40 letters, digits, <code>.</code>, <code>_</code> or <code>-</code>, and no two the same.
+            Without it the name is the <code>type</code> (<code>ntfy</code>), and <code>ntfy-2</code>, <code>ntfy-3</code> for
+            more of that type. A name you chose is never made up for another entry. Give each entry a name if you have two of
+            one type: a made-up name moves when the list changes.
+          </p>
+          <p>Waiting and old messages belong to a notifier. When you change the config, the next start sorts them out:</p>
+          <ul>
+            <li><b>Moved or renamed</b>, same address and settings: its messages follow it.</li>
+            <li><b>Address or key corrected:</b> its waiting messages go to the new one. An entry that you gave a
+              <code>name</code> must keep that name and its type. For entries without a name, it works when the number of
+              changed entries of that type is the same before and after; the new entry may get a name in the same change.</li>
+            <li><b>Removed</b>, or changed to another <code>type</code>: its waiting messages are cancelled. Its history stays
+              under a name like <code>ntfy (removed)</code> and no longer counts as a failure. An empty <code>notify</code> list
+              cancels all of them.</li>
+          </ul>
+          <p>
+            A name you chose says which channel it is. If you change <code>alice</code> to <code>bob</code>, or drop the name,
+            and change the address at the same time, the waiting messages of <code>alice</code> are cancelled. Two cases need
+            care for entries <em>without</em> a name. If you correct two of one type <em>and</em> swap their places at once,
+            their messages can be swapped too. And if you remove one and add another of the same type in one change,
+            monaitoring cannot tell this from a corrected address, so the new one gets the waiting messages. Where monaitoring
+            cannot tell which entry is which, for example when the number of changed entries differs, it cancels the messages
+            and does not guess.
+          </p>
+          <p>
+            To recognise an address again, monaitoring stores a keyed hash of each entry, never the address. The key is in
+            <code>notifier-key</code> in the state directory. Settings that are read from a file count by the file's path, so
+            a new key in the same file changes nothing. If the key file is lost or cannot be used, monaitoring still starts
+            and goes by names and order.
+          </p>
+          <p>
+            <b>Updating from an older version.</b> Notifiers used to be called by type and position, for example
+            <code>ntfy:0</code>. The first start renames the stored messages: each goes to the entry now at that position, if
+            the type is the same; else it counts as removed. So update first and change <code>notify</code> afterwards.
+            The <code>notifier</code> label of the metrics changes the same way.
+          </p>
           <p>
             <b>Each notifier sends on its own.</b> A slow or dead one delays only its own messages. One send may take 30 s as a
             whole, or <code>timeout_s</code> if you set it higher, also when the service keeps answering a little at a time. The URLs
@@ -1355,14 +1395,15 @@ services.monaitoring = {
             <li>The overview page and Settings name the notifier, the error, since when, and how many messages wait.</li>
             <li><code>GET /api/health</code> answers <code>degraded</code> (503) and the heartbeat stops.</li>
             <li>The metric <code>monaitoring_notifier_failing</code> is 1.</li>
-            <li>One message a day, "Alerts to ntfy:0 are not arriving", goes to your other notifiers that are working. On-call
+            <li>One message a day, "Alerts to ntfy are not arriving", goes to your other notifiers that are working. On-call
               tools do not get it. It is sent after a failed try once both are true, so it can come a few minutes later
               than the red health check. A webhook gets it as the event <code>channel_failing</code>; its
               <code>incident</code> field holds the <code>notifier</code> and <code>since</code>.</li>
           </ul>
           <p>
             The first message that gets through ends all of this. <b>Send test</b> counts too: if the test arrives, the waiting
-            messages go out. A failed test changes nothing.
+            messages go out, and the messages that were given up before no longer make the health check red. A failed test
+            changes nothing. A notifier that you removed from the config does not count at all.
           </p>
           <p>
             <b>Secrets.</b> Every credential can come from a file read at send time (<code>token_file</code>,
@@ -1401,6 +1442,7 @@ heartbeat:
           <p>
             The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every minute while monaitoring is healthy, and stops while
             a notifier is not working, notifications are being given up or monaitoring cannot save to its database, so the outside service raises the alarm when monaitoring cannot.
+            The health check, the log and the digest name the notifiers that gave messages up. Given-up notifications stop counting when that notifier delivers a later message, when its <b>Send test</b> gets through, or when you remove it from <code>notify</code>.
           </p>
 
           <h2 id="metrics">Prometheus and OpenTelemetry metrics</h2>
@@ -1457,10 +1499,10 @@ scrape_configs:
               <tr><td><code>monaitoring_diagnosis_confidence_ratio</code></td><td>histogram</td><td><code>tier</code></td><td>Confidence of successful diagnoses after the quote check, 0 to 1.</td></tr>
               <tr><td><code>monaitoring_diagnoses_in_progress</code></td><td>gauge</td><td></td><td>Investigations running now.</td></tr>
               <tr><td><code>monaitoring_escalation_daily_budget</code>, <code>monaitoring_escalation_budget_remaining</code></td><td>gauge</td><td></td><td>Tier 2 runs per UTC day, and left today (only with <code>models.escalation</code>).</td></tr>
-              <tr><td><code>monaitoring_notification_deliveries_total</code></td><td>counter</td><td><code>notifier</code> (<code>ntfy:0</code>, ...), <code>outcome</code> (sent, retry, dropped)</td><td>Delivery attempts.</td></tr>
+              <tr><td><code>monaitoring_notification_deliveries_total</code></td><td>counter</td><td><code>notifier</code> (the <a href="#notifier-names">name</a>: <code>ntfy</code>, ...), <code>outcome</code> (sent, retry, dropped)</td><td>Delivery attempts.</td></tr>
               <tr><td><code>monaitoring_notifications_pending</code></td><td>gauge</td><td></td><td>Queued, not delivered yet. Includes alerts that wait for the AI diagnosis or for a retry; that alone is not a problem.</td></tr>
               <tr><td><code>monaitoring_notifier_failing</code></td><td>gauge</td><td><code>notifier</code></td><td>1 while the notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), else 0.</td></tr>
-              <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since that notifier's last success; &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
+              <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since the last success or passed test of that notifier; only notifiers in the config count. &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
               <tr><td><code>monaitoring_app_events_total</code></td><td>counter</td><td><code>app</code>, <code>outcome</code> (accepted, rate_limited)</td><td>Events posted to <code>/api/events</code>.</td></tr>
               <tr><td><code>monaitoring_discovery_up</code></td><td>gauge</td><td><code>proxy</code> (caddy, traefik)</td><td>1 if the last route discovery worked (only with discovery on).</td></tr>
               <tr><td><code>monaitoring_discovered_probes</code></td><td>gauge</td><td></td><td>Probe targets found in the proxies' routes.</td></tr>
@@ -1583,7 +1625,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
           <div class="table-wrap"><table>
             <thead><tr><th>Method &amp; path</th><th>Auth</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, or nothing can be saved; then <code>reason</code> says why, and <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>).</td></tr>
+              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, or nothing can be saved; then <code>reason</code> says why, and <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
               <tr><td><code>GET /api/overview</code></td><td>open</td><td>Banner, counts and vitals for the dashboard.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>open</td><td>Incident list.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
@@ -1736,14 +1778,16 @@ auth:
           <h4>"this is the address from the example, put your own topic here" or "this is still the address from the example, put your own here"</h4>
           <p>A notifier still holds an address from an example or from the docs. The first text is for ntfy, the second for everything else. Put your own there. For ntfy.sh, run <code>monaitoring gen-token --topic</code>. See <a href="#cfg-notify">notify</a> for the refused values. If you already ran with such a topic, pick a new one: others could read your alerts.</p>
           <h4>No pushes arrive</h4>
-          <p>Look at the overview page or <code>GET /api/health</code>: a notifier that is not working is named there with its error. Then use <b>Send test notification</b>. <code>degraded</code> with a count of failed notifications means messages were given up after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
+          <p>Look at the overview page or <code>GET /api/health</code>: a notifier that is not working is named there with its error. Then use <b>Send test notification</b>. <code>degraded</code> with "2 notifications via ntfy were given up on" means these messages were given up, usually after 24 hours of retries; it names the notifiers. Fix the notifier and use <b>Send test</b>: when the test gets through, the count is cleared. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
           <h4>The log says "notifications via ... are not getting through" or "... was refused"</h4>
-          <p>That notifier does not work just now; the brackets say why. The others go on. Its messages are kept and go out when it works again, which the log says too (<code>work again</code>). The line comes at most once an hour. "Was refused" is a single no, for example a 404 while a proxy restarts; it is tried again in 30 s. "Sent in a short form" means the service refused the words of a message: you got its title, and the rest is on the incident page. The name is the <code>type</code> and the position in <code>notify</code>, counted from 0 (<code>ntfy:0</code>).</p>
+          <p>That notifier does not work just now; the brackets say why. The others go on. Its messages are kept and go out when it works again, which the log says too (<code>work again</code>). The line comes at most once an hour. "Was refused" is a single no, for example a 404 while a proxy restarts; it is tried again in 30 s. "Sent in a short form" means the service refused the words of a message: you got its title, and the rest is on the incident page. The name is the entry's <code>name</code>, or its <code>type</code> (<code>ntfy</code>, <code>ntfy-2</code>); see <a href="#notifier-names">Names</a>.</p>
           <p>"an earlier message is still hanging": an email or Apprise send has not ended. An email session is cut off by monaitoring; a name lookup or a connection attempt ends by itself. Apprise cannot be cut off: if a service keeps its answer open for ever, that one Apprise notifier sends nothing more until you restart monaitoring.</p>
           <h4>No push after a reboot or <code>nixos-rebuild switch</code></h4>
           <p>That is the <a href="#settle">settle period</a>: 15 minutes after a boot, 5 after a switch. The dashboard banner says when notifications resume; what is still failing then arrives in one summary. Shorten it with <code>settle.boot_s</code> / <code>rebuild_s</code>, send critical incidents at once with <code>settle.notify_critical</code>, or turn it off with <code>settle.enabled: false</code>.</p>
           <h4>Rebuilds are not noticed (only boots)</h4>
           <p>The service cannot read <code>/run/current-system</code> or <code>/nix/var/nix/profiles</code>: in a container, mount <code>/nix/var/nix/profiles</code> read-only. <code>GET /api/host-events</code> lists what was seen. <code>nixos-rebuild boot</code> is deliberately not an event.</p>
+          <h4>The incident page says a push was "cancelled"</h4>
+          <p>The message was waiting when you changed <code>notify</code>, and its notifier is gone, or monaitoring could not tell which entry took over. Nothing else to do; give each entry a <a href="#notifier-names">name</a> so that it follows the next change.</p>
           <h4>A notifier test fails</h4>
           <p>A failed test changes nothing; a test that arrives sends the waiting messages at once. The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
           <h4>A page stays open in PagerDuty or another on-call tool</h4>

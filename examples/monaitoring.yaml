@@ -11,6 +11,7 @@
 ## `monaitoring gen-token --topic` and subscribe to it in the ntfy app.
 #notify:
 #  - type: ntfy
+#    #name: phone                       # shown in Settings and logs; default: the type (ntfy)
 #    url: https://ntfy.sh/your-topic   # your own topic; the example one is refused
 #    #base_url: https://monaitoring.example.org   # makes pushes open the incident page
 #    #token: tk_...                                # ntfy access token, for servers with deny-all access

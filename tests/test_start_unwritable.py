@@ -46,7 +46,7 @@ async def test_the_start_warns_once_and_goes_on_when_it_can(
         assert len(bodies) == 1 and b"unable to open database file" in bodies[0]
         (tmp_path / "monaitoring.db").rmdir()
         store, told = await asyncio.wait_for(task, 5)
-    assert list(told) == ["ntfy:0"]  # the running monitor owes it the all-clear
+    assert list(told) == ["ntfy"]  # the running monitor owes it the all-clear
     assert store.recovered_at is not None
     store.close()
 
@@ -97,7 +97,7 @@ async def test_waiting_pushes_of_an_older_version_are_cleaned_before_the_start(
         ts=utcnow(),
         kind="opened",
         priority="default",
-        notifier="ntfy:0",
+        notifier="ntfy",
         title=title,
         body="major",
         payload={"title": title},

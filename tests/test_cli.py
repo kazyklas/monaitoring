@@ -229,7 +229,7 @@ async def test_108_health_fails_when_degraded_or_down(
     path = tmp_path / "c.yaml"
     async with live_server(config) as live:
         path.write_text(f"server:\n  port: {live.url.rsplit(':', 1)[1]}\n")
-        monkeypatch.setattr(live.monitor.store, "notification_counts", lambda: (0, 1))
+        monkeypatch.setattr(live.monitor.store, "given_up", lambda: {"ntfy": 1})
         assert await health_exit(path) == 1
         assert "503" in capsys.readouterr().err
     assert await health_exit(path) == 1  # the server is gone

@@ -1,17 +1,25 @@
+import asyncio
 import json
+import os
+import sqlite3
+import subprocess
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
-from monaitoring.app import Monitor
+from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, NotifierConfig, NotifyRules, ServerConfig
 from monaitoring.engine import Engine, Event, EventKind
-from monaitoring.models import Severity, Signal, SignalStatus
+from monaitoring.models import Severity, Signal, SignalStatus, utcnow
+from monaitoring.notifier_ids import known_notifiers
 from monaitoring.notifiers import Outbox, build_notifiers, render
 from monaitoring.notifiers.smtp import EmailNotifier
-from monaitoring.store import Store
+from monaitoring.store import MIGRATIONS, Store
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -280,3 +288,442 @@ async def test_ntfy_email_and_webhook_bodies_are_clean(
     for body in sent:
         assert password not in body
         assert "nightly" in body
+
+
+async def test_a_replaced_notifier_does_not_keep_health_red(tmp_path: Path) -> None:
+    """Issue #35: Slack answers 404, the entry is changed to ntfy, the alerts arrive."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404 if request.url.host == "slack.test" else 200)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    def config(notify: dict[str, str]) -> Config:
+        return Config.model_validate(
+            {
+                "server": {"state_dir": str(tmp_path)},
+                "notify": [notify],
+                "heartbeat": {"url": "https://beat.test/ping"},
+            }
+        )
+
+    async def alert(monitor: Monitor, subject: str) -> None:
+        await monitor.emit(
+            Signal(
+                source="probe",
+                subject=subject,
+                status=SignalStatus.FAILING,
+                message="HTTP 503",
+                severity=Severity.MAJOR,
+                ts=utcnow(),
+            )
+        )
+
+    old = config({"type": "slack", "url": "https://slack.test/hook"})
+    app = create_app(old, start_background=False, http_client=client)
+    async with app.router.lifespan_context(app):
+        monitor: Monitor = app.state.monitor
+        await alert(monitor, "one")
+        await monitor.outbox.deliver_pending(utcnow())
+        # Given up, as after a day of retries.
+        await monitor.outbox.deliver_pending(utcnow() + timedelta(days=2))
+        assert monitor.store.notification_counts()[1] == 1
+
+    new = config({"type": "ntfy", "url": "https://ntfy.test/topic"})
+    app = create_app(new, start_background=False, http_client=client)
+    async with app.router.lifespan_context(app):
+        monitor = app.state.monitor
+        await alert(monitor, "two")
+        await monitor.outbox.deliver_pending(utcnow())
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            health = await http.get("/api/health")
+        assert health.status_code == 200, health.text
+        assert await monitor.heartbeat_once()
+
+
+# -- names, and messages that follow their notifier across config changes (issue #35) -----
+
+
+def topic(path: str, **kw: object) -> dict[str, object]:
+    return {"type": "ntfy", "url": f"https://ntfy.test/{path}", **kw}
+
+
+class Sent:
+    """What arrived where: (ntfy topic or host, title)."""
+
+    def __init__(self) -> None:
+        self.got: list[tuple[str, str]] = []
+        self.broken: set[str] = set()
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self))
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        where = body.get("topic", request.url.host)
+        if where in self.broken:
+            return httpx.Response(404)
+        self.got.append((where, body.get("title", "")))
+        return httpx.Response(200)
+
+
+@asynccontextmanager
+async def started(
+    state: Path, sent: Sent, *notify: dict[str, object], **kw: object
+) -> AsyncIterator[Monitor]:
+    """One run of monaitoring on the database in `state`."""
+    config = Config.model_validate({"server": {"state_dir": str(state)}, "notify": notify})
+    app = create_app(config, start_background=False, http_client=sent.client, **kw)  # type: ignore[arg-type]
+    async with app.router.lifespan_context(app):
+        yield app.state.monitor
+
+
+def queue(store: Store, notifier: str, title: str) -> int:
+    return store.enqueue_notification(
+        incident_id=None,
+        ts=utcnow(),
+        kind="digest",
+        priority="low",
+        notifier=notifier,
+        title=title,
+        body="b",
+        payload={},
+    )
+
+
+def states(store: Store) -> list[tuple[str, str, str]]:
+    query = "SELECT title, notifier, state FROM notifications ORDER BY id"
+    return [tuple(r) for r in store._all(query)]
+
+
+A, B = topic("a"), topic("b")
+
+
+@pytest.mark.parametrize(
+    ("after", "arrives"),
+    [
+        pytest.param([A, B], {("a", "for-a"), ("b", "for-b")}, id="unchanged"),
+        pytest.param([B, A], {("a", "for-a"), ("b", "for-b")}, id="places changed"),
+        pytest.param([B], {("b", "for-b")}, id="first removed"),
+        pytest.param([topic("a2"), B], {("a2", "for-a"), ("b", "for-b")}, id="one corrected"),
+        pytest.param([B, topic("a2")], {("a2", "for-a"), ("b", "for-b")}, id="corrected, moved"),
+        pytest.param(
+            [topic("a2"), topic("b2")], {("a2", "for-a"), ("b2", "for-b")}, id="server moved"
+        ),
+        pytest.param([topic("b2")], set(), id="one removed, other corrected"),
+        pytest.param(
+            [B, topic("a", name="phone")], {("a", "for-a"), ("b", "for-b")}, id="named and moved"
+        ),
+        pytest.param([], set(), id="none left"),
+    ],
+)
+async def test_waiting_messages_follow_their_notifier(
+    tmp_path: Path, after: list[dict[str, object]], arrives: set[tuple[str, str]]
+) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A, B) as monitor:
+        queue(monitor.store, "ntfy", "for-a")
+        queue(monitor.store, "ntfy-2", "for-b")
+    async with started(tmp_path, sent, *after) as monitor:
+        await monitor.outbox.deliver_pending()
+        assert set(sent.got) == arrives and len(sent.got) == len(arrives)
+        cancelled = {t for t, _, state in states(monitor.store) if state == "cancelled"}
+        assert cancelled == {"for-a", "for-b"} - {title for _, title in arrives}
+        assert monitor.store.notification_counts() == (0, 0)
+
+
+async def test_a_removed_notifier_stays_cancelled_and_its_name_is_free(tmp_path: Path) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A) as monitor:
+        monitor.store.mark_failed_attempt(queue(monitor.store, "ntfy", "lost"), "HTTP 404", None)
+        queue(monitor.store, "ntfy", "waiting")
+        assert monitor.store.notification_counts() == (1, 1)
+    async with started(tmp_path, sent) as monitor:
+        assert monitor.store.notification_counts() == (0, 0)
+    async with started(tmp_path, sent, A) as monitor:  # the old list again
+        await monitor.outbox.deliver_pending()
+        assert sent.got == [] and monitor.store.notification_counts() == (0, 0)
+        assert states(monitor.store) == [
+            ("lost", "ntfy (removed)", "failed"),
+            ("waiting", "ntfy (removed)", "cancelled"),
+        ]
+
+
+async def test_a_name_given_later_takes_the_history_along(tmp_path: Path) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A) as monitor:
+        monitor.store.mark_failed_attempt(queue(monitor.store, "ntfy", "lost"), "HTTP 404", None)
+    async with started(tmp_path, sent, topic("a", name="phone")) as monitor:
+        assert states(monitor.store) == [("lost", "phone", "failed")]
+        assert monitor.store.notification_counts() == (0, 1)
+    # The name stays with a new address, also next to a new entry of the same type.
+    async with started(tmp_path, sent, B, topic("a2", name="phone")) as monitor:
+        assert states(monitor.store) == [("lost", "phone", "failed")]
+
+
+async def test_the_same_topic_twice(tmp_path: Path) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A, A) as monitor:
+        queue(monitor.store, "ntfy", "first")
+        queue(monitor.store, "ntfy-2", "second")
+    async with started(tmp_path, sent, A, A) as monitor:
+        assert [n for _, n, _ in states(monitor.store)] == ["ntfy", "ntfy-2"]
+        await monitor.outbox.deliver_pending()
+        assert sorted(sent.got) == [("a", "first"), ("a", "second")]
+
+
+@pytest.mark.parametrize("key", ["gone", "unusable"])
+async def test_without_the_key_file_it_still_starts_and_matches_in_order(
+    tmp_path: Path, key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A, B) as monitor:
+        queue(monitor.store, "ntfy", "for-a")
+        queue(monitor.store, "ntfy-2", "for-b")
+    path = tmp_path / "notifier-key"
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.unlink()
+    if key == "unusable":
+        path.mkdir()
+    async with started(tmp_path, sent, A, B) as monitor:
+        await monitor.outbox.deliver_pending()
+        assert sorted(sent.got) == [("a", "for-a"), ("b", "for-b")]
+    assert ("notifier-key" in caplog.text and "cannot use" in caplog.text) == (key == "unusable")
+
+
+async def test_a_second_start_writes_nothing_and_no_address_is_stored(tmp_path: Path) -> None:
+    notify = [topic("private-topic"), {"type": "slack", "url_file": str(tmp_path / "missing")}]
+    config = Config.model_validate({"notify": notify})
+    store = Store(tmp_path / "m.db")
+    store.sync_notifiers(known_notifiers(config.notify, tmp_path))
+    before = store._conn.total_changes
+    store.sync_notifiers(known_notifiers(config.notify, tmp_path))
+    assert store._conn.total_changes == before
+    dump = "\n".join(store._conn.iterdump())
+    assert "private-topic" not in dump and "ntfy.test" not in dump and "missing" not in dump
+
+
+def database_of_the_version_before(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:10]:
+        conn.executescript(step)
+    conn.execute("PRAGMA user_version=10")
+    now = utcnow().isoformat()
+    warning = json.dumps({"notifier": "slack:1"})
+    for title, notifier, state, kind, payload in [
+        ("ntfy sent", "ntfy:0", "sent", "digest", "{}"),
+        ("ntfy failed", "ntfy:0", "failed", "digest", "{}"),
+        ("ntfy waiting", "ntfy:0", "pending", "digest", "{}"),
+        ("slack sent", "slack:1", "sent", "digest", "{}"),
+        ("slack failed", "slack:1", "failed", "digest", "{}"),
+        ("slack waiting", "slack:1", "pending", "digest", "{}"),
+        ("Alerts to slack:1 are not arriving", "ntfy:0", "pending", "channel_failing", warning),
+    ]:
+        conn.execute(
+            "INSERT INTO notifications(ts,kind,priority,notifier,title,body,payload,state,"
+            "next_attempt_at) VALUES (?,?,'low',?,?,'b',?,?,?)",
+            (now, kind, notifier, title, payload, state, now),
+        )
+    conn.commit()
+    conn.close()
+
+
+SLACK = {"type": "slack", "url": "https://slack.test/hook"}
+
+
+async def test_rows_of_an_older_version_get_the_new_names_once(tmp_path: Path) -> None:
+    database_of_the_version_before(tmp_path / "monaitoring.db")
+    sent = Sent()
+    async with started(tmp_path, sent, A, SLACK) as monitor:
+        assert {(n, s) for t, n, s in states(monitor.store) if t.startswith("slack")} == {
+            ("slack", "sent"),
+            ("slack", "failed"),
+            ("slack", "pending"),
+        }
+        assert {n for t, n, _ in states(monitor.store) if not t.startswith("slack")} == {"ntfy"}
+        [warning] = [r for r in monitor.store._all("SELECT * FROM notifications WHERE id=7")]
+        assert warning["title"] == "Alerts to slack are not arriving"
+        assert json.loads(warning["payload"]) == {"notifier": "slack"}
+        assert monitor.store.has_channel_warning("slack", utcnow() - timedelta(days=1))
+        assert monitor.store.notification_counts()[1] == 2  # newer than the last sent ones
+    # Once only: a later start does not read the old positions again.
+    async with started(tmp_path, sent, SLACK, A) as monitor:
+        assert monitor.store.notification_counts()[1] == 2
+
+
+async def test_old_rows_of_a_replaced_entry_are_cancelled(tmp_path: Path) -> None:
+    database_of_the_version_before(tmp_path / "monaitoring.db")
+    sent = Sent()
+    async with started(tmp_path, sent, A, topic("b")) as monitor:  # slack is now ntfy
+        got = {t: (n, s) for t, n, s in states(monitor.store)}
+        assert got["slack waiting"] == ("slack:1 (removed)", "cancelled")
+        assert got["slack failed"] == ("slack:1 (removed)", "failed")
+        assert got["Alerts to slack:1 are not arriving"] == ("ntfy", "cancelled")
+        assert monitor.store.notification_counts()[1] == 1  # only the ntfy one
+
+
+async def test_a_full_disk_at_the_start_holds_delivery_back(tmp_path: Path) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A, B) as monitor:
+        queue(monitor.store, "ntfy", "for-a")
+    store = Store(tmp_path / "monaitoring.db")
+    store._conn.execute("PRAGMA query_only=1")
+    async with started(tmp_path, sent, B, A, store=store) as monitor:
+        with pytest.raises(sqlite3.OperationalError):
+            await monitor.outbox.deliver_pending()
+        with pytest.raises(sqlite3.OperationalError):
+            monitor.outbox.enqueue_message(
+                kind="digest", title="t", body="b", priority="low", payload={}
+            )
+        assert sent.got == [] and states(store) == [("for-a", "ntfy", "pending")]
+        store._conn.execute("PRAGMA query_only=0")
+        await monitor.outbox.deliver_pending()
+        assert sent.got == [("a", "for-a")]
+
+
+KILLED_IN_THE_MIDDLE = """
+import os, sys
+from pathlib import Path
+from monaitoring.config import Config
+from monaitoring.notifier_ids import known_notifiers
+from monaitoring.store import Store
+
+state = Path(sys.argv[1])
+notify = [{"type": "ntfy", "url": "https://ntfy.test/" + t} for t in ("b", "a")]
+store = Store(state / "monaitoring.db")
+store._conn.set_trace_callback(
+    lambda sql: os._exit(9) if sql.startswith("DELETE FROM notifiers") else None
+)
+store.sync_notifiers(known_notifiers(Config.model_validate({"notify": notify}).notify, state))
+"""
+
+
+async def test_a_kill_during_the_start_changes_nothing(tmp_path: Path) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A, B) as monitor:
+        queue(monitor.store, "ntfy", "for-a")
+        queue(monitor.store, "ntfy-2", "for-b")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    command = [sys.executable, "-c", KILLED_IN_THE_MIDDLE, str(tmp_path)]
+    done = await asyncio.to_thread(subprocess.run, command, env=env, timeout=60, check=False)
+    assert done.returncode == 9
+    async with started(tmp_path, sent, B, A) as monitor:
+        await monitor.outbox.deliver_pending()
+        assert sorted(sent.got) == [("a", "for-a"), ("b", "for-b")]
+
+
+async def test_send_test_ends_what_was_given_up(tmp_path: Path) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A) as monitor:
+        later = queue(monitor.store, "ntfy", "still waiting")
+        monitor.store.mark_failed_attempt(queue(monitor.store, "ntfy", "lost"), "HTTP 404", None)
+        assert monitor.store.notification_counts()[1] == 1
+        rows = len(states(monitor.store))
+        monitor.outbox.note_success("ntfy")
+        assert monitor.store.notification_counts()[1] == 0
+        assert len(states(monitor.store)) == rows  # no made-up row
+    async with started(tmp_path, sent, A) as monitor:  # also after a restart
+        assert monitor.store.notification_counts()[1] == 0
+        # A failure after the test counts, also of a message that was queued before it.
+        monitor.store.mark_failed_attempt(later, "HTTP 404", None)
+        assert monitor.store.notification_counts()[1] == 1
+
+
+@pytest.mark.parametrize("kept", [True, False])
+async def test_a_warning_follows_the_notifier_it_is_about(tmp_path: Path, kept: bool) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, A, B) as monitor:
+        store = monitor.store
+        store.enqueue_notification(
+            incident_id=None,
+            ts=utcnow(),
+            kind="channel_failing",
+            priority="default",
+            notifier="ntfy",
+            title="Alerts to ntfy-2 are not arriving",
+            body="It is sent when ntfy-2 works again.",
+            payload={"notifier": "ntfy-2"},
+        )
+    async with started(tmp_path, sent, A, *([topic("b", name="phone")] if kept else [])) as monitor:
+        [row] = monitor.store._all("SELECT * FROM notifications")
+        yesterday = utcnow() - timedelta(days=1)
+        if kept:  # no second warning on the same day
+            assert row["title"] == "Alerts to phone are not arriving"
+            assert row["body"] == "It is sent when phone works again."
+            assert monitor.store.has_channel_warning("phone", yesterday)
+        else:
+            assert row["state"] == "cancelled"
+            assert not monitor.store.has_channel_warning("ntfy-2", yesterday)
+
+
+async def test_a_fixed_address_and_a_test_message_recover_health(tmp_path: Path) -> None:
+    sent = Sent()
+    sent.broken.add("typo")
+    async with started(tmp_path, sent, topic("typo")) as monitor:
+        queue(monitor.store, "ntfy", "lost")
+        await monitor.outbox.deliver_pending(utcnow())
+        await monitor.outbox.deliver_pending(utcnow() + timedelta(days=2))
+        assert monitor.store.notification_counts() == (0, 1)
+    config = Config.model_validate({"server": {"state_dir": str(tmp_path)}, "notify": [A]})
+    app = create_app(config, start_background=False, http_client=sent.client)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            assert (await http.get("/api/health")).status_code == 503
+            token = (tmp_path / "admin-token").read_text().strip()
+            auth = {"Authorization": f"Bearer {token}"}
+            test = await http.post("/api/notify/test", headers=auth)
+            assert test.json() == [{"notifier": "ntfy", "ok": True, "error": None}]
+            assert (await http.get("/api/health")).status_code == 200
+
+
+ALICE = topic("a", name="alice")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "arrives"),
+    [
+        pytest.param(ALICE, topic("x", name="bob"), [], id="another name"),
+        pytest.param(ALICE, topic("x"), [], id="name dropped"),
+        pytest.param(A, topic("x", name="phone"), [("x", "waiting")], id="name added"),
+    ],
+)
+async def test_a_chosen_name_says_which_channel_it_is(
+    tmp_path: Path,
+    before: dict[str, object],
+    after: dict[str, object],
+    arrives: list[tuple[str, str]],
+) -> None:
+    sent = Sent()
+    async with started(tmp_path, sent, before) as monitor:
+        queue(monitor.store, str(before.get("name", "ntfy")), "waiting")
+    async with started(tmp_path, sent, after) as monitor:
+        await monitor.outbox.deliver_pending()
+        assert sent.got == arrives
+        [(_, _, state)] = states(monitor.store)
+        assert state == ("sent" if arrives else "cancelled")
+
+
+async def test_what_was_given_up_is_named(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    config = Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "notify": [A, topic("b", name="phone")],
+            "heartbeat": {"url": "https://beat.test/ping"},
+        }
+    )
+    app = create_app(config, start_background=False, http_client=Sent().client)
+    async with app.router.lifespan_context(app):
+        monitor: Monitor = app.state.monitor
+        for name in ("phone", "ntfy", "phone"):
+            monitor.store.mark_failed_attempt(queue(monitor.store, name, "lost"), "no", None)
+        assert monitor.store.given_up() == {"ntfy": 1, "phone": 2}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            health = (await http.get("/api/health")).json()
+        assert health["notifications_failed"] == 3
+        assert health["reason"] == "3 notifications via ntfy, phone were given up on"
+        assert not await monitor.heartbeat_once()
+        assert "3 notification(s) via ntfy, phone could not be delivered" in caplog.text
+        monitor.send_digest(utcnow())
+        [digest] = monitor.store.list_digests()
+        assert "3 notifications via ntfy, phone could not be delivered" in digest["body"]
