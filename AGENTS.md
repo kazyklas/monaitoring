@@ -357,9 +357,10 @@ why anything that looks relevant was skipped. The PR template
       validator; secrets as `*_file` keys); the class in `notifiers/oncall.py` (an on-call
       tool: `pages = True`, trigger/resolve by `incident_key()`), `notifiers/chat.py` or its
       own module, and its `build_notifiers` entry in `notifiers/__init__.py`. Failures raise
-      `NotifierError` through `check_response()` / `safe_detail()`, so 4xx is permanent,
-      5xx and 429 are retried with `Retry-After`, and the URL/token never appears in logs,
-      errors or the API.
+      `NotifierError` through `check_response()` / `safe_detail()`, so a 4xx is a refusal
+      (`refused=True`: the message is kept and the channel rests in a slower rhythm; never
+      drop a message for one answer), 5xx and 429 are retried with `Retry-After`, and the
+      URL/token never appears in logs, errors or the API.
 - [ ] Tests in `tests/test_notifier_integrations.py` (or `tests/test_notifiers.py` for the
       outbox): payload shape, trigger/resolve keys, error classification, no secret in errors.
 - [ ] Docs `#notifiers` (table and example), `#cfg-notify` and troubleshooting; the

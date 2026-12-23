@@ -136,6 +136,14 @@ export interface Vitals {
   pressure: Pressure | null;
 }
 
+/** A channel that is not working: 3 or more tries failed over 5 minutes, nothing got through. */
+export interface FailingNotifier {
+  notifier: string;
+  error: string;
+  since: string;
+  waiting: number;
+}
+
 export interface Overview {
   host: string;
   version: string;
@@ -146,6 +154,7 @@ export interface Overview {
   services: Service[];
   vitals: Vitals | null;
   diagnosis_enabled: boolean;
+  failing: FailingNotifier[];
 }
 
 export interface EvidenceItem {
@@ -305,6 +314,7 @@ export interface Settings {
   retention: Record<string, number>;
   probes: { name: string; severity: Severity; expect_status: number | null }[];
   notifiers: { name: string; type: string; min_severity: Severity }[];
+  failing: FailingNotifier[];
   apps: { name: string; max_severity: Severity; rate_limit_per_min: number }[];
   models: Record<string, ModelInfo | null>;
   tier2_budget: number | null;

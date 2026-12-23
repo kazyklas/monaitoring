@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, getToken, setToken } from "@/lib/api";
@@ -7,7 +8,8 @@ import { useLiveQuery } from "@/lib/live";
 import type { Settings } from "@/lib/types";
 
 export function SettingsPage() {
-  const { data, error, reload } = useLiveQuery<Settings>("/api/settings", ["incident"]);
+  // "vitals" comes every 15 s: a channel starts to count as broken without any other event.
+  const { data, error, reload } = useLiveQuery<Settings>("/api/settings", ["incident", "vitals"]);
   const [token, setTok] = useState(getToken());
   const [saved, setSaved] = useState(false);
   const [test, setTest] = useState<string | null>(null);
@@ -48,7 +50,7 @@ export function SettingsPage() {
 
   const row = "flex justify-between gap-4 border-t border-border py-1.5 text-sm first:border-0";
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader>
           <CardTitle>This browser</CardTitle>
@@ -110,6 +112,9 @@ export function SettingsPage() {
             </div>
           ))}
           {data.notifiers.length === 0 && <p className="text-sm text-fg-2">None configured.</p>}
+          <div className="mt-2 empty:hidden">
+            <FailingChannels failing={data.failing} inSettings />
+          </div>
           {test && <pre className="mt-2 text-xs whitespace-pre-wrap text-fg-2">{test}</pre>}
         </CardContent>
       </Card>

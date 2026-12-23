@@ -43,7 +43,7 @@ from monaitoring.notifiers import (
     AppriseNotifier,
     GotifyNotifier,
     Message,
-    is_permanent,
+    is_refusal,
 )
 from monaitoring.store import MIGRATIONS, Store
 
@@ -603,7 +603,7 @@ async def test_gotify_sends_token_in_a_header(tmp_path: Path) -> None:
     assert body["extras"]["client::notification"]["click"]["url"] == "https://m.example/incidents/7"
 
 
-async def test_apprise_missing_is_a_permanent_error(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_apprise_missing_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
 
     real = importlib.import_module
@@ -617,7 +617,7 @@ async def test_apprise_missing_is_a_permanent_error(monkeypatch: pytest.MonkeyPa
     n = AppriseNotifier("apprise:0", NotifierConfig(type="apprise", urls=["tgram://x/y"]))
     with pytest.raises(Exception) as err:
         await n.send(_msg())
-    assert is_permanent(err.value)
+    assert is_refusal(err.value)
 
 
 def test_notifier_config_validation() -> None:

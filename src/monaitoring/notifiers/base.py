@@ -58,25 +58,33 @@ class NotifierError(Exception):
     a raw response that could echo one.
 
     `channel` says the trouble is with the service or the way to it, not with this message:
-    the whole channel then rests.
+    the whole channel then rests. `refused` says the service (or our setup of it) said no,
+    and not "later": the message is kept and the channel rests too, in a slower rhythm.
+    `final` says that no later try can change anything, so the message is given up.
     """
 
     def __init__(
         self,
         message: str,
         *,
-        permanent: bool = False,
+        refused: bool = False,
+        final: bool = False,
+        status: int | None = None,
         retry_after: float | None = None,
         channel: bool = False,
     ) -> None:
         super().__init__(message)
-        self.permanent = permanent
+        self.refused = refused
+        self.final = final
+        self.status = status
         self.retry_after = retry_after
         self.channel = channel
 
 
-PERMANENT_STATUSES = range(400, 500)
+REFUSED_STATUSES = range(400, 500)
 RETRYABLE_CLIENT_STATUSES = {408, 425, 429}
+# Refusals that are about the address or the key, not about what the message says.
+ADDRESS_STATUSES = {401, 403, 404, 405, 407, 410}
 
 _URL = re.compile(r"\S+://\S+")
 _TOKENISH = re.compile(r"[A-Za-z0-9_\-+/=]{24,}")
@@ -121,19 +129,19 @@ def check_response(
     detail: str = "",
     retry_after: float | None = None,
 ) -> None:
-    """Raise a NotifierError for a non-2xx reply: 4xx is permanent (bad key, bad chat id,
-    deleted webhook) except 408/425/429; 5xx and network trouble are retried."""
+    """Raise a NotifierError for a non-2xx reply: 4xx is a refusal (bad key, bad chat id,
+    a proxy whose backend restarts) except 408/425/429, which mean "later", like 5xx."""
     if resp.is_success:
         return
     code = resp.status_code
-    permanent = code in PERMANENT_STATUSES and code not in RETRYABLE_CLIENT_STATUSES
+    refused = code in REFUSED_STATUSES and code not in RETRYABLE_CLIENT_STATUSES
     wait = (
         retry_after
         if retry_after is not None
         else parse_retry_after(resp.headers.get("Retry-After"))
     )
     text = f"HTTP {code}" + (f": {detail}" if detail else "")
-    raise NotifierError(text, permanent=permanent, retry_after=wait, channel=not permanent)
+    raise NotifierError(text, refused=refused, status=code, retry_after=wait, channel=not refused)
 
 
 def json_or_empty(resp: httpx.Response) -> dict[str, Any]:
@@ -151,6 +159,8 @@ def click_url(base_url: str | None, message: Message) -> str | None:
     base = base_url.rstrip("/")
     if message.kind == "digest":
         return f"{base}/digest"
+    if message.kind == "channel_failing":
+        return f"{base}/settings"
     if message.incident_id:
         return f"{base}/incidents/{message.incident_id}"
     return base
@@ -218,8 +228,7 @@ def escape_markup(text: str) -> str:
 def truncate_escaped(text: str, limit: int) -> str:
     """`truncate`, but on the plain text and before the escaping: the cut never falls
     inside an entity like `&lt;` or inside a tag (Telegram answers such a message with a
-    400, which counts as permanent, and the alert is dropped), and the escaped result
-    stays within `limit` characters."""
+    400, a refusal), and the escaped result stays within `limit` characters."""
     if limit < 1:
         return ""
     escaped = escape_markup(text)

@@ -39,6 +39,7 @@ from prometheus_client.process_collector import ProcessCollector
 from prometheus_client.registry import Collector
 
 from . import __version__
+from .models import utcnow
 
 if TYPE_CHECKING:
     from .app import Monitor
@@ -302,6 +303,17 @@ class StateCollector(Collector):
             value=failed,
         )
 
+        broken = {name for name, *_ in m.outbox.failing(utcnow())}
+        failing = GaugeMetricFamily(
+            "monaitoring_notifier_failing",
+            "1 while a notifier is not working: at least 3 tries failed over 5 minutes or "
+            "more and nothing got through (/api/health reports degraded); else 0.",
+            labels=["notifier"],
+        )
+        for name in m.outbox.notifiers:
+            failing.add_metric([name], 1 if name in broken else 0)
+        yield failing
+
         yield GaugeMetricFamily(
             "monaitoring_diagnoses_in_progress",
             "AI investigations running right now.",
@@ -334,8 +346,6 @@ class StateCollector(Collector):
 
         esc = cfg.models.escalation
         if esc is not None and 2 in m.diagnoser.tiers:
-            from .models import utcnow
-
             yield GaugeMetricFamily(
                 "monaitoring_escalation_daily_budget",
                 "Tier 2 runs allowed per UTC day (models.escalation.daily_budget).",

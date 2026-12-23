@@ -134,16 +134,6 @@ async def test_gives_up_after_the_delivery_ttl_and_stays_given_up() -> None:
     assert await box.deliver_pending(T0 + timedelta(hours=3)) == 0
 
 
-async def test_client_errors_fail_at_once_instead_of_blocking_for_a_day() -> None:
-    store = Store(":memory:")
-    box = outbox(
-        store, [cfg("webhook", "https://hook.example/gone")], lambda r: httpx.Response(404)
-    )
-    box.enqueue(opened(store), T0)
-    await box.deliver_pending(T0)
-    assert store.notifications_for(1)[0].state == "failed"
-
-
 async def test_rate_limit_and_timeout_statuses_are_still_retried() -> None:
     store = Store(":memory:")
     box = outbox(store, [cfg("webhook", "https://hook.example/x")], lambda r: httpx.Response(429))

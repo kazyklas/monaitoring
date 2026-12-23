@@ -209,9 +209,9 @@ class TelegramNotifier(_Chat):
         # Telegram counts the 4096 characters after the markup is parsed (an entity like
         # `&lt;` counts as one), so the plain text is cut to the room that is left — the
         # plain title, the plain link text and the two line breaks — and escaped after
-        # it: a cut inside `&lt;` or inside a tag makes Telegram answer 400, which
-        # counts as permanent, and the alert is dropped. The escaped form on the wire
-        # may be longer; the link address is markup and is not counted.
+        # it: a cut inside `&lt;` or inside a tag makes Telegram answer 400, a refusal.
+        # The escaped form on the wire may be longer; the link address is markup and is
+        # not counted.
         room = 4096 - len(title) - len(link) - 2
         text = f"<b>{escape_markup(title)}</b>\n{escape_markup(truncate(message.body, room))}"
         if click:
@@ -240,7 +240,7 @@ class TelegramNotifier(_Chat):
         if data.get("ok") is False:
             raise NotifierError(
                 safe_detail(data.get("description"), self.cfg.secrets()) or "rejected",
-                permanent=True,
+                refused=True,
             )
 
 
