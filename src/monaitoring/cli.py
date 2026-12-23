@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import http.client
 import json
 import logging
 import os
+import re
 import secrets
 import string
 import sys
@@ -19,6 +22,9 @@ from . import __version__
 from .config import Config, ConfigError, load_config, load_server_address
 
 DEFAULT_URL = "http://127.0.0.1:9130"
+MAX_REASON = 300  # characters of the server's answer in the error of `report`
+
+log = logging.getLogger(__name__)
 
 
 def server_config(app: Any, config: Config, *, port: int | None = None) -> Any:
@@ -62,21 +68,38 @@ def _run(args: argparse.Namespace) -> int:
 
     import uvicorn
 
+    from . import listener
     from .app import create_app
     from .storage_alarm import open_store
 
     configure_logging()
     config = load_config(args.config)
     try:
-        store, told = asyncio.run(open_store(config))
-    except asyncio.CancelledError:
-        return 0  # stopped while waiting for a database that can be written
-    app = create_app(config, store=store, told=told, watchdog=watchdog)
-    uvicorn.Server(server_config(app, config)).run()
+        # Before the database and the monitor: a port that is taken ends the start at once.
+        sockets = listener.open_sockets(config.server)
+        try:
+            try:
+                store, told = asyncio.run(open_store(config))
+            except asyncio.CancelledError:
+                return 0  # stopped while waiting for a database that can be written
+            try:
+                listener.start_listening(sockets)
+            except listener.ListenError:
+                store.close()
+                raise
+            log.info("dashboard and API: %s", " and ".join(listener.urls(sockets)))
+            app = create_app(config, store=store, told=told, watchdog=watchdog)
+            uvicorn.Server(server_config(app, config)).run(sockets=sockets)
+        finally:
+            listener.close(sockets)
+    except listener.ListenError as exc:
+        print(f"monaitoring: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
 def _check_config(args: argparse.Namespace) -> int:
+    from . import listener
     from .nixos_repo import NO_GIT, git_available  # lazy: `report` must stay light
 
     config = load_config(args.config)
@@ -85,6 +108,8 @@ def _check_config(args: argparse.Namespace) -> int:
         # job, a shell without the unit's PATH), and the config itself is valid.
         print(f"monaitoring: warning: nixos.enabled: {NO_GIT}", file=sys.stderr)
     _report_redact_files(config)
+    for problem in listener.problems(config.server):
+        print(f"monaitoring: warning: {problem}", file=sys.stderr)
     print("config ok")
     return 0
 
@@ -151,16 +176,13 @@ def _config_url(path: Path, command: str) -> str:
     except ConfigError as exc:
         print(f"monaitoring {command}: {exc}; trying {DEFAULT_URL}", file=sys.stderr)
         return DEFAULT_URL
-    host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(server.listen, server.listen)
-    host = f"[{host}]" if ":" in host else host
-    return f"http://{host}:{server.port}"
+    return server.local_url()
 
 
 def _health(args: argparse.Namespace) -> int:
     """Exit 0 when the local monitor answers `ok`: the container image's HEALTHCHECK."""
     base = _config_url(args.config, "health") if args.config else DEFAULT_URL
-    # `localhost` is always an allowed Host; a specific listen address need not be.
-    request = urllib.request.Request(f"{base}/api/health", headers={"Host": "localhost"})
+    request = urllib.request.Request(f"{base}/api/health")
     # No proxy: Podman passes the host's http_proxy into containers.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -202,17 +224,47 @@ def _report(args: argparse.Namespace) -> int:
         if (value := os.environ.get(variable))
     }
     query = f"?{urllib.parse.urlencode(ended)}" if ended else ""
-    request = urllib.request.Request(
-        f"{base}/internal/unit-failed/{unit}{query}",
-        method="POST",
-        headers={"Authorization": f"Bearer {token}"},
-    )
+    shown = re.sub(r"//[^/@]*@", "//", base)  # never a password of --url
     try:
+        request = urllib.request.Request(
+            f"{base}/internal/unit-failed/{unit}{query}",
+            method="POST",
+            headers={"Authorization": f"Bearer {token}"},
+        )
         with urllib.request.urlopen(request, timeout=10) as resp:  # noqa: S310 (http, by design)
             return 0 if resp.status < 300 else 1
-    except (urllib.error.URLError, OSError) as exc:
-        print(f"monaitoring report: {exc}", file=sys.stderr)
-        return 1
+    except urllib.error.HTTPError as exc:
+        why = _refusal(exc, token)
+        print(f"monaitoring report: {shown} answered {exc.code}: {why}", file=sys.stderr)
+    except (OSError, http.client.HTTPException) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        print(
+            f"monaitoring report: cannot reach {shown}: {reason}; is monaitoring running?",
+            file=sys.stderr,
+        )
+    except ValueError:  # its text can quote the header, and with it the token
+        print(
+            f"monaitoring report: cannot send to {shown}: check that the address starts with "
+            "http:// or https:// and that the token file holds only the token",
+            file=sys.stderr,
+        )
+    return 1
+
+
+def _refusal(answer: urllib.error.HTTPError, token: str) -> str:
+    """What the server said, as one short line without secrets."""
+    from .redact import Redactor
+
+    try:
+        text = answer.read(64 * 1024).decode(errors="replace")
+    except (OSError, http.client.HTTPException):
+        return str(answer.reason)
+    with contextlib.suppress(ValueError, KeyError, TypeError, RecursionError):
+        text = str(json.loads(text)["detail"])
+    if token:
+        text = text.replace(token, "[redacted]")
+    text = "".join(c if c.isprintable() else " " for c in Redactor()(text))
+    return " ".join(text.split())[:MAX_REASON] or str(answer.reason)
 
 
 def _gen_token(args: argparse.Namespace) -> int:

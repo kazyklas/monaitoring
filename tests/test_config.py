@@ -6,7 +6,15 @@ from typing import Any
 import pytest
 import yaml
 
-from monaitoring.config import Config, ConfigError, load_config, parse_config, unknown_keys
+from monaitoring.config import (
+    Config,
+    ConfigError,
+    load_config,
+    load_server_address,
+    parse_config,
+    unknown_keys,
+)
+from monaitoring.hosts import HostMiddleware
 from monaitoring.notifier_ids import notifier_names
 
 DESIGN_DOC_MINIMAL = """
@@ -103,17 +111,124 @@ def test_unreadable_or_malformed_file_gives_a_clean_error(tmp_path: Path) -> Non
         load_config(write(tmp_path, "- just\n- a list\n"))
 
 
-def test_allowed_hosts_follow_the_listen_address() -> None:
-    assert "localhost" in Config().server.effective_allowed_hosts()
-    exposed = parse_config({"server": {"listen": "0.0.0.0"}})
-    assert exposed.server.effective_allowed_hosts() == ["*"]
-    pinned = parse_config({"server": {"listen": "0.0.0.0", "allowed_hosts": ["mon.example"]}})
-    assert pinned.server.effective_allowed_hosts() == [
-        "localhost",
-        "127.0.0.1",
-        "[::1]",
-        "mon.example",
-    ]  # the hook and local tools keep working
+def answered(server: dict[str, Any], host: str) -> bool:
+    config = parse_config({"server": server})
+    middleware = HostMiddleware(lambda *_: None, config.server)  # type: ignore[arg-type,return-value]
+    return middleware.any_name or middleware.answers(host)[0]
+
+
+@pytest.mark.parametrize(
+    "listen",
+    ["127.0.0.1", "127.0.0.2", "::1", "localhost", "0.0.0.0", "::", "", "192.0.2.1", "myhost"],
+)
+def test_addresses_and_own_names_are_answered_whatever_is_configured(listen: str) -> None:
+    server = {"listen": listen, "allowed_hosts": ["mon.example.org"]}
+    own = ["127.0.0.1:9130", "192.0.2.1:9130", "[::1]:9130", "[fd00::1]", "10.1.2.3."]
+    for host in [*own, "localhost:9130", "LocalHost.", "a.localhost", "MON.example.org.:9130"]:
+        assert answered(server, host), host
+    assert answered(server, "myhost:9130") == (listen == "myhost")
+    for host in ["rebind.test", "1.2.3.4.rebind.test", "[rebind.test]", "", "::1", "a:b:c"]:
+        assert not answered(server, host), host
+
+
+@pytest.mark.parametrize(
+    ("listen", "any_name"),
+    [
+        ("127.0.0.1", False),
+        ("127.0.0.2", False),
+        ("::1", False),
+        ("localhost", False),
+        ("0.0.0.0", True),
+        ("::", True),
+        ("", True),
+        ("192.0.2.1", True),
+        ("myhost", True),
+    ],
+)
+def test_allowed_hosts_follow_the_listen_address(listen: str, any_name: bool) -> None:
+    assert answered({"listen": listen}, "rebind.test") is any_name
+
+
+def test_allowed_hosts_wildcards() -> None:
+    server = {"allowed_hosts": ["*.example.org"]}
+    assert answered(server, "a.example.org") and answered(server, "b.a.example.org")
+    assert not answered(server, "example.org") and not answered(server, "badexample.org")
+    assert answered({"allowed_hosts": ["*"]}, "rebind.test")
+    assert not answered({"listen": "0.0.0.0", "allowed_hosts": [""]}, "rebind.test")
+
+
+@pytest.mark.parametrize(
+    ("pasted", "name"),
+    [
+        ("https://mon.example.org/", "mon.example.org"),
+        ("https://user@mon.example.org:9130/path?q=1", "mon.example.org"),
+        ("mon.example.org:9130", "mon.example.org"),
+        (" MON.example.org. ", "mon.example.org"),
+        ("[fd00::1]", "fd00::1"),
+        ("[fd00::1]:9130", "fd00::1"),
+        ("fd00::1", "fd00::1"),
+        ("*.Example.org", "*.example.org"),
+        ("*", "*"),
+    ],
+)
+def test_allowed_hosts_understand_what_people_paste(pasted: str, name: str) -> None:
+    config = parse_config({"server": {"allowed_hosts": [pasted]}})
+    assert config.server.allowed_hosts == [name]
+
+
+@pytest.mark.parametrize("entry", ["mon.*.org", "*example.org", "*.", "*.*.org", "**"])
+def test_a_wildcard_in_the_wrong_place_is_an_error(entry: str) -> None:
+    with pytest.raises(ConfigError, match=r"for example \*\.example\.org"):
+        parse_config({"server": {"allowed_hosts": [entry]}})
+
+
+@pytest.mark.parametrize("entry", ["a.example.org b.example.org", "https://a.test, https://b.test"])
+def test_two_names_in_one_entry_are_an_error(entry: str) -> None:
+    with pytest.raises(ConfigError, match="an entry of its own"):
+        parse_config({"server": {"allowed_hosts": [entry]}})
+
+
+@pytest.mark.parametrize(
+    ("written", "address"),
+    [(" 127.0.0.1 ", "127.0.0.1"), ("[fd00::1]", "fd00::1"), ("::", "::"), ("", "")],
+)
+def test_listen_is_only_the_address(written: str, address: str) -> None:
+    assert parse_config({"server": {"listen": written}}).server.listen == address
+
+
+@pytest.mark.parametrize("written", [" ", "[]"])
+def test_a_blank_listen_does_not_mean_every_address(written: str) -> None:
+    with pytest.raises(ConfigError, match="write an address"):
+        parse_config({"server": {"listen": written}})
+
+
+@pytest.mark.parametrize(
+    "written", ["10.0.0.1:9130", "http://10.0.0.1", "[::1]:9130", "myhost/", "myhost:9130"]
+)
+def test_listen_refuses_a_scheme_a_port_and_a_path(written: str, tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="write only the address, without http://"):
+        parse_config({"server": {"listen": written}})
+    with pytest.raises(ConfigError, match="invalid server.listen"):
+        load_server_address(write(tmp_path, yaml.safe_dump({"server": {"listen": written}})))
+
+
+@pytest.mark.parametrize(
+    ("listen", "url"),
+    [
+        ("127.0.0.1", "http://127.0.0.1:9130"),
+        ("127.0.0.2", "http://127.0.0.2:9130"),
+        ("::1", "http://[::1]:9130"),
+        ("localhost", "http://localhost:9130"),
+        ("0.0.0.0", "http://127.0.0.1:9130"),
+        ("::", "http://127.0.0.1:9130"),
+        ("", "http://127.0.0.1:9130"),
+        ("192.0.2.1", "http://127.0.0.1:9130"),
+        ("fd00::1", "http://127.0.0.1:9130"),
+        ("myhost", "http://127.0.0.1:9130"),
+    ],
+)
+def test_the_own_url(listen: str, url: str) -> None:
+    assert parse_config({"server": {"listen": listen}}).server.local_url() == url
 
 
 def test_r2_1_identity_header_without_trusted_proxies_is_a_config_error() -> None:

@@ -119,9 +119,9 @@
 ## End of the three blocks. Everything below is optional.
 
 #server:
-#  listen: 127.0.0.1
+#  listen: 127.0.0.1      # one address, no port; 127.0.0.1 then also answers (own calls)
 #  port: 9130
-#  allowed_hosts: [monaitoring.example.org]   # a reverse proxy's public name (loopback stays allowed)
+#  allowed_hosts: [monaitoring.example.org]   # names to answer, e.g. a proxy's (IPs always work)
 ##    The database and tokens. Leave it out: installs set the right folder by themselves.
 #  #state_dir: /var/lib/monaitoring
 

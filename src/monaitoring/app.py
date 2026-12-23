@@ -20,7 +20,6 @@ from typing import Annotated, Any
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -56,6 +55,7 @@ from .events import EventBus
 from .evidence import Collector
 from .fetch import fetch
 from .host import Journal, JournalError, Vitals, VitalsReader
+from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
 from .memstat import read_pressure
@@ -1225,7 +1225,7 @@ def create_app(
 
     app = FastAPI(title="monaitoring", version=__version__, lifespan=lifespan)
     app.add_middleware(BodyLimitMiddleware)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=config.server.effective_allowed_hosts())
+    app.add_middleware(HostMiddleware, server=config.server)
 
     @app.get("/api/health")
     async def health(monitor: MonitorDep, response: Response) -> Health:
