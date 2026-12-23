@@ -45,11 +45,12 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
 | `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `health`, `report`, `gen-token`. |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. |
+| `src/monaitoring/redact.py`, `scrub.py` | Secrets are removed at the entrance (`Monitor.emit()`; text that does not pass it is redacted where it is made). `scrub.py` cleans rows of older versions, once. |
 | `src/monaitoring/engine.py` | Incident engine: signals to incidents, reopen, flapping, cause folding. |
 | `src/monaitoring/settle.py` | Settle periods: boot and NixOS rebuild watchers (pluggable `HostWatcher`), the quiet window the engine asks about, incident attribution. Tests in `tests/test_settle.py`; they point the watchers at temp dirs (the `conftest.py` autouse fixture keeps the real `/proc` and `/run/current-system` out of every other test). |
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. |
-| `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `tools.py`, `redact.py` | AI diagnosis: evidence bundle, quote check, model providers, read-only tools, redaction. |
+| `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `tools.py` | AI diagnosis: evidence bundle, quote check, model providers, read-only tools. |
 | `src/monaitoring/metrics.py` | Prometheus / OpenMetrics metrics on `GET /metrics` (`metrics.enabled`). A new metric goes here and into the docs catalogue (`#metrics`); labels only take config- or code-bounded values. |
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens), cached in the `image_checks` table. Tests in `tests/test_images.py`. |
@@ -225,6 +226,12 @@ Observed in the code; follow them.
   only its SHA-256 is kept. Anything that runs as root and reads a user's file (the
   `monaitoring-claude-seed` unit) refuses symlinks and other owners and reads it as that
   user (`setpriv`), so it can never be turned into a way to read other files.
+- Text from outside (logs, apps, errors) is redacted before it is stored or sent. Signals
+  are cleaned in `Monitor.emit()`. Anything stored another way, or cut to a length before
+  `emit()`, is redacted first (`Monitor.redact`). `source` and `subject` stay as they are.
+- Patterns in `redact.py` must have bounded repeats, or scan each character once: redaction
+  runs on the event loop, so twice the text may only take twice the time
+  (`tests/test_redact.py`).
 - Detectors implement the `Detector` protocol (`name`, `interval_s`, `async check()`), and
   report `ok` for healthy subjects, not only `failing` ones (see
   `detectors/__init__.py`). A detector switches itself off when its source is missing; it

@@ -53,9 +53,9 @@ GOOD = {
 def test_redacts_values_from_listed_files(tmp_path: Path) -> None:
     env = tmp_path / "finance.env"
     env.write_text("FIO_TOKEN=abcdefghijkl123\nPORT=8080\n# comment\n")
-    secret = tmp_path / "db-password"
-    secret.write_text("s3cr3t-horse-battery\n")
-    r = Redactor.from_files([env, secret, tmp_path / "missing"])
+    whole_file = tmp_path / "db-password"
+    whole_file.write_text("s3cr3t-horse-battery\n")
+    r = Redactor.from_files([env, whole_file, tmp_path / "missing"])
     out = r("sync failed with token abcdefghijkl123 on port 8080; db s3cr3t-horse-battery")
     assert "abcdefghijkl123" not in out
     assert "«redacted:FIO_TOKEN»" in out
@@ -234,7 +234,9 @@ class Hits:
         return httpx.Response(200)
 
 
-def config(tmp_path: Path, *, wait: float = 5, escalation: bool = False) -> Config:
+def config(
+    tmp_path: Path, *, wait: float = 5, escalation: bool = False, secrets: tuple[Path, ...] = ()
+) -> Config:
     return Config(
         server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
         notify=[NotifierConfig(type="webhook", url="http://hook.invalid/x")],
@@ -245,7 +247,7 @@ def config(tmp_path: Path, *, wait: float = 5, escalation: bool = False) -> Conf
             else None,
         ),
         diagnosis=DiagnosisConfig(notify_wait_s=wait),
-        redact=RedactConfig(),
+        redact=RedactConfig(files=list(secrets)),
     )
 
 
@@ -403,9 +405,8 @@ async def test_escalation_reasons(tmp_path: Path) -> None:
 async def test_evidence_and_prompts_are_redacted(tmp_path: Path, hits: Hits) -> None:
     secret = tmp_path / "env"
     secret.write_text("BANK_TOKEN=tok-9f8e7d6c5b4a\n")
-    async with start(tmp_path, hits) as app:
+    async with start(tmp_path, hits, secrets=(secret,)) as app:
         m = mon(app)
-        m.config.redact.files.append(secret)
         tier1 = FakeProvider("openai", [json.dumps(GOOD)])
         m.diagnoser.tiers[1] = tier1
         await m.emit(failing(message="auth failed for tok-9f8e7d6c5b4a"))

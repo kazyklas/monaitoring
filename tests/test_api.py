@@ -8,7 +8,22 @@ import pytest
 from fastapi import FastAPI
 
 from monaitoring.app import Monitor, create_app
-from monaitoring.config import AppConfig, AuthConfig, Config, NotifierConfig, ServerConfig
+from monaitoring.config import (
+    AppConfig,
+    AuthConfig,
+    Config,
+    NotifierConfig,
+    ProbeConfig,
+    RedactConfig,
+    ServerConfig,
+)
+from monaitoring.config import JournalDetector as JournalSettings
+from monaitoring.config import TlsDetector as TlsSettings
+from monaitoring.detectors.http_probe import HttpProbeDetector
+from monaitoring.detectors.journal import JournalDetector
+from monaitoring.detectors.tls import CertStatus, TlsDetector
+from monaitoring.models import Severity, Signal, SignalStatus
+from monaitoring.notifiers import NotifierError
 from monaitoring.store import Store
 
 APP_TOKEN = "app-token-0123456789"
@@ -258,3 +273,168 @@ async def test_incident_mute_can_be_undone_and_since_without_timezone_is_utc(app
         assert len((await c.get("/api/incidents", params={"since": stamp})).json()) == 1
         later = (datetime.now(UTC) + timedelta(minutes=1)).replace(tzinfo=None).isoformat()
         assert (await c.get("/api/incidents", params={"since": later})).json() == []
+
+
+# -- secrets never reach the store, the dashboard or a push -------------------------------
+
+PASSWORD = "correct-horse-battery"
+
+
+async def _everything_about(app: FastAPI, hits: Hits, incident_id: int = 1) -> str:
+    """What the unauthenticated API serves about an incident, and every push body."""
+    await monitor(app).outbox.deliver_pending()
+    async with client(app) as c:
+        page = (await c.get(f"/api/incidents/{incident_id}")).text
+        page += (await c.get("/api/overview")).text
+    assert hits.requests
+    return page + "".join(r.content.decode() for r in hits.requests)
+
+
+async def test_app_event_secrets_are_redacted(app: FastAPI, hits: Hits) -> None:
+    async with client(app, headers={"Authorization": f"Bearer {APP_TOKEN}"}) as c:
+        body = {
+            "subject": "nightly",
+            "message": f"login failed, password={PASSWORD}",
+            "details": {
+                "nested": {"list": [f"DB_PASSWORD={PASSWORD}2"]},
+                "password": f"{PASSWORD}3",
+                "api_token": [f"{PASSWORD}4"],
+                "url": f"postgres://bob:{PASSWORD}5@192.0.2.1/db",
+                "tries": 3,
+            },
+        }
+        assert (await c.post("/api/events", json=body)).status_code == 202
+    seen = await _everything_about(app, hits)
+    assert PASSWORD not in seen
+    assert "«redacted:secret»" in seen
+    [signal] = monitor(app).store.signals_for(1)
+    assert signal.subject == "nightly"
+    assert signal.details["tries"] == 3
+
+
+async def test_numbers_under_a_secret_name_are_redacted(app: FastAPI) -> None:
+    details = {
+        "password": 12345678,
+        "db_password": [87654321],
+        "api_key": 1.5,
+        "tokens": 512,
+        "token_count": 7,
+        "secret": {"length": 12},
+        "use_token": True,
+    }
+    await monitor(app).emit(_signal().model_copy(update={"details": details}))
+    assert monitor(app).store.signals_for(1)[0].details == {
+        "password": "«redacted:secret»",
+        "db_password": ["«redacted:secret»"],
+        "api_key": "«redacted:secret»",
+        "tokens": 512,
+        "token_count": 7,
+        "secret": {"length": 12},
+        "use_token": True,
+    }
+
+
+async def test_subject_is_not_redacted(app: FastAPI) -> None:
+    subject = "systemd-ask-password-wall.service"
+    await monitor(app).emit(
+        Signal(source="systemd", subject=subject, status=SignalStatus.FAILING, message="failed")
+    )
+    inc = monitor(app).store.get_incident(1)
+    assert inc.title == f"{subject}: failed"
+    assert inc.affected == [subject]
+
+
+async def test_deeply_nested_details_do_not_break_the_event(app: FastAPI) -> None:
+    deep: object = f"password={PASSWORD}"
+    for _ in range(60):
+        deep = [deep]
+    await monitor(app).emit(_signal().model_copy(update={"details": {"d": deep}}))
+    assert PASSWORD not in json.dumps(monitor(app).store.signals_for(1)[0].details)
+
+
+async def test_journal_pattern_line_is_redacted_before_it_is_cut(app: FastAPI, hits: Hits) -> None:
+    # The "@" that marks a URL password lies past the 300 characters that are kept.
+    line = "segfault " + "x " * 130 + f"postgres://bob:{PASSWORD * 3}@192.0.2.1/db"
+
+    class FakeJournal:
+        available = True
+
+        async def entries(self, **kw: object) -> list[dict[str, str]]:
+            if "grep" not in kw:
+                return []
+            return [
+                {
+                    "unit": "db.service",
+                    "identifier": "db",
+                    "transport": "stdout",
+                    "message": line,
+                    "ts": "1",
+                }
+            ]
+
+    m = monitor(app)
+    detector = JournalDetector(
+        JournalSettings(patterns=["segfault"]), FakeJournal(), m.store, redact=m.redact
+    )  # type: ignore[arg-type]
+    for signal in await detector.check():
+        await m.emit(signal)
+    assert "correct-horse" not in await _everything_about(app, hits)
+
+
+async def test_secret_from_redact_files_is_removed_from_signals(tmp_path: Path, hits: Hits) -> None:
+    secret = tmp_path / "env"
+    secret.write_text(f"BANK={PASSWORD}\n")
+    application = create_app(
+        make_config(tmp_path, redact=RedactConfig(files=[secret])),
+        start_background=False,
+        store=Store(":memory:"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(hits)),
+    )
+    async with application.router.lifespan_context(application):
+        await monitor(application).emit(
+            _signal().model_copy(update={"message": f"rejected {PASSWORD}"})
+        )
+        seen = await _everything_about(application, hits)
+    assert PASSWORD not in seen
+    assert "«redacted:BANK»" in seen
+
+
+async def test_probe_errors_and_digest_are_redacted(app: FastAPI, hits: Hits) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"cannot reach, token={PASSWORD}", request=request)
+
+    m = monitor(app)
+    detector = HttpProbeDetector(
+        [ProbeConfig(name="web", url="http://192.0.2.1/")],  # type: ignore[arg-type]
+        httpx.AsyncClient(transport=httpx.MockTransport(fail)),
+        m.store,
+        failures_to_open=1,
+        redact=m.redact,
+    )
+    for signal in await detector.check():
+        await m.emit(signal)
+    assert PASSWORD not in (m.store.probe_history("web")[0].error or "")
+    m.tls = TlsDetector(TlsSettings(), lambda: [])
+    m.tls.status = {"a:443": CertStatus("a:443", None, f"certificate rejected: pwd={PASSWORD}")}
+    m.send_digest(datetime.now(UTC))
+    assert PASSWORD not in json.dumps(m.store.list_digests(), default=str)
+    assert PASSWORD not in await _everything_about(app, hits)
+
+
+async def test_notifier_error_texts_are_redacted(app: FastAPI) -> None:
+    class Broken:
+        name = "webhook:0"
+        min_severity = Severity.MINOR
+        coalesce = False
+        pages = False
+
+        async def send(self, message: object) -> None:
+            raise NotifierError(f"refused: password={PASSWORD}")
+
+    m = monitor(app)
+    m.outbox.notifiers = {"webhook:0": Broken()}
+    await m.emit(_signal())
+    await m.outbox.deliver_pending()
+    assert PASSWORD not in (m.store.notifications_for(1)[0].last_error or "")
+    async with client(app, headers=admin(app)) as c:
+        assert PASSWORD not in (await c.post("/api/notify/test")).text

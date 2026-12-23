@@ -38,7 +38,9 @@ class HttpProbeDetector:
         failures_to_open: int = 2,
         timeout_s: float = 10,
         observe: Callable[[str, float, bool], None] | None = None,
+        redact: Callable[[str], str] = str,
     ) -> None:
+        self.redact = redact
         self.probes = probes
         self.client = client
         self.store = store
@@ -111,6 +113,8 @@ class HttpProbeDetector:
         self.last_ok[probe.name] = ok
         if self.observe is not None:
             self.observe(probe.name, latency / 1000, ok)
+        if error is not None:
+            error = self.redact(error)  # stored and shown without passing emit()
         self.store.add_probe_result(probe.name, now, ok, latency, status, error)
 
         if ok:

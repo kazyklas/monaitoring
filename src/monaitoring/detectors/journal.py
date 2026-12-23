@@ -15,6 +15,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from collections import deque
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 from ..config import JournalDetector as JournalSettings
@@ -73,7 +74,14 @@ def _subject(entry: dict[str, str]) -> str:
 class JournalDetector:
     name = "journal"
 
-    def __init__(self, cfg: JournalSettings, journal: Journal, store: Store) -> None:
+    def __init__(
+        self,
+        cfg: JournalSettings,
+        journal: Journal,
+        store: Store,
+        redact: Callable[[str], str] = str,
+    ) -> None:
+        self.redact = redact
         self.cfg = cfg
         self.interval_s = cfg.interval_s
         self.journal = journal
@@ -130,7 +138,8 @@ class JournalDetector:
             lowered = e["message"].lower()
             pattern = next((p for p in self.cfg.patterns if p.lower() in lowered), None)
             if pattern and subject not in hit_pattern:
-                hit_pattern[subject] = (pattern, e["message"][:300])
+                # Redact before cutting: half a secret no longer looks like one.
+                hit_pattern[subject] = (pattern, self.redact(e["message"])[:300])
             self._last_error[subject] = now
         for e in errors:
             subject = _subject(e)

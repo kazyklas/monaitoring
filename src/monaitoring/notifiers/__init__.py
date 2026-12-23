@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -357,6 +358,8 @@ class Outbox:
         self.notifiers = {n.name: n for n in notifiers}
         self.rules = rules
         self.metrics: Metrics | None = None
+        # Set by the monitor. Error texts are stored and shown, so they are cleaned too.
+        self.redact: Callable[[str], str] = str
 
     def enqueue(self, event: Event, now: datetime | None = None) -> int:
         """Queue one notification per notifier whose severity filter accepts the incident.
@@ -473,7 +476,7 @@ class Outbox:
         return sent
 
     def _failed(self, row: OutboxRow, exc: Exception, now: datetime) -> None:
-        error = describe_error(exc)
+        error = self.redact(describe_error(exc))
         expired = (now - row.created_at).total_seconds() >= self.rules.delivery_ttl_s
         if is_permanent(exc) or expired:
             log.error("giving up on notification %s via %s: %s", row.id, row.notifier, error)

@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -7,6 +8,8 @@ import pytest
 from monaitoring.config import NotifyRules
 from monaitoring.engine import Engine
 from monaitoring.models import IncidentState, Signal, SignalStatus
+from monaitoring.redact import Redactor, RedactorCache
+from monaitoring.scrub import scrub_history, scrub_live
 from monaitoring.store import MIGRATIONS, Store
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
@@ -154,3 +157,157 @@ def test_migration_v8_adds_host_events_to_an_older_database(tmp_path: Path) -> N
     assert store.add_host_event("boot", T0, "host boot", "boot:abc", "abc") is None  # once
     assert store.last_host_event_ref("boot") == "abc"
     assert [e.detail for e in store.host_events(T0 - timedelta(days=1))] == ["host boot"]
+
+
+def _old_database(path: Path, password: str) -> None:
+    """A database as version 7 left it, with a password in every kind of stored text."""
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:7]:
+        conn.executescript(step)
+    conn.execute("PRAGMA user_version=7")
+    message = f"login failed, password={password}"
+    unit = "systemd-ask-password-wall.service"
+    now = "2026-12-22T11:42:00.000000+00:00"
+    for i, (subject, text) in enumerate((("nightly", message), (unit, "unit failed")), 1):
+        title = f"{subject}: {text}"
+        conn.execute(
+            "INSERT INTO incidents(id, fingerprint, title, severity, state, opened_at, down_since,"
+            " last_signal_at) VALUES (?,?,?,'major','open',?,?,?)",
+            (i, f"app:x|{subject}|{text}", title, now, now, now),
+        )
+        conn.execute(
+            "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?)",
+            (i, f"app:x:{subject}", subject, now, text, now),
+        )
+        conn.execute(
+            "INSERT INTO signals(ts, source, subject, status, severity, message, fingerprint,"
+            " details, incident_id) VALUES (?,'app:x',?,'failing','major',?,?,?,?)",
+            (now, subject, text, f"app:x|{subject}|{text}", json.dumps({"line": text}), i),
+        )
+        for state in ("pending", "sent"):
+            payload = {
+                "title": title,
+                "fingerprint": f"app:x|{subject}|{text}",
+                "affected": [subject],
+                "diagnosis": None,
+            }
+            conn.execute(
+                "INSERT INTO notifications(incident_id, ts, kind, priority, notifier, title, body,"
+                " payload, state, next_attempt_at, last_error) VALUES"
+                " (?,?,'opened','default','ntfy:0',?,?,?,?,?,?)",
+                (
+                    i,
+                    now,
+                    title,
+                    f"major · affected: {subject}",
+                    json.dumps(payload),
+                    state,
+                    now,
+                    f"refused: {text}",
+                ),
+            )
+    conn.execute(
+        "INSERT INTO digests(ts, title, body, data) VALUES (?,'Daily digest',?,?)",
+        (now, f"- #1 nightly: {message}", json.dumps({"warnings": [message]})),
+    )
+    conn.execute("INSERT INTO probe_results VALUES ('web',?,0,1,NULL,?)", (now, message))
+    # A value that needs overflow pages.
+    conn.execute(
+        "INSERT INTO signals(ts, source, subject, status, severity, message, fingerprint,"
+        " details, incident_id) VALUES (?,'app:x','nightly','failing','major','long','f',?,1)",
+        (now, json.dumps({"log": [message] * 500})),
+    )
+    # Enough rows that rewriting them leaves old bytes behind in the file.
+    conn.executemany(
+        "INSERT INTO signals(ts, source, subject, status, severity, message, fingerprint,"
+        " details, incident_id) VALUES (?,'app:x','nightly','failing','major',?,'f','{}',1)",
+        [(now, message)] * 2000,
+    )
+    conn.commit()
+    conn.close()
+
+
+def _dump(path: Path) -> str:
+    conn = sqlite3.connect(path)
+    out = "\n".join(conn.iterdump())
+    conn.close()
+    return out
+
+
+def _raw_bytes(folder: Path) -> bytes:
+    return b"".join(f.read_bytes() for f in folder.iterdir())
+
+
+async def test_rows_of_an_older_version_are_redacted_once(tmp_path: Path) -> None:
+    password = "correct-horse-battery"
+    path = tmp_path / "m.db"
+    _old_database(path, password)
+    store = Store(path)
+    redactor = Redactor()
+
+    scrub_live(store, redactor)  # what cannot wait for the background task
+    assert password not in store.get_incident(1).title
+    assert password not in store.get_incident(1).fingerprint
+    assert all(
+        password not in r.title + r.body + json.dumps(r.payload)
+        for r in store.due_notifications(datetime.now(UTC) + timedelta(days=365))
+    )
+
+    await scrub_history(store, lambda: redactor)
+    assert not store.cleanup_pending("redact") and not store.cleanup_pending("vacuum")
+    unit = "systemd-ask-password-wall.service"
+    assert store.get_incident(2).title == f"{unit}: unit failed"  # identity is left alone
+    assert [s.subject for s in store.signals_for(2)] == [unit]
+    assert store.get_incident(1).title == "nightly: login failed, password=«redacted:secret»"
+    assert (tmp_path / "m.db-wal").exists()
+    assert password.encode() not in _raw_bytes(tmp_path)  # nor in freed pages or the WAL
+    store.close()
+    assert password not in _dump(path)
+
+
+async def test_a_failed_vacuum_is_retried_alone(tmp_path: Path) -> None:
+    path = tmp_path / "m.db"
+    _old_database(path, "correct-horse-battery")
+    store = Store(path)
+
+    def full() -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    real, store.vacuum = store.vacuum, full  # type: ignore[method-assign]
+    await scrub_history(store, Redactor)
+    assert not store.cleanup_pending("redact") and store.cleanup_pending("vacuum")
+    store.vacuum = real  # type: ignore[method-assign]
+    await scrub_history(store, Redactor)
+    assert not store.cleanup_pending("vacuum")
+    assert b"correct-horse" not in _raw_bytes(tmp_path)
+
+
+@pytest.mark.parametrize(("limit", "in_memory"), [(10**9, True), (0, False)])
+def test_only_a_small_database_is_copied_in_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int, in_memory: bool
+) -> None:
+    monkeypatch.setattr("monaitoring.store.VACUUM_IN_MEMORY", limit)
+    store = Store(tmp_path / "m.db")
+    ran: list[str] = []
+    store._conn.set_trace_callback(ran.append)
+    store.vacuum()
+    assert "VACUUM" in ran
+    assert ("PRAGMA temp_store=MEMORY" in ran) is in_memory
+
+
+def test_redactor_is_rebuilt_only_when_a_file_changes(tmp_path: Path) -> None:
+    env_file = tmp_path / "env"
+    env_file.write_text("A=first-value\n")
+    now = [0.0]
+    cache = RedactorCache([env_file], clock=lambda: now[0])
+    first = cache()
+    now[0] = 61
+    assert cache() is first  # unchanged
+    env_file.write_text("A=second-value-longer\n")
+    now[0] = 100
+    assert cache() is first  # looked at 39 s ago
+    now[0] = 122
+    assert cache()("second-value-longer") == "«redacted:A»"
+    env_file.unlink()
+    now[0] = 200
+    assert cache()("second-value-longer") == "second-value-longer"
