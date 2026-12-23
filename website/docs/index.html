@@ -171,7 +171,7 @@
           <h2 id="requirements">Requirements</h2>
           <ul>
             <li>Linux with <b>systemd</b> (the systemd, journal and OOM detectors use D-Bus and journald; the others work anywhere).</li>
-            <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module.</li>
+            <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module. You do not have to install Python yourself: <code>uv</code> takes your system's if it is new enough, and else downloads one (Debian 12, Ubuntu 22.04 and RHEL 9 are too old). Tested with 3.12 to 3.15. See <a href="#install-systemd">systemd service</a> for where it goes.</li>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
             <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
@@ -381,50 +381,125 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
 
           <h3 id="install-systemd">systemd service (Python package)</h3>
           <p>
-            Install monaitoring where the service can run it. <code>uv tool install</code> puts it in
-            <code>~/.local/bin</code>, which the hardened unit cannot use, so install it system-wide (or adjust
-            <code>ExecStart=</code> in the unit files):
+            The service runs as its own user, <code>monaitoring</code>. That user cannot look into your home folder or
+            into root's. So the program <em>and</em> the Python it runs on go to <code>/opt/monaitoring</code>.
+            After <code>sudo</code>, write the full path of a program in <code>/usr/local/bin</code>: on RHEL and its
+            clones <code>sudo</code> does not look there.
+          </p>
+          <p>
+            <b>1. Get <code>uv</code></b>, the tool that installs monaitoring
+            (<a href="https://docs.astral.sh/uv/getting-started/installation/">other ways to install it</a>). This
+            puts it in <code>/usr/local/bin</code> for all users and needs <code>curl</code>. If your <code>uv</code>
+            is somewhere else, use its path below (<code>command -v uv</code> shows it).
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring</pre>
+<pre id="install-uv" data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh</pre>
           </div>
+          <p>
+            <b>2. Install monaitoring.</b> The three variables say where things go. <code>uv</code> takes your system's
+            Python if it is new enough, and else downloads one.
+          </p>
           <div class="code">
-            <div class="code-head"><span>shell, from a checkout</span></div>
-<pre data-lang="sh">cd packaging/systemd
-sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-monaitoring" data-lang="sh">sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool install monaitoring</pre>
+          </div>
+          <p><b>3. Set it up.</b> Get the files from the repository:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
+cd monaitoring/packaging/systemd</pre>
+          </div>
+          <p>Then create the user and the config, and check it <em>as that user</em>:</p>
+          <div class="code">
+            <div class="code-head"><span>shell, in packaging/systemd</span></div>
+<pre id="install-setup" data-lang="sh">sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
 sudo systemd-sysusers                     # creates the monaitoring user and group
 
 # The config holds app tokens and the secret ntfy topic: readable by the service only.
 sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
 
-# 1. Edit first: the three blocks at the top. A random ntfy topic:
+# Edit: the three blocks at the top. A random ntfy topic:
 monaitoring gen-token --topic
 sudoedit /etc/monaitoring/config.yaml
-sudo monaitoring check-config /etc/monaitoring/config.yaml
-
-# 2. Then install the unit and start.
-sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
+# Checks the file, and that the service's user can run the program and read the file.
+sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml</pre>
+          </div>
+          <p><b>4. Install the unit and start.</b></p>
+          <div class="code">
+            <div class="code-head"><span>shell, in packaging/systemd</span></div>
+<pre id="install-service" data-lang="sh">sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
 sudo mkdir -p /etc/systemd/system/monaitoring.service.d
 sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf
 sudo systemctl daemon-reload
-sudo systemctl enable --now monaitoring
-
-# 3. Send a test message ([] means no notifier is switched on).
-sleep 3
+sudo systemctl enable --now monaitoring</pre>
+          </div>
+          <p><b>5. Send a test message</b> (<code>[]</code> means no notifier is switched on).</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-test" data-lang="sh">sleep 3
 curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-token)" \
   http://127.0.0.1:9130/api/notify/test</pre>
           </div>
           <p>
-            You do not have to set a state folder: the unit's <code>StateDirectory=</code> gives monaitoring
-            <code>/var/lib/monaitoring</code>. After a later change to the config, run
-            <code>sudo systemctl restart monaitoring</code>.
-            The unit has a <a href="#watchdog">watchdog</a> that restarts a monaitoring that hangs.
-            monaitoring warns at startup if the config holds secrets but is readable by other users.
-            Optional extras: <code>uv tool install 'monaitoring[anthropic]'</code> for the Anthropic provider,
-            <code>'monaitoring[apprise]'</code> for Apprise. Install <code>git</code> from your distribution
-            (<code>apt install git</code>, <code>dnf install git</code>) if you link a <a href="#nixos-repo">NixOS repository</a>.
+            Then <a href="#onfailure">report failed units</a>. You do not have to set a state folder: the unit's
+            <code>StateDirectory=</code> gives monaitoring <code>/var/lib/monaitoring</code>. After a later change to
+            the config, run <code>sudo systemctl restart monaitoring</code>. The unit has a
+            <a href="#watchdog">watchdog</a> that restarts a monaitoring that hangs. monaitoring warns at startup if
+            the config holds secrets but is readable by other users. Install <code>git</code> from your distribution
+            (<code>apt install git</code>, <code>dnf install git</code>) if you link a
+            <a href="#nixos-repo">NixOS repository</a>.
           </p>
+
+          <h4 id="install-extras">Optional extras</h4>
+          <p>
+            <code>anthropic</code> is for the Anthropic provider, <code>apprise</code> for Apprise. Name every extra
+            you use each time you install: an install without them removes them.
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool install 'monaitoring[anthropic,apprise]'
+sudo systemctl restart monaitoring</pre>
+          </div>
+
+          <h4 id="systemd-update">Update</h4>
+          <p>
+            Use the same three variables. Without them <code>uv</code> answers that monaitoring is not installed. The
+            last line shows the version that is installed now. Extras are kept.
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-update" data-lang="sh">sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool upgrade monaitoring
+sudo systemctl restart monaitoring
+monaitoring --version</pre>
+          </div>
+          <p>
+            <code>uv</code> does not update the unit files. Copy them again from a new checkout when they have changed
+            (<a href="#onfailure">the report unit too</a>).
+          </p>
+
+          <h4 id="systemd-remove">Remove</h4>
+          <p>This stops the service and removes the program, its Python and the units:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-remove" data-lang="sh">sudo systemctl disable --now monaitoring
+sudo rm -rf /etc/systemd/system/monaitoring.service /etc/systemd/system/monaitoring.service.d \
+  /etc/systemd/system/monaitoring-report@.service /etc/systemd/system/monaitoring-report@.service.d \
+  /etc/systemd/system/service.d/10-monaitoring.conf
+sudo systemctl daemon-reload
+sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool uninstall monaitoring
+sudo rm -rf /opt/monaitoring              # the Python that uv leaves behind</pre>
+          </div>
+          <p>Your config and the history of incidents are still there. To delete them and the user too:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-remove-data" data-lang="sh">sudo rm -rf /etc/monaitoring /var/lib/monaitoring /etc/sysusers.d/monaitoring.conf
+sudo userdel monaitoring</pre>
+          </div>
 
           <p id="watchdog">
             <b>Watchdog.</b> The unit (and the NixOS module) sets <code>WatchdogSec=300</code>. monaitoring tells
@@ -440,7 +515,7 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
           <p>The hook is the fast path: a failed unit is reported the moment it fails. A service that restarts itself (<code>Restart=</code>) is only counted, see <a href="#self-restart">Services that restart themselves</a>. Install the hook after the service:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">cd packaging/systemd
+<pre id="install-hook" data-lang="sh">cd packaging/systemd
 sudo install -D -m 0644 monaitoring-report@.service /etc/systemd/system/monaitoring-report@.service
 sudo mkdir -p /etc/systemd/system/monaitoring-report@.service.d
 sudo ln -s /dev/null /etc/systemd/system/monaitoring-report@.service.d/10-monaitoring.conf
@@ -1052,7 +1127,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <thead><tr><th>Provider</th><th>Use it for</th><th>Notes</th></tr></thead>
             <tbody>
               <tr><td><code>openai</code></td><td>Ollama, llama.cpp, vLLM, LM Studio, or a hosted OpenAI-compatible API: OpenAI, OpenRouter, Groq, Mistral, Gemini's OpenAI endpoint</td><td>Set <code>url</code> to the <code>/v1</code> base. Local first: with a local server nothing leaves the host.</td></tr>
-              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td><code>pip install monaitoring[anthropic]</code>; defaults to <code>claude-opus-5-5</code>. Key: <code>api_key_file</code> / <code>api_key_env</code>, else <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
+              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td>The <code>anthropic</code> extra: <code>pip install monaitoring[anthropic]</code>, or <a href="#install-extras">for the systemd service</a>; defaults to <code>claude-opus-5-5</code>. Key: <code>api_key_file</code> / <code>api_key_env</code>, else <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>claude-code</code></td><td>The Claude Code CLI, headless</td><td>Uses your Claude subscription (a <code>claude setup-token</code> token or a login folder) or an API key; tools always on.</td></tr>
             </tbody>
           </table></div>
@@ -1302,7 +1377,7 @@ services.monaitoring = {
               <tr><td>Email</td><td><code>email</code></td><td>SMTP with STARTTLS or TLS, one thread per incident.</td></tr>
               <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link.</td></tr>
               <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
-              <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>).</td></tr>
+              <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>, or <a href="#install-extras">for the systemd service</a>).</td></tr>
               <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident.</td></tr>
             </tbody>
           </table></div>
@@ -1918,6 +1993,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <div class="table-wrap"><table>
             <thead><tr><th>Command</th><th>Description</th></tr></thead>
             <tbody>
+              <tr><td><code>monaitoring --version</code></td><td>Print the version and exit.</td></tr>
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
@@ -1955,6 +2031,18 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>One of monaitoring's <a href="#self-checks">own checks</a> failed or gave no answer for at least 5 minutes, so what it watches is not watched just now. The overview page and <code>GET /api/health</code> show the error. The log has the details (<code>journalctl -u monaitoring</code>, or the container's log). If it stays, report it as a bug.</p>
           <h4>The log says "monaitoring hangs"</h4>
           <p>The program stopped answering and systemd's <a href="#watchdog">watchdog</a> restarts it (<code>Watchdog timeout</code> in <code>journalctl -u monaitoring</code>). The lines after it show where it hung. Please report them as a bug.</p>
+          <h4 id="exec-203">The service does not start: <code>status=203/EXEC</code></h4>
+          <p>
+            <code>systemctl status monaitoring</code> shows this when systemd cannot start the program. Mostly the
+            user <code>monaitoring</code> may not read it or its Python. This command shows whether it can:
+            <code>sudo -u monaitoring /usr/local/bin/monaitoring --version</code>. Find your case, then run
+            <code>sudo systemctl restart monaitoring</code>.
+          </p>
+          <ul>
+            <li><b>Installed without <code>UV_PYTHON_INSTALL_DIR</code></b> (an older version of these docs): <code>uv</code> may have put Python into <code>/root</code>. The new command alone answers "Executable already exists", and the service stays as it was. Run the <a href="#install-systemd">install command</a> with <code>--force</code> added. With <a href="#install-extras">extras</a>, name them again.</li>
+            <li><b>A strict <code>umask</code></b> (such as <code>077</code>) at install time: <code>/opt/monaitoring</code> is closed to other users. Run <code>sudo chmod -R a+rX /opt/monaitoring</code>. Do this after an update too.</li>
+            <li><b>The system's Python is gone</b>, for example after an upgrade of the distribution: run the install command with <code>--force</code> added.</li>
+          </ul>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
           <h4 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h4>

@@ -1,4 +1,4 @@
-"""Command line: `monaitoring run|check-config|health|report|gen-token`."""
+"""Command line: `monaitoring run|check-config|health|report|gen-token` and `--version`."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .config import Config, ConfigError, load_config, load_server_address
 
 DEFAULT_URL = "http://127.0.0.1:9130"
@@ -195,6 +196,7 @@ def _gen_token(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="monaitoring")
+    parser.add_argument("--version", action="version", version=f"monaitoring {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="run the monitor")

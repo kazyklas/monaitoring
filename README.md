@@ -57,10 +57,13 @@ podman compose up -d
 **Python package and systemd** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-systemd))
 
 ```sh
-sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring
+curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+# The three variables put monaitoring and its Python where the service can read them.
+sudo UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool install monaitoring
 # install the units from packaging/systemd and /etc/monaitoring/config.yaml (see the docs),
 # then edit the config before you start the service
-sudo monaitoring check-config /etc/monaitoring/config.yaml
+sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml
 sudo systemctl enable --now monaitoring
 ```
 

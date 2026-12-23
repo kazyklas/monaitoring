@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 import yaml
 
+from monaitoring import __version__
 from monaitoring.cli import main
 from monaitoring.config import Config
 
@@ -287,3 +288,11 @@ async def test_41_health_prints_why(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert (
         "monaitoring cannot check the network: no result for 10 minutes" in capsys.readouterr().err
     )
+
+
+def test_version(capsys: pytest.CaptureFixture[str]) -> None:
+    """The update steps of the docs use it to show that the update worked."""
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out == f"monaitoring {__version__}\n"

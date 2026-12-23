@@ -392,7 +392,7 @@ The same code runs natively or in a container, because it reaches the host only 
 | Install | What ships | For |
 | --- | --- | --- |
 | Container image | `ghcr.io/kazyklas/monaitoring`, with a compose file for Podman and Docker | Most homelabs |
-| Python package | `pip install monaitoring` / `uv tool install monaitoring` + a systemd unit and the `OnFailure` drop-in | Plain distros, no containers |
+| Python package | `pip install monaitoring` / `uv tool install monaitoring` + a systemd unit and the `OnFailure` drop-in. The program and any Python `uv` downloads go to `/opt/monaitoring`, where the service's user can read them | Plain distros, no containers |
 | Nix flake | Package, NixOS module (`services.monaitoring`), dev shell | NixOS users |
 
 Programs monaitoring runs itself travel with the install, not with the way it is configured. git (for the linked NixOS repository) is in the container image and in the Nix package's wrapper; the NixOS module does not add it per option, because it cannot see a `nixos:` section in a `configFile` that only exists at runtime (#23). The Python package relies on the distribution's git. When git is missing, startup logs an error and `check-config` warns, so it shows before the first incident.

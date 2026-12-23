@@ -1,0 +1,59 @@
+# The systemd install of the docs, on real systems. It depends on servers of others (images,
+# distribution packages, uv and its Python), so it is not a required check.
+name: install
+on:
+  pull_request:
+    paths: &paths
+      - packaging/systemd/**
+      - examples/monaitoring.yaml
+      - website/docs/index.html
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/install.yml
+      - .github/scripts/systemd-install.sh
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "23 4 * * 1"   # weekly: uv and the systems change without us
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the dashboard into the package
+        working-directory: frontend
+        run: npm ci && npm run build
+      - uses: astral-sh/setup-uv@v5
+      - run: uv build --wheel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*.whl
+
+  systemd:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "ubuntu:24.04", "almalinux:9", "fedora:latest"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist/
+      - run: .github/scripts/systemd-install.sh docker.io/library/${{ matrix.image }} dist/*.whl

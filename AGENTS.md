@@ -72,7 +72,7 @@ Read the relevant section before changing behaviour.
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
-| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
+| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
 
@@ -100,7 +100,7 @@ uv sync
 ## Build, run and test
 
 Run all of these before you push. CI (`.github/workflows/ci.yml`) runs the same checks on
-Python 3.12 and 3.13, builds the dashboard, builds the Nix package, and starts the compose
+Python 3.12 to 3.15, builds the dashboard, builds the Nix package, and starts the compose
 file's socket proxy to check it opens no port (`.github/scripts/compose-ports.sh`).
 
 ### Backend
@@ -179,6 +179,16 @@ gets a line in the script.
 
 The image installs the `anthropic` and `apprise` extras. A new optional extra that should
 ship in the image must be added to both `uv sync` lines in the `Containerfile`.
+
+### Systemd install
+
+`.github/scripts/systemd-install.sh IMAGE WHEEL` runs the commands of the docs (the
+`<pre id="install-...">` blocks of `#install-systemd` and `#onfailure`) as a normal user
+with sudo, in a container where systemd is PID 1. Only the package name is replaced by the
+wheel. It needs rootful podman, so it usually only runs in `install.yml`: on changes to the
+files it tests, once a week and by hand. It depends on servers of others (images,
+distribution packages, `uv`), so it is **not a required check**. Keep the block ids.
+`tests/test_install_docs.py` checks the commands without a container.
 
 ### Website
 
