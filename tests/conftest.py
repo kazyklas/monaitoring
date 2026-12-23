@@ -1,8 +1,8 @@
 """Shared fixtures: a real uvicorn server, started exactly the way `monaitoring run` does."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 
 import httpx
@@ -70,3 +70,56 @@ LiveFactory = Callable[..., AsyncIterator[Live]]
 
 def raw_client(**kwargs: object) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=10, **kwargs)  # type: ignore[arg-type]
+
+
+# -- A raw HTTP server, for answers no well-behaved server would send --------------------
+
+Handle = Callable[[str, asyncio.StreamWriter], Awaitable[None]]
+
+
+@asynccontextmanager
+async def _web_server(handle: Handle) -> AsyncIterator[str]:
+    """A raw HTTP server, for answers no well-behaved server would send."""
+    running: set[asyncio.Task[None]] = set()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        running.add(task)
+        try:
+            path = (await reader.readline()).split()[1].decode()
+            while (await reader.readline()).strip():
+                pass
+            await handle(path, writer)
+        except (ConnectionError, asyncio.CancelledError):
+            pass  # the client hung up, or the test is over
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        yield f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    finally:
+        server.close()
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+
+
+async def _drip(writer: asyncio.StreamWriter, data: bytes = b"x") -> None:
+    while True:
+        writer.write(data)
+        await writer.drain()
+        await asyncio.sleep(0.02)
+
+
+@pytest.fixture
+def web_server() -> Callable[[Handle], AbstractAsyncContextManager[str]]:
+    """`async with web_server(handle) as base_url`; `handle` gets the path and the writer."""
+    return _web_server
+
+
+@pytest.fixture
+def drip() -> Callable[..., Awaitable[None]]:
+    """`await drip(writer)` keeps sending a few bytes for ever."""
+    return _drip

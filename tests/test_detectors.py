@@ -1,7 +1,10 @@
 import asyncio
+import tracemalloc
+import zlib
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
 from monaitoring.config import DnsDetector as DnsSettings
 from monaitoring.config import NotifyRules, ProbeConfig
@@ -401,3 +404,108 @@ async def test_dns_malformed_edns_reply_is_detected_for_real() -> None:
         assert "malformed" in signal.message
     finally:
         transport.close()
+
+
+# -- HTTP probes: pages that never finish (issue #32) -------------------------------------
+
+
+async def probe_once(
+    base: str, paths: list[str], timeout_s: float
+) -> tuple[dict[str, Signal], Store]:
+    probes = [ProbeConfig(name=p.strip("/"), url=base + p) for p in paths]  # type: ignore[arg-type]
+    store = Store(":memory:")
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        det = HttpProbeDetector(probes, client, store, failures_to_open=1, timeout_s=timeout_s)
+        # Generous: without the fix the round never ends.
+        signals = await asyncio.wait_for(det.check(), 30)
+    return {s.subject: s for s in signals}, store
+
+
+async def test_endless_page_does_not_stop_the_other_probes(web_server, drip) -> None:  # type: ignore[no-untyped-def]
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        if path == "/ok":
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        elif path == "/moved":
+            writer.write(b"HTTP/1.1 302 Found\r\nLocation: /ok\r\n\r\n")
+            await drip(writer)
+        elif path == "/broken":
+            writer.write(b"HTTP/1.1 500 Oops\r\n\r\n")
+            await drip(writer)
+        elif path == "/quiet":  # an event stream with no events yet
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            await writer.drain()
+            await asyncio.sleep(3600)
+        else:
+            writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            await drip(writer, b"x" * 1024)
+
+    async with web_server(handle) as base:
+        got, _ = await probe_once(base, ["/ok", "/camera", "/moved", "/broken", "/quiet"], 10)
+    assert {name: s.status for name, s in got.items()} == {
+        "ok": OK,
+        "camera": OK,
+        "moved": OK,
+        "broken": FAIL,
+        "quiet": OK,
+    }
+
+
+async def test_headers_that_never_finish_hit_the_time_limit(web_server, drip) -> None:  # type: ignore[no-untyped-def]
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        if path == "/ok":
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            return
+        writer.write(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+        await drip(writer)
+
+    async with web_server(handle) as base:
+        got, store = await probe_once(base, ["/ok", "/slow"], 1)
+    assert got["ok"].status is OK
+    assert got["slow"].status is FAIL
+    assert got["slow"].message == "no complete answer within 1 s"
+    assert store.probe_history("slow")[0].error == "no complete answer within 1 s"
+
+
+async def test_large_compressed_page_is_not_loaded_into_memory(web_server) -> None:  # type: ignore[no-untyped-def]
+    squeeze = zlib.compressobj(wbits=31)
+    zeros = bytes(1 << 20)
+    body = b"".join(squeeze.compress(zeros) for _ in range(100)) + squeeze.flush()
+
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        head = f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {len(body)}\r\n\r\n"
+        writer.write(head.encode() + body)
+        await writer.drain()
+
+    async with web_server(handle) as base:
+        tracemalloc.start()
+        try:
+            got, _ = await probe_once(base, ["/big"], 10)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+    assert got["big"].status is OK
+    assert peak < 20 * 1024 * 1024  # the page unpacks to 100 MB
+
+
+async def test_probe_that_crashes_is_a_failed_probe(caplog: pytest.LogCaptureFixture) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "odd.test":
+            raise ValueError("something odd")
+        return httpx.Response(200)
+
+    probes = [
+        ProbeConfig(name=n, url=f"http://{n}.test/")  # type: ignore[arg-type]
+        for n in ("odd", "good")
+    ]
+    det = HttpProbeDetector(
+        probes,
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        Store(":memory:"),
+        failures_to_open=1,
+    )
+    got = {s.subject: s for s in await det.check()}
+    assert got["good"].status is OK
+    assert got["odd"].status is FAIL
+    assert got["odd"].message == "the check itself failed: ValueError"
+    await det.check()
+    assert len([r for r in caplog.records if r.exc_info]) == 1  # logged once, not every round

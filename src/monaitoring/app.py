@@ -46,6 +46,7 @@ from .discovery import Discovery
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
+from .fetch import fetch
 from .host import Journal, Vitals, VitalsReader
 from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
@@ -262,6 +263,7 @@ class Monitor:
                 self.store,
                 interval_s=det.probes.interval_s,
                 failures_to_open=det.probes.failures_to_open,
+                timeout_s=det.probes.timeout_s,
                 observe=self.metrics.probe_result,
             )
             self.detectors.append(self.probe_detector)
@@ -589,7 +591,7 @@ class Monitor:
             log.warning("heartbeat skipped: %d notifications could not be delivered", failed)
             return False
         try:
-            resp = await self.client.get(url, timeout=10)
+            resp = await fetch(self.client, "GET", url, deadline_s=10, max_bytes=0, truncate=True)
             resp.raise_for_status()
         except httpx.HTTPError as exc:
             from .notifiers import describe_error
