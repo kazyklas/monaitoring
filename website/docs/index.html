@@ -646,6 +646,15 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
             <code>timeout_s</code> (see <a href="#cfg-detectors">detectors</a>). The latency shown is the time until the
             status arrives.
           </p>
+          <p>
+            Each check is a new visitor. monaitoring opens a new connection, keeps no cookies and signs in nowhere.
+            Only while it follows the redirects of one check does it hand cookies back, like a browser does, and then
+            it forgets them. In the access log of your app the checks show up with the user agent
+            <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code>. An app that starts a
+            session for every new visitor gets one with every check: check its health address (such as
+            <code>/healthz</code>) if it has one.
+          </p>
+          <p>At most 400 checks run at once. With more, the others wait for their turn; their time limit starts then.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -791,7 +800,7 @@ links:
               <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
               <tr><td><code>username</code>, <code>password</code> / <code>password_file</code></td><td>none</td><td>email: SMTP login (optional).</td></tr>
               <tr><td><code>from_address</code>, <code>to</code></td><td>none, <code>[]</code></td><td>email: sender and up to 50 recipients.</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>15</code></td><td>Per request or SMTP session (1–120) for the native integrations. One send as a whole may take 30 s, or this long if it is higher (all notifiers).</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>15</code></td><td>Per request or SMTP session (1–120), for every notifier type but <code>apprise</code>. One send as a whole may take 30 s, or this long if it is higher (all notifiers).</td></tr>
             </tbody>
           </table></div>
 
@@ -2101,6 +2110,8 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>If a website check sends its own alert, add <code>container:</code> or <code>unit:</code> to it (<a href="#cfg-probes">probes</a>). This also helps after a restart of monaitoring: a stopped container no longer says which port it had.</p>
           <p>Two website checks behind the same proxy or container can send two alerts: one failed page says nothing about another (<a href="#one-service">when they are one incident</a>).</p>
           <p>Some things are never put together by service: certificates, DNS, disks, apps, and the logs of <code>docker.service</code>, <code>podman.service</code>, <code>containerd.service</code> and <code>user@….service</code>, which hold the lines of many programs. A new symptom joins only an incident that had news in the last 5 minutes (<code>notify_rules.cause_window_s</code>). A check that keeps failing counts as news.</p>
+          <h4 id="probe-blocked">A website check gets HTTP 403 or 429, but the page works in your browser</h4>
+          <p>A firewall or a bot protection in front of the site often blocks programs. Allow the user agent <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code> there, or <a href="#cfg-probes">check another address</a> of the app, such as <code>/healthz</code>.</p>
           <h4>Actions return 401</h4>
           <p>Without a proxy login: paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings. With a <a href="#proxy">proxy login</a>, the message says more:</p>
           <ul>

@@ -7,6 +7,10 @@ an address the user configured can use `fetch()` instead.
 
 Both limits raise `httpx.HTTPError` subclasses, so callers that already handle a failed
 request handle these too.
+
+The clients keep no cookies (`clients.py`). `fetch()` keeps them for the redirects of one
+call, like a browser that starts empty each time: a site which redirects until its cookie
+comes back, or through a sign-in page, still answers.
 """
 
 from __future__ import annotations
@@ -46,6 +50,9 @@ async def fetch(
     `ResponseTooLarge`, or is cut off with `truncate`. With `truncate`, a body that is still
     coming at the deadline is returned as far as it got: the status is already known.
     `max_bytes=0` with `truncate` does not read the body at all.
+
+    A redirect gets the cookies that were set earlier in this call, by the usual rules for
+    domain, path and `Secure`. They are forgotten when the call ends.
     """
     sent = dict(headers or {})
     if max_bytes:
@@ -54,6 +61,7 @@ async def fetch(
     request = client.build_request(method, url, headers=sent, params=params, timeout=deadline_s)
     answered: httpx.Response | None = None  # the final reply, once its headers are here
     body = bytearray()
+    cookies = httpx.Cookies()  # of this call only
     try:
         async with asyncio.timeout(deadline_s) as deadline:
             for _ in range(client.max_redirects + 1):
@@ -61,7 +69,9 @@ async def fetch(
                 try:
                     # Followed by hand: httpx reads the whole body of every redirect.
                     if follow_redirects and response.next_request is not None:
+                        _keep_cookies(cookies, response)
                         request = response.next_request
+                        cookies.set_cookie_header(request)  # leaves a caller's own alone
                         continue
                     answered = response
                     if max_bytes:
@@ -78,6 +88,15 @@ async def fetch(
         raise DeadlineExceeded(
             f"no complete answer within {deadline_s:g} s", request=request
         ) from None
+
+
+def _keep_cookies(cookies: httpx.Cookies, response: httpx.Response) -> None:
+    cookies.extract_cookies(response)
+    # httpx cannot put other letters than ASCII into a header: without this, such a cookie
+    # would end the whole call.
+    for c in list(cookies.jar):
+        if not f"{c.name}{c.value or ''}".isascii():
+            cookies.jar.clear(c.domain, c.path, c.name)
 
 
 async def _read(response: httpx.Response, body: bytearray, max_bytes: int, truncate: bool) -> None:

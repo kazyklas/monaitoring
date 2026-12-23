@@ -25,6 +25,8 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from .clients import new_client
+
 log = logging.getLogger(__name__)
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -195,7 +197,7 @@ async def _check_container_api(
     addresses = own_addresses() if addresses is None else addresses
     silent: list[str] = []
     # trust_env=False: an HTTP_PROXY must not answer in place of the address.
-    async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+    async with new_client(timeout=3, trust_env=False) as client:
 
         async def status(url: httpx.URL) -> int:
             async with client.stream("GET", url) as resp:  # the status is all we need
@@ -336,9 +338,9 @@ class ContainerClient:
         client = self._clients.get(endpoint)
         if client is None:
             if _is_url(endpoint):
-                client = httpx.AsyncClient(base_url=endpoint.rstrip("/"), timeout=self.timeout_s)
+                client = new_client(base_url=endpoint.rstrip("/"), timeout=self.timeout_s)
             else:
-                client = httpx.AsyncClient(
+                client = new_client(
                     transport=httpx.AsyncHTTPTransport(uds=endpoint),
                     base_url="http://container-api",
                     timeout=self.timeout_s,

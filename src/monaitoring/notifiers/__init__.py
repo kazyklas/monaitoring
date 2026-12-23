@@ -255,7 +255,9 @@ class NtfyNotifier:
             body["click"] = click
         token = self.cfg.secret_token()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        resp = await self.client.post(server + "/", json=body, headers=headers)
+        resp = await self.client.post(
+            server + "/", json=body, headers=headers, timeout=self.cfg.timeout_s
+        )
         resp.raise_for_status()
 
 
@@ -291,7 +293,10 @@ class GotifyNotifier:
         if click:
             body["extras"] = {"client::notification": {"click": {"url": click}}}
         resp = await self.client.post(
-            url, json=body, headers={"X-Gotify-Key": self.cfg.secret_token() or ""}
+            url,
+            json=body,
+            headers={"X-Gotify-Key": self.cfg.secret_token() or ""},
+            timeout=self.cfg.timeout_s,
         )
         resp.raise_for_status()
 
@@ -364,7 +369,7 @@ class WebhookNotifier:
             "priority": message.priority,
             "incident": message.payload,
         }
-        resp = await self.client.post(_endpoint(self.cfg), json=payload)
+        resp = await self.client.post(_endpoint(self.cfg), json=payload, timeout=self.cfg.timeout_s)
         resp.raise_for_status()
 
 
