@@ -21,6 +21,8 @@ Rules, in one place:
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -28,10 +30,12 @@ from typing import TYPE_CHECKING, Any
 
 from .config import NotifyRules
 from .models import HostEvent, Incident, IncidentState, Severity, Signal, SignalStatus, UserState
-from .store import Store
+from .store import Store, is_storage_error
 
 if TYPE_CHECKING:
     from .settle import Settle
+
+log = logging.getLogger(__name__)
 
 
 class EventKind(StrEnum):
@@ -142,7 +146,14 @@ class Engine:
             user_state=None if muted or held else UserState.DOWN,
             host_event_id=cause.id if cause else None,
         )
-        self.store.add_signal(signal, incident.id)
+        # The incident is saved as announced by now. If only this history line does not fit
+        # (a nearly full disk), the push must still go out: no later signal would send it.
+        try:
+            self.store.add_signal(signal, incident.id)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            log.warning("#%d: its first history line could not be saved", incident.id)
         if held:
             self._hold_for_summary(incident.id)
         return [Event(EventKind.OPENED, incident, notify=not muted and not held, quiet=quiet)]

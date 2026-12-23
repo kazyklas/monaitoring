@@ -311,3 +311,23 @@ def test_redactor_is_rebuilt_only_when_a_file_changes(tmp_path: Path) -> None:
     env_file.unlink()
     now[0] = 200
     assert cache()("second-value-longer") == "second-value-longer"
+
+
+def test_a_failed_write_raises_the_original_error_and_is_recorded(tmp_path: Path) -> None:
+    """SQLite may roll back by itself (a full disk does); the ROLLBACK that followed hid why."""
+    store = Store(tmp_path / "monaitoring.db")
+    with pytest.raises(sqlite3.OperationalError, match="database or disk is full"):
+        with store._tx() as c:
+            c.execute("ROLLBACK")
+            raise sqlite3.OperationalError("database or disk is full")
+    assert store.write_error == "database or disk is full"
+    assert store.write_error_since is not None
+    store.check_writable()
+    assert store.write_error is None and store.write_error_since is None
+
+
+def test_a_bug_in_a_write_is_not_reported_as_an_unwritable_database(tmp_path: Path) -> None:
+    store = Store(tmp_path / "monaitoring.db")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.add_message(999, "user", "no such incident", datetime.now(UTC))
+    assert store.write_error is None

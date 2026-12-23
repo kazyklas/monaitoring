@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import logging
+import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -20,7 +21,7 @@ from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
 from ..models import Incident, Severity, UserState, utcnow
 from ..settle import describe as describe_host_event
-from ..store import OutboxRow, Store
+from ..store import OutboxRow, Store, is_storage_error
 from .base import (
     PAGE_KINDS,
     PERMANENT_STATUSES,
@@ -360,6 +361,9 @@ class Outbox:
         self.metrics: Metrics | None = None
         # Set by the monitor. Error texts are stored and shown, so they are cleaned too.
         self.redact: Callable[[str], str] = str
+        # Results of send attempts that the database did not take, by row id: None for sent,
+        # else when to try again. Without this a full disk repeats a push every few seconds.
+        self._unsaved: dict[int, datetime | None] = {}
 
     def enqueue(self, event: Event, now: datetime | None = None) -> int:
         """Queue one notification per notifier whose severity filter accepts the incident.
@@ -460,20 +464,51 @@ class Outbox:
             rows = self.store.due_notifications(now)
             if not rows:
                 break
+            blocked = False
             for row in rows:
                 notifier = self.notifiers.get(row.notifier)
                 if notifier is None:
                     self.store.mark_failed_attempt(row.id, "notifier no longer configured", None)
                     continue
+                if row.id in self._unsaved:
+                    retry_at = self._unsaved[row.id]
+                    if retry_at is None:  # sent: only the note that it was is missing
+                        blocked |= not self._record_sent(row.id, now)
+                        continue
+                    if now < retry_at:
+                        blocked = True
+                        continue
                 try:
                     await notifier.send(_message(row))
                 except Exception as exc:  # delivery failures must never take the loop down
-                    self._failed(row, exc, now)
+                    try:
+                        self._failed(row, exc, now)
+                        self._unsaved.pop(row.id, None)
+                    except sqlite3.DatabaseError as failure:
+                        if not is_storage_error(failure):
+                            raise
+                        self._unsaved[row.id] = now + timedelta(seconds=MAX_BACKOFF_S)
+                        blocked = True
                 else:
-                    self.store.mark_sent(row.id, now)
                     self._count(row.notifier, "sent")
                     sent += 1
+                    blocked |= not self._record_sent(row.id, now)
+            if blocked:
+                break  # the same rows would come up again
         return sent
+
+    def _record_sent(self, row_id: int, now: datetime) -> bool:
+        try:
+            self.store.mark_sent(row_id, now)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            if row_id not in self._unsaved:
+                log.warning("notification %s was sent, but that could not be saved", row_id)
+            self._unsaved[row_id] = None
+            return False
+        self._unsaved.pop(row_id, None)
+        return True
 
     def _failed(self, row: OutboxRow, exc: Exception, now: datetime) -> None:
         error = self.redact(describe_error(exc))

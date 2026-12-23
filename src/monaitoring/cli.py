@@ -47,13 +47,21 @@ def configure_logging() -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
+    import asyncio
+
     import uvicorn
 
     from .app import create_app
+    from .storage_alarm import open_store
 
     configure_logging()
     config = load_config(args.config)
-    uvicorn.Server(server_config(create_app(config), config)).run()
+    try:
+        store, told = asyncio.run(open_store(config))
+    except asyncio.CancelledError:
+        return 0  # stopped while waiting for a database that can be written
+    app = create_app(config, store=store, told=told)
+    uvicorn.Server(server_config(app, config)).run()
     return 0
 
 
