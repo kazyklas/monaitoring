@@ -47,6 +47,7 @@ services.monaitoring.enable = true;                                 # sends noth
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
 export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
+export CONTAINER_SOCKET=/run/podman/podman.sock   # only with Podman
 $EDITOR config/config.yaml   # first: where alerts go, what to check (optional)
 podman compose up -d
 ```

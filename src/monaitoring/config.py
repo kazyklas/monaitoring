@@ -200,7 +200,11 @@ class ContainersDetector(_Section):
     # The first usable one is used; while there is none, monaitoring keeps looking (the
     # engine may start later). An http(s) URL is used as-is (a proxy).
     sockets: list[str] = Field(
-        default_factory=lambda: ["/run/podman/podman.sock", "/var/run/docker.sock"]
+        default_factory=lambda: [
+            "/run/proxy/api.sock",  # the socket proxy of packaging/container/compose.yaml
+            "/run/podman/podman.sock",
+            "/var/run/docker.sock",
+        ]
     )
     restarts_to_open: int = Field(default=3, ge=1)
     restart_window_s: int = 600
