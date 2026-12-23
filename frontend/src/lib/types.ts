@@ -91,6 +91,24 @@ export interface Gpu {
   utilization_percent: number | null;
 }
 
+/** Percent of the time in which programs waited, averaged over 10, 60 and 300 s. */
+export interface PressureValues {
+  avg10: number;
+  avg60: number;
+  avg300: number;
+}
+
+export interface PressureStat {
+  some: PressureValues;
+  full: PressureValues | null;
+}
+
+export interface Pressure {
+  memory: PressureStat | null;
+  io: PressureStat | null;
+  cpu: PressureStat | null;
+}
+
 export interface Vitals {
   ts: string;
   cpu_percent: number | null;
@@ -103,6 +121,15 @@ export interface Vitals {
   gpus: Gpu[];
   uptime_s: number | null;
   last_switch: string | null;
+  /** null = unknown; 0 = the machine has no swap. */
+  swap_total_bytes: number | null;
+  swap_used_bytes: number | null;
+  /** Bytes per second; null until measured. */
+  swap_in_per_s: number | null;
+  swap_out_per_s: number | null;
+  swap_devices: string[];
+  /** null: the kernel reports no pressure (PSI). */
+  pressure: Pressure | null;
 }
 
 export interface Overview {
@@ -294,6 +321,7 @@ export interface Settings {
     attribute_s: number;
     notify_critical: boolean;
   };
+  pressure_available: boolean;
 }
 
 export interface NixosRepoStatus {

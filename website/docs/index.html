@@ -150,7 +150,7 @@
             SQLite file, and serves an API and a dashboard on one port (<code>9130</code> by default).
           </p>
           <ul>
-            <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks, memory, GPU temperature, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
+            <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks, memory, swap and system pressure, GPU temperature, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
             <li><b>Collect.</b> Every new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted.</li>
             <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
             <li><b>Notify.</b> One push per incident to chat, phone or email (Slack, Teams, Discord, Telegram, Matrix, Pushover, email, ntfy, Gotify, Apprise, webhooks), or one alert in PagerDuty, incident.io, Jira Service Management or Splunk On-Call that resolves itself, with the diagnosis in it, retried for up to 24 hours.</li>
@@ -587,7 +587,17 @@ links:
               <tr><td><code>disk_percent</code></td><td><code>90</code></td><td>Disk use that opens an incident.</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>95</code></td><td>Memory use that opens an incident.</td></tr>
               <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>GPU temperature (needs <code>nvidia-smi</code>).</td></tr>
-              <tr><td><code>oom</code></td><td><code>true</code></td><td>Report kernel OOM kills from the journal.</td></tr>
+              <tr><td><code>oom</code></td><td><code>true</code></td><td>Report OOM kills: by the kernel, <code>systemd-oomd</code> and <code>earlyoom</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.pressure</b> (see <a href="#pressure">What is pressure?</a>)</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30</code></td><td>Seconds between checks (5 to 300).</td></tr>
+              <tr><td><code>memory_percent</code></td><td><code>10</code></td><td>Memory pressure that is a problem.</td></tr>
+              <tr><td><code>memory_critical_percent</code></td><td><code>40</code></td><td>Above this the problem is critical.</td></tr>
+              <tr><td><code>memory_for_s</code></td><td><code>180</code></td><td>How long it must stay above the limit.</td></tr>
+              <tr><td><code>io_percent</code>, <code>io_for_s</code></td><td><code>40</code>, <code>600</code></td><td>Drive pressure and how long.</td></tr>
+              <tr><td><code>cpu_percent</code>, <code>cpu_for_s</code></td><td><code>60</code>, <code>900</code></td><td>Processor pressure and how long.</td></tr>
+              <tr><td><code>swap</code></td><td><code>true</code></td><td>Warn about swap that is almost full and in use.</td></tr>
+              <tr><td><code>swap_percent</code></td><td><code>90</code></td><td>"Almost full".</td></tr>
+              <tr><td><code>clear_s</code></td><td><code>300</code></td><td>How long a value must stay under half of its limit before the problem clears.</td></tr>
               <tr><td colspan="3"><b>detectors.tls</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>21600</code></td><td>Check every 6 hours.</td></tr>
               <tr><td><code>warn_days</code></td><td><code>14</code></td><td>Days before expiry that open an incident.</td></tr>
@@ -600,6 +610,7 @@ links:
   systemd:    { ignore_units: ["sshd-keygen@*.service"] }
   journal:    { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
   resources:  { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
+  pressure:   { memory_percent: 20, swap: true }
   network:    { vpn_interfaces: [tailscale0] }
   containers: { sockets: ["/run/podman/podman.sock"], ignore: ["*-backup"] }
   tls:        { warn_days: 14 }
@@ -807,7 +818,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>journal</code></td><td>a unit logs 10 errors in 5 min (a container's lines count by the level in their text), or a line matches a pattern</td><td>15 min without errors</td></tr>
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>containers</code>: the engine</td><td>Docker or Podman answered before and now fails 3 checks in a row (critical, source <code>container-engine</code>)</td><td>it answers again</td></tr>
-              <tr><td><code>resources</code></td><td>a disk over 90 %, memory over 95 %, a GPU over 85 °C, or a kernel OOM kill</td><td>back under the threshold (OOM: after 30 min)</td></tr>
+              <tr><td><code>resources</code></td><td>a disk over 90 %, memory over 95 %, a GPU over 85 °C, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>)</td><td>back under the threshold (OOM: after 30 min)</td></tr>
+              <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
               <tr><td><code>network</code></td><td>no default route, or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
             </tbody>
@@ -821,6 +833,26 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>You removed the engine on purpose?</b> The incident stays open. Restart monaitoring, then press Resolve.</li>
             <li>A container that was already stopped when monaitoring started is not reported: only one it saw running. Containers come from the Docker-compatible API of Podman or Docker (<code>detectors.containers.sockets</code>); monaitoring only sends GET requests, and a read-only socket proxy is the safe way to give it access.</li>
             <li>Units already <code>failed</code> at startup each get an incident, but you get <b>one</b> summary push naming them (see <a href="#onfailure">OnFailure hook</a>).</li>
+          </ul>
+
+          <h3 id="pressure">What is pressure?</h3>
+          <p>A program that wants to work sometimes has to wait: for memory, for a drive, or for a free processor. Linux measures how much of the time programs spend waiting. This is called pressure (PSI). It shows an overloaded machine better than "memory 90 % used", which can be perfectly fine.</p>
+          <p><b>Swap</b> is an area on a drive, or compressed memory (<code>zram</code>), that Linux uses when memory gets short. Swap that is used but quiet is normal and never alerts. A machine that keeps moving data in and out of swap gets slow.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Problem</th><th>Opens when</th><th>Severity</th></tr></thead>
+            <tbody>
+              <tr><td>Short of memory (<code>pressure:memory</code>)</td><td>everything that wanted to run waited for memory more than 10 % of the last minute, for 3 min</td><td>major; critical above 40 %</td></tr>
+              <tr><td>Drives too slow (<code>pressure:io</code>)</td><td>the same for drives, more than 40 % of the last 5 min, for 10 min</td><td>minor</td></tr>
+              <tr><td>Processor overloaded (<code>pressure:cpu</code>)</td><td>at least one program waited for a processor more than 60 % of the last 5 min, for 15 min</td><td>minor</td></tr>
+              <tr><td>Swap almost full (<code>pressure:swap</code>)</td><td>more than 90 % used and at least 1 MiB/s moving in or out, at two checks in a row (30 s apart)</td><td>major</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li>A problem clears after 5 minutes under half of its limit. In between, it stays open. The swap problem also clears after 5 minutes with less than 1 MiB/s of traffic.</li>
+            <li>Problems with memory and swap, together with "memory over 95 %", are <b>one</b> incident. Its message names the services and containers that use the most memory (from cgroup v2, without old file cache). Inside a container monaitoring usually cannot see them, and leaves that part out.</li>
+            <li>The message keeps the numbers from the moment the problem opened or became critical. The dashboard shows the current ones.</li>
+            <li>Some kernels are built with pressure switched off: <code>psi=1</code> on the kernel command line turns it on (<a href="https://docs.kernel.org/accounting/psi.html">kernel documentation</a>). Without it only the swap problem can open, and the Settings page says so.</li>
+            <li><b>Kills.</b> <code>systemd-oomd</code> and <code>earlyoom</code> stop programs before the kernel has to. monaitoring reads their journal lines (they must run as <code>systemd-oomd.service</code> and <code>earlyoom.service</code>) and opens an incident named after the unit that systemd-oomd killed, or the program that earlyoom signalled. If the kernel kills something and the journal does not say what, you get an incident for an "unknown process". <code>detectors.resources.oom</code> switches all of this.</li>
           </ul>
 
           <h2 id="images">Container images</h2>
@@ -1442,6 +1474,12 @@ scrape_configs:
             evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
             keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers and the admin token
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
+          </p>
+          <p>
+            The <b>Host</b> card shows a <b>Swap</b> meter below Memory when the machine has swap, with <code>zram</code> or the
+            device name and how much is moving in and out (after two readings, about 15 s). Below it are three
+            <a href="#pressure">pressure</a> values (memory, drives, processor); hover or tap one to read what it means. A
+            kernel without pressure shows none.
           </p>
           <p>
             Reading is open on the listen address. Actions (acknowledge, resolve, mute, investigate, ask, test

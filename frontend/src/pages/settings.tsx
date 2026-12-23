@@ -256,6 +256,15 @@ export function SettingsPage() {
           <span className="text-xs text-fg-2">read-only, from the config file · v{data.version}</span>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-3">
+          {!data.pressure_available && data.detectors.pressure?.enabled === true && (
+            <p className="text-sm text-warn md:col-span-3">
+              This kernel reports no pressure values (PSI), so the pressure detector cannot warn about memory,
+              drive or processor pressure.{" "}
+              {data.detectors.pressure.swap === true && "Its swap rule still works when the machine has swap. "}
+              If the kernel was built with PSI, <code className="num">psi=1</code> on the kernel command line turns it
+              on.
+            </p>
+          )}
           {Object.entries(data.detectors).map(([name, cfg]) => (
             <KeyValues key={name} title={name} values={cfg} />
           ))}

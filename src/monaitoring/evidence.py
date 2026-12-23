@@ -107,6 +107,8 @@ def format_vitals(v: Vitals) -> str:
             f"memory: {(v.memory_used_bytes or 0) / 2**30:.1f} of "
             f"{v.memory_total_bytes / 2**30:.1f} GiB ({v.memory_percent}%)"
         )
+    lines += _format_swap(v)
+    lines += _format_pressure(v)
     for d in v.disks:
         lines.append(f"disk {d.path}: {d.percent}% used of {d.total_bytes / 2**30:.0f} GiB")
     for g in v.gpus:
@@ -115,6 +117,46 @@ def format_vitals(v: Vitals) -> str:
             f"{g.utilization_percent}% busy"
         )
     return "\n".join(lines)
+
+
+def _format_swap(v: Vitals) -> list[str]:
+    if v.swap_total_bytes is None:
+        return []
+    if not v.swap_total_bytes:
+        return ["swap: none"]
+    used = v.swap_used_bytes or 0
+    where = ", ".join(v.swap_devices).replace("zram", "zram (compressed memory)")
+    line = (
+        f"swap: {used / 2**30:.1f} of {v.swap_total_bytes / 2**30:.1f} GiB "
+        f"({100 * used / v.swap_total_bytes:.0f}%)" + (f" on {where}" if where else "")
+    )
+    if v.swap_in_per_s is None or v.swap_out_per_s is None:
+        return [line, "swap traffic: not measured yet"]
+    return [
+        line,
+        f"swap traffic: {v.swap_in_per_s / 2**20:.2f} MiB/s in, "
+        f"{v.swap_out_per_s / 2**20:.2f} MiB/s out",
+    ]
+
+
+def _format_pressure(v: Vitals) -> list[str]:
+    if v.pressure is None:
+        return []
+    lines = []
+    for name, stat in (
+        ("memory", v.pressure.memory),
+        ("io", v.pressure.io),
+        ("cpu", v.pressure.cpu),
+    ):
+        if stat is None:
+            continue
+        parts = [
+            f"{kind} avg10={p.avg10}% avg60={p.avg60}% avg300={p.avg300}%"
+            for kind, p in (("some", stat.some), ("full", stat.full))
+            if p is not None
+        ]
+        lines.append(f"pressure {name} (share of time waiting): {'; '.join(parts)}")
+    return lines
 
 
 def default_route(proc: Path = Path("/proc")) -> str:
@@ -181,6 +223,12 @@ class Collector:
         """Gather every part. A part that fails is recorded as such; it never aborts the rest."""
         subjects = self.store.subjects_of(incident.id)
         units = [s for k, s, _ in subjects if k.split(":", 1)[0] in UNIT_SOURCES]
+        # systemd-oomd names the unit it killed; the kernel only names a process.
+        units += [
+            s
+            for k, s, _ in subjects
+            if k.startswith("oom:") and s.endswith((".service", ".scope")) and s not in units
+        ]
         probes = [s for k, s, _ in subjects if k.startswith("probe:")]
         containers = [s for k, s, _ in subjects if k.startswith("container:")]
         start = incident.down_since

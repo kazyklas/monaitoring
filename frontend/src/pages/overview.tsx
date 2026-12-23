@@ -2,6 +2,7 @@ import { CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type 
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
+import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
 import { StatusMark } from "@/components/status";
@@ -319,6 +320,8 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
               value={vitals.memory_percent}
               sub={`${bytes(vitals.memory_used_bytes)} of ${bytes(vitals.memory_total_bytes)}`}
             />
+            <SwapMeter vitals={vitals} />
+            <PressureValuesRow pressure={vitals.pressure} />
             {vitals.disks.map((d) => (
               <Meter
                 key={d.path}

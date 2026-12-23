@@ -115,6 +115,9 @@ async def test_resources_reports_oom_kills_from_the_kernel_journal() -> None:
                 "2026-12-22T10:00:01+0100 myhost kernel: Out of memory: Killed process 4712 (llama-server) total-vm:1kB",  # noqa: E501
             ]
 
+        async def entries(self, **kw: Any) -> list[dict[str, str]]:
+            return []
+
     det = ResourcesDet(ResourcesDetector(), ["/"], reader=FakeReader(10), journal=J())  # type: ignore[arg-type]
     oom = [s for s in await det.check() if s.source == "oom"]
     assert [s.subject for s in oom] == ["llama-server"]

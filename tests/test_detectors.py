@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 import tempfile
 import tracemalloc
@@ -18,14 +19,24 @@ from monaitoring import containers
 from monaitoring.app import Monitor
 from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
 from monaitoring.config import DnsDetector as DnsSettings
+from monaitoring.config import PressureDetector as PressureSettings
+from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import SystemdDetector as SystemdSettings
 from monaitoring.detectors import run_periodic
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.dns import DnsDetector, SystemResolver
 from monaitoring.detectors.http_probe import HttpProbeDetector
+from monaitoring.detectors.pressure import PressureDetector as PressureDet
+from monaitoring.detectors.resources import ResourcesDetector as ResourcesDet
 from monaitoring.detectors.systemd import UnitInfo, UnitRecoveryDetector, UnitScanDetector
 from monaitoring.engine import Engine
-from monaitoring.models import IncidentState, Signal, SignalStatus
+from monaitoring.evidence import Collector, format_vitals
+from monaitoring.host import Vitals, VitalsReader
+from monaitoring.memstat import SwapRate
+from monaitoring.memusers import describe_memory_users
+from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
+from monaitoring.oomkills import GREP
+from monaitoring.redact import Redactor
 from monaitoring.store import Store
 
 from .conftest import live_server, raw_client
@@ -768,3 +779,395 @@ async def test_settings_say_when_the_socket_may_not_be_used(tmp_path: Path, sock
         async with live_server(engine_config(tmp_path, path)) as live, raw_client() as c:
             shown = (await c.get(f"{live.url}/api/settings")).json()["containers"]
     assert shown == f"no usable socket: no permission for {path} (looked at {path})"
+
+
+# -- swap and pressure --------------------------------------------------------------------
+
+GIB = 1024**3
+
+
+class FakeHost:
+    """A /proc folder and a cgroup tree that a test can change between two checks."""
+
+    def __init__(self, root: Path) -> None:
+        self.proc = root / "proc"
+        self.cgroups = root / "cgroup"
+        (self.proc / "pressure").mkdir(parents=True)
+        self.cgroups.mkdir()
+        self.now = 0.0
+        self.swap(total_kb=8_000_000, used_kb=0)
+        self.counters(0, 0)
+        self.pressure()
+
+    def swap(self, total_kb: int, used_kb: int, device: str = "/dev/zram0") -> None:
+        (self.proc / "meminfo").write_text(
+            f"MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n"
+            f"SwapTotal: {total_kb} kB\nSwapFree: {total_kb - used_kb} kB\n"
+        )
+        rows = f"{device} partition {total_kb} {used_kb} 5\n" if total_kb else ""
+        (self.proc / "swaps").write_text("Filename Type Size Used Priority\n" + rows)
+
+    def counters(self, pswpin: int, pswpout: int, oom_kill: int = 0) -> None:
+        (self.proc / "vmstat").write_text(
+            f"pswpin {pswpin}\npswpout {pswpout}\noom_kill {oom_kill}\n"
+        )
+
+    def pressure(self, memory: float = 0, io: float = 0, cpu: float = 0) -> None:
+        def text(some: float, full: float) -> str:
+            return "".join(
+                f"{kind} avg10={v:.2f} avg60={v:.2f} avg300={v:.2f} total=1\n"
+                for kind, v in (("some", some), ("full", full))
+            )
+
+        (self.proc / "pressure" / "memory").write_text(text(memory, memory))
+        (self.proc / "pressure" / "io").write_text(text(io, io))
+        (self.proc / "pressure" / "cpu").write_text(text(cpu, 0))
+
+    def unit(self, path: str, current: int, inactive_file: int = 0) -> None:
+        d = self.cgroups / path
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "memory.current").write_text(f"{current}\n")
+        (d / "memory.stat").write_text(f"anon 1\ninactive_file {inactive_file}\n")
+
+    def detector(self, store: Store | None = None) -> PressureDet:
+        return PressureDet(
+            PressureSettings(),
+            store or Store(":memory:"),
+            proc=self.proc,
+            cgroups=self.cgroups,
+            clock=lambda: self.now,
+        )
+
+
+async def run_for(host: FakeHost, det: PressureDet, seconds: int) -> dict[str, Signal]:
+    """Check every 30 s for `seconds`; the last signal of each subject."""
+    last: dict[str, Signal] = {}
+    end = host.now + seconds
+    while host.now <= end:
+        last.update({s.subject: s for s in await det.check()})
+        host.now += 30
+    host.now -= 30
+    return last
+
+
+async def test_used_but_quiet_swap_is_silent(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.swap(total_kb=8_000_000, used_kb=7_900_000)
+    host.counters(5_000_000, 9_000_000)  # moved a lot since boot, but nothing now
+    out = await run_for(host, host.detector(), 600)
+    assert out["swap"].status is OK
+
+
+async def test_full_swap_with_traffic_alerts_on_the_second_check(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.swap(total_kb=8_000_000, used_kb=7_500_000)
+    det = host.detector()
+    seen: list[list[str]] = []
+    for i in range(3):
+        host.counters(i * 30_000, i * 30_000)
+        seen.append([s.subject for s in await det.check() if s.status is FAIL])
+        host.now += 30
+    assert seen == [[], [], ["swap"]]  # first check has no rate yet, second is one breach
+    host.counters(90_000, 90_000)
+    [sig] = [s for s in await det.check() if s.subject == "swap"]
+    assert sig.severity is Severity.MAJOR
+    assert "94 % full" in sig.message and "zram" in sig.message
+
+
+async def test_memory_pressure_needs_three_minutes(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.pressure(memory=34)
+    det = host.detector()
+    assert "memory" not in await run_for(host, det, 120)
+    host.now += 30
+    sig = (await run_for(host, det, 90))["memory"]  # 4 minutes and more
+    assert sig.status is FAIL and sig.severity is Severity.MAJOR
+    assert sig.message == "memory pressure 34 %"
+    host.pressure(memory=55)
+    host.now += 30
+    [sig] = [s for s in await det.check() if s.subject == "memory"]
+    assert sig.severity is Severity.CRITICAL and "55 %" in sig.message
+
+
+async def test_pressure_clears_only_after_five_quiet_minutes(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.pressure(memory=34)
+    det = host.detector()
+    await run_for(host, det, 240)
+    host.pressure(memory=7)  # under the limit, over half of it: stays open, and says nothing
+    host.now += 30
+    assert "memory" not in await run_for(host, det, 900)
+    host.pressure(memory=3)
+    host.now += 30
+    assert "memory" not in await run_for(host, det, 270)
+    host.now += 30
+    assert (await run_for(host, det, 0))["memory"].status is OK
+    host.pressure(memory=34)
+    host.now += 30
+    assert (await run_for(host, det, 180))["memory"].status is FAIL  # alerts again
+
+
+async def test_io_and_cpu_pressure_have_their_own_times(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.pressure(io=50, cpu=70)
+    det = host.detector()
+    assert not {"io", "cpu"} & set(await run_for(host, det, 570))
+    host.now += 30
+    out = await run_for(host, det, 0)
+    assert out["io"].severity is Severity.MINOR and "cpu" not in out
+    host.now += 30
+    assert (await run_for(host, det, 270))["cpu"].severity is Severity.MINOR
+
+
+async def test_without_psi_only_the_swap_rule_runs(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    for name in ("memory", "io", "cpu"):
+        (host.proc / "pressure" / name).unlink()
+    host.swap(total_kb=8_000_000, used_kb=7_900_000)
+    det = host.detector()
+    for i in range(3):
+        host.counters(i * 30_000, 0)
+        signals = await det.check()
+        host.now += 30
+    assert [(s.subject, s.status) for s in signals] == [("swap", FAIL)]
+
+
+async def test_no_swap_is_healthy_and_never_alerts(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.swap(total_kb=0, used_kb=0)
+    out = await run_for(host, host.detector(), 600)
+    assert out["swap"].status is OK
+
+
+async def test_a_switched_off_swap_rule_ends_its_incident(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    det = PressureDet(PressureSettings(swap=False), Store(":memory:"), proc=host.proc)
+    assert [s.status for s in await det.check() if s.subject == "swap"] == [OK]
+
+
+async def test_counter_that_starts_again_after_a_reboot(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.swap(total_kb=8_000_000, used_kb=7_900_000)
+    det = host.detector()
+    host.counters(1_000_000, 1_000_000)
+    await det.check()
+    host.now += 30
+    host.counters(10, 10)
+    assert [s for s in await det.check() if s.subject == "swap"] == []  # unknown, not 0
+
+
+async def test_filling_the_memory_opens_one_incident_that_names_the_user(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.unit("system.slice/jellyfin.service", 7 * GIB, inactive_file=GIB // 10 * 9)
+    host.unit("system.slice/postgres.service", 3 * GIB)
+    host.unit("system.slice/backup.service", 9 * GIB, inactive_file=8 * GIB)  # file cache
+    host.pressure(memory=45)
+    host.swap(total_kb=8_000_000, used_kb=7_900_000)
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+
+    async def users() -> str:
+        return await describe_memory_users(host.cgroups, None)
+
+    class Reader:
+        async def read(self) -> Vitals:
+            return Vitals(
+                ts=utcnow(), cpu_percent=None, load=None, cpu_count=1,
+                memory_total_bytes=100, memory_used_bytes=97, memory_percent=97,
+                disks=[], gpus=[], uptime_s=None, last_switch=None,
+            )  # fmt: skip
+
+    resources = ResourcesDet(
+        ResourcesSettings(oom=False), ["/"], reader=Reader(), memory_users=users
+    )  # type: ignore[arg-type]
+    det = host.detector(store)
+    notifications = 0
+    for i in range(10):
+        host.counters(i * 30_000, i * 30_000)
+        for signal in await resources.check() + await det.check():
+            notifications += sum(e.notify for e in engine.process(signal))
+        host.now += 30
+    [incident] = store.list_incidents()
+    assert set(incident.affected) == {"ram", "swap", "memory"}
+    assert "Most memory: jellyfin 6.1 GiB, postgres 3.0 GiB" in incident.title
+    assert incident.severity is Severity.CRITICAL
+    assert notifications == 2  # opened, and once more when it became critical
+
+
+# -- kills by systemd-oomd and earlyoom ---------------------------------------------------
+
+
+class KillJournal:
+    """journalctl with fixed entries: (unit, identifier, message)."""
+
+    available = True
+
+    def __init__(self, *entries: tuple[str, str, str], kernel: list[str] | None = None) -> None:
+        self.rows = [
+            {"unit": u, "identifier": i, "message": m, "container": "", "transport": "", "ts": "0"}
+            for u, i, m in entries
+        ]
+        self.kernel = kernel or []
+
+    async def read(self, **kw: object) -> list[str]:
+        return self.kernel
+
+    async def entries(self, **kw: object) -> list[dict[str, str]]:
+        return self.rows
+
+
+def killer_detector(journal: KillJournal, proc: Path) -> ResourcesDet:
+    class Reader:
+        async def read(self) -> Vitals:
+            return Vitals(
+                ts=utcnow(), cpu_percent=None, load=None, cpu_count=1,
+                memory_total_bytes=None, memory_used_bytes=None, memory_percent=None,
+                disks=[], gpus=[], uptime_s=None, last_switch=None,
+            )  # fmt: skip
+
+    return ResourcesDet(ResourcesSettings(), ["/"], reader=Reader(), journal=journal, proc=proc)  # type: ignore[arg-type]
+
+
+# The formats of systemd (src/oom/oomd-manager.c, src/core/cgroup.c) and earlyoom (kill.c).
+OOMD = ("systemd-oomd.service", "systemd-oomd")
+PID1 = ("init.scope", "systemd")
+EARLY = ("earlyoom.service", "earlyoom")
+
+
+@pytest.mark.parametrize(
+    ("entry", "subject"),
+    [
+        (
+            (*OOMD, "Killed /system.slice/jellyfin.service due to memory pressure for "
+             "/system.slice being 61.23% > 50.00% for > 20s with reclaim activity"),
+            "jellyfin.service",
+        ),
+        (
+            (*OOMD, "Marked /user.slice/user-1000.slice/user@1000.service/app.slice/app-x.scope "
+             "for killing due to memory used (15000) / total (16000) and swap used (7900) / "
+             "total (8000) being more than 90.00%"),
+            "app-x.scope",
+        ),
+        ((*PID1, "postgres.service: systemd-oomd killed 3 process(es) in this unit."),
+         "postgres.service"),
+        (
+            (*EARLY, 'sending SIGTERM to process 4711 uid 1000 "llama-server": oom_score 800, '
+             'oom_score_adj 0, VmRSS 6000 MiB, cmdline "llama-server -m x"'),
+            "llama-server",
+        ),
+        (
+            (*EARLY, 'sending SIGKILL to process 4711 uid 0 "java": oom_score 800, '
+             'VmRSS 60 MiB, cmdline "java"'),  # earlyoom 1.6: no oom_score_adj
+            "java",
+        ),
+    ],
+)  # fmt: skip
+async def test_userspace_oom_kills_become_incidents(
+    entry: tuple[str, str, str], subject: str, tmp_path: Path
+) -> None:
+    assert re.search(GREP, entry[2], re.IGNORECASE)  # what journalctl is asked for
+    [sig] = await killer_detector(KillJournal(entry, entry), tmp_path).check()
+    assert (sig.source, sig.subject, sig.status) == ("oom", subject, FAIL)
+    assert sig.cause_marker == "oom"
+
+
+async def test_a_kill_line_is_redacted_before_it_is_cut(tmp_path: Path) -> None:
+    """earlyoom logs the command line of what it kills, and that can hold a password."""
+    rest = " " + "x" * 288 + '"'  # the last 300 characters start inside the password
+    line = 'sending SIGKILL to process 4711 uid 0 "app": oom_score 800, VmRSS 60 MiB, '
+    line += f'cmdline "app --password=correct-horse-battery{rest}'
+    assert line[-300:].startswith("se-battery")
+    detector = killer_detector(KillJournal((*EARLY, line)), tmp_path)
+    detector.redact = Redactor()
+    [sig] = await detector.check()
+    assert sig.details["line"].endswith('x"') and "battery" not in sig.details["line"]
+
+
+async def test_a_kill_line_from_another_program_is_ignored(tmp_path: Path) -> None:
+    journal = KillJournal(
+        ("evil.service", "systemd-oomd", "Killed /system.slice/x.service due to memory pressure"),
+        ("evil.service", "systemd", "x.service: systemd-oomd killed 1 process(es) in this unit."),
+        # a user's own program: journald gives it the user manager's unit
+        (
+            "user@1000.service",
+            "systemd",
+            "x.service: systemd-oomd killed 1 process(es) in this unit.",
+        ),
+    )
+    assert await killer_detector(journal, tmp_path).check() == []
+
+
+async def test_kernel_kill_counter_reports_kills_the_journal_does_not_show(tmp_path: Path) -> None:
+    def count(n: int) -> None:
+        (tmp_path / "vmstat").write_text(f"oom_kill {n}\n")
+
+    journal = KillJournal()
+    det = killer_detector(journal, tmp_path)
+    count(4)
+    assert await det.check() == []  # kills from before the start
+    count(6)
+    assert await det.check() == []  # the journal line may still come
+    [sig] = await det.check()
+    assert sig.subject == "unknown process" and "2 " in sig.message
+    assert await det.check() == []
+    count(7)
+    assert await det.check() == []
+    journal.kernel = ["x kernel: Out of memory: Killed process 1 (java) total-vm:1kB"]
+    assert [s.subject for s in await det.check()] == ["java"]  # named: no second report
+    journal.kernel = []
+    assert await det.check() == []
+
+
+async def test_vitals_never_show_unknown_swap_traffic_as_zero(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    host.swap(total_kb=8_000_000, used_kb=2_000_000)
+    reader = VitalsReader([str(tmp_path)], proc=host.proc)
+    first = await reader.read()
+    assert (first.swap_in_per_s, first.swap_out_per_s) == (None, None)
+    assert first.swap_devices == ["zram"]
+    text = format_vitals(first)
+    assert "swap traffic: not measured yet" in text and "pressure memory" in text
+
+
+def test_swap_rate_keeps_its_result_for_a_second_caller(tmp_path: Path) -> None:
+    host = FakeHost(tmp_path)
+    rate = SwapRate(min_s=5, max_age_s=120, clock=lambda: host.now)
+    assert rate.read(host.proc) is None
+    host.now, moved = 15, 1500
+    host.counters(moved, 0)
+    first = rate.read(host.proc)
+    assert first is not None and first[0] > 0 and first[1] == 0
+    host.now = 15.1
+    assert rate.read(host.proc) == first  # not "no traffic" over a tenth of a second
+    host.now = 600
+    assert rate.read(host.proc) is None  # an average over 10 min is not the current traffic
+
+
+async def test_memory_users_name_containers_and_find_nothing_in_a_container(
+    tmp_path: Path,
+) -> None:
+    host = FakeHost(tmp_path)
+    assert await describe_memory_users(host.cgroups) == ""
+    host.unit(f"machine.slice/libpod-{'a' * 64}.scope", 2 * GIB)
+    host.unit("user.slice/user@1000.service/app.slice/editor.service", GIB)
+    assert await describe_memory_users(host.cgroups) == (
+        "container aaaaaaaaaaaa 2.0 GiB, editor 1.0 GiB"
+    )
+
+
+async def test_evidence_reads_the_unit_that_systemd_oomd_killed(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    [event] = engine.process(
+        Signal(source="oom", subject="jellyfin.service", status=FAIL, message="out of memory")
+    )
+    asked: list[str] = []
+
+    class Units:
+        async def unit_properties(self, unit: str) -> dict[str, object]:
+            asked.append(unit)
+            return {"ActiveState": "failed"}
+
+    collector = Collector(Config(), store, units=Units(), vitals=VitalsReader([str(tmp_path)]))
+    await collector.collect(event.incident, utcnow())
+    assert "jellyfin.service" in asked

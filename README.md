@@ -8,8 +8,9 @@ once per problem.
 ## What it does
 
 - **Detects** failed and crash-looping systemd units, journal errors, failing HTTP probes,
-  DNS, containers, full disks, memory, GPU heat, OOM kills, expiring TLS certificates and
-  network loss. Plain code, no AI. Caddy and Traefik routes become probes on their own.
+  DNS, containers, full disks, memory, swap and system pressure, GPU heat, OOM kills,
+  expiring TLS certificates and network loss. Plain code, no AI. Caddy and Traefik routes
+  become probes on their own.
 - **Folds** signals into one incident per watched thing, with reopen, flapping and
   shared-cause handling, so you get one push per problem. After a boot or a NixOS rebuild
   it stays quiet while the host settles, then sends one summary of what is still broken.

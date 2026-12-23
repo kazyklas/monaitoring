@@ -115,7 +115,8 @@ Detection is plain code with no AI: cheap, fast and predictable. Every detector 
 | TLS | Expiry of probed certificates | 6 h | Under 14 days left |
 | DNS | Resolve a configurable list (empty by default) through the system resolver and through a public resolver; flag malformed replies | 60 s | System resolver fails twice in a row where public works |
 | Containers | Podman or Docker: state, health, restart count (via systemd units, the Podman API, or a read-only Docker socket proxy) | 60 s | A container exited, restarts more than 3 times in 10 min, or is unhealthy. The engine may start after monaitoring (while there is no socket, each check looks again, at most every 30 s). An engine that answered and then fails 3 checks in a row is one critical incident; containers it did not bring back are one more |
-| Resources | Disk, memory, OOM kills from the kernel journal; GPU temperature and memory if `nvidia-smi` exists; optional Glances or Netdata as source | 60 s | Disk > 90 %, OOM kill, GPU > 85 °C |
+| Resources | Disk, memory, OOM kills from the journal (kernel, `systemd-oomd`, `earlyoom`) and the kernel's kill counter; GPU temperature and memory if `nvidia-smi` exists; optional Glances or Netdata as source | 60 s | Disk > 90 %, OOM kill, GPU > 85 °C |
+| Swap and pressure | `/proc/pressure` (PSI), swap size and pages moved (`/proc/meminfo`, `vmstat`); the biggest memory users from cgroup v2; a value must hold before it opens and stay under half of the limit for 5 min before it clears. Memory, swap and "memory > 95 %" share a cause marker | 30 s | Memory pressure > 10 % for 3 min; drive > 40 % for 10 min; CPU > 60 % for 15 min; swap > 90 % full and in use |
 | Network | Default route, link state, optional VPN check (Tailscale, WireGuard) | 60 s | No default route, VPN down |
 | Timers | Failed or missed systemd timers | 5 min | A timer’s last run failed |
 | App events | `POST /api/events` with a per-app token | Push | The app reports `error` |
@@ -204,7 +205,7 @@ An incident is one problem, however many signals it produces. Each signal gets a
 
 Correlation rules on top of fingerprints:
 
-- Signals within 5 minutes that share a cause marker (DNS failure, disk full, OOM, Tailscale down, a NixOS switch) are folded into one incident, listing each affected service.
+- Signals within 5 minutes that share a cause marker (DNS failure, disk full, OOM, a full memory, Tailscale down, a NixOS switch) are folded into one incident, listing each affected service.
 - A subject that fails and recovers more than 3 times in an hour is marked flapping: one incident, one notification.
 
 *Diagram: One problem is one incident, from first signal to resolved (incident lifecycle · 4 states)*

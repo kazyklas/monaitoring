@@ -56,6 +56,14 @@ def test_13_detector_sections_are_consistent() -> None:
     assert config.detectors.systemd.enabled is True
 
 
+def test_pressure_detector_defaults_and_bounds() -> None:
+    cfg = parse_config({}).detectors.pressure
+    assert (cfg.enabled, cfg.memory_percent, cfg.memory_for_s, cfg.swap) == (True, 10, 180, True)
+    assert (cfg.io_percent, cfg.cpu_percent, cfg.swap_percent, cfg.clear_s) == (40, 60, 90, 300)
+    with pytest.raises(ConfigError):
+        parse_config({"detectors": {"pressure": {"memory_percent": 0}}})
+
+
 def test_13_duplicate_probe_names_rejected() -> None:
     with pytest.raises(ConfigError, match="duplicate probe name"):
         parse_config(
