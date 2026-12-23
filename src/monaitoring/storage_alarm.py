@@ -20,6 +20,7 @@ from typing import Protocol
 
 import httpx
 
+from .clients import new_client
 from .config import Config
 from .models import Severity, utcnow
 from .notifiers import Message, Notifier, build_notifiers, describe_error, is_refusal
@@ -225,7 +226,7 @@ async def open_store(
             state.write_error_since = state.write_error_since or utcnow()
             if alarm is None:
                 if client is None:
-                    client = own = httpx.AsyncClient(timeout=SEND_TIMEOUT_S)
+                    client = own = new_client()
                 alarm = StorageAlarm(
                     state,
                     {n.name: n for n in build_notifiers(config.notify, client)},

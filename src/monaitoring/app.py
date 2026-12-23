@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import __version__, dashboard
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
+from .clients import Clients, app_clients
 from .config import AppConfig, Config, ProbeConfig
 from .containers import ContainerClient, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
@@ -158,10 +159,16 @@ class Monitor:
         client: httpx.AsyncClient,
         units: UnitSource | None = None,
         told: dict[str, Told] | None = None,
+        *,
+        send_client: httpx.AsyncClient | None = None,
+        ai_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.config = config
         self.store = store
-        self.client = client
+        self.client = client  # for checks
+        # Their own pools in the app (`clients.py`); one client does it all in most tests.
+        self.send_client = send_client or client
+        self.ai_client = ai_client or client
         self.units = units
         self.auth = Auth(config.auth, config.server.state_dir)
         # Always counted (it is cheap); exposed on /metrics only when metrics.enabled.
@@ -189,7 +196,7 @@ class Monitor:
         )
         self.outbox = Outbox(
             store,
-            build_notifiers(config.notify, client),
+            build_notifiers(config.notify, self.send_client),
             config.notify_rules,
             known_notifiers(config.notify, config.server.state_dir),
         )
@@ -243,7 +250,7 @@ class Monitor:
         self._build_detectors()
         unit_props = units if hasattr(units, "unit_properties") else None
         self.nixos: NixosRepo | None = (
-            NixosRepo(config.nixos, config.server.state_dir, client, self.redaction)
+            NixosRepo(config.nixos, config.server.state_dir, self.send_client, self.redaction)
             if config.nixos.enabled
             else None
         )
@@ -273,7 +280,7 @@ class Monitor:
         models = config.models
 
         def provider(cfg: Any) -> Any:
-            return build_provider(cfg, client, server=config.server, mcp=self.mcp)
+            return build_provider(cfg, self.ai_client, server=config.server, mcp=self.mcp)
 
         self.diagnoser = Diagnoser(
             config,
@@ -952,7 +959,9 @@ class Monitor:
             return False
         self._heartbeat_checks = ""
         try:
-            resp = await fetch(self.client, "GET", url, deadline_s=10, max_bytes=0, truncate=True)
+            resp = await fetch(
+                self.send_client, "GET", url, deadline_s=10, max_bytes=0, truncate=True
+            )
             resp.raise_for_status()
         # The last two: an address that is none (two lines in url_file, a bad host name).
         except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
@@ -1138,12 +1147,21 @@ def create_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
-        client = http_client or httpx.AsyncClient(timeout=config.detectors.probes.timeout_s)
+        # A client that was handed in does all three jobs, and stays the caller's to close.
+        clients = Clients(http_client, http_client, http_client) if http_client else app_clients()
         db = store or Store(config.server.state_dir / "monaitoring.db")
         source = units
         if source is None and start_background and config.detectors.systemd.enabled:
             source = DbusUnits()  # connects when first asked, so it never delays the start
-        monitor = Monitor(config, db, client, source, told)
+        monitor = Monitor(
+            config,
+            db,
+            clients.checks,
+            source,
+            told,
+            send_client=clients.send,
+            ai_client=clients.ai,
+        )
         app.state.monitor = monitor
         # Before anything is sent or served: titles and waiting pushes of an older version.
         scrub_live(db, monitor.redaction())
@@ -1187,7 +1205,7 @@ def create_app(
                 if hanging:
                     log.warning("%d background task(s) did not stop", len(hanging))
             if http_client is None:
-                await client.aclose()
+                await clients.aclose()
             if isinstance(source, DbusUnits):
                 source.close()
             if monitor.containers is not None:

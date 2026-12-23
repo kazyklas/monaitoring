@@ -10,6 +10,7 @@ from typing import Final
 
 import httpx
 
+from ..clients import MAX_PROBES_AT_ONCE
 from ..config import ProbeConfig
 from ..fetch import DeadlineExceeded, fetch
 from ..models import Signal, SignalStatus, utcnow
@@ -47,6 +48,7 @@ class HttpProbeDetector:
         self.interval_s = interval_s
         self.failures_to_open = failures_to_open
         self.timeout_s = timeout_s  # for the whole check of one URL, redirects included
+        self._slots = asyncio.Semaphore(MAX_PROBES_AT_ONCE)
         self._streak: dict[str, int] = {}
         self._crashed: set[str] = set()  # probes whose crash is already in the log
         self.observe = observe  # (probe name, seconds, ok), for the metrics
@@ -56,7 +58,7 @@ class HttpProbeDetector:
         # Concurrent, so a few hung probes cannot push detection past the 2 minute goal.
         probes = list(self.probes)
         results = await asyncio.gather(
-            *(self._check_one(p) for p in probes), return_exceptions=True
+            *(self._check_in_turn(p) for p in probes), return_exceptions=True
         )
         signals: list[Signal] = []
         for probe, group in zip(probes, results, strict=True):
@@ -67,6 +69,10 @@ class HttpProbeDetector:
             else:
                 raise group
         return signals
+
+    async def _check_in_turn(self, probe: ProbeConfig) -> list[Signal]:
+        async with self._slots:
+            return await self._check_one(probe)
 
     async def _check_one(self, probe: ProbeConfig) -> list[Signal]:
         url = str(probe.url)

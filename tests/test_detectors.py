@@ -2123,3 +2123,47 @@ async def test_the_journal_leaves_kills_out_only_while_resources_reports_them(
         detectors = app.state.monitor.detectors
         [journal] = [d for d in detectors if isinstance(d, JournalDetector)]
         assert journal.kills_reported_elsewhere is left_out
+
+
+async def test_probes_never_send_a_cookie_and_say_who_they_are(
+    tmp_path: Path, web_server: Any
+) -> None:
+    """Cookies do not know ports: one shared jar gave each app on a machine the others'."""
+    received: list[str] = []
+
+    def app(name: str) -> Any:
+        async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+            received.append(path)
+            writer.write(
+                f"HTTP/1.1 200 OK\r\nSet-Cookie: {name}=1; Path=/\r\n"
+                "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()
+            )
+            await writer.drain()
+
+        return handle
+
+    cookies: list[str | None] = []
+    agents: list[str] = []
+
+    async def record(request: httpx.Request) -> None:
+        cookies.append(request.headers.get("cookie"))
+        agents.append(request.headers["user-agent"])
+
+    async with web_server(app("first")) as first, web_server(app("second")) as second:
+        cfg = Config.model_validate(
+            {
+                "server": {"state_dir": str(tmp_path)},
+                "probes": [{"name": "a", "url": first}, {"name": "b", "url": second}],
+                "detectors": {"systemd": {"enabled": False}, "containers": {"enabled": False}},
+            }
+        )
+        app_ = create_app(cfg, start_background=False, store=Store(":memory:"))
+        async with app_.router.lifespan_context(app_):
+            probes = app_.state.monitor.probe_detector
+            probes.client.event_hooks["request"].append(record)
+            for _ in range(3):
+                await probes.check()
+
+    assert len(received) == 6
+    assert cookies == [None] * 6
+    assert all(a.startswith("monaitoring/") and "github.com/kazyklas" in a for a in agents)
