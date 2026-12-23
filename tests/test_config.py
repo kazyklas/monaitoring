@@ -1,7 +1,9 @@
 import logging
+import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 from monaitoring.config import Config, ConfigError, load_config, parse_config
 
@@ -13,7 +15,7 @@ models:
     model: qwen4
 notify:
   - type: ntfy
-    url: https://ntfy.sh/my-secret-topic
+    url_file: /etc/monaitoring/ntfy-url
 site_notes: /config/site-notes.md
 """
 
@@ -335,3 +337,177 @@ def test_settle_defaults_bounds_and_typos(caplog: pytest.LogCaptureFixture) -> N
     with caplog.at_level(logging.WARNING):
         parse_config({"settle": {"boot_seconds": 60}})
     assert "settle.boot_seconds" in caplog.text
+
+
+EXAMPLE = Path(__file__).parents[1] / "examples" / "monaitoring.yaml"
+
+
+def switch_on(text: str) -> str:
+    """What a person does: remove the one `#` of every setting line. `##` lines explain."""
+    return re.sub(r"(?m)^( *)#(?!#)", r"\1", text)
+
+
+def filled_in(text: str) -> str:
+    """Put real-looking values where the example has placeholders."""
+    text = text.replace("your-topic", "t" * 20).replace("<paste the generated token>", "t" * 20)
+    return text.replace("example.org", "mail.test")
+
+
+def test_the_example_sends_and_probes_nothing_as_it_is(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING):
+        config = load_config(EXAMPLE)
+    assert caplog.text == ""
+    assert config.notify == [] and config.probes == [] and config.detectors.dns.names == []
+    assert config.models.default is None and config.models.escalation is None
+    assert not config.nixos.enabled and not config.images.enabled
+    assert "state_dir" not in config.server.model_fields_set
+
+
+def test_the_example_with_every_block_on_loads_once_filled_in() -> None:
+    text = switch_on(EXAMPLE.read_text())
+    # Switched on but not filled in: refused, so nothing goes to a public topic.
+    with pytest.raises(ConfigError, match="address from the example") as exc:
+        parse_config(yaml.safe_load(text))
+    assert "make one with `monaitoring gen-token`" in str(exc.value)  # the app token too
+    config = parse_config(yaml.safe_load(filled_in(text)))
+    assert [n.type for n in config.notify] == ["ntfy"]
+    assert config.probes and config.detectors.dns.names and config.models.default
+    assert config.apps and config.digest.enabled and config.images.enabled
+    assert config.metrics.enabled and config.nixos.enabled and config.links
+
+
+def test_the_settings_inside_the_blocks_load_too() -> None:
+    text = switch_on(switch_on(EXAMPLE.read_text()))
+    with pytest.raises(ConfigError, match="address from the example"):
+        parse_config(yaml.safe_load(text))
+    config = parse_config(yaml.safe_load(filled_in(text)))
+    assert len(config.notify) == 12  # ntfy and the eleven others
+    assert config.models.escalation and len(config.models.escalation.fallbacks) == 2
+    assert config.detectors.journal.container_stderr == "level"
+
+
+def test_each_claude_credential_in_the_example_loads_on_its_own() -> None:
+    lines = filled_in(switch_on(switch_on(EXAMPLE.read_text()))).split("\n")
+    options = [i for i, line in enumerate(lines) if re.match(r" *#(?!#)", line)]
+    assert len(options) >= 4  # api_key_file, credentials_seed_file, config_dir, command
+    for i in options:
+        one = [*lines[:i], switch_on(lines[i]), *lines[i + 1 :]]
+        parse_config(yaml.safe_load("\n".join(one)))
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": "ntfy", "url": "https://ntfy.sh/my-secret-topic"},
+        {"type": "ntfy", "url": "https://ntfy.sh/My-Secret-Topic/"},
+        {"type": "ntfy", "url": "https://ntfy.sh/my-topic"},
+        {"type": "ntfy", "url": "https://ntfy.sh/my-long-random-topic"},
+        {"type": "ntfy", "url": "https://ntfy.sh/your-topic"},
+        {"type": "ntfy", "url": "https://ntfy.lan/your-topic"},
+        {"type": "ntfy", "url": "https://ntfy.lan/changeme"},
+        {"type": "ntfy", "url": "https://ntfy.example.org/alerts"},
+        {"type": "apprise", "urls": ["ntfy://your-topic"]},
+        {"type": "apprise", "urls": ["ntfy://my-topic"]},
+        {"type": "apprise", "urls": ["ntfys://user:pass@my-secret-topic/"]},
+    ],
+)
+def test_ntfy_addresses_from_the_example_are_refused(entry: dict[str, object]) -> None:
+    with pytest.raises(ConfigError, match="this is the address .* put your own topic here") as exc:
+        parse_config({"notify": [entry]})
+    assert "://" not in str(exc.value)  # the value is never echoed
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": "webhook", "url": "https://example.com/hook"},
+        {"type": "webhook", "url": "https://hooks.test/changeme"},
+        {"type": "matrix", "url": "https://matrix.example.org", "token": "t", "room_id": "!a:b"},
+        {"type": "apprise", "urls": ["mailto://u:p@example.org"]},
+        {
+            "type": "email",
+            "smtp_host": "smtp.example.org",
+            "from_address": "a@b.c",
+            "to": ["d@e.f"],
+        },
+    ],
+)
+def test_other_addresses_from_the_example_are_refused(entry: dict[str, object]) -> None:
+    with pytest.raises(ConfigError, match="still the address .* put your own here") as exc:
+        parse_config({"notify": [entry]})
+    assert "topic" not in str(exc.value) and "://" not in str(exc.value)
+
+
+def test_a_topic_on_your_own_server_may_have_any_of_the_public_names() -> None:
+    for name in ("my-topic", "my-secret-topic", "my-long-random-topic"):
+        parse_config(
+            {
+                "notify": [
+                    {"type": "ntfy", "url": f"https://ntfy.lan/{name}"},
+                    {"type": "apprise", "urls": [f"ntfy://ntfy.lan/{name}"]},
+                ]
+            }
+        )
+
+
+def test_addresses_that_only_look_like_placeholders_are_accepted() -> None:
+    parse_config({"notify": [{"type": "webhook", "url": "https://myexample.com/changeme-not"}]})
+
+
+@pytest.mark.parametrize(
+    "token", ["<paste the generated token>", "<output-of-gen-token>", "paste the token here"]
+)
+def test_an_app_token_from_the_docs_is_refused(token: str) -> None:
+    with pytest.raises(ConfigError, match="make one with `monaitoring gen-token`") as exc:
+        parse_config({"apps": [{"name": "finance", "token": token}]})
+    assert token not in str(exc.value)
+
+
+def test_a_url_file_with_an_example_address_warns_but_starts(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    url_file = tmp_path / "url"
+    for kind, url in (("ntfy", "https://ntfy.sh/your-topic"), ("slack", "https://example.org/x")):
+        url_file.write_text(url + "\n")
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            parse_config({"notify": [{"type": kind, "url_file": str(url_file)}]})
+        assert "still holds the address from an example" in caplog.text
+        assert url not in caplog.text and "shorter than" not in caplog.text
+
+
+def test_a_short_ntfy_sh_topic_warns_without_naming_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    url_file = tmp_path / "url"
+    url_file.write_text("https://ntfy.sh/homelab\n")
+    for entry in ({"url": "https://ntfy.sh/homelab"}, {"url_file": str(url_file)}):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            parse_config({"notify": [{"type": "ntfy", **entry}]})
+        assert "others can guess it" in caplog.text and "homelab" not in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        parse_config(
+            {
+                "notify": [
+                    {"type": "ntfy", "url": "https://ntfy.sh/" + "t" * 16},
+                    {"type": "ntfy", "url": "https://ntfy.lan/homelab"},  # your own server
+                ]
+            }
+        )
+    assert caplog.text == ""
+
+
+def test_state_dir_defaults_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MONAITORING_STATE_DIR", raising=False)
+    monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+    assert Config().server.state_dir == Path("/var/lib/monaitoring")
+    monkeypatch.setenv("STATE_DIRECTORY", "/srv/systemd:/srv/second")
+    assert Config().server.state_dir == Path("/srv/systemd")
+    monkeypatch.setenv("MONAITORING_STATE_DIR", "/srv/env")
+    assert parse_config({"server": {"port": 1}}).server.state_dir == Path("/srv/env")
+    explicit = parse_config({"server": {"state_dir": "/srv/explicit"}})
+    assert explicit.server.state_dir == Path("/srv/explicit")  # existing databases stay found
+    monkeypatch.setenv("MONAITORING_STATE_DIR", "")
+    assert Config().server.state_dir == Path("/srv/systemd")

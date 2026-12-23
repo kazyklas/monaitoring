@@ -185,37 +185,45 @@
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
 (cd frontend && npm ci && npm run build)        # the dashboard, built into the package
 uv sync
-cp examples/monaitoring.yaml config.yaml        # then edit it, see below
+cp examples/monaitoring.yaml config.yaml
+$EDITOR config.yaml                             # optional now: the three blocks at the top
 uv run monaitoring check-config config.yaml
-uv run monaitoring run --config config.yaml</pre>
+MONAITORING_STATE_DIR=./state uv run monaitoring run --config config.yaml</pre>
           </div>
-          <p>A minimal <code>config.yaml</code>: one probe, an ntfy topic, a DNS name and a local model.</p>
+          <p>
+            The copied file is safe as it is: monaitoring watches this host, but sends nothing to anyone, probes no web
+            page and asks no AI. <code>MONAITORING_STATE_DIR=./state</code> keeps the database in your checkout. Without
+            it monaitoring uses <code>/var/lib/monaitoring</code>, which a normal user cannot write.
+          </p>
+          <p>To switch things on, fill in the blocks. For example:</p>
           <div class="code">
             <div class="code-head"><span>config.yaml</span></div>
-<pre data-lang="yaml">server:
-  state_dir: ./state          # /var/lib/monaitoring for a real install
+<pre data-lang="yaml">notify:                       # 1. where should alerts go?
+  - type: ntfy
+    url: https://ntfy.sh/your-topic   # replace: monaitoring gen-token --topic makes one
 
-probes:
+probes:                       # 2. what should be checked?
   - name: jellyfin
     url: http://127.0.0.1:8096/health
-
-notify:
-  - type: ntfy
-    url: https://ntfy.sh/my-secret-topic   # use a long random topic name
-
 detectors:
   dns:
     names: [example.com]      # names this host must be able to resolve
 
-models:
+models:                       # 3. which AI should explain problems?
   default:
     provider: openai          # any OpenAI-compatible server
     url: http://127.0.0.1:11434/v1
     model: qwen4</pre>
           </div>
           <p>
-            Open <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>. To check the whole path end to end, paste the
-            admin token (<code>cat state/admin-token</code>) under <b>Settings</b> and press <b>Send test notification</b>.
+            Anyone who knows an ntfy.sh topic can read it. <code>uv run monaitoring gen-token --topic</code> prints a random
+            one; subscribe to it in the ntfy app. monaitoring refuses to start while an address still says
+            <code>your-topic</code> or another placeholder.
+          </p>
+          <p>
+            Open <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>. Then send a test message: paste the
+            admin token (<code>cat state/admin-token</code>) under <b>Settings</b> and press <b>Send test</b>. With no
+            notifier it answers "No notifiers configured".
           </p>
         </section>
 
@@ -231,7 +239,7 @@ models:
                 <tr><td><a href="#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
                 <tr><td><a href="#install-container">Container</a></td><td><code>podman compose -f packaging/container/compose.yaml up -d</code></td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
                 <tr><td><a href="#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then the systemd units</td><td>from the first tagged release</td></tr>
-                <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
+                <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; MONAITORING_STATE_DIR=./state uv run monaitoring run</code></td><td>now</td></tr>
               </tbody>
             </table>
           </div>
@@ -245,20 +253,28 @@ inputs.monaitoring.url = "github:kazyklas/monaitoring";
 # configuration.nix
 imports = [ inputs.monaitoring.nixosModules.default ];
 services.monaitoring = {
-  enable = true;
+  enable = true;                     # enough to start: it watches this host and sends nothing
   settings = {
-    models.default = { provider = "openai"; url = "http://127.0.0.1:8081/v1"; model = "qwen4"; };
-    discovery.caddy = { enabled = true; paths.llama = "/health"; };
-    detectors.network.vpn_interfaces = [ "tailscale0" ];
-    notify = [ { type = "ntfy"; url = "https://ntfy.sh/topic"; token_file = "/run/agenix/ntfy"; } ];
+    # 1. Where should alerts go? The file holds your topic URL (monaitoring gen-token --topic).
+    # notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
+    # 2. What should be checked?
+    # discovery.caddy = { enabled = true; paths.llama = "/health"; };
+    # detectors.network.vpn_interfaces = [ "tailscale0" ];
+    # 3. Which AI should explain problems?
+    # models.default = { provider = "openai"; url = "http://127.0.0.1:8081/v1"; model = "qwen4"; };
   };
-  extraGroups = [ "podman" ];        # to read the container API socket
-  path = [ pkgs.claude-code ];       # for the claude-code provider
+  # extraGroups = [ "podman" ];        # to read the container API socket
+  # path = [ pkgs.claude-code ];       # for the claude-code provider
   # The repository this host is built from, as context for the model.
-  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
-  environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
+  # nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
+  # environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
 };</pre>
           </div>
+          <p>
+            Fill in what you want, then run <code>nixos-rebuild switch</code>. Then send a test message: open
+            <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>, paste the admin token
+            (<code>sudo cat /var/lib/monaitoring/admin-token</code>) under <b>Settings</b> and press <b>Send test</b>.
+          </p>
           <p>
             The module creates the <code>monaitoring</code> user (in <code>systemd-journal</code>), the hardened service,
             the <code>monaitoring-report@</code> unit and the <code>OnFailure=</code> drop-in for every service, with the
@@ -315,10 +331,25 @@ services.monaitoring = {
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
 cd monaitoring/packaging/container
 mkdir -p config
-cp ../../examples/monaitoring.yaml config/config.yaml   # set server.state_dir: /data
+cp ../../examples/monaitoring.yaml config/config.yaml
 export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-podman compose up -d                                     # or: docker compose up -d</pre>
+
+# 1. Edit first: the three blocks at the top. A random ntfy topic:
+podman compose run --rm --no-deps monaitoring gen-token --topic
+$EDITOR config/config.yaml
+podman compose run --rm --no-deps monaitoring check-config /config/config.yaml
+
+# 2. Then start.
+podman compose up -d                                     # or: docker compose up -d
+
+# 3. Send a test message ([] means no notifier is switched on).
+curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat /data/admin-token)" \
+  http://127.0.0.1:9130/api/notify/test</pre>
           </div>
+          <p>
+            You do not have to set a state folder: the image keeps the database in the <code>/data</code> volume. After a
+            later change to the config, run <code>podman compose restart monaitoring</code>.
+          </p>
           <ul>
             <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>.</li>
             <li>Set <code>JOURNAL_GID</code> to the host's <code>systemd-journal</code> group id.</li>
@@ -349,14 +380,27 @@ sudo systemd-sysusers                     # creates the monaitoring user and gro
 # The config holds app tokens and the secret ntfy topic: readable by the service only.
 sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
 
+# 1. Edit first: the three blocks at the top. A random ntfy topic:
+monaitoring gen-token --topic
+sudoedit /etc/monaitoring/config.yaml
+sudo monaitoring check-config /etc/monaitoring/config.yaml
+
+# 2. Then install the unit and start.
 sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
 sudo mkdir -p /etc/systemd/system/monaitoring.service.d
 sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf
 sudo systemctl daemon-reload
-sudo systemctl enable --now monaitoring</pre>
+sudo systemctl enable --now monaitoring
+
+# 3. Send a test message ([] means no notifier is switched on).
+sleep 3
+curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-token)" \
+  http://127.0.0.1:9130/api/notify/test</pre>
           </div>
           <p>
-            Edit <code>/etc/monaitoring/config.yaml</code> first (set <code>server.state_dir: /var/lib/monaitoring</code>).
+            You do not have to set a state folder: the unit's <code>StateDirectory=</code> gives monaitoring
+            <code>/var/lib/monaitoring</code>. After a later change to the config, run
+            <code>sudo systemctl restart monaitoring</code>.
             monaitoring warns at startup if the config holds secrets but is readable by other users.
             Optional extras: <code>uv tool install 'monaitoring[anthropic]'</code> for the Anthropic provider,
             <code>'monaitoring[apprise]'</code> for Apprise. Install <code>git</code> from your distribution
@@ -400,11 +444,15 @@ sudo systemctl daemon-reload</pre>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
 cd frontend && npm ci && npm run build && cd ..   # dashboard -> src/monaitoring/web/
 uv sync
-uv run monaitoring run --config examples/monaitoring.yaml</pre>
+MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml</pre>
           </div>
           <p>
+            To send alerts, copy the example, fill in the blocks at the top and send a test message, as in the
+            <a href="#quickstart">quick start</a>.
+          </p>
+          <p>
             Without a dashboard build, <code>/</code> answers 503 with a hint; the API works either way. If a start fails
-            with "pre-release version", delete the state directory (<code>./state</code> in the example config): until the
+            with "pre-release version", delete the state directory (<code>./state</code> in the commands above): until the
             first release its format can change.
           </p>
         </section>
@@ -433,7 +481,7 @@ uv run monaitoring run --config examples/monaitoring.yaml</pre>
             <tbody>
               <tr><td><code>listen</code></td><td><code>127.0.0.1</code></td><td>Address the API and dashboard listen on.</td></tr>
               <tr><td><code>port</code></td><td><code>9130</code></td><td>Port for the API and dashboard.</td></tr>
-              <tr><td><code>state_dir</code></td><td><code>/var/lib/monaitoring</code></td><td>The SQLite database and the generated tokens.</td></tr>
+              <tr><td><code>state_dir</code></td><td>see description</td><td>The folder for the SQLite database and the generated tokens. Leave it out. The default is <code>$MONAITORING_STATE_DIR</code> (the container image sets <code>/data</code>), else <code>$STATE_DIRECTORY</code> (systemd sets it for <code>StateDirectory=</code>), else <code>/var/lib/monaitoring</code>. A value in the file wins over all three.</td></tr>
               <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Extra Host headers to answer (a reverse proxy's public name); defeats DNS rebinding. Loopback names are always allowed. Empty on a non-loopback listen means any host.</td></tr>
               <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables.</td></tr>
             </tbody>
@@ -551,6 +599,17 @@ links:
 
           <h3 id="cfg-notify">notify</h3>
           <p>A list of notifiers; several at once is fine.</p>
+          <p>
+            Addresses copied from an example are refused, so an unfinished config cannot send your alerts to a stranger.
+            Refused everywhere: the topic or path names <code>your-topic</code> and <code>changeme</code>, and any host
+            under <code>example.org</code> or <code>example.com</code> (in <code>url</code>, <code>urls</code> and
+            <code>smtp_host</code>). Refused on ntfy.sh only (also Apprise's <code>ntfy://&lt;topic&gt;</code>):
+            <code>my-secret-topic</code>, <code>my-topic</code> and <code>my-long-random-topic</code>. On your own server
+            these can be real topics. A <code>url_file</code> that holds such an address only gets a warning, because you
+            may fill it in later. Anyone who knows an ntfy.sh topic can read it:
+            <code>monaitoring gen-token --topic</code> prints a random one, and a topic shorter than 16 characters gets a
+            warning.
+          </p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -650,7 +709,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><code>name</code></td><td>required</td><td>Letters, digits, <code>_ . -</code>; the trusted prefix of every event (<code>app:NAME</code>).</td></tr>
-              <tr><td><code>token</code></td><td>required</td><td>16–256 characters; generate with <code>monaitoring gen-token</code>.</td></tr>
+              <tr><td><code>token</code></td><td>required</td><td>16–256 characters; generate with <code>monaitoring gen-token</code>. A value with spaces or written as <code>&lt;...&gt;</code> is a placeholder and is refused.</td></tr>
               <tr><td><code>max_severity</code></td><td><code>major</code></td><td>Events are clamped to this.</td></tr>
               <tr><td><code>rate_limit_per_min</code></td><td><code>60</code></td><td>Events per minute before HTTP 429.</td></tr>
               <tr><td><code>expire_after_s</code></td><td><code>3600</code></td><td>Close quietly after this much silence (not a recovery; an open on-call page is resolved).</td></tr>
@@ -1458,7 +1517,7 @@ auth:
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
-              <tr><td><code>monaitoring gen-token</code></td><td>Print a random token for an app.</td></tr>
+              <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>
         </section>
@@ -1496,6 +1555,8 @@ auth:
           <p>Podman's and Docker's journald log drivers log everything a container prints on stderr at priority err, so access logs (health checks) and INFO lines look like errors. With the default <code>detectors.journal.container_stderr: level</code> only lines whose own level is error or worse count. If the program writes errors without a level, set <code>count</code> for the old behaviour, add a <code>patterns</code> entry for the message, or skip the unit with <code>ignore_units</code>. Rootless containers log under <code>user@&lt;uid&gt;.service</code>.</p>
           <h4>DNS or probes fail only in the container</h4>
           <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
+          <h4>"this is the address from the example, put your own topic here" or "this is still the address from the example, put your own here"</h4>
+          <p>A notifier still holds an address from an example or from the docs. The first text is for ntfy, the second for everything else. Put your own there. For ntfy.sh, run <code>monaitoring gen-token --topic</code>. See <a href="#cfg-notify">notify</a> for the refused values. If you already ran with such a topic, pick a new one: others could read your alerts.</p>
           <h4>No pushes arrive</h4>
           <p>Use <b>Send test notification</b>, then check <code>GET /api/health</code>: <code>degraded</code> means deliveries were dropped after 24 hours of retries. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
           <h4>No push after a reboot or <code>nixos-rebuild switch</code></h4>
@@ -1524,7 +1585,7 @@ auth:
 <pre data-lang="sh">uv sync
 uv run pytest
 uv run ruff check . && uv run ruff format --check . && uv run mypy
-uv run monaitoring run --config examples/monaitoring.yaml
+MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
 
 cd frontend && npm ci && npm run build    # then open http://127.0.0.1:9130
 npm run dev                               # hot reload; proxies /api to :9130</pre>

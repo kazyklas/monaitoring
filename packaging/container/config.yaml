@@ -1,4 +1,3 @@
 # Default config inside the image: mount your own over /config/config.yaml.
 server:
-  state_dir: /data
   listen: 127.0.0.1   # host networking: loopback of the host

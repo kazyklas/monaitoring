@@ -32,7 +32,7 @@ RUN apt-get update \
  && mkdir -p /data /config && chown monaitoring /data
 COPY --from=build /app /app
 COPY packaging/container/config.yaml /config/config.yaml
-ENV PATH=/app/bin:$PATH HOME=/data
+ENV PATH=/app/bin:$PATH HOME=/data MONAITORING_STATE_DIR=/data
 USER monaitoring
 VOLUME /data
 EXPOSE 9130

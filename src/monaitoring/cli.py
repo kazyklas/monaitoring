@@ -6,6 +6,7 @@ import argparse
 import logging
 import os
 import secrets
+import string
 import sys
 import urllib.error
 import urllib.parse
@@ -141,8 +142,13 @@ def _report(args: argparse.Namespace) -> int:
         return 1
 
 
-def _gen_token(_args: argparse.Namespace) -> int:
-    print(secrets.token_urlsafe(32))
+def _gen_token(args: argparse.Namespace) -> int:
+    if args.topic:
+        # 12 characters of a-z0-9 (62 bits). Anyone who knows an ntfy.sh topic can read it.
+        alphabet = string.ascii_lowercase + string.digits
+        print("https://ntfy.sh/mon-" + "".join(secrets.choice(alphabet) for _ in range(12)))
+    else:
+        print(secrets.token_urlsafe(32))
     return 0
 
 
@@ -170,6 +176,7 @@ def main(argv: list[str] | None = None) -> None:
     report.set_defaults(func=_report)
 
     token = sub.add_parser("gen-token", help="print a random token for an app")
+    token.add_argument("--topic", action="store_true", help="print a random ntfy.sh topic URL")
     token.set_defaults(func=_gen_token)
 
     args = parser.parse_args(argv)
