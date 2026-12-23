@@ -349,3 +349,22 @@ def test_migration_v10_adds_unit_restarts_to_an_older_database(tmp_path: Path) -
     store.add_restarts({"a.service": 2}, now)
     store.add_restarts({"a.service": 1}, now)
     assert store.restarts_since(now - timedelta(hours=24)) == {"a.service": 3}
+
+
+def test_a_version_10_database_gets_the_notifier_table_and_the_mark(tmp_path: Path) -> None:
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:10]:
+        conn.executescript(step)
+    conn.execute("PRAGMA user_version=10")
+    conn.execute(
+        "INSERT INTO notifications(ts,kind,priority,notifier,title,body,payload,state,"
+        "next_attempt_at) VALUES ('x','digest','low','ntfy:0','t','b','{}','failed','x')"
+    )
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 11
+    assert store.cleanup_pending("notifier-names")  # its rows still need their new name
+    assert store._all("SELECT * FROM notifiers") == []
+    assert store._all("SELECT notifier, forgiven FROM notifications")[0]["forgiven"] == 0

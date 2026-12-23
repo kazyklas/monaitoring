@@ -59,7 +59,7 @@ def outbox(store: Store, configs: list[NotifierConfig], handler: Handler) -> Out
     return Outbox(store, build_notifiers(configs, client), NotifyRules())
 
 
-def rows(store: Store, notifier: str = "ntfy:0") -> list[tuple[str, str]]:
+def rows(store: Store, notifier: str = "ntfy") -> list[tuple[str, str]]:
     got = store._all(
         "SELECT kind, state FROM notifications WHERE notifier=? ORDER BY id", (notifier,)
     )
@@ -122,7 +122,7 @@ async def test_one_not_found_answer_does_not_cost_the_alert() -> None:
     [got] = server.to("ntfy")
     assert got["message"] != "The details are in monaitoring."
     assert box.failing(at(3600)) == []
-    assert rows(store, "gotify:1") == [("opened", "sent")]  # no warning
+    assert rows(store, "gotify") == [("opened", "sent")]  # no warning
 
 
 async def test_refusals_are_tried_again_after_30_s_2_min_5_min_then_every_15_min() -> None:
@@ -173,10 +173,10 @@ async def test_a_wrong_key_is_reported_warned_once_and_everything_arrives_later(
     await run(box, 0, 150)
     assert box.failing(at(299)) == []
     [(name, error, since, waiting)] = box.failing(at(300))
-    assert (name, error, since, waiting) == ("ntfy:0", "HTTP 403", T0, 2)
+    assert (name, error, since, waiting) == ("ntfy", "HTTP 403", T0, 2)
     await run(box, 5, 3600)
     [warning] = [b for b in server.to("gotify") if b["title"].startswith("Alerts to")]
-    assert warning["title"] == "Alerts to ntfy:0 are not arriving"
+    assert warning["title"] == "Alerts to ntfy are not arriving"
     assert "(HTTP 403)" in warning["message"] and "24 hours" in warning["message"]
     assert "2 messages were waiting" in warning["message"]
     assert TOPIC not in json.dumps(warning)
@@ -217,7 +217,7 @@ async def test_no_warning_when_both_channels_are_dead_and_come_back() -> None:
     assert len(box.failing(at(3600))) == 2
     server.code.clear()
     await run(box, 3600, 4200)
-    assert [k for k, _ in rows(store) + rows(store, "gotify:1")] == ["opened", "opened"]
+    assert [k for k, _ in rows(store) + rows(store, "gotify")] == ["opened", "opened"]
     assert box.failing(at(4200)) == []
 
 
@@ -229,10 +229,10 @@ async def test_a_waiting_warning_is_dropped_when_the_channel_works_again() -> No
     await run(box, 0, 30)
     server.code["gotify.test"] = 503  # the warning cannot go out yet
     await run(box, 400, 450)
-    assert rows(store, "gotify:1")[-1] == ("channel_failing", "pending")
+    assert rows(store, "gotify")[-1] == ("channel_failing", "pending")
     server.code.clear()
     await box.deliver_pending(at(1000))
-    assert rows(store, "gotify:1")[-1] == ("channel_failing", "superseded")
+    assert rows(store, "gotify")[-1] == ("channel_failing", "superseded")
 
 
 def telegram_rejects(request: httpx.Request) -> httpx.Response:
@@ -247,11 +247,11 @@ async def test_a_wrong_telegram_chat_loses_nothing_for_a_day(
     box = outbox(store, [telegram], telegram_rejects)
     box.enqueue(opened(store), T0)
     await run(box, 0, 86400 - 1000, 900)
-    assert rows(store, "telegram:0") == [("opened", "pending")]
+    assert rows(store, "telegram") == [("opened", "pending")]
     [(_, error, _, _)] = box.failing(at(900))
     assert CHAT not in error + caplog.text and BOT not in error + caplog.text
     await run(box, 86400, 86400 + 1800, 900)
-    assert rows(store, "telegram:0") == [("opened", "failed")]
+    assert rows(store, "telegram") == [("opened", "failed")]
 
 
 @pytest.mark.parametrize("code, word", [(400, "�"), (403, "drop table")])
@@ -274,7 +274,7 @@ async def test_a_refused_text_arrives_short_and_the_others_in_full(
         ts=T0,
         kind="opened",
         priority="default",
-        notifier="ntfy:0",
+        notifier="ntfy",
         title="bad one",
         body=f"text with {word}",
         payload={},
@@ -307,7 +307,7 @@ async def test_a_webhook_gives_up_an_event_it_cannot_use_and_takes_the_next() ->
     box.enqueue(event, T0)
     box.enqueue(Event(EventKind.RECOVERED, event.incident, notify=True), T0)
     await box.deliver_pending(T0)
-    assert rows(store, "webhook:0") == [("opened", "failed"), ("recovered", "sent")]
+    assert rows(store, "webhook") == [("opened", "failed"), ("recovered", "sent")]
     assert got == ["recovered"]
 
 
@@ -335,7 +335,7 @@ async def test_greylisting_keeps_the_mail(monkeypatch: pytest.MonkeyPatch) -> No
     for code, refused in ((450, False), (550, True)):
         FakeSMTP.code = code
         with pytest.raises(NotifierError) as err:
-            await EmailNotifier("email:0", email).send(Message("test", "t", "b", "low", 0, {}))
+            await EmailNotifier("email", email).send(Message("test", "t", "b", "low", 0, {}))
         assert err.value.refused is refused
 
 
@@ -395,15 +395,15 @@ async def test_health_overview_settings_metrics_and_a_test_that_gets_through(
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
             health = await c.get("/api/health")
             assert health.status_code == 503
-            assert health.json()["reason"] == "notifications via ntfy:0 are not arriving: HTTP 403"
+            assert health.json()["reason"] == "notifications via ntfy are not arriving: HTTP 403"
             [failing] = health.json()["failing"]
-            assert failing["notifier"] == "ntfy:0" and failing["waiting"] == 1
+            assert failing["notifier"] == "ntfy" and failing["waiting"] == 1
             for path in ("/api/overview", "/api/settings"):
                 answer = await c.get(path)
                 assert answer.json()["failing"] == [failing]
                 assert TOPIC not in answer.text
             metrics = (await c.get("/metrics")).text
-            assert 'monaitoring_notifier_failing{notifier="ntfy:0"} 1.0' in metrics
+            assert 'monaitoring_notifier_failing{notifier="ntfy"} 1.0' in metrics
             assert TOPIC not in health.text + metrics
             assert not await monitor.heartbeat_once()
 
@@ -416,7 +416,7 @@ async def test_health_overview_settings_metrics_and_a_test_that_gets_through(
             await monitor.outbox.deliver_pending()
             assert rows(monitor.store) == [("opened", "sent")]
             metrics = (await c.get("/metrics")).text
-            assert 'monaitoring_notifier_failing{notifier="ntfy:0"} 0.0' in metrics
+            assert 'monaitoring_notifier_failing{notifier="ntfy"} 0.0' in metrics
 
 
 async def test_after_a_restart_a_tried_message_is_due_at_once() -> None:
@@ -497,7 +497,7 @@ async def test_one_given_up_webhook_event_is_not_a_broken_channel() -> None:
     box = outbox(store, [cfg("webhook", "https://hook.test/x")], Server(hook=400))
     box.enqueue(opened(store), T0)
     await box.deliver_pending(T0)
-    assert rows(store, "webhook:0") == [("opened", "failed")]
+    assert rows(store, "webhook") == [("opened", "failed")]
     assert box.failing(at(3600)) == []
 
 

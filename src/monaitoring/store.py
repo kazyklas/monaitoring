@@ -37,6 +37,7 @@ from .models import (
     UserState,
     utcnow,
 )
+from .notifier_ids import Known, match, match_old_names
 
 MIGRATIONS: list[str] = [
     # v1
@@ -261,9 +262,24 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (unit, hour)
     );
     """,
+    # v11: the notify entries of the last run, so that stored messages follow their notifier
+    # when the config changes (notifier_ids.py). `forgiven`: a failure that a later test
+    # message ended. The mark: rows called `ntfy:0` by older versions still need their name.
+    """
+    CREATE TABLE notifiers (
+        name TEXT PRIMARY KEY,
+        chosen INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        position INTEGER NOT NULL
+    );
+    ALTER TABLE notifications ADD COLUMN forgiven INTEGER NOT NULL DEFAULT 0;
+    INSERT INTO cleanups VALUES ('notifier-names');
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
+OLD_NAMES = "notifier-names"  # the mark in `cleanups` of migration v11
 RESTART_DAYS = 2  # only the last 24 h are shown
 VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
 # After a failed write, saving counts as working again only if this much new data fits and
@@ -1230,6 +1246,91 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE notifications SET state='superseded' WHERE id=?", (notification_id,))
 
+    def sync_notifiers(self, known: list[Known]) -> None:
+        """Bring the stored rows to the names of this config: renamed notifiers keep their
+        messages, those of gone ones are cancelled and kept under a name of their own. One
+        transaction; nothing is written when nothing changed."""
+        old_names = self.cleanup_pending(OLD_NAMES)
+        stored = [
+            Known(r["name"], bool(r["chosen"]), r["type"], r["fingerprint"], r["position"])
+            for r in self._all("SELECT * FROM notifiers ORDER BY position")
+        ]
+        if stored == known and not old_names:
+            return
+        cancelled: list[tuple[str, int]] = []
+        with self._tx() as c:
+            warnings = [
+                (row, _json_object(row["payload"]))
+                for row in self._all(
+                    "SELECT id, state, title, body, payload FROM notifications"
+                    " WHERE kind='channel_failing'"
+                )
+            ]
+            if old_names:
+                names = [r[0] for r in self._all("SELECT DISTINCT notifier FROM notifications")]
+                names += [str(p.get("notifier")) for _, p in warnings]
+                changes = match_old_names(list(dict.fromkeys(names)), known)
+                c.execute("DELETE FROM cleanups WHERE name=?", (OLD_NAMES,))
+            else:
+                changes = match(stored, known)
+            for name, reason in changes.gone.items():
+                count = c.execute(
+                    "UPDATE notifications SET state='cancelled', last_error=?"
+                    " WHERE state='pending' AND notifier=?",
+                    (reason, name),
+                ).rowcount
+                if count:
+                    cancelled.append((name, count))
+            moved = {a: changes.new_name(a) for a in [*changes.renamed, *changes.gone]}
+            if moved:
+                # One statement: two entries that change places must not mix their rows.
+                cases = " ".join("WHEN ? THEN ?" for _ in moved)
+                marks = ",".join("?" for _ in moved)
+                c.execute(
+                    f"UPDATE notifications SET notifier=CASE notifier {cases} END"
+                    f" WHERE notifier IN ({marks})",
+                    [v for pair in moved.items() for v in pair] + list(moved),
+                )
+            # The warnings "alerts to X are not arriving" name X too.
+            for row, payload in warnings:
+                was = str(payload.get("notifier"))
+                if was not in moved:
+                    continue
+                new = moved[was]
+                title, body = row["title"], row["body"]
+                if row["state"] == "pending" and was in changes.gone:
+                    c.execute(
+                        "UPDATE notifications SET state='cancelled', last_error=? WHERE id=?",
+                        (changes.gone[was], row["id"]),
+                    )
+                elif row["state"] == "pending":
+                    title = title.replace(f"Alerts to {was} ", f"Alerts to {new} ")
+                    body = body.replace(f"when {was} works", f"when {new} works")
+                c.execute(
+                    "UPDATE notifications SET title=?, body=?, payload=? WHERE id=?",
+                    (title, body, json.dumps(payload | {"notifier": new}), row["id"]),
+                )
+            c.execute("DELETE FROM notifiers")
+            c.executemany(
+                "INSERT INTO notifiers(name, chosen, type, fingerprint, position)"
+                " VALUES (?,?,?,?,?)",
+                [(k.name, k.chosen, k.type, k.fingerprint, k.position) for k in known],
+            )
+        for before, after in changes.renamed.items():
+            log.info("notifier %s is now called %s; its messages follow", before, after)
+        for name, count in cancelled:
+            log.warning(
+                "%s waiting notification(s) via %s cancelled: %s", count, name, changes.gone[name]
+            )
+
+    def forgive_failures(self, notifier: str) -> None:
+        """A test message got through: what was given up before is no problem any more."""
+        where = "state='failed' AND forgiven=0 AND notifier=?"
+        if self._one(f"SELECT 1 FROM notifications WHERE {where} LIMIT 1", (notifier,)) is None:
+            return
+        with self._tx() as c:
+            c.execute(f"UPDATE notifications SET forgiven=1 WHERE {where}", (notifier,))
+
     def due_notifications(
         self,
         now: datetime,
@@ -1277,6 +1378,14 @@ class Store:
             for r in rows
         ]
 
+    def cancel_pending(self, notifier: str, reason: str) -> None:
+        with self._tx() as c:
+            c.execute(
+                "UPDATE notifications SET state='cancelled', last_error=?"
+                " WHERE state='pending' AND notifier=?",
+                (reason, notifier),
+            )
+
     def pending_notifiers(self) -> list[str]:
         rows = self._all("SELECT DISTINCT notifier FROM notifications WHERE state='pending'")
         return [r["notifier"] for r in rows]
@@ -1302,12 +1411,13 @@ class Store:
         return int(row[0]) if row else 0
 
     def has_channel_warning(self, about: str, after: datetime) -> bool:
-        """Was a warning about this notifier queued since `after`? One that was dropped
-        unsent, because the notifier worked again, does not count."""
+        """Was a warning about this notifier queued since `after`? One that was never sent,
+        because the notifier worked again or its receiver was removed, does not count."""
         return (
             self._one(
                 "SELECT 1 FROM notifications WHERE kind='channel_failing'"
-                " AND state!='superseded' AND ts>? AND json_extract(payload, '$.notifier')=?"
+                " AND state NOT IN ('superseded', 'cancelled') AND ts>?"
+                " AND json_extract(payload, '$.notifier')=?"
                 " LIMIT 1",
                 (_ts(after), about),
             )
@@ -1346,15 +1456,27 @@ class Store:
         return {(r["state"], r["severity"]): int(r["n"]) for r in rows}
 
     def notification_counts(self) -> tuple[int, int]:
-        """(pending, failed). Failed counts only rows newer than that notifier's last success,
-        so it shows a current problem and clears itself once delivery works again."""
-        pending = self._one("SELECT COUNT(*) FROM notifications WHERE state='pending'")
-        failed = self._one(
-            "SELECT COUNT(*) FROM notifications f WHERE f.state='failed' AND f.id>"
-            " COALESCE((SELECT MAX(s.id) FROM notifications s"
-            " WHERE s.state='sent' AND s.notifier=f.notifier), 0)"
+        """(pending, failed), failed as in `given_up`."""
+        return self.pending_count(), sum(self.given_up().values())
+
+    def pending_count(self) -> int:
+        row = self._one("SELECT COUNT(*) FROM notifications WHERE state='pending'")
+        return int(row[0]) if row else 0
+
+    def given_up(self) -> dict[str, int]:
+        """Failed messages by notifier. Only rows of notifiers in the config that are newer
+        than that notifier's last success and that no test message ended since, so it shows a
+        current problem and clears itself once delivery works again."""
+        rows = self._all(
+            # The last success of each notifier is looked up once, not once per failed row.
+            "SELECT f.notifier, COUNT(*) FROM notifications f"
+            " JOIN notifiers n ON n.name=f.notifier"
+            " LEFT JOIN (SELECT notifier, MAX(id) AS last FROM notifications WHERE state='sent'"
+            " GROUP BY notifier) s ON s.notifier=f.notifier"
+            " WHERE f.state='failed' AND f.forgiven=0 AND f.id>COALESCE(s.last, 0)"
+            " GROUP BY f.notifier ORDER BY f.notifier"
         )
-        return int(pending[0]) if pending else 0, int(failed[0]) if failed else 0
+        return {r[0]: int(r[1]) for r in rows}
 
     def mark_sent(self, notification_id: int, now: datetime) -> None:
         with self._tx() as c:
@@ -1614,6 +1736,14 @@ def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:
         quote_check=json.loads(row["quote_check"]) if row["quote_check"] else None,
         fallback=bool(row["fallback"]),
     )
+
+
+def _json_object(raw: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw)
+    except ValueError:  # a damaged row must not stop the sync
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _split(script: str) -> list[str]:

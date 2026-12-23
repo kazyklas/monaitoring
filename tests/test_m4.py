@@ -551,7 +551,9 @@ async def test_heartbeat_pings_only_while_healthy(tmp_path: Path) -> None:
     url_file = tmp_path / "hb"
     url_file.write_text("https://hc-ping.example/uuid\n")
     cfg = Config(
-        server=ServerConfig(state_dir=tmp_path), heartbeat=HeartbeatConfig(url_file=url_file)
+        server=ServerConfig(state_dir=tmp_path),
+        heartbeat=HeartbeatConfig(url_file=url_file),
+        notify=[NotifierConfig(type="ntfy", url="https://ntfy.test/t")],
     )
     async with live_server(
         cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -568,7 +570,7 @@ async def test_heartbeat_pings_only_while_healthy(tmp_path: Path) -> None:
             ts=utcnow(),
             kind="opened",
             priority="default",
-            notifier="ntfy:0",
+            notifier="ntfy",
             title="t",
             body="b",
             payload={},
@@ -593,7 +595,7 @@ async def test_gotify_sends_token_in_a_header(tmp_path: Path) -> None:
     cfg = NotifierConfig(
         type="gotify", url="https://gotify.example", token_file=token, base_url="https://m.example"
     )  # type: ignore[arg-type]
-    n = GotifyNotifier("gotify:0", cfg, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    n = GotifyNotifier("gotify", cfg, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     await n.send(_msg())
     r = seen[0]
     assert str(r.url) == "https://gotify.example/message"
@@ -614,7 +616,7 @@ async def test_apprise_missing_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> 
         return real(name, *a)
 
     monkeypatch.setattr(importlib, "import_module", fake)
-    n = AppriseNotifier("apprise:0", NotifierConfig(type="apprise", urls=["tgram://x/y"]))
+    n = AppriseNotifier("apprise", NotifierConfig(type="apprise", urls=["tgram://x/y"]))
     with pytest.raises(Exception) as err:
         await n.send(_msg())
     assert is_refusal(err.value)
@@ -655,7 +657,7 @@ def test_v3_database_migrates_and_keeps_notifications(tmp_path: Path) -> None:
     )
     conn.execute(
         "INSERT INTO notifications(incident_id,ts,kind,priority,notifier,title,body,payload,next_attempt_at)"  # noqa: E501
-        " VALUES (1,'2026-01-01T00:00:00.000000+00:00','opened','default','ntfy:0','t','b','{}',"
+        " VALUES (1,'2026-01-01T00:00:00.000000+00:00','opened','default','ntfy','t','b','{}',"
         "'2026-01-01T00:00:00.000000+00:00')"
     )
     conn.commit()
@@ -668,7 +670,7 @@ def test_v3_database_migrates_and_keeps_notifications(tmp_path: Path) -> None:
         ts=utcnow(),
         kind="digest",
         priority="low",
-        notifier="ntfy:0",
+        notifier="ntfy",
         title="d",
         body="b",
         payload={},

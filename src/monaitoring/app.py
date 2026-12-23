@@ -71,6 +71,7 @@ from .models import (
     utcnow,
 )
 from .nixos_repo import NixosRepo
+from .notifier_ids import known_notifiers, notifier_names
 from .notifiers import Notifier, Outbox, build_notifiers
 from .providers import (
     ClaudeCodeProvider,
@@ -143,7 +144,12 @@ class Monitor:
         self.engine = Engine(
             store, config.notify_rules, ttl, self.settle if config.settle.enabled else None
         )
-        self.outbox = Outbox(store, build_notifiers(config.notify, client), config.notify_rules)
+        self.outbox = Outbox(
+            store,
+            build_notifiers(config.notify, client),
+            config.notify_rules,
+            known_notifiers(config.notify, config.server.state_dir),
+        )
         self.outbox.metrics = self.metrics
         self.redaction = RedactorCache(config.redact.files)
         self.outbox.redact = self.redact
@@ -728,9 +734,13 @@ class Monitor:
         if self.store.write_error is not None:
             log.warning("heartbeat skipped: cannot save (%s)", self.store.write_error)
             return False
-        _pending, failed = self.store.notification_counts()
-        if failed:
-            log.warning("heartbeat skipped: %d notifications could not be delivered", failed)
+        given_up = self.store.given_up()
+        if given_up:
+            log.warning(
+                "heartbeat skipped: %d notification(s) via %s could not be delivered",
+                sum(given_up.values()),
+                ", ".join(given_up),
+            )
             return False
         broken = ", ".join(name for name, *_ in self.outbox.failing(utcnow()))
         if broken:
@@ -921,6 +931,8 @@ def create_app(
         app.state.monitor = monitor
         # Before anything is sent or served: titles and waiting pushes of an older version.
         scrub_live(db, monitor.redaction())
+        with _storage_may_fail("give stored messages the names of the notifiers"):
+            monitor.outbox.sync()  # else before the next message is queued or sent
         tasks: list[asyncio.Task[None]] = []
         if start_background:
             await monitor.check_claude_code()
@@ -985,17 +997,20 @@ def create_app(
     async def health(monitor: MonitorDep, response: Response) -> Health:
         error = monitor.store.write_error
         try:
-            pending, failed = monitor.store.notification_counts()
+            pending = monitor.store.pending_count()
+            given_up = monitor.store.given_up()
         except sqlite3.DatabaseError as exc:
             if error is None or not is_storage_error(exc):
                 raise
-            pending = failed = 0  # a damaged database may not be readable either
+            pending, given_up = 0, {}  # a damaged database may not be readable either
         failing = monitor.failing_notifiers()
         reasons = [f"cannot save to the database: {error}"] if error else []
         reasons += [f"notifications via {f.notifier} are not arriving: {f.error}" for f in failing]
+        failed = sum(given_up.values())
         if failed:
-            what = "notification was" if failed == 1 else "notifications were"
-            reasons.append(f"{failed} {what} given up on")
+            what = "notification" if failed == 1 else "notifications"
+            verb = "was" if failed == 1 else "were"
+            reasons.append(f"{failed} {what} via {', '.join(given_up)} {verb} given up on")
         if reasons:
             response.status_code = 503  # dead-man checks often look at the status code only
         return Health(
@@ -1168,8 +1183,8 @@ def create_app(
                 for p in monitor.all_probes()
             ],
             notifiers=[
-                NotifierInfo(name=f"{n.type}:{i}", type=n.type, min_severity=n.min_severity)
-                for i, n in enumerate(cfg.notify)
+                NotifierInfo(name=name, type=n.type, min_severity=n.min_severity)
+                for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
             ],
             apps=[
                 {

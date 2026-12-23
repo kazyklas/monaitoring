@@ -7,6 +7,12 @@ import { clock } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import type { Settings } from "@/lib/types";
 
+/** The type is added when the name does not say it: "phone (ntfy)", but "ntfy-2". */
+function notifierLabel(name: string, type: string): string {
+  const madeUp = name === type || (name.startsWith(`${type}-`) && /^\d+$/.test(name.slice(type.length + 1)));
+  return madeUp ? name : `${name} (${type})`;
+}
+
 export function SettingsPage() {
   // "vitals" comes every 15 s: a channel starts to count as broken without any other event.
   const { data, error, reload } = useLiveQuery<Settings>("/api/settings", ["incident", "vitals"]);
@@ -107,8 +113,8 @@ export function SettingsPage() {
         <CardContent>
           {data.notifiers.map((n) => (
             <div key={n.name} className={row}>
-              <span>{n.name}</span>
-              <span className="text-fg-2">from {n.min_severity}</span>
+              <span className="min-w-0 break-words">{notifierLabel(n.name, n.type)}</span>
+              <span className="shrink-0 text-fg-2">from {n.min_severity}</span>
             </div>
           ))}
           {data.notifiers.length === 0 && <p className="text-sm text-fg-2">None configured.</p>}

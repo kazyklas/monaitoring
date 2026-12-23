@@ -177,9 +177,7 @@ async def test_build_info_and_zeroed_state(app: FastAPI) -> None:
     assert value(text, "monaitoring_notifications_pending") == 0
     assert value(text, "monaitoring_notifications_failed") == 0
     assert (
-        value(
-            text, "monaitoring_notification_deliveries_total", notifier="webhook:0", outcome="sent"
-        )
+        value(text, "monaitoring_notification_deliveries_total", notifier="webhook", outcome="sent")
         == 0
     )
     assert value(text, "monaitoring_app_events_total", app="finance", outcome="accepted") == 0
@@ -317,7 +315,7 @@ async def test_notification_deliveries(app: FastAPI) -> None:
     await m.outbox.deliver_pending()
     text = await scrape(app)
     sent = value(
-        text, "monaitoring_notification_deliveries_total", notifier="webhook:0", outcome="sent"
+        text, "monaitoring_notification_deliveries_total", notifier="webhook", outcome="sent"
     )
     assert sent == 1
 

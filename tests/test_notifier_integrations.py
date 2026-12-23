@@ -554,7 +554,7 @@ async def test_email_is_delivered_over_smtp() -> None:
 
 def test_email_follow_ups_thread_under_the_opening_message() -> None:
     notifier = EmailNotifier(
-        "email:0", ncfg("email", smtp_host="h", from_address="a@b.c", to=["d@e.f"])
+        "email", ncfg("email", smtp_host="h", from_address="a@b.c", to=["d@e.f"])
     )
     payload = {"opened_at": "2026-12-22T11:42:00+00:00", "severity": "major"}
     first = notifier.build(Message("opened", "t", "b", "urgent", 4, payload))
@@ -595,7 +595,7 @@ async def test_email_smtp_errors_are_classified_and_never_carry_the_password(
         username="u",
         password="hunter2",
     )
-    notifier = EmailNotifier("email:0", email)
+    notifier = EmailNotifier("email", email)
     msg = Message("test", "t", "b", "low", 0, {})
     with pytest.raises(NotifierError) as err:
         await notifier.send(msg)
@@ -620,7 +620,7 @@ async def test_email_connection_refused_is_retried() -> None:
         to=["d@e.f"],
     )
     with pytest.raises(NotifierError) as err:
-        await EmailNotifier("email:0", email).send(Message("test", "t", "b", "low", 0, {}))
+        await EmailNotifier("email", email).send(Message("test", "t", "b", "low", 0, {}))
     assert str(err.value) == "SMTP ConnectionRefusedError" and not is_refusal(err.value)
 
 
@@ -706,7 +706,7 @@ async def test_every_notifier_gets_a_single_line_title_and_survives_a_markup_bod
         fake = Recorder()
         store = Store(":memory:")
         box = outbox(store, [cfg], fake)
-        incident_id = old_row(store, f"{cfg.type}:0")
+        incident_id = old_row(store, cfg.type)
         assert await box.deliver_pending(T0) == 1, cfg.type
         [req] = fake.requests
         assert title_of(req) == CLEAN_TITLE, cfg.type
@@ -736,7 +736,7 @@ async def test_email_goes_out_for_a_row_written_before_titles_were_cleaned() -> 
         to=["ops@example.org"],
     )
     box = outbox(store, [email], lambda r: httpx.Response(500))
-    incident_id = old_row(store, "email:0")
+    incident_id = old_row(store, "email")
     assert await box.deliver_pending(T0) == 1
     [row] = store.notifications_for(incident_id)
     assert row.state == "sent"

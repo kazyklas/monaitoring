@@ -23,6 +23,7 @@ import httpx
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
 from ..models import Incident, Severity, UserState, one_line, utcnow
+from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
 from ..store import OutboxRow, Store, is_storage_error
 from .base import (
@@ -343,8 +344,7 @@ _HTTP_NOTIFIERS: dict[str, Any] = {
 def build_notifiers(cfgs: list[NotifierConfig], client: httpx.AsyncClient) -> list[Notifier]:
     silence_http_request_logs()
     out: list[Notifier] = []
-    for i, cfg in enumerate(cfgs):
-        name = f"{cfg.type}:{i}"
+    for cfg, name in zip(cfgs, notifier_names(cfgs), strict=True):
         notifier: Notifier
         if cfg.type == "apprise":
             notifier = AppriseNotifier(name, cfg)
@@ -409,8 +409,16 @@ def is_channel_error(exc: BaseException) -> bool:
 
 
 class Outbox:
-    def __init__(self, store: Store, notifiers: list[Notifier], rules: NotifyRules) -> None:
+    def __init__(
+        self,
+        store: Store,
+        notifiers: list[Notifier],
+        rules: NotifyRules,
+        known: list[Known] | None = None,
+    ) -> None:
         self.store = store
+        # The entries of the config, until the stored rows carry their names (`sync`).
+        self._known = known
         self.notifiers = {n.name: n for n in notifiers}
         self.rules = rules
         self.metrics: Metrics | None = None
@@ -421,6 +429,14 @@ class Outbox:
         self._unsaved: dict[int, datetime | None] = {}
         self._channels: dict[str, ChannelState] = {}
         self._refused: dict[int, int] = {}  # how often each waiting row was refused
+
+    def sync(self) -> None:
+        """Give stored rows the names of this config. Every method that writes by name calls
+        this first: a database that does not take it (a full disk) raises here, so nothing
+        is sent, queued or cancelled under a name that may mean another notifier."""
+        if self._known is not None:
+            self.store.sync_notifiers(self._known)
+            self._known = None
 
     def enqueue(
         self, event: Event, now: datetime | None = None, *, not_before: datetime | None = None
@@ -435,6 +451,7 @@ class Outbox:
         """
         if not (event.notify or event.page_only):
             return 0
+        self.sync()
         now = now or utcnow()
         title, body, priority = render(event)
         inc = event.incident
@@ -494,6 +511,7 @@ class Outbox:
     def mute_held(self) -> None:
         """After a mute: drop the waiting alerts of muted incidents, and note that nobody was
         told, so that the alert still goes out when the mute ends and the problem is there."""
+        self.sync()
         now = utcnow()
         held = self.store.held_notifications(now)
         for incident_id in {row.incident_id for row in held}:
@@ -530,6 +548,7 @@ class Outbox:
     ) -> int:
         """A notification about no single incident (the daily digest), to every notifier
         except the on-call tools: a digest is reading material, not a page."""
+        self.sync()
         now = now or utcnow()
         queued = 0
         for notifier in self.notifiers.values():
@@ -554,6 +573,7 @@ class Outbox:
         user was last told "down"."""
         if incident.user_state is not UserState.DOWN:
             return 0
+        self.sync()
         now = now or utcnow()
         queued = 0
         for notifier in self.notifiers.values():
@@ -592,8 +612,17 @@ class Outbox:
         return out
 
     def note_success(self, name: str) -> None:
-        """A test message got through: the channel works, whatever it did before."""
-        if self._state(name).succeeded():
+        """A test message got through: the channel works, whatever it did before, and what
+        was given up is no problem any more."""
+        release = self._state(name).succeeded()
+        try:
+            self.sync()
+            self.store.forgive_failures(name)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return  # health says that saving fails; another test can end the failures
+        if release:
             self._release(name, utcnow())
 
     def _warn(self, state: ChannelState, now: datetime, *, final: bool) -> None:
@@ -651,7 +680,8 @@ class Outbox:
         """Deliver everything that is due, to all channels at the same time. Returns how
         many notifications were sent."""
         clock = utcnow if now is None else lambda: now
-        self._drop_orphans(clock())
+        self.sync()
+        self._drop_orphans()
         results = await asyncio.gather(
             *(self._deliver_channel(name, clock) for name in self.notifiers),
             return_exceptions=True,
@@ -663,17 +693,12 @@ class Outbox:
             sent += result
         return sent
 
-    def _drop_orphans(self, now: datetime) -> None:
-        """Close the rows of notifiers that are no longer in the config."""
+    def _drop_orphans(self) -> None:
+        """Cancel waiting rows of a name that no entry has. `sync` leaves none; this is for
+        rows it did not know about, which would otherwise wait for ever."""
         for name in self.store.pending_notifiers():
-            if name in self.notifiers:
-                continue
-            for _ in range(200):
-                rows = self.store.due_notifications(now, notifier=name)
-                if not rows:
-                    break
-                for row in rows:
-                    self.store.mark_failed_attempt(row.id, "notifier no longer configured", None)
+            if name not in self.notifiers:
+                self.store.cancel_pending(name, REMOVED)
 
     async def _deliver_channel(self, name: str, clock: Callable[[], datetime]) -> int:
         notifier = self.notifiers[name]
@@ -906,8 +931,9 @@ class Outbox:
         broken = False
         while True:
             try:
+                self.sync()
                 if name is None:
-                    self._drop_orphans(utcnow())
+                    self._drop_orphans()
                 else:
                     await self._deliver_channel(name, utcnow)
                 if self.metrics is not None:
