@@ -43,7 +43,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/` | The Python package (layout: `uv_build`, `src/`). |
 | `src/monaitoring/config.py` | The whole YAML config schema (pydantic). Every key has a default. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
-| `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `report`, `gen-token`. |
+| `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `health`, `report`, `gen-token`. |
 | `src/monaitoring/engine.py` | Incident engine: signals to incidents, reopen, flapping, cause folding. |
 | `src/monaitoring/settle.py` | Settle periods: boot and NixOS rebuild watchers (pluggable `HostWatcher`), the quiet window the engine asks about, incident attribution. Tests in `tests/test_settle.py`; they point the watchers at temp dirs (the `conftest.py` autouse fixture keeps the real `/proc` and `/run/current-system` out of every other test). |
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
@@ -59,11 +59,11 @@ Read the relevant section before changing behaviour.
 | `tests/` | pytest suite. `conftest.py` runs the app under a real uvicorn server. |
 | `examples/monaitoring.yaml` | The annotated example config. Doubles as the dev config. |
 | `packaging/systemd/` | Hardened units, the `OnFailure=` drop-in with its masks, sysusers file. |
-| `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy) and the image's default `config.yaml`. |
+| `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml` and `start-test.sh`. |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
-| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
+| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build, image start test), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
 
@@ -155,8 +155,14 @@ nix flake check                                  # all checks
 
 ```sh
 podman build -t monaitoring -f Containerfile .
+DOCKER=podman packaging/container/start-test.sh monaitoring   # starts it and checks it
 podman compose -f packaging/container/compose.yaml up -d
 ```
+
+The start test runs the image read-only, without capabilities or network, and calls
+`monaitoring health`, `--help`, git and journalctl in it. CI runs it on every pull request,
+and `release.yml` runs it before the image is pushed (amd64). A program the image needs
+gets a line in the script.
 
 The image installs the `anthropic` and `apprise` extras. A new optional extra that should
 ship in the image must be added to both `uv sync` lines in the `Containerfile`.

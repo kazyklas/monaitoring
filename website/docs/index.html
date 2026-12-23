@@ -325,6 +325,7 @@ podman compose up -d                                     # or: docker compose up
             <li>The Podman/Docker socket is <b>never</b> mounted into monaitoring: the compose file runs a read-only socket proxy. Point the detector at it with <code>detectors.containers.sockets: ["http://127.0.0.1:2375"]</code>.</li>
             <li>Recorded changes: also mount <code>/nix/var/nix/profiles</code> or <code>/var/log/apt</code> read-only, whichever your distribution has.</li>
             <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
+            <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
             <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or use the units in <code>packaging/systemd</code>.</li>
             <li>The <code>claude-code</code> provider: the image does not bundle the proprietary <code>claude</code> CLI; mount it, plus your login as a Podman secret (the block in <code>compose.yaml</code>), see <a href="#claude-subscription">Claude subscription</a>.</li>
           </ul>
@@ -1455,6 +1456,7 @@ auth:
             <tbody>
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
+              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
               <tr><td><code>monaitoring gen-token</code></td><td>Print a random token for an app.</td></tr>
             </tbody>

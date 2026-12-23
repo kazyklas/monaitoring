@@ -67,6 +67,17 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
+      # Never publish an image that was not started (#108). The push below reuses these
+      # amd64 layers from the builder's cache.
+      - name: Build the amd64 image for the start test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64
+          load: true
+          tags: monaitoring:start-test
+      - run: packaging/container/start-test.sh monaitoring:start-test
       - id: build
         uses: docker/build-push-action@v6
         with:
