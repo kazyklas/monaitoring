@@ -393,7 +393,9 @@ class Diagnoser:
                 limit + 5,
             )
         except TimeoutError:
-            raise ProviderError(f"run took longer than {limit:.0f} s") from None
+            raise ProviderError(
+                f"run took longer than {limit:.0f} s; raise `timeout_s` or take a smaller model"
+            ) from None
 
     @property
     def enabled(self) -> bool:
@@ -490,7 +492,7 @@ class Diagnoser:
                 diag_id,
                 status="failed",
                 duration_ms=_ms(started),
-                error=error[:300],
+                error=error[:600],  # a long model name in a hint must not cut it
                 tool_calls=_calls(session),
             )
             log.warning("diagnosis tier %d of #%d failed: %s", tier, incident.id, error)

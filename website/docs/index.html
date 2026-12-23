@@ -857,8 +857,8 @@ links:
               <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
               <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (claude-code: one run of the CLI). For tier 2, also the whole run including tool calls.</td></tr>
-              <tr><td><code>max_tokens</code></td><td><code>1500</code></td><td>Answer length limit.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (<code>openai</code>: a request that is sent again, for example after a busy server, gets the time again; claude-code: one run of the CLI). For tier 2, also the whole run including tool calls.</td></tr>
+              <tr><td><code>max_tokens</code></td><td><code>4000</code></td><td>Answer length limit, in tokens. A cap, not a price: you pay only for what is used. Models that think first use it for thinking too. If an answer is cut off and not complete, monaitoring asks once more with twice the limit. <code>anthropic</code> always allows at least 16000; <code>claude-code</code> sets no limit.</td></tr>
               <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run.</td></tr>
               <tr><td><code>command</code></td><td><code>claude</code></td><td>claude-code only: the CLI to run.</td></tr>
@@ -883,7 +883,7 @@ links:
     fallbacks:                         # tried in order if the one before fails
       - provider: openai
         url: https://api.openai.com/v1
-        model: gpt-5
+        model: gpt-6.2-sol
         api_key_env: OPENAI_API_KEY
 
 diagnosis:
@@ -1188,7 +1188,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             Results are redacted and size-limited, and quotes from them pass the quote check like evidence does. A run is
             limited to <code>max_tool_calls</code> (15) and <code>timeout_s</code> (300 s for tier 2). Every call, with its arguments and
             result, is stored with the diagnosis and shown in the incident's <b>Tool calls</b> tab. An OpenAI-compatible
-            server that rejects function calling automatically gets one pass instead. With a
+            server that rejects function calling automatically gets one pass instead (see
+            <a href="#openai-servers">what happens when a server refuses</a>). With a
             <a href="#nixos-repo">linked NixOS repository</a>, three more tools read it (<code>nixos_list_files</code>,
             <code>nixos_read_file</code>, <code>nixos_search</code>), and with pull requests on, the tiers in
             <code>nixos.pr_tiers</code> get a fourth, <code>nixos_propose_fix</code>. Tier 1 on <code>tools: auto</code>
@@ -1210,6 +1211,16 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>claude-code</code></td><td>The Claude Code CLI, headless</td><td>Uses your Claude subscription (a <code>claude setup-token</code> token or a login folder) or an API key; tools always on.</td></tr>
             </tbody>
           </table></div>
+          <h4 id="openai-servers">What the <code>openai</code> provider does when a server says no</h4>
+          <ul>
+            <li><b>A part of the request is refused.</b> The server's text says which part. monaitoring leaves it out and asks again: it sends <code>max_completion_tokens</code> instead of <code>max_tokens</code> (or the other way round), or leaves out <code>temperature</code>, the JSON mode or the tools. If the text names none of these, it leaves out the tools first, then the JSON mode.</li>
+            <li><b>It remembers only what worked.</b> A part is left out of later requests only if the same request was refused with it and accepted without it. After 24 hours it is tried again, so a server update is noticed. A restart forgets it too.</li>
+            <li><b>The evidence is too long for the model.</b> Some servers count <code>max_tokens</code> as a part of the context. So monaitoring asks once more with 1500 tokens for the answer. If that is refused too, the diagnosis fails and says so. Nothing is left out and nothing is remembered.</li>
+            <li><b>The server is busy</b> (HTTP 429, 502, 503 or 504). monaitoring waits as long as the server asks (<code>Retry-After</code>, at most 20 seconds, 5 if it does not say) and asks once more. Then the next fallback is tried. A used-up quota is not waited for.</li>
+            <li><b>The answer is cut off</b> at <code>max_tokens</code>. If the JSON is complete anyway, it is used. Otherwise monaitoring asks once more with twice the limit. In the chat you see the text, with a note that it was cut off.</li>
+            <li><b>Some newer OpenAI models</b> accept tools only in another API, which monaitoring does not use. They answer in one pass over the evidence, without tools.</li>
+          </ul>
+          <p>A failed diagnosis shows what happened, the server's own words (at most 200 characters, redacted, without your key and the address) and what to do next.</p>
           <h4 id="fallbacks">Several providers per tier</h4>
           <p>
             No Claude subscription? Point tier 2 at OpenAI or any other provider. Have one? Keep <code>claude-code</code> first
@@ -1225,7 +1236,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
     fallbacks:
       - provider: openai                  # OpenAI
         url: https://api.openai.com/v1
-        model: gpt-5
+        model: gpt-6.2-sol
         api_key_env: OPENAI_API_KEY       # from the environment (NixOS: environmentFile)
       - provider: openai                  # OpenRouter: any model it hosts
         url: https://openrouter.ai/api/v1
@@ -1248,7 +1259,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
     # api_key_file: /etc/monaitoring/claude-token   # a setup-token token, or:
     # credentials_seed_file: /run/secrets/claude-credentials   # your login, copied in, or:
     # config_dir: /var/lib/monaitoring/claude       # a login folder
-    # fallbacks: [{provider: openai, url: https://api.openai.com/v1, model: gpt-5,
+    # fallbacks: [{provider: openai, url: https://api.openai.com/v1, model: gpt-6.2-sol,
     #              api_key_env: OPENAI_API_KEY}]  # when the CLI fails or the limit is hit</pre></div>
           <p>
             monaitoring runs <code>claude -p</code> with <b>no built-in tools</b> (<code>--tools ""</code>: no shell, no file
@@ -2227,6 +2238,30 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>A failed test changes nothing; a test that arrives sends the waiting messages at once. The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
           <h4>A page stays open in PagerDuty or another on-call tool</h4>
           <p>monaitoring resolves it when the incident recovers, is resolved by hand, recovers while muted, or is closed after <code>expire_after_s</code> of silence. Check the notifier's last error on the incident page (a resolve that is refused is retried for 24 hours, then given up), and that the page came from this host: pages raised by another host have another <code>source</code> in their key. An incident below the notifier's <code>min_severity</code> is neither paged nor resolved.</p>
+          <h4>No diagnosis: "nothing answers at ...; is Ollama running?"</h4>
+          <p>No program listens at that host and port. Start the model server, or correct <code>models.default.url</code>. From a container, <code>127.0.0.1</code> is the container itself unless it uses the host's network.</p>
+          <h4>No diagnosis: "nothing answered at ..." or "no answer from ... within 120 s"</h4>
+          <p>The server did not reply in time. A first request loads the model, which can take minutes on a small computer. Raise <code>timeout_s</code> or take a smaller model. "nothing answered" means no connection was made: check the address and the firewall.</p>
+          <h4>No diagnosis: "the name ... cannot be resolved", "the certificate of ... is not accepted", "no TLS connection to ..." or "the connection to ... broke"</h4>
+          <p>Check the host name in <code>url</code>. A certificate you made yourself has to be trusted by the computer that runs monaitoring. "no TLS" usually means <code>https</code> to a server that speaks <code>http</code>. A broken connection often means that the model server crashed: look at its log.</p>
+          <h4>No diagnosis: "HTTP 404: model '...' not found; run `ollama pull ...`" or "...; check `model`"</h4>
+          <p>The server does not have the model. With Ollama, download it with <code>ollama pull</code> and the name shown. Elsewhere, correct <code>model</code>.</p>
+          <h4>No diagnosis: "HTTP 404 ...; check `url`, it normally ends with /v1"</h4>
+          <p>The address answers, but not as a model API. Set <code>url</code> to the <code>/v1</code> base, for example <code>http://127.0.0.1:11434/v1</code>.</p>
+          <h4>No diagnosis: "HTTP 401" or "HTTP 403 ...; check `api_key_file`"</h4>
+          <p>The key is missing, wrong or not allowed to use the model. Check the file, or the variable named by <code>api_key_env</code>.</p>
+          <h4>No diagnosis: "HTTP 429", "HTTP 502", "HTTP 503" or "HTTP 504"</h4>
+          <p>The server is busy, is still loading the model, or you send more than your plan allows. monaitoring already waited and asked a second time. Press <b>Investigate</b> later, or add <code>fallbacks</code>. "the quota is used up" means the account has no credit left.</p>
+          <h4>No diagnosis: "the evidence does not fit into the model"</h4>
+          <p>The model's context is too small for the evidence plus the answer. Give the model a larger context in the server (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>; vLLM: <code>--max-model-len</code>), lower <code>max_tokens</code>, or take a model with a larger context.</p>
+          <h4>No diagnosis: "the answer was cut off at max_tokens"</h4>
+          <p>Even twice the limit was not enough, or the server refused twice the limit because the context is too small. Raise <code>max_tokens</code>, or do what the message says. Models that think first need the most: try a model that thinks less.</p>
+          <h4>No diagnosis: "...; lower `max_tokens`"</h4>
+          <p>The model allows shorter answers than <code>max_tokens</code> asks for, and 1500 was refused too. Set it below the number in the server's text.</p>
+          <h4>No diagnosis: "check `model` and `url`, and the log of the model server" or "look at the log of the model server"</h4>
+          <p>The server refused or failed for another reason. Its own words are in the message. Its log usually says more.</p>
+          <h4>No diagnosis: "the answer of the server is not JSON", "unexpected response shape", "the answer is larger than 8 MiB" or "the server answered with an error"</h4>
+          <p>Something else than an OpenAI-compatible API answered, or it failed while it wrote. Check <code>url</code> and the log of the server.</p>
           <h4>The diagnosis is missing or low-confidence</h4>
           <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
           <h4>NixOS config evidence: "git is not on the service's PATH" or "cannot run git (FileNotFoundError)"</h4>

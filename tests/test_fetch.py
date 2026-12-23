@@ -32,6 +32,17 @@ async def test_a_body_that_never_ends_is_refused_or_cut(web_server, drip) -> Non
         assert INCOMPLETE not in resp.extensions
 
 
+async def test_a_header_with_other_letters_than_ascii(web_server) -> None:  # type: ignore[no-untyped-def]
+    # A website that sends one is not down (it was reported as such).
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        writer.write("HTTP/1.1 200 OK\r\nX-Town: Plze\u0148\r\nETag: a\r\n\r\nok".encode())
+
+    async with web_server(handle) as base, httpx.AsyncClient() as client:
+        resp = await fetch(client, "GET", base, deadline_s=30, max_bytes=4096)
+    assert resp.text == "ok" and resp.headers["x-town"] == "Plze\u0148"
+    assert resp.headers["etag"] == "a"
+
+
 @pytest.mark.parametrize("status", ["200 OK", "302 Found\r\nLocation: /elsewhere"])
 async def test_a_slow_body_is_returned_as_far_as_it_got(status: str, web_server) -> None:  # type: ignore[no-untyped-def]
     async def handle(path: str, writer: asyncio.StreamWriter) -> None:

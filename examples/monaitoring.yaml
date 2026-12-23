@@ -111,7 +111,7 @@
 #  #  fallbacks:
 #  #    - provider: openai
 #  #      url: https://api.openai.com/v1
-#  #      model: gpt-5
+#  #      model: gpt-6.2-sol
 #  #      api_key_env: OPENAI_API_KEY    # the key from the environment, or:
 #  #    - provider: anthropic
 #  #      api_key_file: /etc/monaitoring/anthropic-key   # read at call time

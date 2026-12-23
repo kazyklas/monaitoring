@@ -282,7 +282,9 @@ class Monitor:
         models = config.models
 
         def provider(cfg: Any) -> Any:
-            return build_provider(cfg, self.ai_client, server=config.server, mcp=self.mcp)
+            return build_provider(
+                cfg, self.ai_client, server=config.server, mcp=self.mcp, redact=self.redact
+            )
 
         self.diagnoser = Diagnoser(
             config,

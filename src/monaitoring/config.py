@@ -643,7 +643,9 @@ class ProviderConfig(_Section):
     # systemd EnvironmentFile). `api_key_file` wins when both are set.
     api_key_env: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
     timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
-    max_tokens: int = Field(default=1500, ge=100)
+    # openai only (anthropic asks for at least 16000, claude-code sets none). A cap, not a
+    # price: only used tokens are paid. Models that think first spend them on thinking too.
+    max_tokens: int = Field(default=4000, ge=100)
     # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
     # where small local models do better with one pass over the evidence; but when tier 1 may
     # propose NixOS fixes (nixos.pr_tiers), "auto" gives it the nixos_* tools, and only those.
