@@ -234,3 +234,39 @@ async def test_108_health_fails_when_degraded_or_down(
         assert "503" in capsys.readouterr().err
     assert await health_exit(path) == 1  # the server is gone
     assert "monaitoring health" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "variables, query",
+    [
+        ({}, ""),
+        (
+            {
+                "MONITOR_SERVICE_RESULT": "exit-code",
+                "MONITOR_EXIT_CODE": "exited",
+                "MONITOR_EXIT_STATUS": "1",
+            },
+            "?result=exit-code&exit_code=exited&exit_status=1",
+        ),
+        ({"MONITOR_SERVICE_RESULT": "oom-kill"}, "?result=oom-kill"),
+    ],
+)
+def test_43_report_sends_how_the_unit_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variables: dict[str, str], query: str
+) -> None:
+    _Capture.seen.clear()
+    _Capture.status = 202
+    for name in ("MONITOR_SERVICE_RESULT", "MONITOR_EXIT_CODE", "MONITOR_EXIT_STATUS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    server, url = serve()
+    token = tmp_path / "t"
+    token.write_text("t" * 20)
+    try:
+        with pytest.raises(SystemExit) as exc:
+            main(["report", "a.service", "--url", url, "--token-file", str(token)])
+    finally:
+        server.shutdown()
+    assert exc.value.code == 0
+    assert _Capture.seen[0][0] == f"/internal/unit-failed/a.service{query}"

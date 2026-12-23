@@ -69,6 +69,7 @@
           <li><a href="#install-container">Container</a></li>
           <li><a href="#install-systemd">systemd service</a></li>
           <li><a href="#onfailure">OnFailure hook</a></li>
+          <li><a href="#self-restart">Self-restarting services</a></li>
           <li><a href="#install-source">From source</a></li>
         </ul>
         <h5>Configure</h5>
@@ -424,7 +425,7 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
           </p>
 
           <h3 id="onfailure">Report failed units (<code>OnFailure=</code>)</h3>
-          <p>The hook is the fast path: a failed unit is reported the moment it fails. Install it after the service:</p>
+          <p>The hook is the fast path: a failed unit is reported the moment it fails. A service that restarts itself (<code>Restart=</code>) is only counted, see <a href="#self-restart">Services that restart themselves</a>. Install the hook after the service:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">cd packaging/systemd
@@ -449,10 +450,24 @@ sudo systemctl daemon-reload</pre>
             <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user, so it can read the <code>root:monaitoring 0640</code> config (install the sysusers file first). It reads only <code>server.listen</code> and <code>server.port</code> from it, so a mistake elsewhere in the config does not break the hook; if the file cannot be read at all, it warns and tries <code>http://127.0.0.1:9130</code>.</li>
             <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code>, handed over with <code>LoadCredential=</code>. Reaching the port is never enough to inject a failure.</li>
             <li>A report that fails is not reported in turn, and <code>CollectMode=inactive-or-failed</code> keeps it out of <code>systemctl --failed</code>.</li>
-            <li>monaitoring also scans systemd over D-Bus every 30 seconds, so units that failed while it was down (or early in boot, before the token existed) are still reported, healed units are cleared, and <code>Restart=always</code> units, which never reach <code>failed</code>, are found by their restart count (3 restarts in 10 minutes).</li>
+            <li>monaitoring also scans systemd over D-Bus every 30 seconds, so units that failed while it was down (or early in boot, before the token existed) are still reported, healed units are cleared, and services that keep restarting are found by their restart count (3 restarts in 10 minutes).</li>
+            <li>The report says how the unit ended, for example "exited with code 1", "ran out of memory" or "was killed (signal KILL)". This needs systemd 251 or newer. With an older report unit monaitoring asks systemd itself. Without D-Bus it says "unit entered failed state".</li>
+            <li><b>After an update</b>, copy <code>monaitoring-report@.service</code> again (the first command above, with your own <code>ExecStart=</code> path) and run <code>sudo systemctl daemon-reload</code>. The new file lets the unit start up to 10 times in 10 seconds, so a crash loop does not lose its last report. NixOS does this by itself.</li>
             <li><code>detectors.systemd.ignore_units</code> silences known-broken units for the hook and the scan alike (the hook still answers 202, but nothing is opened).</li>
             <li>Units already <code>failed</code> when monaitoring starts (first install, or after it was down) each get an incident, but only <b>one</b> summary push names them ("3 units were already failed when monaitoring started"). From then on they behave like any other incident: a recovery is pushed, and so is failing again. A unit that fails after that first scan gets its own push.</li>
           </ul>
+
+          <h3 id="self-restart">Services that restart themselves</h3>
+          <p>Since systemd 254, a service with <code>Restart=</code> runs the hook after <b>every</b> crash, not only when systemd gives up. So monaitoring does not believe the report at once. It waits 2 seconds and asks systemd how the unit is:</p>
+          <ul>
+            <li><b>Running again:</b> no incident, no message. The restart is counted. The third restart within 10 minutes opens one incident, "restarting repeatedly", at the next scan (within 30 seconds). A job (<code>Type=oneshot</code>) that is working on its next try, or has finished it, counts as running again.</li>
+            <li><b>Stopped by hand</b> while it waits for its restart: no incident, no message. Stopping a job while it works is different: systemd then marks it failed, so it is reported.</li>
+            <li><b>Failed:</b> an incident at once. This includes a service that crashes at every start until systemd gives up.</li>
+            <li><b>Not back 60 seconds after the crash</b> (a long <code>RestartSec=</code>, or a start that hangs; a working job does not count as hanging): an incident, for example "exited with code 1, not back after 60 s".</li>
+            <li><b>Forgotten by systemd</b> (<code>systemd-run --collect</code>, <code>CollectMode=inactive-or-failed</code>), or systemd cannot be asked (no D-Bus, for example in a container): an incident, as for any failed unit. systemd also forgets a unit that nothing refers to (started by hand, not enabled, no timer) as soon as it stops. Such a unit is reported even when it was stopped by hand or its next try worked.</li>
+          </ul>
+          <p>The service page shows the automatic restarts of the last 24 hours (counted by the full hour, and only while monaitoring runs), and the <a href="#digest">daily summary</a> names them. This is only done with <code>detectors.systemd.enabled</code> and D-Bus; without them every report is an incident.</p>
+          <p>If monaitoring stops while it waits, that report is forgotten. A unit that stays failed is found at the next start. A unit that is still waiting for its restart is reported at its next crash. The count for "3 restarts in 10 minutes" also starts again. A unit that <code>systemd-run --collect</code> removed cannot be found again.</p>
 
           <h3 id="install-source">From source</h3>
           <div class="code">
@@ -814,7 +829,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <tbody>
               <tr><td><code>probes</code></td><td>2 failed GETs in a row (configured and discovered URLs)</td><td>the next success</td></tr>
               <tr><td><code>dns</code></td><td>a name fails through the system resolver (malformed replies are named)</td><td>it resolves</td></tr>
-              <tr><td><code>systemd</code></td><td>a unit fails (hook or scan), or restarts 3 times in 10 min; or monaitoring cannot ask systemd for 5 minutes ("monaitoring cannot see systemd", major)</td><td>the unit is healthy; systemd answers again</td></tr>
+              <tr><td><code>systemd</code></td><td>a unit fails (hook or scan), restarts 3 times in 10 min, or is not back 60 s after a crash (<a href="#self-restart">services that restart themselves</a>); or monaitoring cannot ask systemd for 5 minutes ("monaitoring cannot see systemd", major)</td><td>the unit is healthy; systemd answers again</td></tr>
               <tr><td><code>journal</code></td><td>a unit logs 10 errors in 5 min (a container's lines count by the level in their text), or a line matches a pattern</td><td>15 min without errors</td></tr>
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>containers</code>: the engine</td><td>Docker or Podman answered before and now fails 3 checks in a row (critical, source <code>container-engine</code>)</td><td>it answers again</td></tr>
@@ -892,6 +907,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h2 id="alerts">How alerts behave</h2>
           <ul>
             <li><b>One incident per watched thing</b> (<code>source:subject</code>), however the error text changes.</li>
+            <li><b>A restart that works is only counted.</b> A systemd service that crashes and is running again within seconds sends nothing. You hear about it at the third restart within 10 minutes (<a href="#self-restart">details</a>).</li>
             <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
@@ -1339,7 +1355,7 @@ services.monaitoring = {
 heartbeat:
   url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
           <p>
-            The digest lists the last 24 h of incidents, what is still open, disk use, the next certificate expiry and
+            The digest lists the last 24 h of incidents, the services that <a href="#self-restart">restarted by themselves</a> (most restarts first, at most 10 names; this is not a warning, and with <code>when_quiet: false</code> restarts alone send nothing), what is still open, disk use, the next certificate expiry and
             warnings (a nearly full disk, a certificate under 28 days, dropped notifications). It goes to every notifier
             except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
             down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
@@ -1536,7 +1552,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident: <code>{"hours": 24}</code>. <code>{"forever": true}</code> mutes the incident's watched things with no end, also for later incidents. <code>DELETE</code> unmutes (and lifts a permanent mute set this way).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
-              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history; each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
+              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
               <tr><td><code>GET /api/mutes</code></td><td>open</td><td>Active mutes.</td></tr>
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days), or <code>{"key": "...", "forever": true}</code>. Mutes carry <code>forever: true</code> when they have no end.</td></tr>
               <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical}</code>.</td></tr>
@@ -1609,7 +1625,7 @@ auth:
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
-              <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
+              <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>

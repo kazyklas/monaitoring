@@ -61,6 +61,9 @@ in
 assert check "no assertion fails" (failed c == [ ]);
 assert check "no warning" (c.warnings == [ ]);
 assert check "claude-code on PATH" (builtins.elem "claude-code" (map lib.getName svc.path));
+assert check "a crash loop's last report is not dropped" (
+  c.systemd.services."monaitoring-report@".unitConfig.StartLimitBurst == 10
+);
 assert check "folder writable" (
   svc.serviceConfig.ReadWritePaths == [ "-/var/lib/monaitoring/claude" ]
 );

@@ -70,6 +70,7 @@ class ServiceSummary(BaseModel):
     open_incident: int | None = None
     last_checked: datetime | None = None
     links: list[ServiceLink] = []  # where to open it: proxy routes, or the config
+    restarts_24h: int | None = None  # units systemd restarted by itself; None: none seen
 
 
 def link_key(name: str) -> str:
@@ -254,6 +255,25 @@ def services(
         out.append(
             ServiceSummary(
                 name=subject, key=key, kind=_kind(key), status=status, open_incident=inc_id
+            )
+        )
+    restarts = store.restarts_since(now - timedelta(hours=24))
+    for summary in out:
+        if summary.kind == "unit":
+            summary.restarts_24h = restarts.get(summary.name)
+    # A unit that only restarted quietly never had an incident, and still gets a page.
+    listed = {summary.name for summary in out if summary.kind == "unit"}
+    for unit in sorted(restarts.keys() - listed):
+        key = f"systemd:{unit}"
+        status, inc_id = status_for(key, True)
+        out.append(
+            ServiceSummary(
+                name=unit,
+                key=key,
+                kind="unit",
+                status=status,
+                open_incident=inc_id,
+                restarts_24h=restarts[unit],
             )
         )
     if links is not None:

@@ -29,6 +29,17 @@ def last_run(now: datetime, at: str) -> datetime:
     return next_run(now, at) - timedelta(days=1)
 
 
+def _restarted(restarts: dict[str, int]) -> str:
+    """Services that systemd restarted and that alerted nobody, most restarts first."""
+    named = [
+        f"{unit} ({'once' if n == 1 else f'{n} times'})"
+        for unit, n in list(restarts.items())[:LISTED]
+    ]
+    if len(restarts) > LISTED:
+        named.append(f"and {len(restarts) - LISTED} more")
+    return "Restarted by themselves: " + ", ".join(named)
+
+
 def build(
     store: Store,
     now: datetime,
@@ -66,6 +77,9 @@ def build(
     host_events = list(reversed(store.host_events(since, limit=LISTED)))
     if host_events:
         lines.append("Host: " + ", ".join(describe_host_event(e) for e in host_events))
+    restarts = dict(sorted(store.restarts_since(since).items(), key=lambda r: (-r[1], r[0])))
+    if restarts:
+        lines.append(_restarted(restarts))
     older_open = [i for i in open_now if i.opened_at < since]
     if older_open:
         lines.append(
@@ -121,5 +135,6 @@ def build(
         "disks": disks,
         "certificates": cert_rows,
         "host_events": [e.model_dump(mode="json") for e in host_events],
+        "restarts": restarts,
     }
     return title, "\n".join(lines)[:3000], data

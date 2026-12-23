@@ -84,6 +84,7 @@ from .settle import Settle, SettleStatus
 from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
 from .tools import ToolBox
+from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
 
 log = logging.getLogger(__name__)
 
@@ -237,7 +238,28 @@ class Monitor:
         self.diagnoser.redactor = self.redaction
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
+        # Looks at a unit the hook reports before believing it is down. Only with the scan,
+        # which counts the restarts; without it every report is an incident.
+        self.unit_reports: UnitReports | None = None
+        if self.unit_scan is not None and unit_props is not None:
+            self.unit_reports = UnitReports(
+                unit_props.unit_properties,
+                self.unit_scan,
+                self.unit_failed,
+                self._spawn,
+            )
         self.metrics.watch(self)
+
+    async def unit_failed(self, unit: str, message: str) -> None:
+        await self.emit(
+            Signal(
+                source="systemd",
+                subject=unit,
+                status=SignalStatus.FAILING,
+                message=message,
+                cause_marker=f"unit:{unit}",
+            )
+        )
 
     def poll_settle(self, now: datetime) -> None:
         """Look for a new boot or rebuild; tell the dashboard when the banner changes."""
@@ -1307,7 +1329,14 @@ def create_app(
         return Accepted()
 
     @app.post("/internal/unit-failed/{unit}", status_code=202, include_in_schema=False)
-    async def unit_failed(unit: str, request: Request, monitor: MonitorDep) -> Accepted:
+    async def unit_failed(
+        unit: str,
+        request: Request,
+        monitor: MonitorDep,
+        result: str | None = None,
+        exit_code: str | None = None,
+        exit_status: str | None = None,
+    ) -> Accepted:
         if not monitor.auth.hook_ok(request):
             raise HTTPException(401, "hook token required")
         if not _valid_unit(unit):
@@ -1315,15 +1344,11 @@ def create_app(
         if is_ignored(unit, monitor.config.detectors.systemd.ignore_units):
             log.info("hook: %s failed, ignored (detectors.systemd.ignore_units)", unit)
             return Accepted()  # accepted, so the report unit does not fail too
-        await monitor.emit(
-            Signal(
-                source="systemd",
-                subject=unit,
-                status=SignalStatus.FAILING,
-                message="unit entered failed state",
-                cause_marker=f"unit:{unit}",
-            )
-        )
+        info = exit_info(result, exit_code, exit_status)
+        if monitor.unit_reports is None:
+            await monitor.unit_failed(unit, reason(info, {}) or UNKNOWN_REASON)
+        else:
+            monitor.unit_reports.report(unit, info)
         return Accepted()
 
     @app.get("/metrics", include_in_schema=False)

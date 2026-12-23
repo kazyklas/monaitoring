@@ -61,6 +61,11 @@ export function ServicePage() {
         </Button>
       </div>
       {msg && <p className="text-sm text-fg-2">{msg}</p>}
+      {s.restarts_24h != null && (
+        <p className="text-sm text-fg-2">
+          Automatic restarts by systemd in the last 24 h: <span className="num text-fg">{s.restarts_24h}</span>
+        </p>
+      )}
 
       {s.links.length > 0 && (
         <Card>

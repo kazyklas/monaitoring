@@ -326,7 +326,8 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
               <h3>Detect</h3>
               <p>
                 Detectors poll systemd over D-Bus, the journal, probes, DNS, containers and resources. An
-                <code>OnFailure=</code> hook reports a failed unit the moment it fails.
+                <code>OnFailure=</code> hook reports a failed unit the moment it fails. A service that restarts
+                itself is only counted, and you hear about it when it keeps happening.
               </p>
             </div>
             <div class="step glass">

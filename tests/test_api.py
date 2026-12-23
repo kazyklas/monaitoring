@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from monaitoring import unit_hook
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import (
     AppConfig,
@@ -22,6 +23,7 @@ from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import TlsDetector as TlsSettings
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.journal import JournalDetector
+from monaitoring.detectors.systemd import UnitInfo
 from monaitoring.detectors.tls import CertStatus, TlsDetector
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import NotifierError, channel
@@ -466,3 +468,305 @@ async def test_the_test_send_tries_all_channels_at_once_and_keeps_their_order(
         got = (await c.post("/api/notify/test")).json()
     assert [(r["notifier"], r["ok"]) for r in got] == [("a", False), ("b", True)]
     assert got[0]["error"] == "no complete answer within 0.2 s"
+
+
+# -- the hook and services that restart themselves (#43) -----------------------------------
+
+
+class HookUnits:
+    """A systemd that restarts things: `states` is what one unit answers, in order; the
+    last answer stays. None: systemd cannot be asked."""
+
+    def __init__(self) -> None:
+        self.states: list[tuple[str, str] | None] = [("failed", "failed")]
+        self.n_restarts = 0
+        self.props: dict[str, object] = {}
+        self.services: list[UnitInfo] = []
+        self.asked = 0
+
+    async def unit_properties(self, unit: str) -> dict[str, object] | None:
+        self.asked += 1
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        if state is None:
+            return None
+        active, sub = state
+        return {
+            "ActiveState": active,
+            "SubState": sub,
+            "NRestarts": self.n_restarts,
+            **self.props,
+        }
+
+    async def unit_state(self, unit: str) -> str | None:
+        state = self.states[0]
+        return "unknown" if state is None else state[0]
+
+    async def list_services(self) -> list[UnitInfo]:
+        return self.services
+
+
+@pytest.fixture
+def units() -> HookUnits:
+    return HookUnits()
+
+
+@pytest.fixture
+async def unit_app(
+    tmp_path: Path, hits: Hits, units: HookUnits, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[FastAPI]:
+    monkeypatch.setattr(unit_hook, "SETTLE_S", 0.01)
+    monkeypatch.setattr(unit_hook, "POLL_S", 0.01)
+    application = create_app(
+        make_config(tmp_path),
+        start_background=False,
+        store=Store(":memory:"),
+        units=units,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(hits)),
+    )
+    async with application.router.lifespan_context(application):
+        yield application
+
+
+async def report(app: FastAPI, unit: str = "app.service", query: str = "") -> None:
+    async with client(app, headers=hook(app)) as c:
+        answer = await c.post(f"/internal/unit-failed/{unit}{query}")
+        assert answer.status_code == 202
+
+
+async def decided(app: FastAPI) -> list[str]:
+    """Wait until every report was looked at; the titles of all incidents."""
+    async with asyncio.timeout(30):
+        await asyncio.gather(*monitor(app)._tasks)
+    return [i.title for i in monitor(app).store.list_incidents()]
+
+
+async def scan(app: FastAPI) -> None:
+    detector = monitor(app).unit_scan
+    assert detector is not None
+    for signal in await detector.check():
+        await monitor(app).emit(signal)
+
+
+async def test_43_a_failed_unit_opens_an_incident_with_the_reason(
+    unit_app: FastAPI, units: HookUnits
+) -> None:
+    await report(unit_app, query="?result=exit-code&exit_code=exited&exit_status=1")
+    assert await decided(unit_app) == ["app.service: exited with code 1"]
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        ("activating", "auto-restart"),
+        ("activating", "auto-restart-queued"),
+        ("activating", "start"),
+        ("active", "running"),
+        ("reloading", "reload"),
+        ("failed", "failed-before-auto-restart"),  # systemd is between crash and restart
+    ],
+)
+async def test_43_a_unit_that_systemd_restarts_opens_nothing(
+    unit_app: FastAPI, units: HookUnits, state: tuple[str, str]
+) -> None:
+    units.states = [state, ("active", "running")]
+    await report(unit_app)
+    assert await decided(unit_app) == []
+
+
+@pytest.mark.parametrize("state", [None, ("inactive", "dead")])
+async def test_43_an_unknown_or_vanished_unit_is_reported(
+    unit_app: FastAPI, units: HookUnits, state: tuple[str, str] | None
+) -> None:
+    units.states = [state]  # no D-Bus, or a `systemd-run --collect` unit that is gone
+    await report(unit_app)
+    assert await decided(unit_app) == ["app.service: unit entered failed state"]
+
+
+async def test_43_a_bug_while_asking_still_alerts(
+    unit_app: FastAPI, units: HookUnits, caplog: pytest.LogCaptureFixture
+) -> None:
+    units.states = [("too", "many", "values")]  # type: ignore[list-item]
+    await report(unit_app)
+    assert await decided(unit_app) == ["app.service: unit entered failed state"]
+    assert "could not check app.service" in caplog.text
+
+
+async def test_43_a_unit_stuck_in_auto_restart_is_down(
+    unit_app: FastAPI, units: HookUnits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(unit_hook, "RESTART_WAIT_S", 0.05)
+    units.states = [("activating", "auto-restart")]
+    await report(unit_app, query="?result=signal&exit_code=killed&exit_status=KILL")
+    assert await decided(unit_app) == [
+        "app.service: was killed (signal KILL), not back after 0.05 s"
+    ]
+
+
+async def test_43_many_reports_of_one_unit_are_one_wait_and_one_incident(
+    unit_app: FastAPI, units: HookUnits
+) -> None:
+    units.states = [("activating", "auto-restart")] * 5 + [("failed", "failed")]
+    for _ in range(4):
+        await report(unit_app)
+    assert len(monitor(unit_app)._tasks) == 1
+    # The scan sees it failed while the report is still looked at: the report says it.
+    units.services = [UnitInfo("app.service", "failed", "failed", 0)]
+    await scan(unit_app)
+    assert await decided(unit_app) == ["app.service: unit entered failed state"]
+
+
+async def test_43_third_restart_in_the_window_alerts_once(
+    unit_app: FastAPI, units: HookUnits
+) -> None:
+    # The scan has never seen this unit: the report has to say where the count began.
+    for n in (1, 2, 3):
+        units.n_restarts = n
+        units.states = [("activating", "auto-restart"), ("active", "running")]
+        await report(unit_app)
+        assert await decided(unit_app) == []
+        units.services = [UnitInfo("app.service", "active", "running", n)]
+        await scan(unit_app)
+        assert len(await decided(unit_app)) == (1 if n == 3 else 0)
+    await scan(unit_app)
+    assert await decided(unit_app) == ["app.service: restarting repeatedly"]
+
+
+async def test_43_a_unit_that_fails_for_good_after_restarts_is_one_incident(
+    unit_app: FastAPI, units: HookUnits, hits: Hits
+) -> None:
+    units.services = [UnitInfo("app.service", "active", "running", 0)]
+    await scan(unit_app)
+    for n in (1, 2, 3, 4):
+        units.n_restarts = n
+        units.states = [("activating", "auto-restart"), ("active", "running")]
+        await report(unit_app)
+        await decided(unit_app)
+        units.services = [UnitInfo("app.service", "active", "running", n)]
+        await scan(unit_app)
+    units.states = [("failed", "failed")]
+    units.props = {"Result": "start-limit-hit"}
+    await report(unit_app, query="?result=exit-code&exit_code=exited&exit_status=1")
+    await decided(unit_app)
+    units.services = [UnitInfo("app.service", "failed", "failed", 4)]
+    await scan(unit_app)
+    [incident] = monitor(unit_app).store.list_incidents()
+    signals = [s.message for s in monitor(unit_app).store.signals_for(incident.id)]
+    assert "crashes again and again, systemd gave up" in signals
+    async with client(unit_app) as c:
+        assert (await c.get("/api/services/app.service")).json()["service"]["restarts_24h"] == 4
+
+
+async def test_43_a_unit_that_only_restarted_quietly_has_a_page(
+    unit_app: FastAPI, units: HookUnits
+) -> None:
+    for n in (0, 1):
+        units.services = [UnitInfo("app.service", "active", "running", n)]
+        await scan(unit_app)
+    async with client(unit_app) as c:
+        service = (await c.get("/api/services/systemd:app.service")).json()["service"]
+    assert service["restarts_24h"] == 1
+    assert service["status"] == "ok"
+
+
+async def test_43_a_stop_does_not_wait_for_a_report(
+    tmp_path: Path, units: HookUnits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(unit_hook, "SETTLE_S", 3600)
+    application = create_app(
+        make_config(tmp_path), start_background=False, store=Store(":memory:"), units=units
+    )
+    async with asyncio.timeout(30):
+        async with application.router.lifespan_context(application):
+            await report(application)
+    assert not monitor(application)._tasks
+
+
+async def test_43_a_restart_that_does_not_finish_is_down(
+    unit_app: FastAPI, units: HookUnits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A start that hangs can last longer than the 10 min window: nothing would count up.
+    monkeypatch.setattr(unit_hook, "RESTART_WAIT_S", 0.05)
+    units.states = [("activating", "start-pre")]
+    await report(unit_app)
+    assert await decided(unit_app) == ["app.service: crashed, not back after 0.05 s"]
+
+
+# What systemd 262 reports, measured: LoadState, ActiveState, SubState, Type, Result,
+# ExecMainCode, NRestarts.
+MEASURED = {
+    "job works again": ("loaded", "activating", "start", "oneshot", "success", 0, 1),
+    "second try finished": ("loaded", "inactive", "dead", "oneshot", "success", 1, 1),
+    "stopped by hand": ("loaded", "inactive", "dead", "simple", "exit-code", 1, 0),
+    "failed and collectable": ("loaded", "inactive", "dead", "oneshot", "success", 0, 0),
+    "collected": ("not-found", "inactive", "dead", "", "success", 0, 0),
+}
+
+
+@pytest.mark.parametrize(
+    "case, alerts",
+    [
+        ("job works again", False),
+        ("second try finished", False),
+        ("stopped by hand", False),
+        ("failed and collectable", True),
+        ("collected", True),
+    ],
+)
+async def test_43_measured_answers_of_systemd(
+    unit_app: FastAPI,
+    units: HookUnits,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    alerts: bool,
+) -> None:
+    monkeypatch.setattr(unit_hook, "RESTART_WAIT_S", 0.05)
+    load, active, sub, kind, result, code, restarts = MEASURED[case]
+    units.states = [(active, sub)]
+    units.n_restarts = restarts
+    units.props = {"LoadState": load, "Type": kind, "Result": result, "ExecMainCode": code}
+    await report(unit_app)
+    assert bool(await decided(unit_app)) is alerts
+
+
+async def test_43_stopping_a_unit_that_waits_for_its_restart_opens_nothing(
+    unit_app: FastAPI, units: HookUnits
+) -> None:
+    units.states = [("activating", "auto-restart")] * 3 + [("inactive", "dead")]
+    units.props = {"Type": "simple", "ExecMainCode": 1}
+    await report(unit_app)
+    assert await decided(unit_app) == []
+
+
+@pytest.mark.parametrize("scanned_while_running", [False, True])
+async def test_43_a_job_that_finished_on_a_later_try_is_counted_once(
+    unit_app: FastAPI, units: HookUnits, scanned_while_running: bool
+) -> None:
+    units.props = {"Type": "oneshot", "ExecMainCode": 1}
+    for _ in range(2):  # two runs of a timer job; each starts its counter at 0
+        units.services = [UnitInfo("app.service", "activating", "start", 0)]
+        await scan(unit_app)
+        if scanned_while_running:
+            units.services = [UnitInfo("app.service", "activating", "start", 1)]
+            await scan(unit_app)
+        units.n_restarts = 1
+        units.states = [("inactive", "dead")]
+        await report(unit_app)
+        assert await decided(unit_app) == []
+        units.services = [UnitInfo("app.service", "inactive", "dead", None)]
+        await scan(unit_app)
+    store = monitor(unit_app).store
+    assert store.restarts_since(datetime.now(UTC) - timedelta(hours=24)) == {"app.service": 2}
+
+
+async def test_43_a_job_still_working_is_counted_even_if_no_scan_reads_it(
+    unit_app: FastAPI, units: HookUnits
+) -> None:
+    units.props = {"Type": "oneshot", "ExecMainCode": 0}
+    units.n_restarts = 1
+    units.states = [("activating", "start")]
+    await report(unit_app)
+    assert await decided(unit_app) == []
+    units.services = [UnitInfo("app.service", "inactive", "dead", None)]  # done by now
+    await scan(unit_app)
+    store = monitor(unit_app).store
+    assert store.restarts_since(datetime.now(UTC) - timedelta(hours=24)) == {"app.service": 1}

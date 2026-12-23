@@ -74,6 +74,8 @@ export interface Service {
   open_incident: number | null;
   last_checked: string | null;
   links: ServiceLink[];
+  /** Automatic restarts of a systemd service in the last 24 h; null: none seen. */
+  restarts_24h: number | null;
 }
 
 export interface Disk {
