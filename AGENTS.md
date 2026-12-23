@@ -177,7 +177,8 @@ Plain HTML/CSS/JS, no build step, same design tokens as the dashboard.
 `website/staticwebapp.config.json` sets a strict CSP (`default-src 'self'`): no CDNs,
 external fonts or third-party scripts. The `website` workflow deploys to Azure Static Web
 Apps on every push to `main` that touches `website/`, and gives pull requests from this
-repository a preview URL. It needs the secret `AZURE_STATIC_WEB_APPS_API_TOKEN`.
+repository a preview URL (3 at a time on the free plan; others stay green without one).
+It needs the secret `AZURE_STATIC_WEB_APPS_API_TOKEN`.
 
 ## Release
 

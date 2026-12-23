@@ -7,6 +7,10 @@ on:
   push:
     tags: ["v*"]
 
+# Jobs that publish something ask for more themselves.
+permissions:
+  contents: read
+
 jobs:
   dist:
     runs-on: ubuntu-latest
