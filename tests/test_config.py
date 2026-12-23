@@ -564,6 +564,8 @@ def test_made_up_names_avoid_the_chosen_ones() -> None:
         ({"url": "http://gpu-box:8080/v1"}, False),
         ({"url": "http://models.home.arpa/v1"}, False),
         ({"url": "http://myhost.internal/v1"}, False),
+        ({"url": "http://100.101.102.103:8080/v1"}, False),  # Tailscale
+        ({"url": "http://gpu.tail1234.ts.net/v1"}, False),
         ({"url": "https://api.example.org/v1"}, True),
         ({"url": "http://8.8.8.8/v1"}, True),
         ({"provider": "anthropic"}, True),

@@ -107,10 +107,10 @@ _URL_SECRETS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
 
 # Words that make a name a secret wherever they stand in it.
 _SECRET_WORDS = (
-    r"(?:secret|password|passwd|pwd|token|api[_-]?key|apikey|access[_-]?key"
+    r"(?:secret|password|passwd|pwd|token(?!i[sz])|api[_-]?key|apikey|access[_-]?key"
     r"|private[_-]?key|credential|passphrase|preshared[_-]?key|encryption[_-]?key)"
 )
-# These are ordinary words too, so they count only as a word of their own (`_weak`).
+# These are ordinary words too, so they count only as the last word of a name (`_weak_word`).
 _WEAK_WORDS = r"(?:pass|psk|auth|session(?:[_-]?id)?|cookie)"
 _WEAK = frozenset({"pass", "psk", "auth", "session", "sessionid", "cookie"})
 # The same names as keys of structured data ({"password": "..."}), where no "=" shows it.
@@ -123,31 +123,42 @@ _NUMBER = re.compile(r"[+-]?\d++(?:\.\d++)?")
 _ASSIGN = re.compile(
     # The first letters of those words: a cheap test that skips most places in the text.
     r"(?=[aceptsſ])(?:" + _SECRET_WORDS + r"|" + _WEAK_WORDS + r")[\w.-]*+"
-    r"(?P<sep>[\"']?\s*+[:=]\s*+)?",
+    r"(?P<sep>(?:\\?[\"'])?\s*+[:=]\s*+)?",
     re.I,
 )
 # Text without any of these (casefolded) cannot match `_ASSIGN`. None contains an "i", which
 # Unicode case rules would make harder.
 _ASSIGN_HINTS = ("secret", "pass", "pwd", "token", "key", "cred", "psk", "auth", "sess", "cook")
-# A quoted value ends at its quote, or with the line when the quote never closes. An unquoted
+# A quoted value ends at its quote, or with the line when the quote never closes. So does one
+# in escaped JSON (\"..\"), where a quote inside the value has three backslashes. An unquoted
 # one ends at white space, a quote that closes something, or a separator before the next name.
 _VALUE = re.compile(
-    r'"(?:[^"\\\n]++|\\.)*+"?'
+    r'\\"(?:\\\\\\"|[^"\\\n]++|\\(?!")[^\n])*+(?:\\")?'
+    r'|"(?:[^"\\\n]++|\\.)*+"?'
     r"|'(?:[^'\\\n]++|\\.)*+'?"
     r"|(?:[^\s\"',;&]++"
     r"|[\"'](?![\s,;&)}\]:]|\Z)"
-    r"|[,;&](?=\S)(?![\"']?[\w.-]{1,64}+[\"']?[:=]))++"
+    r"|[,;&](?=\S)(?!(?:\\?[\"'])?[\w.-]{1,64}+(?:\\?[\"'])?[:=]))++"
 )
 # Short words that follow "token:" in a sentence, and values that say nothing.
 _SHORT_WORDS = frozenset(
     "no on off yes nil ok n/a not bad the for set new old is of to in at or and end eof".split()
 )
-# What follows "auth=" or "session=" without being a secret.
-_WEAK_HARMLESS = _SHORT_WORDS | frozenset(
-    "none null true false closed open opened disabled enabled required failed failure fail "
-    "success succeeded error errors denied ignored unknown default anonymous basic plain login "
-    "digest oauth oauth2 ldap sasl password publickey expired invalid valid active inactive "
-    "new done missing tty x11 wayland unix user".split()
+# States of a secret, which nobody uses as one: "invalid token: expired".
+_STATES = frozenset(
+    "expired invalid incorrect wrong missing required rejected revoked denied failed empty "
+    "none null nil true false unset undefined disabled enabled mismatch unknown".split()
+)
+_STATE_EDGES = "()<>[]{}.,;:!"
+# What follows "auth=" or "pass=" without being a secret.
+_WEAK_HARMLESS = (
+    _SHORT_WORDS
+    | _STATES
+    | frozenset(
+        "closed open opened failure fail success succeeded error errors ignored default anonymous "
+        "basic plain login digest oauth oauth2 ldap sasl password publickey valid active inactive "
+        "new done keyboard-interactive gssapi-with-mic".split()
+    )
 )
 
 # `--password V`; `--password=V` is an assignment. The name decides.
@@ -202,8 +213,11 @@ def _mark(name: str) -> str:
 
 
 def _count(name: str, number: str) -> bool:
-    """Is this number under a name with a secret word just a setting or a count? Not when the
-    name ends with the word. Then: token counts, and numbers of up to 3 digits."""
+    """Is this number under a name with a secret word just a setting or a count? After a name
+    that ends with "token", up to 5 digits are a token's id ("BOS token = 11"). After another
+    name that ends with the word, never. Else: token counts, and numbers of up to 3 digits."""
+    if name.casefold().endswith("token") and number.isdigit() and len(number) <= 5:
+        return True
     if _SECRET_NUMBER_KEY.search(name):
         return False
     return len(number) < 4 or "token" in name.casefold()
@@ -214,8 +228,35 @@ def _words(name: str) -> list[str]:
     return [w.lower() for w in _WORDS.findall(name)]
 
 
-def _weak(name: str) -> bool:
-    return any(w in _WEAK for w in _words(name))
+def _weak_word(name: str) -> str | None:
+    """The weak word that a name is about: its last one ("SMTP_PASS", but not "AUTH_URL"), or
+    the one before "id", "key" or "salt" ("session_id", "AUTH_KEY")."""
+    words = _words(name)
+    while words and words[-1].isdigit():
+        words.pop()
+    if len(words) > 1 and words[-1] in ("id", "key", "salt"):
+        words.pop()
+    return words[-1] if words and words[-1] in _WEAK else None
+
+
+def _weak_value(word: str, value: str) -> bool:
+    """Is what stands under a weak word a secret? "auth", "session" and "cookie" name all
+    kinds of things, so their value must also look like a secret."""
+    bare = value.rstrip(".,;:)]}")
+    if bare.lower() in _WEAK_HARMLESS or value.startswith(("(", "<none", "0/", "1/")):
+        return False
+    if word in ("pass", "psk"):
+        return not (_NUMBER.fullmatch(bare) and len(bare) <= 4)
+    return len(bare) >= 8 and not (
+        any(p.fullmatch(bare) for p in (_WORD, _PATH, _URL, _HOST)) or _is_address(bare)
+    )
+
+
+def _path_stays(name: str, value: str) -> bool:
+    """ "PWD=/home/x" and "password_file=/run/secrets/db" say where, not what."""
+    low = name.casefold()
+    says_where = low in ("pwd", "oldpwd") or low.endswith(("file", "path", "dir"))
+    return says_where and _PATH.fullmatch(value) is not None
 
 
 # -- values from files ---------------------------------------------------------------------
@@ -263,6 +304,8 @@ def _harmless(value: str) -> bool:
 def _secret_value(name: str, value: str) -> bool:
     """Is this value of an env-style file to be removed from all text?"""
     words = _words(name)
+    if _path_stays(name, value):
+        return False
     if _SECRET_KEY.search(name):
         # MAX_TOKENS=100000 is a setting, API_TOKEN=100000 is not.
         return not (_NUMBER.fullmatch(value) and _count(name, value))
@@ -410,14 +453,14 @@ class Redactor:
         secret: bool = False,
         number: bool = False,
         name: str = "",
-        weak: bool = False,
+        weak: str | None = None,
         depth: int = 0,
     ) -> Any:
         """A copy of JSON-like data with every string redacted, keys included. A string under
         a key such as `password` is replaced whole (the value alone has no shape), and so is a
         number under a key that ends with such a word."""
         if isinstance(value, str):
-            if not value.startswith(MARK) and _hidden_field(value, name, secret, number, weak):
+            if not value.startswith(MARK) and _hidden_field(value, name, secret, weak):
                 return _mark("secret")
             return self(value)
         if isinstance(value, dict | list | tuple) and depth >= MAX_DEPTH:
@@ -432,7 +475,7 @@ class Redactor:
                     secret=secret or strong,
                     number=bool(_SECRET_NUMBER_KEY.search(field_name)),
                     name=field_name,
-                    weak=not strong and _weak(field_name),
+                    weak=None if strong else _weak_word(field_name),
                     depth=depth + 1,
                 )
             return out
@@ -451,7 +494,7 @@ class Redactor:
         if value is None or isinstance(value, bool):
             return value
         if isinstance(value, int | float):
-            return _mark("secret") if number else value
+            return _mark("secret") if number and not _count(name, str(value)) else value
         return self(str(value))  # stored as its text, so clean that
 
     def around(self, text: str, subjects: Iterable[str]) -> str:
@@ -580,7 +623,11 @@ def _content(value: re.Match[str]) -> tuple[int, int]:
     """Where the value itself is: without its quotes."""
     raw = value.group(0)
     start, end = value.span()
-    if raw[:1] in ("'", '"'):
+    if raw.startswith('\\"'):
+        start += 2
+        if len(raw) > 2 and raw.endswith('\\"'):
+            end -= 2
+    elif raw[:1] in ("'", '"'):
         start += 1
         if len(raw) > 1 and raw[-1] == raw[0]:
             end -= 1
@@ -623,16 +670,15 @@ def _assigned(text: str, match: re.Match[str]) -> tuple[int, int] | None:
         begin -= 1
     name = text[begin : match.start("sep")]
     strong = _SECRET_KEY.search(name) is not None
+    word = None if strong else _weak_word(name)
     line_only = False
     if not strong:
-        if not _weak(name):
-            return None
-        if "\n" in sep:
+        if word is None or "\n" in sep:
             return None
         # "auth: Error: ..." is a sentence. "=", a quoted key or a compound name is not; a
         # plain "name: value" must be all there is on its line.
         compound = "_" in name or re.search(r"[a-z][A-Z]", name) is not None
-        if "=" not in sep and sep[0] not in "\"'" and not compound:
+        if "=" not in sep and sep.lstrip("\\")[0] not in "\"'" and not compound:
             before = text[text.rfind("\n", 0, begin) + 1 : begin]
             if before.strip() not in ("", "-", "export"):
                 return None
@@ -645,31 +691,32 @@ def _assigned(text: str, match: re.Match[str]) -> tuple[int, int] | None:
     if line_only and _LINE_REST.match(text, value.end()) is None:
         return None
     content = text[span[0] : span[1]]
+    if word is not None:
+        return span if _weak_value(word, content) else None
     bare = content.rstrip(".,;:)]}")
     if _NUMBER.fullmatch(bare):
-        if strong:
-            return None if _count(name, bare) else span
-        return span if len(bare) > 4 and _words(name)[-1] in _WEAK | {"id"} else None
+        return None if _count(name, bare) else span
     if not any(c.isalnum() for c in content) and len(content) < 4:
         return None
-    if strong:
-        return None if len(content) < 4 and content.lower() in _SHORT_WORDS else span
-    if bare.lower() in _WEAK_HARMLESS or content.startswith(("(", "<none", "0/", "1/")):
+    if content.strip(_STATE_EDGES).lower() in _STATES or _path_stays(name, bare):
         return None
-    return span
+    return None if len(content) < 4 and content.lower() in _SHORT_WORDS else span
 
 
-def _hidden_field(value: str, name: str, secret: bool, number: bool, weak: bool) -> bool:
+def _hidden_field(value: str, name: str, secret: bool, weak: str | None) -> bool:
     """Is this string of structured data replaced whole, going by its key?"""
     if not value:
         return False
     if secret:
-        if not number and _NUMBER.fullmatch(value) and _count(name, value):
+        if _NUMBER.fullmatch(value) and _count(name, value):
+            return False
+        if value.strip(_STATE_EDGES).lower() in _STATES or _path_stays(name, value):
             return False
         return len(value) >= 4 or value.lower() not in _SHORT_WORDS
-    if not weak:
+    if weak is None:
         return False
-    return not (value.lower() in _WEAK_HARMLESS or (_NUMBER.fullmatch(value) and len(value) <= 4))
+    # A cookie header is one whatever its length.
+    return (weak == "cookie" and "=" in value) or _weak_value(weak, value)
 
 
 def _cookies(text: str) -> str:
@@ -702,10 +749,15 @@ def _options(text: str, low: str) -> str:
     if "--" in text:
         for m in _OPTION.finditer(text):
             name = m.group("name").lower()
-            if _OPTION_NAME.search(name) and not name.startswith(_OPTION_NOT):
-                value = text[m.end() : m.end() + 4].split()
-                if value and value[0].lower() not in _SHORT_WORDS:
-                    take(m.end())
+            if not _OPTION_NAME.search(name) or name.startswith(_OPTION_NOT):
+                continue
+            if span := _value_span(text, m.end()):
+                value = text[span[0] : span[1]]
+                word = value.strip(_STATE_EDGES).lower()
+                if word in _SHORT_WORDS or word in _STATES:
+                    continue
+                if not (value.isdigit() and _count(name, value)):
+                    spans.append((*span, "secret"))
     if "sshpass" in low:
         for m in _SSHPASS.finditer(text):
             take(m.end())

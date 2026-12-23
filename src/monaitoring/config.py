@@ -633,8 +633,10 @@ class ProviderConfig(_Section):
         try:
             address = ipaddress.ip_address(host)
         except ValueError:
-            return "." in host and not host.endswith((".local", ".lan", ".internal", ".home.arpa"))
-        return not (address.is_private or address.is_loopback or address.is_link_local)
+            own = (".local", ".lan", ".internal", ".home.arpa", ".ts.net")
+            return "." in host and not host.endswith(own)
+        # False also for Tailscale's 100.64.0.0/10.
+        return address.is_global
 
     def uses_tools(self, tier: int) -> bool:
         if self.provider == "claude-code":
