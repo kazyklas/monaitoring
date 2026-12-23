@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import string
 import sys
 import urllib.error
@@ -19,10 +20,20 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .config import Config, ConfigError, load_config, load_server_address
+from .config import (
+    SYSTEM_STATE_DIR,
+    Config,
+    ConfigError,
+    ServerOptions,
+    load_config,
+    load_server_address,
+    server_options,
+)
 
 DEFAULT_URL = "http://127.0.0.1:9130"
 MAX_REASON = 300  # characters of the server's answer in the error of `report`
+SERVICE_CONFIG = Path("/etc/monaitoring")  # a config in here belongs to an installed service
+STOPPED_BY_HAND = 130  # Ctrl+C, as the shell says it
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +65,88 @@ def configure_logging() -> None:
     silence_http_request_logs()
 
 
+def _can_use(folder: Path) -> bool:
+    """Whether we can keep the data in `folder`: it is ours to write, or we can make it."""
+    database = folder / "monaitoring.db"
+    try:
+        if folder.is_dir():
+            return os.access(folder, os.R_OK | os.W_OK | os.X_OK) and (
+                not database.exists() or os.access(database, os.R_OK | os.W_OK)
+            )
+        if folder.exists() or folder.is_symlink():
+            return False
+        above = next(p for p in folder.parents if p.exists())
+        return above.is_dir() and os.access(above, os.W_OK | os.X_OK)
+    except OSError:
+        return False
+
+
+def _own_folder(config: Path | None) -> Path | None:
+    """Where a normal user who tries `monaitoring run` can keep the data, when the system's
+    folder cannot be used. None for root and for the config of an installed service: there
+    the reason has to be shown."""
+    if os.geteuid() == 0 or _can_use(SYSTEM_STATE_DIR):
+        return None
+    if config is not None and Path(os.path.abspath(config)).is_relative_to(SERVICE_CONFIG):
+        return None
+    base = os.environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(base):  # the XDG rule: a relative path counts as not set
+        home = os.path.expanduser("~")
+        if not os.path.isabs(home):
+            return None
+        base = os.path.join(home, ".local", "state")
+    folder = Path(base) / "monaitoring"
+    return folder if _can_use(folder) else None
+
+
+def _load_for_run(args: argparse.Namespace) -> Config:
+    options = ServerOptions(
+        state_dir=args.state_dir, port=args.port, fallback_state_dir=_own_folder(args.config)
+    )
+    with server_options(options):
+        config = load_config(args.config)
+    if options.fell_back:
+        folder = config.server.state_dir
+        with contextlib.suppress(OSError):  # the start says what is wrong with it
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        log.warning(
+            "this user cannot use %s; keeping the data in %s (choose with --state-dir)",
+            SYSTEM_STATE_DIR,
+            folder,
+        )
+    return config
+
+
+def _serve(server: Any, app: Any, sockets: Any) -> int:
+    """Run until SIGTERM or Ctrl+C, and say which it was with the exit code.
+
+    In place of uvicorn's own handler: that one sends itself the signal again after the stop,
+    which ends in a trace (Ctrl+C) or in a death by SIGTERM. And at a second Ctrl+C it skips
+    the shutdown, with another trace and the database left open. A stop takes seconds anyway.
+    """
+    stopped_by: list[int] = []
+
+    def stop(sig: int, frame: object = None) -> None:
+        stopped_by.append(sig)
+        server.should_exit = True
+
+    server.handle_exit = stop
+    shutdown = server.shutdown
+
+    async def end_live_streams_first(sockets: Any = None) -> None:
+        # An open dashboard holds a stream for ever; cut off, it is logged with a trace.
+        app.state.monitor.bus.close()
+        await shutdown(sockets=sockets)
+
+    server.shutdown = end_live_streams_first
+    before = signal.signal(signal.SIGTERM, stop)  # until uvicorn takes the signals over
+    try:
+        server.run(sockets=sockets)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    return STOPPED_BY_HAND if signal.SIGINT in stopped_by else 0
+
+
 def _run(args: argparse.Namespace) -> int:
     import asyncio
     import faulthandler
@@ -73,15 +166,16 @@ def _run(args: argparse.Namespace) -> int:
     from .storage_alarm import open_store
 
     configure_logging()
-    config = load_config(args.config)
+    config = _load_for_run(args)
     try:
         # Before the database and the monitor: a port that is taken ends the start at once.
         sockets = listener.open_sockets(config.server)
         try:
+            stopped_by: list[signal.Signals] = []
             try:
-                store, told = asyncio.run(open_store(config))
-            except asyncio.CancelledError:
-                return 0  # stopped while waiting for a database that can be written
+                store, told = asyncio.run(open_store(config, stopped_by=stopped_by))
+            except asyncio.CancelledError:  # stopped while waiting for the database
+                return STOPPED_BY_HAND if signal.SIGINT in stopped_by else 0
             try:
                 listener.start_listening(sockets)
             except listener.ListenError:
@@ -89,7 +183,7 @@ def _run(args: argparse.Namespace) -> int:
                 raise
             log.info("dashboard and API: %s", " and ".join(listener.urls(sockets)))
             app = create_app(config, store=store, told=told, watchdog=watchdog)
-            uvicorn.Server(server_config(app, config)).run(sockets=sockets)
+            return _serve(uvicorn.Server(server_config(app, config)), app, sockets)
         finally:
             listener.close(sockets)
     except listener.ListenError as exc:
@@ -298,13 +392,31 @@ def _gen_token(args: argparse.Namespace) -> int:
     return 0
 
 
+def _port(text: str) -> int:
+    if not (text.isascii() and text.isdigit() and 1 <= int(text) <= 65535):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a port; write a number from 1 to 65535")
+    return int(text)
+
+
+def _folder(text: str) -> Path:
+    if not text:  # Path("") would be the folder we happen to be in
+        raise argparse.ArgumentTypeError("write the path of a folder")
+    return Path(text)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="monaitoring")
     parser.add_argument("--version", action="version", version=f"monaitoring {__version__}")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd")
 
     run = sub.add_parser("run", help="run the monitor")
     run.add_argument("--config", type=Path, default=None, help="path to the YAML config")
+    run.add_argument(
+        "--state-dir", type=_folder, default=None, help="folder for the data (wins over the config)"
+    )
+    run.add_argument(
+        "--port", type=_port, default=None, help="port of the dashboard (wins over the config)"
+    )
     run.set_defaults(func=_run)
 
     check = sub.add_parser("check-config", help="validate a config file and exit")
@@ -329,8 +441,13 @@ def main(argv: list[str] | None = None) -> None:
     token.set_defaults(func=_gen_token)
 
     args = parser.parse_args(argv)
+    if args.cmd is None:
+        parser.print_help(sys.stderr)
+        sys.exit(2)
     try:
         code = args.func(args)
+    except KeyboardInterrupt:  # Ctrl+C, also during the start: no trace
+        code = STOPPED_BY_HAND
     except ConfigError as exc:
         print(f"monaitoring: {exc}", file=sys.stderr)
         code = 2

@@ -11,6 +11,10 @@ import ipaddress
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -120,17 +124,69 @@ def _host_name(entry: str) -> str:
     return name.removesuffix(".")
 
 
-def default_state_dir() -> Path:
+SYSTEM_STATE_DIR = Path("/var/lib/monaitoring")
+
+
+@dataclass
+class ServerOptions:
+    """What `monaitoring run` puts into the `server:` section before it is checked, so that
+    everything that is worked out from it is right (`claude.config_dir`, say)."""
+
+    state_dir: Path | None = None  # --state-dir: wins over the file and the environment
+    port: int | None = None  # --port: the same
+    fallback_state_dir: Path | None = None  # only if nobody else chose a folder
+    fell_back: bool = False  # set when the fallback was used
+
+
+_server_options: ContextVar[ServerOptions | None] = ContextVar("server_options", default=None)
+
+
+@contextmanager
+def server_options(options: ServerOptions) -> Iterator[None]:
+    """For the config that is loaded inside this block."""
+    before = _server_options.set(options)
+    try:
+        yield
+    finally:
+        _server_options.reset(before)
+
+
+def chosen_by_environment() -> str:
     """$MONAITORING_STATE_DIR (the container image), else $STATE_DIRECTORY (systemd sets it
-    for `StateDirectory=`, colon-separated if there are several), else the system path. So no
-    install method needs `server.state_dir` in its config."""
-    chosen = os.environ.get("MONAITORING_STATE_DIR")
+    for `StateDirectory=`, colon-separated if there are several), else empty."""
     systemd = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
-    return Path(chosen or systemd or "/var/lib/monaitoring")
+    return os.environ.get("MONAITORING_STATE_DIR") or systemd
+
+
+def default_state_dir() -> Path:
+    """What the environment says, else the system path. So no install method needs
+    `server.state_dir` in its config."""
+    return Path(chosen_by_environment() or SYSTEM_STATE_DIR)
 
 
 class ServerConfig(ServerAddress):
     state_dir: Path = Field(default_factory=default_state_dir)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_the_command_line(cls, data: Any) -> Any:
+        options = _server_options.get()
+        if options is None or not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if options.state_dir is not None:
+            data["state_dir"] = options.state_dir
+        elif (
+            options.fallback_state_dir is not None
+            and "state_dir" not in data
+            and not chosen_by_environment()
+        ):
+            data["state_dir"] = options.fallback_state_dir
+            options.fell_back = True
+        if options.port is not None:
+            data["port"] = options.port
+        return data
+
     # Names the API answers to besides IP addresses and localhost, e.g. a reverse proxy's
     # public name (defeats DNS rebinding, see hosts.py). Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)

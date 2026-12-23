@@ -51,7 +51,7 @@ async def test_the_start_warns_once_and_goes_on_when_it_can(
         task = asyncio.create_task(storage_alarm.open_store(config_for(tmp_path), client))
         await asyncio.sleep(0.1)
         assert not task.done()
-        assert len(bodies) == 1 and b"unable to open database file" in bodies[0]
+        assert len(bodies) == 1 and b"it is a folder, not a file" in bodies[0]
         (tmp_path / "monaitoring.db").rmdir()
         store, told = await asyncio.wait_for(task, 5)
     assert list(told) == ["ntfy"]  # the running monitor owes it the all-clear
@@ -135,11 +135,15 @@ async def test_waiting_pushes_of_an_older_version_are_cleaned_before_the_start(
     store.close()
 
 
-async def test_a_pre_release_database_still_ends_with_its_error(tmp_path: Path) -> None:
-    db = sqlite3.connect(tmp_path / "monaitoring.db")
-    db.execute("CREATE TABLE incidents (x)")
-    db.close()
-    with pytest.raises(RuntimeError, match="pre-release"):
+async def test_a_bug_while_opening_still_shows_its_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def bug(*args: object) -> None:
+        raise RuntimeError("our own mistake")
+
+    monkeypatch.setattr(Store, "rewrite_rows", bug)
+    monkeypatch.setattr(storage_alarm, "scrub_live", lambda store, redact: bug())
+    with pytest.raises(RuntimeError, match="our own mistake"):
         await storage_alarm.open_store(config_for(tmp_path))
 
 
@@ -161,7 +165,7 @@ def test_a_waiting_start_can_be_stopped(tmp_path: Path, sig: signal.Signals) -> 
                 assert time.monotonic() < deadline and process.poll() is None, log.read_text()
                 time.sleep(0.05)
             process.send_signal(sig)
-            assert process.wait(10) == 0
+            assert process.wait(10) == (130 if sig == signal.SIGINT else 0)
         finally:
             process.kill()
     assert "Traceback" not in log.read_text()
@@ -195,5 +199,5 @@ cli.main(sys.argv[1:])
         timeout=60,
     )
     assert "trying again" in done.stderr
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == (130 if sig == signal.SIGINT else 0), done.stderr
     assert "Traceback" not in done.stderr
