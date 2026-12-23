@@ -1,196 +1,212 @@
-# A small setup: probes, ntfy, and a local model for diagnoses. Everything has a default.
-server:
-  state_dir: ./state   # use /var/lib/monaitoring for a real install
-  # listen: 127.0.0.1
-  # port: 9130
-  # allowed_hosts: [monaitoring.example.org]   # a reverse proxy's public name (loopback stays allowed)
+## monaitoring configuration. Safe as it is: it sends nothing to anyone, probes no web
+## service and asks no AI until you fill in the three blocks below. Everything has a default.
+## Check your changes with `monaitoring check-config <this file>`.
+##
+## In this file, lines with `##` explain. Lines with one `#` are settings: remove that `#`
+## (only that one) to switch them on, then put in your own values. A setting inside a block
+## can have more `#` in front: remove those too if you want it.
 
-probes:
-  - name: jellyfin
-    url: http://127.0.0.1:8096/health
-    # link: https://jellyfin.example.com/   # the dashboard's "open" link; shown, never probed
+## 1. Where should alerts go?
+## The easiest is ntfy.sh. Anyone who knows the topic can read it, so make a random one with
+## `monaitoring gen-token --topic` and subscribe to it in the ntfy app.
+#notify:
+#  - type: ntfy
+#    url: https://ntfy.sh/your-topic   # your own topic; the example one is refused
+#    #base_url: https://monaitoring.example.org   # makes pushes open the incident page
+#    #token: tk_...                                # ntfy access token, for servers with deny-all access
+##   More channels (secrets in *_file keys, read at send time). On-call tools get one alert per
+##   incident, triggered and resolved; never the digest.
+#  #- type: pagerduty                 # Events API v2
+#  #  token_file: /etc/monaitoring/pagerduty-key     # integration (routing) key
+#  #  min_severity: major                          # default for on-call tools (others: minor)
+#  #- type: incidentio                # HTTP alert source
+#  #  url: https://api.incident.io/v2/alert_events/http/01H...
+#  #  token_file: /etc/monaitoring/incidentio-token
+#  #- type: jsm                       # Jira Service Management (Opsgenie's successor)
+#  #  token_file: /etc/monaitoring/jsm-key
+#  #- type: splunk_oncall             # Splunk On-Call (VictorOps) REST endpoint
+#  #  url_file: /etc/monaitoring/victorops-url       # the URL holds the keys
+#  #- type: slack                     # incoming webhook
+#  #  url_file: /etc/monaitoring/slack-webhook
+#  #- type: discord                   # channel webhook
+#  #  url_file: /etc/monaitoring/discord-webhook
+#  #- type: teams                     # Workflows "Send webhook alerts to a channel"
+#  #  url_file: /etc/monaitoring/teams-workflow
+#  #- type: telegram                  # bot from @BotFather, added to the chat
+#  #  token_file: /etc/monaitoring/telegram-bot
+#  #  chat_id: "-1001234567890"
+#  #- type: pushover
+#  #  token_file: /etc/monaitoring/pushover-app
+#  #  user_key_file: /etc/monaitoring/pushover-user
+#  #- type: matrix                    # a bot account that has joined the room
+#  #  url: https://matrix.example.org
+#  #  token_file: /etc/monaitoring/matrix-token
+#  #  room_id: "!AbCdEf:example.org"
+#  #- type: email                     # SMTP; smtp_security: starttls (587), tls (465), none (25)
+#  #  smtp_host: smtp.example.org
+#  #  username: monaitoring@example.org
+#  #  password_file: /etc/monaitoring/smtp-password
+#  #  from_address: monaitoring@example.org
+#  #  to: [ops@example.org]
 
-# Dashboard links per service name (probe, unit such as nas.service, container); one URL or
-# a list, http(s) only. Replaces the links found by discovery for that name; [] hides them.
-# links:
-#   nas.service: https://nas.lan:5001/
+## 2. What should be checked?
+## systemd units, disks, memory, the journal, containers and the network are watched without
+## any setting. Add web pages to probe, and names this host must be able to resolve.
+#probes:
+#  - name: jellyfin
+#    url: http://127.0.0.1:8096/health
+#    #link: https://jellyfin.example.com/   # the dashboard's "open" link; shown, never probed
+#detectors:
+#  dns:
+#    names: [example.com]   # names this host must be able to resolve
+#  #systemd:
+##       Units that are known to be broken: never reported, by the scan or the OnFailure hook.
+#  #  ignore_units: []   # e.g. ["sshd-keygen@*.service"]
+#  #journal:   { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"], container_stderr: level }
+##       Containers' stderr arrives at priority err: level (default) counts only lines whose own
+##       level is error or worse; count: every line; ignore: none (patterns still match).
+#  #resources: { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
+#  #network:   { vpn_interfaces: [tailscale0] }
+#  #containers:
+#  #  sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
+#  #  ignore: ["*-backup"]
+#  #tls:       { warn_days: 14 }
 
-notify:
-  - type: ntfy
-    url: https://ntfy.sh/my-secret-topic   # use a long random topic name
-    # base_url: https://monaitoring.example.org   # makes pushes open the incident page
-    # token: tk_...                                # ntfy access token, for servers with deny-all access
-  # More channels (secrets in *_file keys, read at send time). On-call tools get one alert per
-  # incident, triggered and resolved; never the digest.
-  # - type: pagerduty                 # Events API v2
-  #   token_file: /etc/monaitoring/pagerduty-key     # integration (routing) key
-  #   min_severity: major                          # default for on-call tools (others: minor)
-  # - type: incidentio                # HTTP alert source
-  #   url: https://api.incident.io/v2/alert_events/http/01H...
-  #   token_file: /etc/monaitoring/incidentio-token
-  # - type: jsm                       # Jira Service Management (Opsgenie's successor)
-  #   token_file: /etc/monaitoring/jsm-key
-  # - type: splunk_oncall             # Splunk On-Call (VictorOps) REST endpoint
-  #   url_file: /etc/monaitoring/victorops-url       # the URL holds the keys
-  # - type: slack                     # incoming webhook
-  #   url_file: /etc/monaitoring/slack-webhook
-  # - type: discord                   # channel webhook
-  #   url_file: /etc/monaitoring/discord-webhook
-  # - type: teams                     # Workflows "Send webhook alerts to a channel"
-  #   url_file: /etc/monaitoring/teams-workflow
-  # - type: telegram                  # bot from @BotFather, added to the chat
-  #   token_file: /etc/monaitoring/telegram-bot
-  #   chat_id: "-1001234567890"
-  # - type: pushover
-  #   token_file: /etc/monaitoring/pushover-app
-  #   user_key_file: /etc/monaitoring/pushover-user
-  # - type: matrix                    # a bot account that has joined the room
-  #   url: https://matrix.example.org
-  #   token_file: /etc/monaitoring/matrix-token
-  #   room_id: "!AbCdEf:example.org"
-  # - type: email                     # SMTP; smtp_security: starttls (587), tls (465), none (25)
-  #   smtp_host: smtp.example.org
-  #   username: monaitoring@example.org
-  #   password_file: /etc/monaitoring/smtp-password
-  #   from_address: monaitoring@example.org
-  #   to: [ops@example.org]
+## 3. Which AI should explain problems?
+## Without one you get plain alerts. This one is a model server on this computer (Ollama).
+## A hosted one receives a redacted copy of the logs around each problem.
+#models:
+#  default:
+#    provider: openai                 # any OpenAI-compatible server: Ollama, llama.cpp, vLLM
+#    url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
+#    model: qwen4
+#    #tools: auto                    # off for tier 1 (nixos_* only if it may open PRs)
+#    #fallbacks: []                  # more providers, tried in order if this one fails
+##   Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
+##   within 24 h, or "Investigate deeper". Any provider works: `claude-code` (a Claude
+##   subscription, the Claude Code CLI headless), `anthropic` (API key; needs
+##   `pip install monaitoring[anthropic]`) or `openai` (OpenAI, OpenRouter, Groq, Mistral,
+##   Gemini's OpenAI endpoint, a local server...). `fallbacks` are tried in order when the
+##   provider before them fails (error, timeout, no login, limit hit, unusable reply); they
+##   take timeout_s/max_tokens/tools/max_tool_calls from the tier and do not use up budget.
+#  #escalation:
+#  #  provider: claude-code
+##       Credentials, pick one (else the CLI's own login for the user monaitoring runs as):
+#  #  #api_key_file: /etc/monaitoring/claude-token   # `claude setup-token`: 1 year, no refresh
+#  #  #credentials_seed_file: /run/secrets/claude-credentials  # your own login, copied into
+##         config_dir (default <state_dir>/claude) when new; shares its refresh token with yours
+#  #  #config_dir: /var/lib/monaitoring/claude       # a Claude Code config folder with a
+##         subscription login; writable and owned by monaitoring's user (never :ro)
+#  #  #command: /usr/local/bin/claude                # the CLI, if not on PATH
+#  #  min_confidence: 0.6
+#  #  daily_budget: 20
+#  #  fallbacks:
+#  #    - provider: openai
+#  #      url: https://api.openai.com/v1
+#  #      model: gpt-5
+#  #      api_key_env: OPENAI_API_KEY    # the key from the environment, or:
+#  #    - provider: anthropic
+#  #      api_key_file: /etc/monaitoring/anthropic-key   # read at call time
 
-detectors:
-  dns:
-    names: [example.com]   # empty by default: pick names this host must be able to resolve
-  systemd:
-    # Units that are known to be broken: never reported, by the scan or the OnFailure hook.
-    ignore_units: []   # e.g. ["sshd-keygen@*.service"]
-  # journal:   { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
-  #   # Containers' stderr arrives at priority err: level (default) counts only lines whose own
-  #   # level is error or worse; count: every line; ignore: none (patterns still match).
-  #   container_stderr: level
-  # resources: { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
-  # network:   { vpn_interfaces: [tailscale0] }
-  # containers:
-  #   sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
-  #   ignore: ["*-backup"]
-  # tls:       { warn_days: 14 }
+## End of the three blocks. Everything below is optional.
 
-# After a host boot or a NixOS rebuild (switch or test): incidents open as usual, but nothing
-# is sent and no model runs for this long; then one summary lists what is still failing.
-# settle:
-#   boot_s: 900            # 15 min after the kernel booted (a restart of monaitoring is not a boot)
-#   rebuild_s: 300         # 5 min after /run/current-system changed
-#   attribute_s: 1800      # tag incidents opened this long after a boot or rebuild
-#   notify_critical: false # true: critical incidents notify and page at once
-#   # enabled: false       # turn it all off
+#server:
+#  listen: 127.0.0.1
+#  port: 9130
+#  allowed_hosts: [monaitoring.example.org]   # a reverse proxy's public name (loopback stays allowed)
+##    The database and tokens. Leave it out: installs set the right folder by themselves.
+#  #state_dir: /var/lib/monaitoring
 
-# Probe every route of your reverse proxy, without listing them here.
-# discovery:
-#   caddy: { enabled: true, paths: { llama: /health } }   # admin API on 127.0.0.1:2019
-#   # routes' public URLs (https://jellyfin.example.com/) become dashboard links
-#   traefik: { enabled: true, api_url: http://127.0.0.1:8080 }
+## Dashboard links per service name (probe, unit such as nas.service, container); one URL or
+## a list, http(s) only. Replaces the links found by discovery for that name; [] hides them.
+#links:
+#  nas.service: https://nas.lan:5001/
 
-# Apps that report their own errors over POST /api/events. Generate a token with
-# `monaitoring gen-token` (at least 16 characters is enforced).
-# apps:
-#   - name: finance
-#     token: <paste the generated token>
-#     max_severity: major        # events are clamped to this
-#     expire_after_s: 3600       # auto-recover after this much silence
+## Probe every route of your reverse proxy, without listing them here.
+#discovery:
+#  caddy: { enabled: true, paths: { llama: /health } }   # admin API on 127.0.0.1:2019
+##    routes' public URLs (https://jellyfin.example.com/) become dashboard links
+#  traefik: { enabled: true, api_url: http://127.0.0.1:8080 }
 
-# State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
-# creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.
-# The proxy must send the secret in <state_dir>/proxy-secret as X-Monaitoring-Proxy-Secret
-# and strip any identity header a client sends itself (see the README).
-# auth:
-#   trusted_proxies: [127.0.0.1]
-#   identity_header: Remote-User
+## Apps that report their own errors over POST /api/events. Generate a token with
+## `monaitoring gen-token` (at least 16 characters is enforced).
+#apps:
+#  - name: finance
+#    token: <paste the generated token>
+#    max_severity: major        # events are clamped to this
+#    expire_after_s: 3600       # auto-recover after this much silence
 
-# AI diagnosis. Without `models.default` you get plain alerts (as in M0).
-models:
-  default:
-    provider: openai                 # any OpenAI-compatible server: Ollama, llama.cpp, vLLM
-    url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
-    model: qwen4
-    # tools: auto                    # off for tier 1 (nixos_* only if it may open PRs)
-    # fallbacks: []                  # more providers, tried in order if this one fails
-  # Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
-  # within 24 h, or "Investigate deeper". Any provider works: `claude-code` (a Claude
-  # subscription, the Claude Code CLI headless), `anthropic` (API key; needs
-  # `pip install monaitoring[anthropic]`) or `openai` (OpenAI, OpenRouter, Groq, Mistral,
-  # Gemini's OpenAI endpoint, a local server...). `fallbacks` are tried in order when the
-  # provider before them fails (error, timeout, no login, limit hit, unusable reply); they
-  # take timeout_s/max_tokens/tools/max_tool_calls from the tier and do not use up budget.
-  # escalation:
-  #   provider: claude-code
-  #   # Credentials, pick one (else the CLI's own login for the user monaitoring runs as):
-  #   # api_key_file: /etc/monaitoring/claude-token   # `claude setup-token`: 1 year, no refresh
-  #   # credentials_seed_file: /run/secrets/claude-credentials  # your own login, copied into
-  #   #   config_dir (default <state_dir>/claude) when new; shares its refresh token with yours
-  #   # config_dir: /var/lib/monaitoring/claude       # a Claude Code config folder with a
-  #   #   subscription login; writable and owned by monaitoring's user (never :ro)
-  #   # command: /usr/local/bin/claude                # the CLI, if not on PATH
-  #   min_confidence: 0.6
-  #   daily_budget: 20
-  #   fallbacks:
-  #     - provider: openai
-  #       url: https://api.openai.com/v1
-  #       model: gpt-5
-  #       api_key_env: OPENAI_API_KEY    # the key from the environment, or:
-  #     - provider: anthropic
-  #       api_key_file: /etc/monaitoring/anthropic-key   # read at call time
+## State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
+## creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.
+## The proxy must send the secret in <state_dir>/proxy-secret as X-Monaitoring-Proxy-Secret
+## and strip any identity header a client sends itself (see the website docs, "Reverse proxy").
+#auth:
+#  trusted_proxies: [127.0.0.1]
+#  identity_header: Remote-User
 
-# diagnosis:
-#   notify_wait_s: 90   # hold the "opened" push this long for the diagnosis, then send it plain
+#diagnosis:
+#  notify_wait_s: 90   # hold the "opened" push this long for the diagnosis, then send it plain
 
-# The NixOS configuration repository this host is built from. The model reads it (the .nix
-# lines that mention the failing service go into the evidence; tools list, read and search
-# it). With pr_enabled, the models of the tiers in pr_tiers (fallbacks included) may open a
-# pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) with a proposed fix on a new
-# branch monaitoring/<host>/incident-<id> (never the default branch, never forced); one per
-# incident across tiers. Tier 1 on `tools: auto` then gets the nixos_* tools, and only those.
-# Needs git on the service's PATH (the Nix package and the container image include it;
-# otherwise install it from your distribution). check-config warns when it is missing.
-# On NixOS, prefer services.monaitoring.nixosRepo (see the README); in a configFile this
-# section works too.
-# nixos:
-#   enabled: true
-#   repo: https://github.com/me/nixos-config   # or file:///etc/nixos; no credentials here
-#   # branch: main                              # default: the remote's default branch
-#   path: hosts/myhost                          # where this host's configuration lives
-#   token_file: /etc/monaitoring/github-token   # private repo / pull requests; never in the URL
-#   pr_enabled: false                           # needs token_file and an https:// URL
-#   # pr_tiers: [1, 2]     # tiers that may open one (default both); [2] = tier 2 only
-#   # forge: gitlab        # github | gitlab | gitea (Forgejo too); detected from the host
-#   # api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
-#   # max_prs_per_day: 3
-#   # refresh_s: 900
+## After a host boot or a NixOS rebuild (switch or test): incidents open as usual, but nothing
+## is sent and no model runs for this long; then one summary lists what is still failing.
+#settle:
+#  boot_s: 900             # 15 min after the kernel booted (a restart of monaitoring is not a boot)
+#  rebuild_s: 300          # 5 min after /run/current-system changed
+#  attribute_s: 1800       # tag incidents opened this long after a boot or rebuild
+#  notify_critical: false  # true: critical incidents notify and page at once
+#  #enabled: false         # turn it all off
 
-# Free text about this host (setup, known quirks); the model reads it with every incident.
-# site_notes: /etc/monaitoring/site-notes.md
+## The NixOS configuration repository this host is built from. The model reads it (the .nix
+## lines that mention the failing service go into the evidence; tools list, read and search
+## it). With pr_enabled, the models of the tiers in pr_tiers (fallbacks included) may open a
+## pull request (GitHub, Gitea/Forgejo) or merge request (GitLab) with a proposed fix on a new
+## branch monaitoring/<host>/incident-<id> (never the default branch, never forced); one per
+## incident across tiers. Tier 1 on `tools: auto` then gets the nixos_* tools, and only those.
+## Needs git on the service's PATH (the Nix package and the container image include it;
+## otherwise install it from your distribution). check-config warns when it is missing.
+## On NixOS, prefer services.monaitoring.nixosRepo (see the website docs); in a configFile this
+## section works too.
+#nixos:
+#  enabled: true
+#  repo: https://github.com/me/nixos-config   # or file:///etc/nixos; no credentials here
+#  #branch: main                              # default: the remote's default branch
+#  path: hosts/myhost                          # where this host's configuration lives
+#  token_file: /etc/monaitoring/github-token   # private repo / pull requests; never in the URL
+#  pr_enabled: false                           # needs token_file and an https:// URL
+#  #pr_tiers: [1, 2]     # tiers that may open one (default both); [2] = tier 2 only
+#  #forge: gitlab        # github | gitlab | gitea (Forgejo too); detected from the host
+#  #api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
+#  #max_prs_per_day: 3
+#  #refresh_s: 900
 
-# Values in these files are replaced by «redacted:NAME» before anything reaches a model,
-# the database or the dashboard. Token, password and private-key patterns are always caught.
-# redact:
-#   files: [/run/secrets/finance.env]
+## Free text about this host (setup, known quirks); the model reads it with every incident.
+#site_notes: /etc/monaitoring/site-notes.md
 
-# A daily summary push, and a ping to an outside dead-man's switch while all is well.
-# digest:
-#   enabled: true
-#   at: "08:00"
-# heartbeat:
-#   url_file: /etc/monaitoring/heartbeat-url   # e.g. https://hc-ping.com/<uuid> (a secret)
+## Values in these files are replaced by «redacted:NAME» before anything reaches a model,
+## the database or the dashboard. Token, password and private-key patterns are always caught.
+#redact:
+#  files: [/run/secrets/finance.env]
 
-# The Images page: container images, the containers using them, containers still running an
-# older image than their tag, and (opt-in) whether the registry has a newer image for a tag
-# or a newer version tag.
-# images:
-#   enabled: true
-#   registry_check: true          # HEAD requests to the registries, each tag every 12 h;
-#                                 # version tags (postgres:16.4) also get newer versions
-#   check_interval_s: 43200
-#   majors: true                  # also show newer major versions (17.2 for 16.4)
-#   ignore: ["localhost/*"]       # fnmatch on the image reference
+## A daily summary push, and a ping to an outside dead-man's switch while all is well.
+#digest:
+#  enabled: true
+#  at: "08:00"
+#heartbeat:
+#  url_file: /etc/monaitoring/heartbeat-url   # e.g. https://hc-ping.com/<uuid> (a secret)
 
-# Prometheus / OpenMetrics exposition on GET /metrics (off by default), for Prometheus,
-# VictoriaMetrics, Grafana Alloy or an OpenTelemetry Collector's prometheus receiver.
-# metrics:
-#   enabled: true
-#   token_file: /etc/monaitoring/metrics-token   # optional: scrapers must send it as a Bearer token
+## The Images page: container images, the containers using them, containers still running an
+## older image than their tag, and (opt-in) whether the registry has a newer image for a tag
+## or a newer version tag.
+#images:
+#  enabled: true
+#  registry_check: true          # HEAD requests to the registries, each tag every 12 h;
+##                                  version tags (postgres:16.4) also get newer versions
+#  check_interval_s: 43200
+#  majors: true                  # also show newer major versions (17.2 for 16.4)
+#  ignore: ["localhost/*"]       # fnmatch on the image reference
+
+## Prometheus / OpenMetrics exposition on GET /metrics (off by default), for Prometheus,
+## VictoriaMetrics, Grafana Alloy or an OpenTelemetry Collector's prometheus receiver.
+#metrics:
+#  enabled: true
+#  token_file: /etc/monaitoring/metrics-token   # optional: scrapers must send it as a Bearer token

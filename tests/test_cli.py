@@ -1,5 +1,6 @@
 import asyncio
 import http.server
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,18 @@ def test_gen_token_is_long_and_random(capsys: pytest.CaptureFixture[str]) -> Non
             main(["gen-token"])
         tokens.append(capsys.readouterr().out.strip())
     assert len(tokens[0]) >= 32 and tokens[0] != tokens[1]
+
+
+def test_gen_token_topic_suggests_a_random_ntfy_topic(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    topics = []
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            main(["gen-token", "--topic"])
+        topics.append(capsys.readouterr().out.strip())
+    assert re.fullmatch(r"https://ntfy\.sh/mon-[a-z0-9]{12}", topics[0])
+    assert topics[0] != topics[1]
 
 
 class _Capture(http.server.BaseHTTPRequestHandler):

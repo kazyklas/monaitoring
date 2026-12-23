@@ -413,11 +413,13 @@ models:
     model: qwen4
 notify:
   - type: ntfy
-    url: https://ntfy.sh/my-secret-topic
+    url_file: /etc/monaitoring/ntfy-url   # a topic URL is a secret
 site_notes: /config/site-notes.md
 ```
 
 Optional sections: `server` (listen address, port, state directory, extra allowed host names; loopback is always allowed), `auth` (trusted proxies, identity header and proxy secret; the admin, hook and proxy-secret files are generated in the state directory), `probes` (extra URLs, each with an optional dashboard `link`), `links` (dashboard links per service name), `discovery` (Caddy, Traefik, containers), `models.escalation` and per-tier `fallbacks`, `redact.files`, `detectors` (`probes`, `dns`, `systemd`: thresholds, on/off), `notify_rules` (reopen, flapping, hold-down), `retention`, `apps` (event tokens, severity cap, rate limit, expiry), `digest`, `heartbeat`, `metrics`, `images`. Unknown keys are ignored with a warning, so an older version can start with a newer config. The NixOS module generates this file from Nix options.
+
+The example config is safe to use unchanged: everything that sends or probes something is commented out. Notifier addresses that the example or the docs have printed (`your-topic`, `changeme`, hosts under `example.org`, ...) are refused, and so are app tokens with spaces or written as `<...>`, so a half-edited config fails at start instead of publishing alerts or accepting a token everyone can read. `server.state_dir` is normally left out: it comes from `$MONAITORING_STATE_DIR` (set in the container image), else `$STATE_DIRECTORY` (systemd), else `/var/lib/monaitoring`.
 
 ## Milestones
 

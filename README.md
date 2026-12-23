@@ -37,16 +37,17 @@ use NixOS or [run from source](https://gray-glacier-0e522ec03.6.azurestaticapps.
 ```nix
 inputs.monaitoring.url = "github:kazyklas/monaitoring";            # flake.nix
 imports = [ inputs.monaitoring.nixosModules.default ];               # configuration.nix
-services.monaitoring.enable = true;
-services.monaitoring.settings.notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
+services.monaitoring.enable = true;                                 # sends nothing yet
+# services.monaitoring.settings.notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
 ```
 
 **Container** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-container))
 
 ```sh
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/container
-mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml   # set server.state_dir: /data
+mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
 export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
+$EDITOR config/config.yaml   # first: where alerts go, what to check (optional)
 podman compose up -d
 ```
 
@@ -54,12 +55,13 @@ podman compose up -d
 
 ```sh
 sudo UV_TOOL_DIR=/opt/monaitoring UV_TOOL_BIN_DIR=/usr/local/bin uv tool install monaitoring
-# install the units from packaging/systemd and /etc/monaitoring/config.yaml (see the docs)
-monaitoring check-config /etc/monaitoring/config.yaml
+# install the units from packaging/systemd and /etc/monaitoring/config.yaml (see the docs),
+# then edit the config before you start the service
+sudo monaitoring check-config /etc/monaitoring/config.yaml
 sudo systemctl enable --now monaitoring
 ```
 
-Then open <http://127.0.0.1:9130>.
+Then open <http://127.0.0.1:9130> and send a test message under **Settings**.
 
 ## Minimal config
 

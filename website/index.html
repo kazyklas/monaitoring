@@ -447,12 +447,13 @@ imports = [ inputs.monaitoring.nixosModules.default ];
 services.monaitoring = {
   enable = true;
   settings = {
-    models.default = { provider = "openai"; url = "http://127.0.0.1:11434/v1"; model = "qwen4"; };
-    discovery.caddy.enabled = true;
-    notify = [ { type = "ntfy"; url = "https://ntfy.sh/my-topic"; token_file = "/run/agenix/ntfy"; } ];
+    # Fill in what you want. Without these it watches the host and sends nothing.
+    # notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
+    # discovery.caddy.enabled = true;
+    # models.default = { provider = "openai"; url = "http://127.0.0.1:11434/v1"; model = "qwen4"; };
   };
   # Optional: the repository this host is built from, as context for the model.
-  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
+  # nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
   # Optional: your Claude subscription for a claude-code provider (allow the unfree CLI).
   # claudeCredentialsFile = "/home/me/.claude/.credentials.json";
 };</pre>
@@ -466,9 +467,12 @@ services.monaitoring = {
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
 cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
-$EDITOR config/config.yaml            # set state_dir: /data, your probes and notifier
 export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-podman compose up -d                  # or: docker compose up -d</pre>
+$EDITOR config/config.yaml            # first: alerts, checks, AI (all optional)
+podman compose up -d                  # or: docker compose up -d
+# then send a test message (no notifier: the answer is [])
+curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat /data/admin-token)" \
+  http://127.0.0.1:9130/api/notify/test</pre>
               </div>
             </div>
 
@@ -481,10 +485,16 @@ git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packagin
 sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
 sudo systemd-sysusers
 sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
+sudoedit /etc/monaitoring/config.yaml      # first: alerts, checks, AI (all optional)
+sudo monaitoring check-config /etc/monaitoring/config.yaml
 sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
 sudo mkdir -p /etc/systemd/system/monaitoring.service.d
 sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf
-sudo systemctl daemon-reload && sudo systemctl enable --now monaitoring</pre>
+sudo systemctl daemon-reload && sudo systemctl enable --now monaitoring
+# then send a test message (no notifier: the answer is [])
+sleep 3
+curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-token)" \
+  http://127.0.0.1:9130/api/notify/test</pre>
               </div>
             </div>
 
@@ -496,7 +506,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now monaitoring</pre>
 (cd frontend && npm ci && npm run build)     # builds the dashboard into the package
 uv sync
 uv run monaitoring check-config examples/monaitoring.yaml
-uv run monaitoring run --config examples/monaitoring.yaml
+MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
 # open http://127.0.0.1:9130</pre>
               </div>
             </div>
@@ -526,7 +536,6 @@ uv run monaitoring run --config examples/monaitoring.yaml
           <div class="code">
             <div class="code-head"><span>/etc/monaitoring/config.yaml</span></div>
 <pre data-lang="yaml">server:
-  state_dir: /var/lib/monaitoring
   # port: 9130
 
 probes:
@@ -535,7 +544,7 @@ probes:
 
 notify:
   - type: ntfy
-    url: https://ntfy.sh/my-long-random-topic
+    url: https://ntfy.sh/your-topic           # your own: monaitoring gen-token --topic
     base_url: https://monaitoring.example.org   # pushes open the incident
   - type: pagerduty
     token_file: /etc/monaitoring/pagerduty-key  # resolves when the incident recovers

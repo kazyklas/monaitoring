@@ -616,7 +616,7 @@ def test_notifier_config_validation() -> None:
     ):
         with pytest.raises(ConfigError):
             parse_config({"notify": [bad]})
-    parse_config({"notify": [{"type": "apprise", "urls": ["mailto://u:p@example.org"]}]})
+    parse_config({"notify": [{"type": "apprise", "urls": ["mailto://u:p@mail.test"]}]})
 
 
 def test_new_sections_are_no_longer_unknown(caplog: pytest.LogCaptureFixture) -> None:

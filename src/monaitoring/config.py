@@ -7,6 +7,7 @@ version with a newer config still starts. Typos are caught by the warning.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -47,8 +48,17 @@ class ServerAddress(_Section):
     port: int = Field(default=9130, ge=1, le=65535)
 
 
+def default_state_dir() -> Path:
+    """$MONAITORING_STATE_DIR (the container image), else $STATE_DIRECTORY (systemd sets it
+    for `StateDirectory=`, colon-separated if there are several), else the system path. So no
+    install method needs `server.state_dir` in its config."""
+    chosen = os.environ.get("MONAITORING_STATE_DIR")
+    systemd = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
+    return Path(chosen or systemd or "/var/lib/monaitoring")
+
+
 class ServerConfig(ServerAddress):
-    state_dir: Path = Path("/var/lib/monaitoring")
+    state_dir: Path = Field(default_factory=default_state_dir)
     # Extra Host headers the API answers to, e.g. a reverse proxy's public name (defeats DNS
     # rebinding). Loopback names are always allowed. Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)
@@ -279,6 +289,29 @@ _EMAIL = r"^[^@\s<>\",;]+@[^@\s<>\",;]+$"
 PAGING_TYPES = frozenset({"pagerduty", "incidentio", "jsm", "splunk_oncall"})
 
 
+# Values that the example config and the docs have printed: an entry still holding one must not
+# start sending. The first set is never meant literally. The second is only a danger on ntfy.sh,
+# where anyone can read a topic; on a person's own server it can be a real topic.
+_PLACEHOLDERS = {"your-topic", "changeme"}
+_PUBLIC_PLACEHOLDERS = {"my-secret-topic", "my-topic", "my-long-random-topic"}
+_PLACEHOLDER_DOMAINS = ("example.org", "example.com")
+MIN_NTFY_SH_TOPIC = 16  # `monaitoring gen-token --topic` makes one this long
+
+
+def _is_placeholder(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+    except ValueError:
+        return False  # not ours to judge: the notifier reports a URL it cannot use
+    if any(host == d or host.endswith(f".{d}") for d in _PLACEHOLDER_DOMAINS):
+        return True
+    names = {p.lower() for p in (host, *parts.path.split("/"))}
+    # Apprise's `ntfy://<topic>`, with nothing after it, means ntfy.sh.
+    public = host == "ntfy.sh" or (parts.scheme in ("ntfy", "ntfys") and not parts.path.strip("/"))
+    return bool(names & (_PLACEHOLDERS | _PUBLIC_PLACEHOLDERS if public else _PLACEHOLDERS))
+
+
 def _read_secret(value: str | None, path: Path | None) -> str | None:
     """`*_file` wins over the inline value; read on every send, so rotation needs no restart."""
     if path is not None:
@@ -373,6 +406,44 @@ class NotifierConfig(_Section):
                 raise ValueError("email: `password` needs `username`")
         return self
 
+    @model_validator(mode="after")
+    def _not_the_example(self) -> NotifierConfig:
+        urls = [str(self.url)] if self.url is not None else []
+        urls += self.urls
+        if self.smtp_host is not None:
+            urls.append(f"smtp://{self.smtp_host}")
+        for url in urls:
+            if not _is_placeholder(url):
+                continue
+            if self.type == "ntfy" or url.startswith(("ntfy://", "ntfys://")):
+                raise ValueError("this is the address from the example, put your own topic here")
+            raise ValueError("this is still the address from the example, put your own here")
+        return self
+
+    @model_validator(mode="after")
+    def _warn_about_url(self) -> NotifierConfig:
+        """Warnings, not errors: a `url_file` may be filled in later, and existing setups with
+        a short topic must keep starting. Neither message names the address (it is a secret)."""
+        url = self.secret_url()
+        if url is None:
+            return self
+        if _is_placeholder(url):  # only from url_file: inline ones were refused above
+            log.warning("config: a url_file still holds the address from an example")
+            return self
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname
+        except ValueError:
+            return self  # a broken url_file fails at send time, not at start
+        topic = parts.path.strip("/").rpartition("/")[2]
+        if self.type == "ntfy" and host == "ntfy.sh" and len(topic) < MIN_NTFY_SH_TOPIC:
+            log.warning(
+                "config: an ntfy.sh topic is shorter than %d characters: others can guess "
+                "it and read your alerts; `monaitoring gen-token --topic` makes a safe one",
+                MIN_NTFY_SH_TOPIC,
+            )
+        return self
+
     def secret_token(self) -> str | None:
         return _read_secret(self.token, self.token_file)
 
@@ -407,6 +478,14 @@ class AppConfig(_Section):
     max_severity: Severity = Severity.MAJOR  # events are clamped to this
     rate_limit_per_min: int = Field(default=60, ge=1)
     expire_after_s: int | None = 3600  # push-style: auto-recover after this much silence
+
+    @field_validator("token")
+    @classmethod
+    def _not_the_example(cls, value: str) -> str:
+        """`<paste the generated token>` is long enough to pass, and everyone can read it."""
+        if any(c.isspace() for c in value) or (value.startswith("<") and value.endswith(">")):
+            raise ValueError("this is not a token, make one with `monaitoring gen-token`")
+        return value
 
 
 class NotifyRules(_Section):
