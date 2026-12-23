@@ -1,10 +1,16 @@
+import asyncio
 import http.server
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from monaitoring.cli import main
+from monaitoring.config import Config
+
+from .conftest import live_server
 
 
 def test_check_config_prints_ok(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -162,3 +168,56 @@ def test_r2_10_every_unit_that_must_not_recurse_masks_the_top_level_dropin_by_na
             assert str(mask.readlink()) == "/dev/null"
         stray = {p.name for p in (root / guarded).iterdir()} - set(top_level)
         assert not stray, f"{guarded} has files that do not mask anything: {stray}"
+
+
+async def health_exit(config: Path) -> int:
+    """`monaitoring health` in a thread: the server under test runs on this event loop."""
+
+    def run() -> int:
+        try:
+            main(["health", "--config", str(config)])
+        except SystemExit as exc:
+            return int(exc.code or 0)
+        raise AssertionError("main() did not exit")
+
+    return await asyncio.to_thread(run)
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"listen": "127.0.0.1"},
+        {"listen": "0.0.0.0"},
+        # The Host header would be the listen address, which allowed_hosts does not name.
+        {"listen": "127.0.0.2", "allowed_hosts": ["myhost.example.org"]},
+    ],
+)
+async def test_108_health_asks_the_port_in_the_config(
+    server: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #108: the image's health check had port 9130 built in."""
+    # Podman hands the host's proxy variables to containers; the check must not use them.
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.setenv("MONAITORING_URL", "http://127.0.0.1:9")  # for `report`, not for us
+    config = Config.model_validate({"server": {**server, "state_dir": str(tmp_path)}})
+    path = tmp_path / "c.yaml"
+    async with live_server(config) as live:
+        port = int(live.url.rsplit(":", 1)[1])
+        path.write_text(yaml.safe_dump({"server": {**server, "port": port}}))
+        assert await health_exit(path) == 0
+
+
+async def test_108_health_fails_when_degraded_or_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = Config.model_validate({"server": {"state_dir": str(tmp_path)}})
+    path = tmp_path / "c.yaml"
+    async with live_server(config) as live:
+        path.write_text(f"server:\n  port: {live.url.rsplit(':', 1)[1]}\n")
+        monkeypatch.setattr(live.monitor.store, "notification_counts", lambda: (0, 1))
+        assert await health_exit(path) == 1
+        assert "503" in capsys.readouterr().err
+    assert await health_exit(path) == 1  # the server is gone
+    assert "monaitoring health" in capsys.readouterr().err

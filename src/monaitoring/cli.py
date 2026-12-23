@@ -1,4 +1,4 @@
-"""Command line: `monaitoring run|check-config|report|gen-token`."""
+"""Command line: `monaitoring run|check-config|health|report|gen-token`."""
 
 from __future__ import annotations
 
@@ -89,17 +89,35 @@ def _base_url(args: argparse.Namespace) -> str:
     if os.environ.get("MONAITORING_URL"):
         return os.environ["MONAITORING_URL"]
     if args.config:
-        try:
-            server = load_server_address(Path(args.config))
-        except ConfigError as exc:
-            print(f"monaitoring report: {exc}; trying {DEFAULT_URL}", file=sys.stderr)
-            return DEFAULT_URL
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(
-            server.listen, server.listen
-        )
-        host = f"[{host}]" if ":" in host else host
-        return f"http://{host}:{server.port}"
+        return _config_url(Path(args.config), "report")
     return DEFAULT_URL
+
+
+def _config_url(path: Path, command: str) -> str:
+    """The local address of the monitor that runs with this config."""
+    try:
+        server = load_server_address(path)
+    except ConfigError as exc:
+        print(f"monaitoring {command}: {exc}; trying {DEFAULT_URL}", file=sys.stderr)
+        return DEFAULT_URL
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(server.listen, server.listen)
+    host = f"[{host}]" if ":" in host else host
+    return f"http://{host}:{server.port}"
+
+
+def _health(args: argparse.Namespace) -> int:
+    """Exit 0 when the local monitor answers `ok`: the container image's HEALTHCHECK."""
+    base = _config_url(args.config, "health") if args.config else DEFAULT_URL
+    # `localhost` is always an allowed Host; a specific listen address need not be.
+    request = urllib.request.Request(f"{base}/api/health", headers={"Host": "localhost"})
+    # No proxy: Podman passes the host's http_proxy into containers.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=4):
+            return 0
+    except (urllib.error.URLError, OSError) as exc:  # a 503 (degraded) is an HTTPError
+        print(f"monaitoring health: {exc}", file=sys.stderr)
+        return 1
 
 
 def _report(args: argparse.Namespace) -> int:
@@ -139,6 +157,10 @@ def main(argv: list[str] | None = None) -> None:
     check = sub.add_parser("check-config", help="validate a config file and exit")
     check.add_argument("config", type=Path)
     check.set_defaults(func=_check_config)
+
+    health = sub.add_parser("health", help="exit 0 if the running monitor answers ok")
+    health.add_argument("--config", type=Path, default=None, help="its config (for listen/port)")
+    health.set_defaults(func=_health)
 
     report = sub.add_parser("report", help="report a failed unit (used by OnFailure=)")
     report.add_argument("unit")

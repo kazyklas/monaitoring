@@ -384,6 +384,8 @@ The same code runs natively or in a container, because it reaches the host only 
 
 Programs monaitoring runs itself travel with the install, not with the way it is configured. git (for the linked NixOS repository) is in the container image and in the Nix package's wrapper; the NixOS module does not add it per option, because it cannot see a `nixos:` section in a `configFile` that only exists at runtime (#23). The Python package relies on the distribution's git. When git is missing, startup logs an error and `check-config` warns, so it shows before the first incident.
 
+The container image is started read-only and without capabilities before it is published, and in CI for every pull request (#108). Its health check is `monaitoring health`, which reads the port from the config.
+
 ### Container: what to mount
 
 | Needs | Mount or setting | Access |

@@ -12,7 +12,9 @@ FROM ghcr.io/astral-sh/uv:0.13 AS uv
 
 FROM docker.io/library/python:3.12-slim-bookworm AS build
 COPY --from=uv /uv /usr/local/bin/uv
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+# The environment is built where it runs: its scripts name their Python by full path, so a
+# copy to another folder would not start.
+ENV UV_PROJECT_ENVIRONMENT=/app UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /src
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --frozen --no-dev --no-install-project --extra anthropic --extra apprise
@@ -28,7 +30,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 9130 --home-dir /data --shell /usr/sbin/nologin monaitoring \
  && mkdir -p /data /config && chown monaitoring /data
-COPY --from=build /src/.venv /app
+COPY --from=build /app /app
 COPY packaging/container/config.yaml /config/config.yaml
 ENV PATH=/app/bin:$PATH HOME=/data
 USER monaitoring
@@ -37,6 +39,7 @@ EXPOSE 9130
 LABEL org.opencontainers.image.source="https://github.com/kazyklas/monaitoring" \
       org.opencontainers.image.description="AI monitoring for Linux hosts" \
       org.opencontainers.image.licenses="Apache-2.0"
-HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:9130/api/health', timeout=4)" || exit 1
+# Takes server.listen and server.port from the config.
+HEALTHCHECK --interval=60s --timeout=10s CMD monaitoring health --config /config/config.yaml
 ENTRYPOINT ["monaitoring"]
 CMD ["run", "--config", "/config/config.yaml"]
