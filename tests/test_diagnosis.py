@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -278,9 +279,9 @@ def failing(subject: str = "finance", message: str = "Name or service not known"
 
 
 async def settle(m: Monitor) -> None:
-    """Wait for running investigations (and their held pushes), then deliver."""
+    """Wait for running investigations (they release the held pushes), then deliver."""
     for _ in range(300):
-        if not m._running and not m._held:
+        if not m._running:
             break
         await asyncio.sleep(0.01)
     await m.outbox.deliver_pending()
@@ -431,3 +432,233 @@ async def test_muted_incident_is_diagnosed_but_silent(tmp_path: Path, hits: Hits
 
 def test_engine_has_an_improved_kind() -> None:
     assert EventKind.IMPROVED.value == "improved"
+
+
+# -- an alert that waits for the AI survives a crash --------------------------------------
+
+
+async def asked(model: FakeProvider) -> None:
+    """Wait until the AI was asked: by then the evidence is collected, and no program it
+    runs is left behind when the test ends."""
+    for _ in range(1000):
+        if model.calls:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the model was never asked")
+
+
+def app_on(tmp_path: Path, client: httpx.AsyncClient) -> FastAPI:
+    """The app as it starts after a stop or a crash, on the database in `tmp_path`."""
+    return create_app(
+        config(tmp_path, wait=600),
+        start_background=False,
+        store=Store(tmp_path / "db.sqlite"),
+        http_client=client,
+    )
+
+
+async def test_a_held_alert_goes_out_at_once_after_a_crash(tmp_path: Path, hits: Hits) -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hits))
+    crashed = Monitor(config(tmp_path, wait=600), Store(tmp_path / "db.sqlite"), client)
+    slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
+    crashed.diagnoser.tiers[1] = slow
+    await crashed.emit(failing())
+    await asked(slow)
+    # The process dies: no shutdown code runs, only what is in the database is left.
+    for task in list(crashed._tasks):
+        task.cancel()
+    crashed.store.close()
+    assert hits.bodies == []
+
+    app = app_on(tmp_path, client)
+    async with app.router.lifespan_context(app):
+        # No AI answer can come any more, so nothing is left to wait for.
+        await mon(app).outbox.deliver_pending()
+        assert [b["event"] for b in hits.bodies] == ["opened"]
+        await mon(app).outbox.deliver_pending(datetime.now(UTC) + timedelta(hours=1))
+        assert len(hits.bodies) == 1
+    assert hits.bodies[0]["incident"]["diagnosis"] is None
+    await client.aclose()
+
+
+async def test_a_failure_seen_again_does_not_end_the_wait(tmp_path: Path, hits: Hits) -> None:
+    async with start(tmp_path, hits, wait=90) as app:
+        m = mon(app)
+        model = FakeProvider("openai", [json.dumps(GOOD)], delay=0.2)
+        m.diagnoser.tiers[1] = model
+        await m.emit(failing())
+        await asked(model)
+        changes = m.store._conn.total_changes
+        m.outbox.rewrite_held(1, send=False)  # nothing new: nothing is written
+        assert m.store._conn.total_changes == changes
+        for _ in range(3):
+            await m.emit(failing())
+            await m.outbox.deliver_pending()
+        assert hits.bodies == []
+        await settle(m)
+        [body] = hits.bodies
+        assert body["incident"]["diagnosis"]["probable_cause"] == GOOD["probable_cause"]
+
+
+async def test_what_joins_during_the_wait_is_named_in_the_alert(tmp_path: Path, hits: Hits) -> None:
+    def symptom(subject: str) -> Signal:
+        return failing(subject).model_copy(update={"cause_marker": "dns"})
+
+    async with start(tmp_path, hits, wait=90) as app:
+        m = mon(app)
+        slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
+        m.diagnoser.tiers[1] = slow
+        await m.emit(symptom("finance"))
+        await asked(slow)
+        before = datetime.now(UTC)
+        await m.emit(symptom("mail"))
+        await m.outbox.deliver_pending(before + timedelta(seconds=30))
+        assert hits.bodies == []  # still waiting, and no longer than before
+        await m.outbox.deliver_pending(before + timedelta(seconds=90))
+        [body] = hits.bodies
+        assert body["incident"]["affected"] == ["finance", "mail"]
+        assert "affected: finance, mail" in body["body"]
+        assert body["incident"]["diagnosis"] is None
+
+
+@asynccontextmanager
+async def held(tmp_path: Path, hits: Hits, **kw: Any) -> AsyncIterator[FastAPI]:
+    """An incident whose alert waits for an AI that does not answer in this test."""
+    async with start(tmp_path, hits, wait=90, **kw) as app:
+        m = mon(app)
+        slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
+        m.diagnoser.tiers[1] = slow
+        await m.emit(failing())
+        await asked(slow)
+        await m.outbox.deliver_pending()
+        assert hits.bodies == []
+        yield app
+
+
+def due_later() -> datetime:
+    return datetime.now(UTC) + timedelta(minutes=30)
+
+
+async def act(app: FastAPI, path: str, body: dict[str, Any] | None = None) -> None:
+    token = (mon(app).config.server.state_dir / "admin-token").read_text().strip()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(path, json=body, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code < 300, r.text
+
+
+async def test_the_diagnosis_goes_into_the_waiting_row(tmp_path: Path, hits: Hits) -> None:
+    async with start(tmp_path, hits, wait=90) as app:
+        m = mon(app)
+        m.diagnoser.tiers[1] = FakeProvider("openai", [json.dumps(GOOD)], delay=0.05)
+        await m.emit(failing())
+        inc = m.store.list_incidents()[0]
+        [row] = m.store.notifications_for(inc.id)
+        assert row.state == "pending"
+        await settle(m)
+        await m.outbox.deliver_pending(due_later())
+        [row] = m.store.notifications_for(inc.id)  # the same row, not a second one
+        assert row.state == "sent"
+        assert len(hits.bodies) == 1
+        assert hits.bodies[0]["incident"]["diagnosis"]["probable_cause"] == GOOD["probable_cause"]
+
+
+async def test_a_row_that_is_due_is_not_rewritten(tmp_path: Path, hits: Hits) -> None:
+    async with start(tmp_path, hits, wait=0.01) as app:
+        m = mon(app)
+        slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
+        m.diagnoser.tiers[1] = slow
+        await m.emit(failing())
+        await asked(slow)
+        inc = m.store.list_incidents()[0]
+        await asyncio.sleep(0.05)
+        m.outbox.rewrite_held(
+            inc.id, GOOD, send=True
+        )  # the explanation comes while the row may be on its way
+        await m.outbox.deliver_pending()
+        assert [b["incident"]["diagnosis"] for b in hits.bodies] == [None]
+
+
+async def test_resolving_by_hand_takes_the_waiting_alert_back(tmp_path: Path, hits: Hits) -> None:
+    async with held(tmp_path, hits) as app:
+        m = mon(app)
+        await act(app, "/api/incidents/1/resolve")
+        await m.outbox.deliver_pending(due_later())
+        assert hits.bodies == []
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("/api/incidents/1/mute", {"hours": 1}),
+        ("/api/mutes", {"key": "probe:finance", "hours": 1}),
+    ],
+)
+async def test_muting_takes_the_waiting_alert_back_until_the_mute_ends(
+    tmp_path: Path, hits: Hits, path: str, body: dict[str, Any]
+) -> None:
+    async with held(tmp_path, hits) as app:
+        m = mon(app)
+        await act(app, path, body)
+        await m.outbox.deliver_pending(due_later())
+        assert hits.bodies == []
+        assert m.store.get_incident(1).user_state is None
+        # Still down when the mute is over: now the user hears about it.
+        m.diagnoser.tiers.clear()  # no second investigation: the plain alert, at once
+        later = datetime.now(UTC) + timedelta(hours=2)
+        for event in m.engine.sweep(later):
+            m.dispatch(event)
+        await m.outbox.deliver_pending(later + timedelta(minutes=5))
+        assert [b["event"] for b in hits.bodies] == ["opened"]
+
+
+async def test_muting_a_waiting_reopen_still_closes_the_page(tmp_path: Path, hits: Hits) -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hits))
+    pager = NotifierConfig(type="pagerduty", token="t" * 20)
+    cfg = config(tmp_path, wait=90).model_copy(update={"notify": [pager]})
+    m = Monitor(cfg, Store(":memory:"), client)
+    slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
+    m.diagnoser.tiers[1] = slow
+    await m.emit(failing())
+    await asked(slow)
+    await m.emit(Signal(source="probe", subject="finance", status=SignalStatus.OK))
+    # The resolve of the first page is queued, not sent; then it fails again, still while
+    # the AI works, so the new page waits and replaces that resolve.
+    for event in m.engine.sweep(datetime.now(UTC) + timedelta(minutes=10)):
+        m.dispatch(event)
+    await m.emit(failing())
+    [row] = m.store.held_notifications(datetime.now(UTC))
+    assert row.kind == "reopened"
+    await m.emit(Signal(source="probe", subject="other", status=SignalStatus.OK))
+    m.store.mute_incident(1, datetime.now(UTC) + timedelta(hours=1), "test")
+    m.outbox.mute_held()
+    await m.outbox.deliver_pending(due_later())
+    assert [b["event_action"] for b in hits.bodies] == ["resolve"]
+    for task in list(m._tasks):
+        task.cancel()
+    await client.aclose()
+
+
+async def test_a_wait_without_end_still_queues_the_alert(tmp_path: Path, hits: Hits) -> None:
+    async with start(tmp_path, hits, wait=float("inf")) as app:
+        m = mon(app)
+        slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
+        m.diagnoser.tiers[1] = slow
+        await m.emit(failing())
+        await asked(slow)
+        await m.outbox.deliver_pending(datetime.now(UTC) + timedelta(days=1, minutes=1))
+        assert [b["event"] for b in hits.bodies] == ["opened"]
+
+
+async def test_a_full_disk_at_release_leaves_the_alert_waiting(
+    tmp_path: Path, hits: Hits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*args: object, **kw: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    async with held(tmp_path, hits) as app:
+        m = mon(app)
+        monkeypatch.setattr(m.store, "rewrite_notification", full)
+        await m.emit(Signal(source="probe", subject="finance", status=SignalStatus.OK))
+        await m.outbox.deliver_pending(due_later())
+        assert [b["event"] for b in hits.bodies] == ["opened"]

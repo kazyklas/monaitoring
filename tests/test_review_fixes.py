@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
 from monaitoring.app import create_app
 from monaitoring.diagnosis import DiagnosisResult
@@ -125,22 +126,28 @@ async def test_reopen_of_a_diagnosed_incident_is_not_held(tmp_path: Path, hits: 
 
 
 async def test_held_push_survives_a_shutdown(tmp_path: Path, hits: Hits) -> None:
-    store = Store(tmp_path / "db.sqlite")
-    store.close = lambda: None  # type: ignore[method-assign]  # keep it for the check
-    app = create_app(
-        config(tmp_path, wait=60),
-        start_background=False,
-        store=store,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(hits)),
-    )
-    async with app.router.lifespan_context(app):
-        m = mon(app)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hits))
+
+    def app() -> FastAPI:
+        return create_app(
+            config(tmp_path, wait=60),
+            start_background=False,
+            store=Store(tmp_path / "db.sqlite"),
+            http_client=client,
+        )
+
+    first = app()
+    async with first.router.lifespan_context(first):
+        m = mon(first)
         m.diagnoser.tiers[1] = FakeProvider("openai", [json.dumps(GOOD)], delay=10)
         await m.emit(failing())
-        assert m._held
-    # Stopped mid-hold: the alert must be queued, not lost.
-    pending, _ = store.notification_counts()
-    assert pending == 1
+    # Stopped mid-hold: nothing was sent, and the next start sends it at once.
+    assert hits.bodies == []
+    again = app()
+    async with again.router.lifespan_context(again):
+        await mon(again).outbox.deliver_pending()
+    assert [b["event"] for b in hits.bodies] == ["opened"]
+    await client.aclose()
 
 
 def test_url_password_with_a_slash_is_redacted() -> None:

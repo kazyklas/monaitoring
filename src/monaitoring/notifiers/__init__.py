@@ -156,6 +156,10 @@ def _diagnosis_body(event: Event, affected: str) -> str:
     return "\n".join(lines)[:1500]
 
 
+def _payload(event: Event) -> dict[str, Any]:
+    return event.incident.model_dump(mode="json") | {"diagnosis": event.diagnosis}
+
+
 def _endpoint(cfg: NotifierConfig) -> str:
     url = cfg.secret_url()
     if url is None:
@@ -392,11 +396,16 @@ class Outbox:
         self._unsaved: dict[int, datetime | None] = {}
         self._channels: dict[str, ChannelState] = {}
 
-    def enqueue(self, event: Event, now: datetime | None = None) -> int:
+    def enqueue(
+        self, event: Event, now: datetime | None = None, *, not_before: datetime | None = None
+    ) -> int:
         """Queue one notification per notifier whose severity filter accepts the incident.
 
         On-call tools only get the kinds that trigger or resolve a page: never the start-up
         summary (one message for many incidents), and never the digest (`enqueue_message`).
+
+        With `not_before` the rows wait until then, in the database, so a crash cannot lose
+        them. `rewrite_held()` can send them earlier.
         """
         if not (event.notify or event.page_only):
             return 0
@@ -421,10 +430,67 @@ class Outbox:
                 notifier=notifier.name,
                 title=title,
                 body=body,
-                payload=inc.model_dump(mode="json") | {"diagnosis": event.diagnosis},
+                payload=_payload(event),
+                not_before=not_before,
             )
             queued += 1
         return queued
+
+    def rewrite_held(
+        self, incident_id: int, diagnosis: dict[str, Any] | None = None, *, send: bool
+    ) -> None:
+        """Write the waiting alert of an incident again from the incident as it is now, with
+        the diagnosis if there is one. `send` makes it due now; else it keeps waiting. Too
+        late once a row is due."""
+        now = utcnow()
+        held = self.store.held_notifications(now, incident_id)
+        if not held:
+            return
+        incident = self.store.get_incident(incident_id)
+        for row in held:
+            event = Event(EventKind(row.kind), incident, notify=True, diagnosis=diagnosis)
+            title, body, priority = render(event)
+            self.store.rewrite_notification(
+                row.id,
+                kind=row.kind,
+                priority=priority,
+                title=title,
+                body=body,
+                payload=_payload(event),
+                due=now if send else None,
+            )
+
+    def drop_held(self, incident_id: int) -> None:
+        """Forget the waiting alert of an incident: nobody was told yet."""
+        for row in self.store.held_notifications(utcnow(), incident_id):
+            self.store.drop_notification(row.id)
+
+    def mute_held(self) -> None:
+        """After a mute: drop the waiting alerts of muted incidents, and note that nobody was
+        told, so that the alert still goes out when the mute ends and the problem is there."""
+        now = utcnow()
+        held = self.store.held_notifications(now)
+        for incident_id in {row.incident_id for row in held}:
+            if not self.store.is_muted(incident_id, now):
+                continue
+            incident = self.store.get_incident(incident_id, now)
+            # Saved first: a crash in between then sends the alert instead of losing it.
+            self.store.set_user_state(incident_id, None)
+            for row in (r for r in held if r.incident_id == incident_id):
+                notifier = self.notifiers.get(row.notifier)
+                if notifier is not None and notifier.pages and row.kind == "reopened":
+                    # This row may have replaced an unsent resolve of the earlier page.
+                    self.store.rewrite_notification(
+                        row.id,
+                        kind="resolved",
+                        priority="low",
+                        title=f"Muted: {one_line(incident.title, 200)}",
+                        body="Muted in monaitoring, so no new page is raised.",
+                        payload=incident.model_dump(mode="json"),
+                        due=now,
+                    )
+                else:
+                    self.store.drop_notification(row.id)
 
     def enqueue_message(
         self,

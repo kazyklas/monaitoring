@@ -638,7 +638,7 @@ class ModelsConfig(_Section):
 
 
 class DiagnosisConfig(_Section):
-    # Hold the "opened" push this long for the diagnosis, then send it plain.
+    # Hold the "opened" push this long for the diagnosis, then send it plain. At most a day.
     notify_wait_s: float = Field(default=90, ge=0)
 
 

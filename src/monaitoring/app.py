@@ -91,6 +91,8 @@ SWEEP_INTERVAL_S = 15
 PRUNE_INTERVAL_S = 3600
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
+# Longest wait for a diagnosis; a larger notify_wait_s (even `.inf`) is no usable time.
+MAX_HOLD_S = 24 * 3600
 
 
 def _same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -233,8 +235,6 @@ class Monitor:
         )
         self.diagnoser.metrics = self.metrics
         self.diagnoser.redactor = self.redaction
-        # "Opened" pushes held back until the diagnosis is ready (or notify_wait_s passed).
-        self._held: dict[int, Event] = {}
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
         self.metrics.watch(self)
@@ -434,9 +434,9 @@ class Monitor:
                 self._enqueue_again(event)
         await self.storage.update()
 
-    def _enqueue(self, event: Event) -> None:
+    def _enqueue(self, event: Event, not_before: datetime | None = None) -> None:
         try:
-            self.outbox.enqueue(event)
+            self.outbox.enqueue(event, not_before=not_before)
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
@@ -463,13 +463,14 @@ class Monitor:
     # -- delivery and diagnosis ----------------------------------------------------------
 
     def dispatch(self, event: Event) -> None:
-        """Hand an engine event to the outbox, holding a new incident's push for its
-        diagnosis. Anything else about a held incident first releases the held push, so
-        pushes never arrive out of order ("recovered" before "down")."""
+        """Hand an engine event to the outbox, where a new incident's push waits for its
+        diagnosis. News about that incident first sends the waiting push, so that nothing
+        newer is held up behind it. A failure that is only seen again (UPDATED) sends nothing
+        itself: the push keeps waiting, with what has joined the incident since."""
         inc_id = event.incident.id
         self._count_event(event)
-        if inc_id in self._held and event.kind is not EventKind.BASELINE:
-            self._release(inc_id, None)
+        if event.kind is not EventKind.BASELINE:
+            self._release(inc_id, None, send=event.kind is not EventKind.UPDATED)
         if event.kind is EventKind.BASELINE and event.settle is not None:
             self._settled(event)
             self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
@@ -481,9 +482,9 @@ class Monitor:
             # Hold only while a diagnosis is actually on its way; a reopen of an incident
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
-            if event.notify and coming and self.config.diagnosis.notify_wait_s > 0:
-                self._held[inc_id] = event
-                self._spawn(self._release_later(inc_id))
+            wait = min(self.config.diagnosis.notify_wait_s, MAX_HOLD_S)
+            if event.notify and coming and wait > 0:
+                self._enqueue(event, utcnow() + timedelta(seconds=wait))
             elif event.notify:
                 known = latest.result if latest and not fresh else None
                 self._enqueue(event.with_diagnosis(known, event.incident))
@@ -510,21 +511,19 @@ class Monitor:
     def _count_event(self, event: Event) -> None:
         self.metrics.incident_events.labels(event.kind.value, event.incident.severity.value).inc()
 
-    def _release(self, incident_id: int, diagnosis: dict[str, Any] | None) -> None:
-        event = self._held.pop(incident_id, None)
-        if event is None:
-            return
+    def _release(
+        self, incident_id: int, diagnosis: dict[str, Any] | None, *, send: bool = True
+    ) -> None:
+        """Send the waiting push now, or with `send=False` only write it again."""
         try:
-            incident = self.store.get_incident(incident_id)
-        except KeyError:
-            return
-        self._enqueue(event.with_diagnosis(diagnosis, incident))
-
-    async def _release_later(self, incident_id: int) -> None:
-        await asyncio.sleep(self.config.diagnosis.notify_wait_s)
-        if incident_id in self._held:
-            log.info("diagnosis of #%d not ready; sending the plain alert", incident_id)
-            self._release(incident_id, None)
+            self.outbox.rewrite_held(incident_id, diagnosis, send=send)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            # The row stays as it was saved: it goes out plain when its wait is over. A
+            # repeat of the same failure comes often, and the store already logged why.
+            level = logging.WARNING if send else logging.DEBUG
+            log.log(level, "could not change the waiting push for #%d", incident_id)
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
@@ -902,13 +901,12 @@ def create_app(
         with _storage_may_fail("mark interrupted diagnoses as failed"):
             if db.interrupted_diagnoses():
                 log.info("marked diagnoses interrupted by the last restart as failed")
+        with _storage_may_fail("send the pushes that waited for a diagnosis"):
+            # No answer can come for them any more.
+            db.release_waiting(utcnow())
         try:
             yield
         finally:
-            # Held "opened" pushes live in memory only: queue them plain before stopping,
-            # or a restart inside notify_wait_s would swallow the alert for good.
-            for inc_id in list(monitor._held):
-                monitor._release(inc_id, None)
             tasks += list(monitor._tasks)
             for t in tasks:
                 t.cancel()
@@ -1233,6 +1231,8 @@ def create_app(
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
             )
         resolved = monitor.engine.resolve_by_hand(incident_id, utcnow())
+        # A push still waiting for its diagnosis would say "down" after this.
+        monitor.outbox.drop_held(incident_id)
         # Close the page in on-call tools too; chat channels are not told.
         monitor.outbox.enqueue_resolved(resolved, actor)
         monitor.bus.publish("incident", {"id": incident_id})
@@ -1251,6 +1251,7 @@ def create_app(
         else:
             until = utcnow() + timedelta(hours=body.hours)
             monitor.store.mute_incident(incident_id, until, actor)
+        monitor.outbox.mute_held()
         monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 
@@ -1273,6 +1274,7 @@ def create_app(
     ) -> MuteRecord:
         until = FOREVER if body.forever else utcnow() + timedelta(hours=body.hours)
         monitor.store.set_mute(body.key, until, actor)
+        monitor.outbox.mute_held()
         monitor.bus.publish("incident", {})
         return MuteRecord(key=body.key, until=until, by=actor, forever=body.forever)
 
