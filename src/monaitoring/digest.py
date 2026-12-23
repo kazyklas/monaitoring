@@ -93,7 +93,12 @@ def build(
             disks.append({"path": d.path, "percent": d.percent})
             if d.percent > disk_warn_percent - 10:
                 warnings.append(f"disk {d.path} is {d.percent:.0f}% full")
-        lines.append("Disks: " + ", ".join(f"{d.path} {d.percent:.0f}%" for d in vitals.disks))
+        states = [f"{d.path} {d.percent:.0f}%" for d in vitals.disks]
+        for p in vitals.disk_problems:
+            states.append(f"{p.path} {p.reason}")
+            if p.kind != "waiting":
+                warnings.append(f"disk {p.path} {p.reason}")
+        lines.append("Disks: " + ", ".join(states))
     cert_rows: list[dict[str, Any]] = []
     soonest: tuple[float, str] | None = None
     for target, c in sorted(certs.items()):

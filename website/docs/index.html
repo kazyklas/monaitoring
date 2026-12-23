@@ -598,7 +598,7 @@ links:
               <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> (<code>600</code>) that count as a crash loop.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Container names to skip (fnmatch patterns).</td></tr>
               <tr><td colspan="3"><b>detectors.resources</b></td></tr>
-              <tr><td><code>disks</code></td><td><code>["/"]</code></td><td>Mount points to watch; the state directory is always added.</td></tr>
+              <tr><td><code>disks</code></td><td><code>["/"]</code></td><td>Mount points to watch; the state directory is always added. A path that is not there, cannot be read, or does not answer for 60 s opens an incident (major). The check needs <code>detectors.resources.enabled</code>.</td></tr>
               <tr><td><code>disk_percent</code></td><td><code>90</code></td><td>Disk use that opens an incident.</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>95</code></td><td>Memory use that opens an incident.</td></tr>
               <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>GPU temperature (needs <code>nvidia-smi</code>).</td></tr>
@@ -833,7 +833,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>journal</code></td><td>a unit logs 10 errors in 5 min (a container's lines count by the level in their text), or a line matches a pattern</td><td>15 min without errors</td></tr>
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>containers</code>: the engine</td><td>Docker or Podman answered before and now fails 3 checks in a row (critical, source <code>container-engine</code>)</td><td>it answers again</td></tr>
-              <tr><td><code>resources</code></td><td>a disk over 90 %, memory over 95 %, a GPU over 85 °C, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>)</td><td>back under the threshold (OOM: after 30 min)</td></tr>
+              <tr><td><code>resources</code></td><td>a disk over 90 %, or one that does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), memory over 95 %, a GPU over 85 °C, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>)</td><td>back under the threshold; the disk answers again (OOM: after 30 min)</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
               <tr><td><code>network</code></td><td>no default route, or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
@@ -1657,6 +1657,11 @@ auth:
           <p>Press <b>Reload</b>. If the text says that monaitoring was probably updated, the open page was older than the program; reloading gets the new one. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
+          <h4 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h4>
+          <p><b>Does not answer:</b> monaitoring asked for the free space and got nothing back for 60 s. Usually it is a network drive (NFS, SMB, sshfs) whose server is off or unreachable. Everything else keeps running. The incident closes by itself when the drive answers. A NAS that only needs a few seconds to wake its drives causes no alert. The dashboard keeps showing the last values for the first 60 s, then "does not answer".</p>
+          <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="#settle">quiet time</a>. If you remove a path from the list, restart monaitoring and press <b>Resolve</b> on its incident.</p>
+          <p>An empty mount point that exists but has nothing mounted on it shows the disk below it. monaitoring cannot tell that apart.</p>
+          <p>With some FUSE file systems, a hung drive can hold on to a program that asked it something. monaitoring still shuts down within seconds, but its process may stay in the process list, and <code>systemctl stop</code> may take long, until the drive answers, the FUSE program ends, or you run <code>umount -f</code> on the drive as root.</p>
           <h4>Actions return 401</h4>
           <p>Paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings, or check that your proxy sends the proxy secret and that its address is in <code>trusted_proxies</code>.</p>
           <h4>Resolve returns 409</h4>

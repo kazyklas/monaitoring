@@ -128,7 +128,7 @@ export function Meter({
   return (
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-xs text-fg-2">{label}</span>
+        <span className="min-w-0 text-xs break-words text-fg-2">{label}</span>
         <span className="num text-sm text-fg">
           {display ?? pct(v)}
           {level === "bad" && <span className="ml-1 text-xs text-bad">high</span>}

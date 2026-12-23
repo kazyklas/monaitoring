@@ -726,6 +726,10 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE incidents SET severity=? WHERE id=?", (severity.value, incident_id))
 
+    def set_title(self, incident_id: int, title: str) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET title=? WHERE id=?", (title, incident_id))
+
     def set_user_state(self, incident_id: int, state: UserState | None) -> None:
         with self._tx() as c:
             c.execute(

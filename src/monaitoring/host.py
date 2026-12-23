@@ -20,19 +20,13 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from .disks import WAIT_S, DiskProblem, DiskReader, DiskUsage
 from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
 
 log = logging.getLogger(__name__)
 
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
 NIX_PROFILES = Path("/nix/var/nix/profiles")
-
-
-class DiskUsage(BaseModel):
-    path: str
-    total_bytes: int
-    used_bytes: int
-    percent: float
 
 
 class GpuInfo(BaseModel):
@@ -62,14 +56,21 @@ class Vitals(BaseModel):
     swap_out_per_s: float | None = None
     swap_devices: list[str] = []  # "zram" or the device or file
     pressure: Pressure | None = None  # None: the kernel reports none (no PSI)
+    disk_problems: list[DiskProblem] = []  # watched paths that are not in `disks`
 
 
 class VitalsReader:
     """Keeps the previous /proc/stat sample so CPU percent is over the last interval."""
 
-    def __init__(self, disk_paths: list[str] | None = None, proc: Path = Path("/proc")) -> None:
+    def __init__(
+        self,
+        disk_paths: list[str] | None = None,
+        proc: Path = Path("/proc"),
+        disks: DiskReader | None = None,
+    ) -> None:
         self.proc = proc
-        self.disk_paths = disk_paths or ["/"]
+        # Shared between readers, so that a hung path has one thread and not one per reader.
+        self.disks = disks or DiskReader(disk_paths or ["/"])
         self._last_cpu: tuple[float, float] | None = None
         self._gpu_cache: tuple[float, list[GpuInfo]] | None = None
         self._swap_rate = SwapRate(min_s=5, max_age_s=120)
@@ -101,27 +102,6 @@ class VitalsReader:
             return total, None
         return total, total - avail
 
-    def _disks(self) -> list[DiskUsage]:
-        out: list[DiskUsage] = []
-        for path in self.disk_paths:
-            try:
-                st = os.statvfs(path)
-            except OSError:
-                continue
-            total = st.f_blocks * st.f_frsize
-            free = st.f_bavail * st.f_frsize
-            used = total - st.f_bfree * st.f_frsize
-            denom = used + free
-            out.append(
-                DiskUsage(
-                    path=path,
-                    total_bytes=total,
-                    used_bytes=used,
-                    percent=round(100 * used / denom, 1) if denom else 0.0,
-                )
-            )
-        return out
-
     async def _gpus(self) -> list[GpuInfo]:
         now = time.monotonic()
         if self._gpu_cache and now - self._gpu_cache[0] < 30:
@@ -130,7 +110,8 @@ class VitalsReader:
         self._gpu_cache = (now, gpus)
         return gpus
 
-    async def read(self) -> Vitals:
+    async def read(self, disk_wait_s: float = WAIT_S) -> Vitals:
+        disks, disk_problems = await self.disks.read(disk_wait_s)
         total, used = self._memory()
         try:
             load = os.getloadavg()
@@ -156,7 +137,8 @@ class VitalsReader:
             memory_total_bytes=total,
             memory_used_bytes=used,
             memory_percent=round(100 * used / total, 1) if total and used is not None else None,
-            disks=self._disks(),
+            disks=disks,
+            disk_problems=disk_problems,
             gpus=await self._gpus(),
             uptime_s=uptime,
             last_switch=last_nixos_switch(),

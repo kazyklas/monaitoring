@@ -330,6 +330,8 @@ class Monitor:
                 ResourcesDetector(
                     det.resources,
                     self.disk_paths,
+                    # Its own CPU samples, but the dashboard's disks.
+                    reader=VitalsReader(disks=self.vitals_reader.disks),
                     journal=self.journal,
                     memory_users=lambda: describe_memory_users(containers=self.containers),
                     redact=self.redact,
@@ -635,7 +637,8 @@ class Monitor:
     async def vitals_forever(self, interval_s: float = 15) -> None:
         while True:
             try:
-                self.vitals = await self.vitals_reader.read()
+                # The dashboard shows the last values rather than wait for a slow disk.
+                self.vitals = await self.vitals_reader.read(disk_wait_s=0.5)
                 self.bus.publish("vitals", {})
             except Exception:
                 log.exception("reading vitals failed")

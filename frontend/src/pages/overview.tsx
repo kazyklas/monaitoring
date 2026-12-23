@@ -345,6 +345,12 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
                 sub={`${bytes(d.used_bytes)} of ${bytes(d.total_bytes)}`}
               />
             ))}
+            {(vitals.disk_problems ?? []).map((p) => (
+              <div key={p.path} className="min-w-0 text-xs break-words text-fg-2">
+                <div>Disk {p.path}</div>
+                <div className={cn("mt-0.5", p.kind !== "waiting" && "text-bad")}>{p.reason}</div>
+              </div>
+            ))}
             <Part>
               <Gpus gpus={vitals.gpus} />
             </Part>

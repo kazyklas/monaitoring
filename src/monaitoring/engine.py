@@ -38,6 +38,7 @@ from .models import (
     SignalStatus,
     UserState,
     incident_title,
+    normalise_message,
 )
 from .store import Store, is_storage_error
 
@@ -178,6 +179,7 @@ class Engine:
             or self.store.should_log_signal(incident.id, signal.key, signal)
         ):
             self.store.add_signal(signal, incident.id)
+        incident = self._retitle(incident, signal)
         if signal.severity.rank > incident.severity.rank:
             self.store.raise_severity(incident.id, signal.severity)
             updated = self.store.get_incident(incident.id, signal.ts)
@@ -188,11 +190,23 @@ class Engine:
             return [Event(EventKind.ESCALATED, updated, notify=notify)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
 
+    def _retitle(self, incident: Incident, signal: Signal) -> Incident:
+        """Rename the incident when the thing that opened it now has another problem. A
+        changed number ("91% full", then 92%) is the same problem."""
+        if not signal.retitle or self.store.subjects_of(incident.id)[0][0] != signal.key:
+            return incident
+        title = incident_title(signal.subject, signal.message)
+        if normalise_message(title) == normalise_message(incident.title):
+            return incident
+        self.store.set_title(incident.id, title)
+        return self.store.get_incident(incident.id, signal.ts)
+
     def _reopen(self, incident: Incident, signal: Signal, quiet: bool = False) -> list[Event]:
         now = signal.ts
         self.store.set_state(incident.id, IncidentState.OPEN, now)
         self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
         self.store.add_signal(signal, incident.id)
+        self._retitle(incident, signal)
         flaps = self.store.record_reopen(incident.id, now, self.rules.flap_window_s)
         flapping = flaps >= self.rules.flap_threshold
         newly_flapping = flapping and not incident.flapping

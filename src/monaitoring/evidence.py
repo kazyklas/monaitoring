@@ -111,6 +111,7 @@ def format_vitals(v: Vitals) -> str:
     lines += _format_pressure(v)
     for d in v.disks:
         lines.append(f"disk {d.path}: {d.percent}% used of {d.total_bytes / 2**30:.0f} GiB")
+    lines += [f"disk {p.path}: {p.reason}" for p in v.disk_problems]
     for g in v.gpus:
         lines.append(
             f"gpu {g.name}: {g.temperature_c} C, {g.memory_used_mb}/{g.memory_total_mb} MiB, "
