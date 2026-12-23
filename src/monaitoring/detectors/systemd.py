@@ -4,13 +4,22 @@ The `OnFailure=` hook reports a unit once, when it enters `failed`. It is missed
 monaitoring is down, nothing tells us when the unit is healthy again, and a unit with
 `Restart=always` never reaches `failed` at all. Polling unit state over the system bus
 (read-only calls) closes all three gaps.
+
+The connection can break (D-Bus is restarted) or not be there yet (early boot, a socket that
+appears later). `DbusUnits` therefore connects when it is first asked and again after a
+failure, and `SystemdWatchDetector` tells the user when systemd cannot be asked for long.
 """
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import logging
+import os
+import stat
+import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -22,6 +31,39 @@ from ..store import Store
 log = logging.getLogger(__name__)
 
 HEALTHY_STATES = {"active", "inactive"}
+UNKNOWN = "unknown"  # unit_state(): systemd could not be asked
+
+CALL_TIMEOUT_S = 10  # connecting and every call: a bus that never answers must not stall us
+MAX_BACKOFF_S = 60
+BLIND_AFTER_S = 300  # this long without an answer from systemd opens an incident
+SYSTEMD_RUNTIME = "/run/systemd/system"  # exists when systemd runs this host (sd_booted)
+
+# D-Bus error replies that mean the question never got an answer from systemd.
+NO_SYSTEMD_ERRORS = {
+    "org.freedesktop.DBus.Error.ServiceUnknown",
+    "org.freedesktop.DBus.Error.NameHasNoOwner",
+}
+UNANSWERED_ERRORS = NO_SYSTEMD_ERRORS | {
+    f"org.freedesktop.DBus.Error.{name}"
+    for name in (
+        "NoReply",
+        "Disconnected",
+        "NoServer",
+        "Timeout",
+        "TimedOut",
+        "AccessDenied",
+        "LimitsExceeded",
+    )
+}
+
+
+class SystemdUnavailable(Exception):
+    """systemd could not be asked: no bus, a broken connection or no answer."""
+
+
+class SystemdError(RuntimeError):
+    """systemd answered with an error, for example for a unit it does not know."""
+
 
 # Never reported, whatever `ignore_units` says: monaitoring's own hook. A failed report
 # (monaitoring down or restarting) is not the user's problem, and the unit it was about is
@@ -82,9 +124,28 @@ class UnitInfo:
 
 class UnitSource(Protocol):
     async def unit_state(self, unit: str) -> str | None:
-        """ActiveState of a unit, or None if it cannot be determined."""
+        """ActiveState of a unit, UNKNOWN if systemd could not be asked, or None if systemd
+        answered with an error."""
 
-    async def list_services(self) -> list[UnitInfo]: ...
+    async def list_services(self) -> list[UnitInfo]:
+        """Raises SystemdUnavailable if systemd could not be asked."""
+
+
+def _has_bus_socket() -> bool:
+    """False when there is nothing to connect to, as on a host without D-Bus."""
+    address = os.environ.get("DBUS_SYSTEM_BUS_ADDRESS") or (
+        "unix:path=/var/run/dbus/system_bus_socket"
+    )
+    if not address.startswith("unix:path="):
+        return True
+    path = address.removeprefix("unix:path=").split(",")[0].split(";")[0]
+    try:
+        # Docker creates a directory where a mounted socket is missing on the host.
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 class DbusUnits:
@@ -94,23 +155,82 @@ class DbusUnits:
     DEST = "org.freedesktop.systemd1"
     PATH = "/org/freedesktop/systemd1"
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._bus: Any = None
+        self._connecting = asyncio.Lock()  # callers that fail together share one reconnect
+        self._clock = clock
+        self._delay = 0.0
+        self._retry_at = 0.0
+        self._error = ""  # why the last attempt failed; empty while it works
+        self._had_socket = False
+        self._no_systemd = False  # the bus says nobody is systemd
+        self.seen = False  # systemd has answered at least once since the start
 
-    @classmethod
-    async def connect(cls) -> DbusUnits | None:
-        """Return a connected source, or None when there is no usable system bus."""
-        try:
-            from dbus_fast import BusType
-            from dbus_fast.aio import MessageBus
+    @property
+    def expected(self) -> bool:
+        """Should systemd be there? False on a host without D-Bus or without systemd. A
+        container sees no SYSTEMD_RUNTIME, so there the bus socket has to tell."""
+        booted = os.path.isdir(SYSTEMD_RUNTIME)
+        return self.seen or booted or (self._had_socket and not self._no_systemd)
 
-            self = cls()
-            self._bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-            await self._call(cls.PATH, cls.MANAGER, "ListUnits")  # fails if systemd is absent
-            return self
-        except Exception as exc:
-            log.warning("systemd D-Bus unavailable (%s: %s)", type(exc).__name__, exc)
-            return None
+    def close(self) -> None:
+        if self._bus is not None:
+            self._bus.disconnect()
+            self._bus = None
+
+    async def _new_bus(self) -> Any:
+        from dbus_fast import BusType
+        from dbus_fast.aio import MessageBus
+
+        bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+        # A bus that goes away while nothing is being asked leaves its error in a future that
+        # nobody reads, and asyncio logs that as an ERROR with a traceback.
+        lost = getattr(bus, "_disconnect_future", None)
+        if lost is not None:
+            lost.add_done_callback(lambda f: f.cancelled() or f.exception())
+        return bus
+
+    async def _connection(self) -> Any:
+        from dbus_fast.errors import DBusFastError
+
+        async with self._connecting:
+            if self._bus is not None:
+                if self._bus.connected:
+                    return self._bus
+                self.close()
+            if self._clock() < self._retry_at:
+                raise SystemdUnavailable(self._error)
+            self._had_socket = self._had_socket or _has_bus_socket()
+            try:
+                async with asyncio.timeout(CALL_TIMEOUT_S):
+                    self._bus = await self._new_bus()
+            except (OSError, EOFError, DBusFastError) as exc:  # TimeoutError is an OSError
+                self._back_off()
+                raise self._failed(f"{type(exc).__name__}: {exc}") from exc
+            return self._bus
+
+    def _back_off(self) -> None:
+        self._delay = min(MAX_BACKOFF_S, max(1.0, self._delay * 2))
+        self._retry_at = self._clock() + self._delay
+
+    def _failed(self, why: str) -> SystemdUnavailable:
+        if not self._error:
+            log.warning("systemd D-Bus unavailable (%s)", why)
+        self._error = why
+        return SystemdUnavailable(why)
+
+    def _answered(self) -> None:
+        if self._error:
+            log.info("systemd D-Bus is back")
+        self._error, self._delay, self._retry_at = "", 0.0, 0.0
+        self.seen, self._no_systemd = True, False
+
+    def _drop(self, bus: Any) -> bool:
+        """Forget a broken connection. False if another caller did that already."""
+        if bus is not self._bus:
+            return False
+        self.close()
+        return True
 
     async def _call(
         self,
@@ -122,20 +242,54 @@ class DbusUnits:
     ) -> list[object]:
         from dbus_fast import Message, MessageType
 
-        assert self._bus is not None
-        reply = await self._bus.call(
-            Message(
-                destination=self.DEST,
-                path=path,
-                interface=interface,
-                member=member,
-                signature=signature,
-                body=body or [],
-            )
-        )
-        if reply is None or reply.message_type is MessageType.ERROR:
-            raise RuntimeError(f"{member}: {reply.error_name if reply else 'no reply'}")
-        return list(reply.body)
+        for retry in (False, True):
+            bus = await self._connection()
+            error: Exception | None = None
+            reply = None
+            try:
+                async with asyncio.timeout(CALL_TIMEOUT_S):
+                    reply = await bus.call(
+                        Message(
+                            destination=self.DEST,
+                            path=path,
+                            interface=interface,
+                            member=member,
+                            signature=signature,
+                            body=body or [],
+                        )
+                    )
+            except TimeoutError as exc:
+                # Not repeated: that would double the wait. The next caller starts afresh.
+                if self._drop(bus):
+                    self._back_off()
+                raise self._failed(f"{member}: no answer in {CALL_TIMEOUT_S} s") from exc
+            except (OSError, EOFError) as exc:
+                error = exc
+            except Exception as exc:
+                if bus.connected:
+                    raise
+                error = exc
+            if reply is None:  # the connection broke under the call
+                if self._drop(bus) and retry:
+                    self._back_off()
+                if retry:
+                    why = type(error).__name__ if error else "connection closed"
+                    raise self._failed(f"{member}: {why}") from error
+                continue
+            if reply.message_type is not MessageType.ERROR:
+                self._answered()
+                return list(reply.body)
+            name = str(reply.error_name)
+            if name in UNANSWERED_ERRORS or name.startswith("org.freedesktop.DBus.Error.Spawn."):
+                self._no_systemd = name in NO_SYSTEMD_ERRORS
+                raise self._failed(f"{member}: {name}")
+            self._answered()
+            raise SystemdError(f"{member}: {name}")
+        raise AssertionError("unreachable")
+
+    async def ping(self) -> None:
+        """One cheap question, the same one the scan depends on."""
+        await self._call(self.PATH, self.MANAGER, "ListUnits")
 
     async def _get(self, path: str, interface: str, prop: str) -> object:
         [variant] = await self._call(
@@ -147,7 +301,9 @@ class DbusUnits:
         try:
             [path] = await self._call(self.PATH, self.MANAGER, "LoadUnit", "s", [unit])
             state = await self._get(str(path), "org.freedesktop.systemd1.Unit", "ActiveState")
-        except Exception:
+        except SystemdUnavailable:
+            return UNKNOWN
+        except SystemdError:
             return None
         return str(state)
 
@@ -161,13 +317,13 @@ class DbusUnits:
                     [props] = await self._call(
                         str(path), "org.freedesktop.DBus.Properties", "GetAll", "s", [interface]
                     )
-                except RuntimeError:
+                except SystemdError:
                     continue  # e.g. no Service interface on a .timer
                 for key in keys:
                     if key in props:  # type: ignore[operator]
                         out[key] = _plain(props[key].value)  # type: ignore[index]
             return out
-        except Exception:
+        except (SystemdUnavailable, SystemdError):
             return None
 
     async def list_services(self) -> list[UnitInfo]:
@@ -183,8 +339,8 @@ class DbusUnits:
                     restarts = int(
                         await self._get(path, "org.freedesktop.systemd1.Service", "NRestarts")  # type: ignore[call-overload]
                     )
-                except Exception:
-                    restarts = None
+                except (SystemdError, TypeError, ValueError):
+                    restarts = None  # SystemdUnavailable ends the scan: no half answers
             out.append(UnitInfo(name, active, sub, restarts))
         return out
 
@@ -204,6 +360,8 @@ class UnitRecoveryDetector:
         now = utcnow()
         for _incident_id, _key, unit in self.store.active_failing_keys("systemd:"):
             state = await self.source.unit_state(unit)
+            if state == UNKNOWN:
+                break  # systemd cannot be asked: everything stays as it is
             if state in HEALTHY_STATES:
                 signals.append(
                     Signal(
@@ -240,6 +398,10 @@ class UnitScanDetector:
         # The first successful scan after start is a baseline: units failed before we were
         # watching are summarised in one push (see Engine), not announced one by one.
         self._first_scan = True
+        self._first_try: float | None = None
+        self._missed = False  # systemd could not be asked since the last good scan
+        # Units that restarted while we could not look: no "ok" until a window has passed.
+        self._hold_ok: dict[str, datetime] = {}
         self.looping: set[str] = set()  # units the last scan found crash-looping
 
     def _ignored(self, unit: str) -> bool:
@@ -251,8 +413,18 @@ class UnitScanDetector:
         looping: dict[str, str] = {}
         signals: list[Signal] = []
         seen: set[str] = set()
-        units = await self.source.list_services()  # a failed call is not the baseline
-        baseline, self._first_scan = self._first_scan, False
+        if self._first_try is None:
+            self._first_try = time.monotonic()
+        try:
+            units = await self.source.list_services()  # a failed call is not the baseline
+        except SystemdUnavailable:
+            self._missed = True
+            self.looping = set()  # not known now, so a resolve by hand is allowed
+            return []
+        # After a long blind start "already failed when monaitoring started" may not be true.
+        baseline = self._first_scan and time.monotonic() - self._first_try < BLIND_AFTER_S
+        self._first_scan = False
+        missed, self._missed = self._missed, False
         for unit in units:
             if self._ignored(unit.name):
                 continue
@@ -271,6 +443,9 @@ class UnitScanDetector:
                         baseline=baseline,
                     )
                 )
+            old = self._history.get(unit.name)
+            if missed and old and unit.n_restarts is not None and unit.n_restarts > old[-1][1]:
+                self._hold_ok[unit.name] = now + window
             if self._is_looping(unit, now, window):
                 looping[unit.name] = "restarting repeatedly"
         self.looping = set(looping)
@@ -293,7 +468,7 @@ class UnitScanDetector:
         ]
         # Report ok for units we reported earlier (also after a restart of monaitoring).
         for _incident_id, _key, name in self.store.active_failing_keys(f"{self.RESTART_SOURCE}:"):
-            if name not in looping:
+            if name not in looping and self._hold_ok.get(name, now) <= now:
                 signals.append(
                     Signal(
                         source=self.RESTART_SOURCE,
@@ -325,3 +500,66 @@ class UnitScanDetector:
     def _delta(self, name: str) -> int:
         history = self._history.get(name)
         return history[-1][1] - history[0][1] if history else 0
+
+
+class WatchedSource(UnitSource, Protocol):
+    seen: bool
+    expected: bool
+
+    async def ping(self) -> None: ...
+
+
+class SystemdWatchDetector:
+    """Opens "monaitoring cannot see systemd" when systemd has not answered for 5 minutes.
+
+    It also ends the expiry of unit reports: while systemd has never answered, nothing can
+    tell when a reported unit is healthy again, so reports expire (`ttl`). Once it has, open
+    incidents wait for the connection to come back.
+    """
+
+    name = "systemd-watch"
+    SOURCE = "monaitoring"
+    interval_s: float = 30
+
+    def __init__(
+        self,
+        source: WatchedSource,
+        ttl: dict[str, int],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.source = source
+        self.ttl = ttl
+        self._clock = clock
+        self._blind_since: float | None = None
+
+    async def check(self) -> list[Signal]:
+        error = ""
+        try:
+            await self.source.ping()
+        except (SystemdUnavailable, SystemdError) as exc:
+            error = str(exc)
+        if self.source.seen:
+            self.ttl.pop("systemd:", None)
+        if not error:
+            self._blind_since = None
+            status, message = SignalStatus.OK, "systemd answers again"
+        elif not self.source.expected:
+            self._blind_since = None
+            return []  # a host without systemd
+        else:
+            now = self._clock()
+            if self._blind_since is None:
+                self._blind_since = now
+            if now - self._blind_since < BLIND_AFTER_S:
+                return []
+            status, message = SignalStatus.FAILING, "monaitoring cannot see systemd"
+        return [
+            Signal(
+                source=self.SOURCE,
+                subject="systemd",
+                status=status,
+                message=message,
+                severity=Severity.MAJOR,
+                details={"error": error} if error else {},
+            )
+        ]

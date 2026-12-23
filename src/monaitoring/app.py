@@ -38,6 +38,7 @@ from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
 from .detectors.systemd import (
     DbusUnits,
+    SystemdWatchDetector,
     UnitRecoveryDetector,
     UnitScanDetector,
     UnitSource,
@@ -326,11 +327,18 @@ class Monitor:
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(ContainerDetector(det.containers, self.containers, self.store))
+        # "Cannot see systemd" is reported again on every check while true. If nothing checks
+        # any more (detector switched off, the bus socket taken away), it closes quietly.
+        self.engine.ttl[f"{SystemdWatchDetector.SOURCE}:systemd"] = FALLBACK_SYSTEMD_TTL_S
         if det.systemd.enabled and self.units is not None:
+            if hasattr(self.units, "ping"):  # a source that connects, and can lose systemd
+                # Until systemd answers we cannot see a unit come back: let reports expire.
+                self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
+                self.detectors.append(SystemdWatchDetector(self.units, self.engine.ttl))  # type: ignore[arg-type]
             self.detectors.append(UnitRecoveryDetector(self.units, self.store, det.systemd))
             self.unit_scan = UnitScanDetector(self.units, self.store, det.systemd)
             self.detectors.append(self.unit_scan)
-        elif det.systemd.enabled:
+        elif det.systemd.enabled:  # only without background tasks (tests)
             # Without D-Bus we cannot see a unit come back, so let reports expire.
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
@@ -855,7 +863,7 @@ def create_app(
         db = store or Store(config.server.state_dir / "monaitoring.db")
         source = units
         if source is None and start_background and config.detectors.systemd.enabled:
-            source = await DbusUnits.connect()
+            source = DbusUnits()  # connects when first asked, so it never delays the start
         monitor = Monitor(config, db, client, source, told)
         app.state.monitor = monitor
         # Before anything is sent or served: titles and waiting pushes of an older version.
@@ -909,6 +917,8 @@ def create_app(
                     await t
             if http_client is None:
                 await client.aclose()
+            if isinstance(source, DbusUnits):
+                source.close()
             if monitor.containers is not None:
                 await monitor.containers.aclose()
             if monitor._images_client is not None:
