@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -18,19 +20,23 @@ from typing import Any
 
 import pytest
 
-from monaitoring import host
+from monaitoring import app as app_module
+from monaitoring import detectors as detectors_module
+from monaitoring import host, settle
+from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, NotifyRules, ServerConfig
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.detectors import journal as journal_module
 from monaitoring.detectors import resources as resources_module
+from monaitoring.detectors import run_periodic
 from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.journalwatch import JournalWatchDetector, LogRead
 from monaitoring.detectors.resources import ResourcesDetector
 from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector
 from monaitoring.host import Journal, JournalError, Vitals
-from monaitoring.models import Signal, SignalStatus
+from monaitoring.models import Signal, SignalStatus, earlier_note, without_earlier_note
 from monaitoring.store import Store
 from monaitoring.tools import ToolBox, ToolError
 
@@ -702,3 +708,466 @@ async def test_a_dead_log_costs_one_read_per_check() -> None:
         checks.append(len(asked) - before)
         clock["now"] += 30
     assert set(checks) == {1}
+
+
+# -- going on after a stop -------------------------------------------------------------------
+
+# Filters the lines of a file the way the queries of the detectors need it.
+FILTERING = """
+import re
+opts = dict(a[2:].split("=", 1) for a in args if a.startswith("--") and "=" in a)
+matches = [a.split("=", 1) for a in args if not a.startswith("--")]
+found = []
+for line in open({lines!r}):
+    row = json.loads(line)
+    ts = int(row["__REALTIME_TIMESTAMP"]) / 1e6
+    if ts < int(opts["since"][1:]) or ("until" in opts and ts > int(opts["until"][1:])):
+        continue
+    if "priority" in opts and int(row["PRIORITY"]) > int(opts["priority"]):
+        continue
+    if "grep" in opts and not re.search(opts["grep"], row["MESSAGE"], re.I):
+        continue
+    if any(row.get(k) != v for k, v in matches):
+        continue
+    found.append(line)
+sys.stdout.write("".join(reversed(found[-int(opts["lines"]):])))
+"""
+
+BOOT = "11111111-1111-1111-1111-111111111111"
+OTHER_BOOT = "22222222-2222-2222-2222-222222222222"
+
+
+class Host:
+    """A computer with a log, and monaitoring on it with one database, started and stopped."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.lines = tmp_path / "lines"
+        self.lines.write_text("")
+        exe = script(tmp_path, FILTERING.replace("{lines!r}", repr(str(self.lines))))
+        monkeypatch.setattr(
+            host.shutil, "which", lambda name: exe if name == "journalctl" else None
+        )
+        self.clock = Clock(monkeypatch)
+        monkeypatch.setattr(app_module, "utcnow", lambda: self.clock.now)
+        self.proc = settle.PROC_DIR  # an empty folder of this test (conftest)
+        self.boot(BOOT, START - timedelta(days=1))
+        self.path = tmp_path / "monaitoring.db"
+        self.config = Config(
+            server=ServerConfig(state_dir=tmp_path / "state"),
+            detectors={
+                "resources": {"disk_percent": 100, "memory_percent": 100},
+                "journal": {},
+            },
+        )
+        self.monitor: Monitor
+        self._app: Any = None
+
+    def boot(self, ident: str, when: datetime) -> None:
+        folder = self.proc / "sys/kernel/random"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "boot_id").write_text(ident + "\n")
+        (self.proc / "stat").write_text(f"btime {int(when.timestamp())}\n")
+
+    def log(
+        self,
+        minutes: float,
+        message: str,
+        unit: str = "",
+        transport: str = "kernel",
+        priority: int = 3,
+    ) -> None:
+        row = {
+            "_SYSTEMD_UNIT": unit,
+            "_TRANSPORT": transport,
+            "PRIORITY": str(priority),
+            "MESSAGE": message,
+            "__REALTIME_TIMESTAMP": str(int(at(minutes).timestamp() * 1_000_000)),
+        }
+        with self.lines.open("a") as f:
+            f.write(json.dumps(row) + "\n")
+
+    async def start(self, minutes: float) -> None:
+        self.clock.now = at(minutes)
+        app = create_app(self.config, start_background=False, store=Store(self.path))
+        self._app = app.router.lifespan_context(app)
+        await self._app.__aenter__()
+        self.monitor = app.state.monitor
+
+    async def stop(self, minutes: float) -> None:
+        self.clock.now = at(minutes)
+        await self._app.__aexit__(None, None, None)
+
+    async def check(self, minutes: float) -> list[Signal]:
+        """One round of the detectors that read the log, as `run_periodic` does it."""
+        self.clock.now = at(minutes)
+        out: list[Signal] = []
+        for detector in self.monitor.detectors:
+            if not isinstance(detector, JournalDetector | ResourcesDetector):
+                continue
+            signals = await detector.check()
+            for signal in signals:
+                await self.monitor.emit(signal)
+            if handed_over := getattr(detector, "handed_over", None):
+                handed_over()
+            out += [
+                s
+                for s in signals
+                if s.source in ("journal", "oom") and s.status is SignalStatus.FAILING
+            ]
+        return out
+
+    def incidents(self) -> list[tuple[int, str]]:
+        return sorted(
+            (i.id, i.title)
+            for i in self.monitor.store.list_incidents()
+            if i.title.startswith(("kernel:", "postgres:", "app.service:"))
+        )
+
+
+@pytest.fixture
+def computer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Host:
+    return Host(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("clean", [True, False])
+async def test_a_line_of_the_time_of_the_stop_is_reported_once(computer: Host, clean: bool) -> None:
+    await computer.start(0)
+    computer.log(-0.5, "I/O error on sda")
+    [seen] = await computer.check(0)
+    if clean:
+        await computer.stop(0.2)
+    computer.log(2, "I/O error on sdb")  # while it is stopped
+    await computer.start(10)  # without a stop: after a crash
+    [late] = await computer.check(10)
+    assert late.details["line"] == "I/O error on sdb"
+    assert await computer.check(11) == []
+    computer.log(12, "I/O error on sdc")
+    [new] = await computer.check(12)
+    assert new.message == "logged 'I/O error'"
+    # Twice in a row.
+    await computer.stop(12.2)
+    await computer.start(13)
+    await computer.stop(13.1)
+    await computer.start(14)
+    assert await computer.check(14) == []
+    await computer.stop(15)
+
+
+async def test_a_stop_before_the_first_check_loses_nothing(computer: Host) -> None:
+    await computer.start(0)
+    computer.log(-0.2, "I/O error on sda")
+    await computer.stop(0.05)
+    await computer.start(10)
+    [signal] = await computer.check(10)
+    assert signal.details["line"] == "I/O error on sda"
+    await computer.stop(11)
+
+
+async def test_the_ai_gets_the_log_around_a_line_from_before_the_start(computer: Host) -> None:
+    await computer.start(0)
+    await computer.check(0)
+    await computer.stop(0.1)
+    computer.log(1, "ata1: link is slow to respond")
+    computer.log(2, "I/O error on sda")
+    computer.log(2, "Out of memory: Killed process 1 (postgres) total-vm:2kB")
+    await computer.start(45)
+    signals = await computer.check(45)
+    assert {s.details["logged_at"] for s in signals} == {at(2).isoformat()}
+    for incident_id, _ in computer.incidents():
+        incident = computer.monitor.store.get_incident(incident_id, at(45))
+        parts = await computer.monitor.collector.collect(incident, at(46))
+        assert "ata1: link is slow" in parts["host_errors"]
+    await computer.stop(47)
+
+
+async def test_a_resolved_line_does_not_come_back(computer: Host) -> None:
+    await computer.start(0)
+    computer.log(-0.5, "I/O error on sda")
+    await computer.check(0)
+    [(incident_id, _)] = computer.incidents()
+    computer.monitor.engine.resolve_by_hand(incident_id, at(0))
+    await computer.stop(0.1)
+    await computer.start(0.3)
+    assert await computer.check(0.3) == []
+    await computer.stop(1)
+
+
+@pytest.mark.parametrize(
+    ("ident", "clean", "read"),
+    [
+        (BOOT, True, True),  # monaitoring was restarted
+        (BOOT, False, True),  # it crashed
+        (OTHER_BOOT, True, False),  # the computer was shut down
+        (OTHER_BOOT, False, True),  # the computer crashed or lost its power
+    ],
+)
+async def test_what_is_read_after_a_stop_and_a_boot(
+    computer: Host, ident: str, clean: bool, read: bool
+) -> None:
+    await computer.start(0)
+    await computer.check(0)
+    if clean:
+        await computer.stop(0.2)
+    computer.log(0.5, "I/O error on sda")  # the last lines before the computer went down
+    computer.boot(ident, at(0.7) if ident != BOOT else START - timedelta(days=1))
+    await computer.start(1.2)  # less than one interval after those lines
+    assert len(await computer.check(1.2)) == read
+    await computer.stop(2)
+
+
+@pytest.mark.parametrize("boot_time_known", [True, False])
+async def test_a_quick_reboot_reads_nothing_of_the_shutdown(
+    computer: Host, boot_time_known: bool
+) -> None:
+    await computer.start(0)
+    computer.log(-0.5, "I/O error on seen")
+    await computer.check(0)
+    computer.log(0.05, "I/O error on stopping")  # after the last check, before the stop
+    await computer.stop(0.1)
+    computer.log(0.15, "I/O error on shutdown")
+    computer.boot(OTHER_BOOT, at(0.4))  # 20 s after the shutdown began
+    if not boot_time_known:
+        (computer.proc / "stat").unlink()
+    computer.log(0.45, "I/O error on boot")
+    await computer.start(0.5)
+    [signal] = await computer.check(0.5)
+    # Without a boot time it is one interval back, as at any start.
+    expected = "boot" if boot_time_known else "seen"
+    assert signal.details["line"] == f"I/O error on {expected}"
+    await computer.stop(1)
+
+
+@pytest.mark.parametrize(("start_s", "boot_s"), [(2, 900), (10, 900), (40, 900), (10, 2700)])
+async def test_a_line_from_before_a_crash_is_told_after_the_quiet_time(
+    computer: Host, start_s: int, boot_s: int
+) -> None:
+    # The defaults are boot_s 900 and quiet_s 900. monaitoring starts `start_s` after the boot.
+    computer.config.settle.boot_s = boot_s
+    await computer.start(0)
+    await computer.check(0)
+    computer.log(0.5, "I/O error on sda")
+    computer.log(0.5, "Out of memory: Killed process 1 (postgres) total-vm:2kB")
+    # Then the power is cut.
+    computer.boot(OTHER_BOOT, at(2))
+    start = 2 + start_s / 60
+    await computer.start(start)
+    told: list[tuple[float, tuple[str, ...]]] = []
+    for tick in range(0, boot_s + 121, 15):  # a sweep every 15 s, a check every 60 s
+        now = start + tick / 60
+        if tick % 60 == 0:  # the check comes first when both are due
+            await computer.check(now)
+        computer.clock.now = at(now)
+        told += [
+            (now, event.subjects)
+            for event in computer.monitor.engine.sweep(at(now))
+            if event.kind is EventKind.BASELINE
+        ]
+    [(when, subjects)] = told
+    assert 0 <= when - (2 + boot_s / 60) < 0.5 and set(subjects) == {"kernel", "postgres"}
+    await computer.stop(start + boot_s / 60 + 3)
+
+
+async def test_only_an_hour_is_read_after_a_long_stop(
+    computer: Host, caplog: pytest.LogCaptureFixture
+) -> None:
+    await computer.start(0)
+    await computer.check(0)
+    await computer.stop(0.2)
+    computer.log(10, "I/O error on sda")
+    computer.log(150, "Out of memory: Killed process 1 (postgres) total-vm:2kB")
+    await computer.start(180)
+    with caplog.at_level(logging.WARNING):
+        signals = await computer.check(180)
+    assert {s.subject for s in signals} == {"postgres"}
+    assert caplog.text.count("leaving out") == 4  # one for each read
+    resources = next(d for d in computer.monitor.detectors if isinstance(d, ResourcesDetector))
+    assert not resources._kernel_read.lost  # nothing failed
+    await computer.stop(181)
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        "not json",
+        "[1]",
+        '{"boot": null}',
+        '{"boot": "x", "stopped": false, "reads": 5}',
+        '{"boot": "x", "stopped": false, "reads": {"patterns": ["yesterday", 0]}}',
+        '{"boot": "x", "stopped": false, "reads": {"patterns": ["2999-01-01T00:00:00+00:00", 0]}}',
+        '{"boot": "x", "stopped": false, "reads": {"patterns": ["2026-01-01T00:00:00", 0]}}',
+        '{"boot": "x", "stopped": false, "reads": {"patterns":'
+        ' ["2026-01-01T00:00:00+00:00", 99999999999999999999]}}',
+    ],
+)
+async def test_a_broken_or_future_position_starts_as_today(computer: Host, saved: str) -> None:
+    Store(computer.path).set_meta("log_position", saved)
+    computer.log(-5, "I/O error on sda")
+    computer.log(-0.5, "I/O error on sdb")
+    await computer.start(0)
+    [signal] = await computer.check(0)
+    assert signal.details["line"] == "I/O error on sdb"
+    await computer.stop(1)
+
+
+@pytest.mark.parametrize(("spread", "messages"), [(True, []), (False, ["12 errors in 5 min"])])
+async def test_old_error_lines_count_at_their_own_time(
+    computer: Host, spread: bool, messages: list[str]
+) -> None:
+    await computer.start(0)
+    await computer.check(0)
+    await computer.stop(0.1)
+    for i in range(12):
+        minute = (1 if i < 6 else 21) if spread else 1 + i / 20
+        computer.log(minute, "boom", unit="app.service", transport="stdout")
+    await computer.start(22)
+    found = [s.message for s in await computer.check(22)]
+    assert [m.split(" at ")[0] for m in found] == messages
+    await computer.stop(23)
+
+
+async def test_a_kill_during_the_stop_is_reported_once(computer: Host) -> None:
+    await computer.start(0)
+    await computer.check(0)
+    await computer.stop(0.1)
+    computer.log(2, "Out of memory: Killed process 1 (postgres) total-vm:2kB")
+    await computer.start(5)
+    [kill] = await computer.check(5)
+    assert kill.message == (
+        f"out of memory: kernel killed postgres at {at(2).astimezone():%H:%M},"
+        " before monaitoring started again"
+    )
+    assert await computer.check(6) == []
+    await computer.stop(6.1)
+    await computer.start(7)
+    assert await computer.check(7) == []
+    await computer.stop(8)
+
+
+async def test_the_text_says_when_and_an_open_incident_is_not_renamed(computer: Host) -> None:
+    Store(computer.path).start_learning(START - timedelta(days=2))  # it is over
+    await computer.start(0)
+    await computer.check(0)
+    await computer.stop(0.1)
+    computer.log(2, "I/O error on sda")
+    for i in range(12):
+        computer.log(3 + i / 60, "boom", unit="app.service", transport="stdout")
+    await computer.start(5)
+    await computer.check(5)
+    then = f" at {at(2).astimezone():%H:%M}, before monaitoring started again"
+    later = f" at {at(3).astimezone():%H:%M}, before monaitoring started again"
+    titles = sorted(title for _, title in computer.incidents())
+    assert titles == [
+        f'app.service: 12 new errors in 5 min{later}: "boom"',
+        f"kernel: logged 'I/O error'{then}",
+    ]
+    opened = computer.incidents()
+    computer.log(6, "I/O error on sda")
+    for i in range(12):
+        computer.log(6 + i / 60, "boom", unit="app.service", transport="stdout")
+    signals = await computer.check(7)
+    assert sorted(s.message for s in signals) == [
+        '12 new errors in 5 min: "boom"',
+        "logged 'I/O error'",
+    ]
+    assert computer.incidents() == opened  # no new incident, no new name
+    for incident_id, _ in opened:
+        assert len(computer.monitor.store.signals_for(incident_id)) == 1  # no new history line
+    await computer.stop(8)
+
+
+async def test_a_problem_that_comes_back_does_not_keep_the_old_time(computer: Host) -> None:
+    await computer.start(0)
+    await computer.check(0)
+    await computer.stop(0.1)
+    computer.log(2, "I/O error on sda")
+    await computer.start(5)
+    await computer.check(5)
+    for minute in range(6, 22):
+        await computer.check(minute)  # quiet for 15 min: recovered
+    computer.log(22, "I/O error on sda")
+    await computer.check(22)
+    [(_, title)] = computer.incidents()
+    assert title == "kernel: logged 'I/O error'"
+    await computer.stop(23)
+
+
+@pytest.mark.parametrize(
+    ("then", "now", "text"),
+    [
+        (datetime(2026, 12, 22, 3, 12), datetime(2026, 12, 22, 3, 20), " at 03:12,"),
+        (datetime(2026, 12, 22, 23, 58), datetime(2026, 12, 23, 0, 3), " at 22 Dec 23:58,"),
+        (datetime(2026, 12, 2, 0, 1), datetime(2026, 12, 3, 9, 0), " at 2 Dec 00:01,"),
+    ],
+)
+def test_the_time_in_the_text(then: datetime, now: datetime, text: str) -> None:
+    note = earlier_note(then.astimezone(), now.astimezone())
+    assert note == f"{text} before monaitoring started again"
+    assert without_earlier_note(f"logged 'x'{note}") == "logged 'x'"
+
+
+async def test_a_quiet_log_is_written_seldom_and_a_full_disk_stops_no_check(
+    computer: Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    writes: list[str] = []
+    real = Store.set_meta
+
+    def counting(store: Store, name: str, value: str) -> None:
+        if name == "log_position":
+            writes.append(value)
+        real(store, name, value)
+
+    monkeypatch.setattr(Store, "set_meta", counting)
+    await computer.start(0)
+    for minute in range(60):
+        await computer.check(minute)
+    assert len(writes) <= 7
+    computer.log(59.5, "I/O error on sda")
+    before = len(writes)
+    await computer.check(59.5)
+    assert len(writes) == before + 1  # new lines: at once, and once for both reads
+
+    def full(store: Store, name: str, value: str) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(Store, "set_meta", full)
+    with caplog.at_level(logging.WARNING):
+        for minute in range(75, 90):
+            await computer.check(minute)
+        computer.log(90, "I/O error on sdb")
+        assert len(await computer.check(90)) == 1
+        await computer.stop(91)  # and it does not stop the shutdown
+    assert caplog.text.count("could not be saved") == 1
+
+
+async def test_only_what_the_engine_took_is_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Once:
+        name, interval_s = "once", 1000.0
+        confirmed = 0
+
+        async def check(self) -> list[Signal]:
+            return [Signal(source="a", subject="b", status=SignalStatus.FAILING)]
+
+        def handed_over(self) -> None:
+            self.confirmed += 1
+
+    async def run(emit: Callable[[Signal], Any]) -> int:
+        detector, done = Once(), asyncio.Event()
+
+        async def sleep(seconds: float) -> None:
+            done.set()
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(detectors_module.asyncio, "sleep", sleep)
+        with pytest.raises(asyncio.CancelledError):
+            await run_periodic(detector, emit)
+        assert done.is_set()
+        return detector.confirmed
+
+    async def taken(signal: Signal) -> None:
+        return
+
+    async def refused(signal: Signal) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    assert await run(taken) == 1
+    assert await run(refused) == 0

@@ -217,9 +217,42 @@ _WS = re.compile(r"\s+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
+# What a message says about a log line that was written before this start of monaitoring.
+_BEFORE_START = ", before monaitoring started again"
+_EARLIER = re.compile(r" at (?:\d{1,2} [A-Z][a-z]{2} )?\d{2}:\d{2}" + _BEFORE_START)
+
+
+def earlier_note(logged: datetime, now: datetime) -> str:
+    """When a line was written, in the local time of the server; with the date in front when
+    that was another day."""
+    then = logged.astimezone()
+    day = "" if then.date() == now.astimezone().date() else f"{then.day} {then:%b} "
+    return f" at {day}{then:%H:%M}{_BEFORE_START}"
+
+
+def has_earlier_note(message: str) -> bool:
+    return _EARLIER.search(message) is not None
+
+
+def waits_for_summary(incident: Incident) -> bool:
+    """Logged before this start (a crash) and nobody has heard of it yet: it is not over
+    before the summary after the boot has told of it, however late that comes."""
+    return (
+        incident.user_state is None
+        and not incident.muted
+        and incident.severity is not Severity.INFO
+        and has_earlier_note(incident.title)
+    )
+
+
+def without_earlier_note(message: str) -> str:
+    """The message as it reads for a line that is new: the same problem, so no news."""
+    return _EARLIER.sub("", message)
+
+
 def normalise_message(message: str) -> str:
     """Strip timestamps, IDs and numbers so repeated failures read the same in history."""
-    text = _TS.sub("", message)
+    text = _TS.sub("", without_earlier_note(message))
     text = _HEX.sub("", text)
     text = _NUM.sub("", text)
     return _WS.sub(" ", text).strip().lower()
