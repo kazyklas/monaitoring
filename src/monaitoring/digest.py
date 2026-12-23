@@ -8,7 +8,7 @@ from typing import Any
 
 from .detectors.tls import CertStatus
 from .host import Vitals
-from .models import IncidentState, Severity
+from .models import Incident, IncidentState, Severity
 from .settle import describe as describe_host_event
 from .store import Store
 
@@ -40,6 +40,27 @@ def _restarted(restarts: dict[str, int]) -> str:
     return "Restarted by themselves: " + ", ".join(named)
 
 
+def _quiet_lines(store: Store, info: list[Incident]) -> list[str]:
+    """One line for all `info` incidents from the log, one for any other `info`."""
+    sources: set[str] = set()
+    bursts = other = 0
+    for incident in info:
+        keys = [key for key, _, _ in store.subjects_of(incident.id)]
+        logs = [key for key in keys if key.startswith("journal:")]
+        sources.update(logs)
+        bursts += bool(logs)
+        other += not logs
+    lines = []
+    if bursts:
+        lines.append(
+            f"Known log errors: {bursts} burst{'s' if bursts != 1 else ''} from "
+            f"{len(sources)} source{'s' if len(sources) != 1 else ''}"
+        )
+    if other:
+        lines.append(f"Other entries of severity info: {other}")
+    return lines
+
+
 def build(
     store: Store,
     now: datetime,
@@ -52,10 +73,12 @@ def build(
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
-    incidents = store.incidents_opened_since(since)
-    open_now = [
-        i for i in store.list_incidents([IncidentState.OPEN, IncidentState.DIAGNOSED], limit=200)
-    ]
+    found = store.incidents_opened_since(since)
+    incidents = [i for i in found if i.severity is not Severity.INFO]
+    info = [i for i in found if i.severity is Severity.INFO and not i.muted]
+    open_now = store.list_incidents(
+        [IncidentState.OPEN, IncidentState.DIAGNOSED], limit=200, info=False
+    )
     critical = sum(1 for i in incidents if i.severity is Severity.CRITICAL)
     lines: list[str] = []
     if incidents:
@@ -74,6 +97,7 @@ def build(
             lines.append(f"- and {len(incidents) - LISTED} more")
     else:
         lines.append("No incidents in the last 24 h.")
+    lines += _quiet_lines(store, info)
     host_events = list(reversed(store.host_events(since, limit=LISTED)))
     if host_events:
         lines.append("Host: " + ", ".join(describe_host_event(e) for e in host_events))
@@ -138,6 +162,7 @@ def build(
         title = "Daily digest: " + ", ".join(parts)
     data = {
         "incidents": [i.id for i in incidents],
+        "info": [i.id for i in info],
         "open": [i.id for i in open_now],
         "critical": critical,
         "warnings": warnings,

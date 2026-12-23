@@ -9,7 +9,7 @@ import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
 import { StatusMark } from "@/components/status";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { ago, bytes, duration, ms, pct } from "@/lib/format";
+import { ago, bytes, clock, duration, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import type { ImagesReport, Overview, Service, Vitals } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -141,7 +141,10 @@ function Hero({ data }: { data: Overview }) {
         </div>
         {!ok && data.headline ? (
           <div className="mt-0.5 line-clamp-2 text-sm">
-            {first?.affected[0] && <span className="font-medium">{first.affected[0]}: </span>}
+            {/* A title begins with its source already. */}
+            {first?.affected[0] && !data.headline.startsWith(`${first.affected[0]}:`) && (
+              <span className="font-medium">{first.affected[0]}: </span>
+            )}
             {data.headline}
           </div>
         ) : (
@@ -160,7 +163,7 @@ function Hero({ data }: { data: Overview }) {
         aria-hidden
         className="pointer-events-none absolute -top-24 -right-24 size-72 rounded-full bg-accent/10 blur-3xl"
       />
-      <div className="relative grid gap-6 p-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:p-6">
+      <div className="relative grid grid-cols-1 gap-6 p-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:p-6">
         <div className="flex min-w-0 flex-col gap-5">
           <div>
             <div className="flex items-center gap-2 text-xs text-fg-2">
@@ -172,6 +175,7 @@ function Hero({ data }: { data: Overview }) {
             <h1 className="mt-1 text-3xl font-semibold tracking-tight">Overview</h1>
           </div>
           {!ok && first ? <Link to={`/incidents/${first.id}`}>{status}</Link> : status}
+          <QuietLines data={data} />
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Kpi
               icon={Server}
@@ -220,6 +224,32 @@ function Hero({ data }: { data: Overview }) {
         )}
       </div>
     </Card>
+  );
+}
+
+/** What sends no message: log errors of severity info, and the learning time. */
+function QuietLines({ data }: { data: Overview }) {
+  const sources = data.quiet_log_sources ?? 0;
+  const until = data.log_learning_until;
+  if (!sources && !until) return null;
+  return (
+    <div className="-mt-3 flex min-w-0 flex-col gap-1 px-1 text-xs break-words text-fg-2">
+      {sources > 0 && (
+        <p>
+          Errors from <span className="num">{sources}</span> source{sources === 1 ? "" : "s"} in the
+          system log are not counted here.{" "}
+          <Link to="/incidents?severity=info&range=all" className="font-medium text-accent hover:underline">
+            Show them
+          </Link>
+        </p>
+      )}
+      {until && (
+        <p>
+          Learning what is usual in the system log until {clock(until)}. Until then, the number of
+          errors alone sends no message.
+        </p>
+      )}
+    </div>
   );
 }
 

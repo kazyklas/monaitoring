@@ -30,7 +30,9 @@ export function IncidentsPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [msg, setMsg] = useState<string | null>(null);
 
-  const rows = (data ?? []).filter((r) => !severity || r.severity === severity);
+  // Severity info is mostly known log noise: shown only when chosen.
+  const rows = (data ?? []).filter((r) => (severity ? r.severity === severity : r.severity !== "info"));
+  const hidden = severity ? 0 : (data ?? []).length - rows.length;
 
   function set(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -71,6 +73,7 @@ export function IncidentsPage() {
           <option value="critical">critical</option>
           <option value="major">major</option>
           <option value="minor">minor</option>
+          <option value="info">info</option>
         </select>
         <input
           className={`${select} w-40`}
@@ -105,6 +108,14 @@ export function IncidentsPage() {
       </div>
       {msg && <pre className="text-xs whitespace-pre-wrap text-fg-2">{msg}</pre>}
       {error && <p className="text-bad">{error}</p>}
+      {hidden > 0 && (
+        <p className="text-xs text-fg-2">
+          <span className="num">{hidden}</span> of severity info {hidden === 1 ? "is" : "are"} hidden.{" "}
+          <button className="font-medium text-accent hover:underline" onClick={() => set("severity", "info")}>
+            Show {hidden === 1 ? "it" : "them"}
+          </button>
+        </p>
+      )}
       {!data ? (
         <p className="text-fg-2">Loading...</p>
       ) : rows.length === 0 ? (

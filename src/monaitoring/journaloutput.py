@@ -31,7 +31,8 @@ LEFT_OUT = "(line of more than 64 KiB, left out)"
 
 # A quote inside a JSON string is escaped, so a message cannot fake one of these.
 _FIELD = re.compile(
-    rb'"(__REALTIME_TIMESTAMP|_SYSTEMD_UNIT|SYSLOG_IDENTIFIER|_TRANSPORT|CONTAINER_NAME)"'
+    rb'"(__REALTIME_TIMESTAMP|_SYSTEMD_UNIT|_SYSTEMD_USER_UNIT|_SYSTEMD_OWNER_UID'
+    rb'|SYSLOG_IDENTIFIER|_TRANSPORT|CONTAINER_NAME)"'
     rb':\s?"((?:[^"\\]|\\.){0,256})"'
 )
 # Colours and other terminal sequences, then whatever control characters are left.

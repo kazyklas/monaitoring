@@ -25,6 +25,10 @@ Rules, in one place:
   the user's last push never says "recovered" while the thing is down.
 - Baseline signals (problems that predate this start of monaitoring) open incidents as
   usual, but the next sweep announces all of them in one summary push.
+- Severity `info` is not news. A real problem picks its incident as if no `info` incident
+  existed, and takes one only when there is no other (an `info` incident it leaves behind
+  ends). `info` never reopens a real incident; known log errors beside an open one are only
+  a line in its history, so they cannot keep it open.
 - During a settle period (after a host boot or a NixOS rebuild, see settle.py) incidents
   open as usual but nothing is announced and no diagnosis starts; when it ends, whatever is
   still failing goes out in one summary (the baseline summary, with the host event as its
@@ -54,7 +58,7 @@ from .models import (
     incident_title,
     normalise_message,
 )
-from .store import Store, Watched, is_storage_error
+from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
 
 if TYPE_CHECKING:
     from .settle import Settle
@@ -129,6 +133,8 @@ class Engine:
         self.service_of = service_of
         # Old log lines already put into a history: once each, not at every check.
         self._old_lines: deque[tuple[int, str, datetime]] = deque(maxlen=256)
+        # (incident, key) -> the known log errors last written into its history, and when.
+        self._noted: dict[tuple[int, str], tuple[str, datetime]] = {}
         self.store = store
         self.rules = rules
         self.settle = settle
@@ -141,7 +147,10 @@ class Engine:
         self._baseline: list[int] = []
 
     def _quiet(self, severity: Severity, now: datetime) -> bool:
-        return self.settle is not None and self.settle.quiet_for(severity, now)
+        # `info` is never held for the summary of a settle period: it is not news.
+        if severity is Severity.INFO or self.settle is None:
+            return False
+        return self.settle.quiet_for(severity, now)
 
     def _settle_active(self, now: datetime) -> bool:
         return self.settle is not None and self.settle.active(now)
@@ -158,56 +167,81 @@ class Engine:
         key = signal.key
 
         service = self.service_of(signal.source, signal.subject)
-        incident = self.store.find_active_by_key(key)
+        info = signal.severity is Severity.INFO
+        # A real problem looks for its incident as if there were none of severity `info`;
+        # only when it finds nothing does it take one of those (further down).
+        incident = self._active_by_key(key, info)
         if signal.source == "journal" and service and signal.since:
             if self._only_old_lines(signal, service, incident):
                 return []
         if incident is None and signal.source == "oom" and service:
-            if key not in self.store.muted_keys(now):
+            if not self.store.key_muted(key, now):
                 late = self._late_kill(signal, service)
                 if late is not None:
                     return late
 
         if incident is None and signal.cause_marker:
             since = now - timedelta(seconds=self.rules.cause_window_s)
-            incident = self.store.find_active_by_marker(signal.cause_marker, since)
+            incident = self.store.find_active_by_marker(
+                signal.cause_marker, since, info=None if info else False
+            )
         quiet = self._quiet(signal.severity, now)
         recovered = None
+        joinable = False
         if incident is None:
+            # `info` never brings back a real incident: it would hold "Recovered" back or
+            # say "Down again" about errors that are not news.
             recovered = self.store.find_recovered_by_key(
-                key, now - timedelta(seconds=self.rules.reopen_window_s)
+                key, now - timedelta(seconds=self.rules.reopen_window_s), info=info
             )
             # "Down" is still the last word about this very thing: it comes first, or
             # "Recovered" would be sent while it is down.
-            untold = recovered is not None and recovered.user_state is UserState.DOWN
+            untold = not info and recovered is not None and recovered.user_state is UserState.DOWN
             joinable = (
                 not untold
                 and service is not None
                 # A name that cannot be resolved says nothing about the service.
                 and signal.cause_marker != "dns"
-                and key not in self.store.muted_keys(now)
+                and not self.store.key_muted(key, now)
             )
             if joinable:
                 assert service is not None
-                incident = self._active_of_service(signal, service)
+                incident = self._active_of_service(signal, service, info=False)
+                if incident is None and info:
+                    incident = self._active_of_service(signal, service, info=True)
         if incident is not None:
+            # An app says `info` once; the log says the same again and again.
+            if info and signal.source == "journal" and incident.severity is not Severity.INFO:
+                self._note(incident, signal)
+                return []
             unannounced = incident.user_state is None and not incident.muted
-            if (signal.baseline or quiet) and unannounced:
+            if ((signal.baseline and not info) or quiet) and unannounced:
                 self._hold_for_summary(incident.id)  # e.g. left unannounced by a crash
-            return self._join(incident, signal)
+            return self._join(incident, signal) + self._end_info(incident.id, signal, service)
 
-        if joinable and signal.source not in FOLLOWERS:
+        if joinable and not info and signal.source not in FOLLOWERS:
             assert service is not None
             resumed = self._recovering_of_service(signal, service)
             if resumed is not None:
                 self.store.set_state(resumed.id, IncidentState.OPEN, now, resume=True)
-                return self._join(self.store.get_incident(resumed.id, now), signal, resumed=True)
+                events = self._join(self.store.get_incident(resumed.id, now), signal, resumed=True)
+                return events + self._end_info(resumed.id, signal, service)
         if recovered is not None:
-            return self._reopen(recovered, signal, quiet)
+            events = self._reopen(recovered, signal, quiet)
+            return events + self._end_info(recovered.id, signal, service)
+        if not info:
+            known = self.store.find_active_by_key(key, info=True)
+            if known is None and joinable:
+                assert service is not None
+                known = self._active_of_service(signal, service, info=True)
+            if known is not None:
+                if (signal.baseline or quiet) and known.user_state is None and not known.muted:
+                    self._hold_for_summary(known.id)
+                return self._join(known, signal) + self._end_info(known.id, signal, service)
 
-        muted = self.store.muted_keys(now).get(key) is not None
+        muted = self.store.key_muted(key, now)
         # Announced in one summary: by the next sweep, or when the settle period ends.
-        held = (signal.baseline or quiet) and not muted
+        held = (signal.baseline or quiet) and not muted and not info
         cause = self.settle.cause_of(now) if self.settle is not None else None
         incident = self.store.create_incident(
             fingerprint=signal.fingerprint,
@@ -232,6 +266,58 @@ class Engine:
         if held:
             self._hold_for_summary(incident.id)
         return [Event(EventKind.OPENED, incident, notify=not muted and not held, quiet=quiet)]
+
+    def _active_by_key(self, key: str, info: bool) -> Incident | None:
+        real = self.store.find_active_by_key(key, info=False)
+        if real is None and info:
+            return self.store.find_active_by_key(key, info=True)
+        return real
+
+    def _note(self, incident: Incident, signal: Signal) -> None:
+        """Known log errors beside a real problem are a line in its history, on change and
+        hourly. They do not fail there, so they cannot keep it open."""
+        mark = (incident.id, signal.key)
+        last = self._noted.get(mark)
+        if last and last[0] == signal.message and signal.ts - last[1] < SIGNAL_LOG_REFRESH:
+            return
+        self.store.add_signal(signal, incident.id)
+        self._noted.pop(mark, None)
+        if len(self._noted) >= 256:
+            del self._noted[next(iter(self._noted))]
+        self._noted[mark] = (signal.message, signal.ts)
+
+    def _end_info(self, kept: int, signal: Signal, service: str | None) -> list[Event]:
+        """`signal` went into incident `kept`. An `info` incident about the same thing, or
+        the log of its service, ends: what it was about is counted there now."""
+        if signal.severity is Severity.INFO:
+            return []
+
+        def same(watched: Watched) -> bool:
+            if watched.key == signal.key:
+                return True
+            of_log = watched.key.startswith("journal:") and service is not None
+            return of_log and self.service_of("journal", watched.subject) == service
+
+        events = []
+        for incident_id, subjects in self.store.active_info_subjects().items():
+            failing = [w for w in subjects if w.failing]
+            if incident_id == kept or not any(map(same, subjects)) or not all(map(same, failing)):
+                continue
+            for w in failing:
+                note = f"counted in incident #{kept} from now on"
+                ok = Signal(
+                    source=_source(w.key, w.subject),
+                    subject=w.subject,
+                    status=SignalStatus.OK,
+                    message=note,
+                    ts=signal.ts,
+                )
+                self.store.add_signal(ok, incident_id)
+                self.store.clear_subject(incident_id, w.key, signal.ts)
+            self.store.set_state(incident_id, IncidentState.RECOVERED, signal.ts)
+            ended = self.store.get_incident(incident_id, signal.ts)
+            events.append(Event(EventKind.RECOVERED, ended, False))
+        return events
 
     def _about(self, subjects: list[Watched], service: str) -> list[tuple[str, Watched]]:
         """(source, subject) of what belongs to `service`."""
@@ -259,7 +345,7 @@ class Engine:
             source in BEHIND and (w.failing or w.seen >= since) for source, w in mine
         )
 
-    def _active_of_service(self, signal: Signal, service: str) -> Incident | None:
+    def _active_of_service(self, signal: Signal, service: str, info: bool) -> Incident | None:
         """The incident a symptom of `service` belongs to: one that is only about the
         service, else one in which the service fails with something at least as telling."""
         since = signal.ts - timedelta(seconds=self.rules.cause_window_s)
@@ -272,6 +358,8 @@ class Engine:
             if not only and not any(w.failing and TELLING.get(s, 0) >= telling for s, w in mine):
                 continue
             incident = self.store.get_incident(incident_id, signal.ts)
+            if (incident.severity is Severity.INFO) is not info:
+                continue
             if incident.muted or not self._explains(incident, mine, signal):
                 continue
             if only:
@@ -288,7 +376,8 @@ class Engine:
             mine = self._about(groups[incident_id], service)
             if len(mine) == len(groups[incident_id]):
                 incident = self.store.get_incident(incident_id, signal.ts)
-                if not incident.muted and self._explains(incident, mine, signal):
+                real = incident.severity is not Severity.INFO
+                if real and not incident.muted and self._explains(incident, mine, signal):
                     return incident
         return None
 
@@ -352,6 +441,8 @@ class Engine:
             or self.store.should_log_signal(incident.id, signal.key, signal)
         ):
             self.store.add_signal(signal, incident.id)
+        if incident.severity is Severity.INFO and signal.severity is not Severity.INFO:
+            return [self._first_word(incident, signal)]
         incident = self._retitle(incident, signal, headline)
         started = touch.is_new or not touch.was_failing
         if (resumed and len(self.store.subjects_of(incident.id)) > 1) or (
@@ -367,6 +458,22 @@ class Engine:
                 self.store.set_user_state(incident.id, UserState.DOWN)
             return [Event(EventKind.ESCALATED, updated, notify=notify)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
+
+    def _first_word(self, incident: Incident, signal: Signal) -> Event:
+        """An `info` incident got worse. Nobody has heard of it, so for everything after the
+        engine this is an opening, and the outage starts now."""
+        now = signal.ts
+        self.store.promote(incident.id, signal.severity, now)
+        self._set_title(incident, signal)  # what is wrong now, not the known noise
+        muted = self.store.is_muted(incident.id, now)
+        quiet = self._quiet(signal.severity, now)
+        notify = not muted and not quiet
+        # Not told yet: the summary or the end of a mute will.
+        self.store.set_user_state(incident.id, UserState.DOWN if notify else None)
+        if quiet and not muted:
+            self._hold_for_summary(incident.id)
+        updated = self.store.get_incident(incident.id, now)
+        return Event(EventKind.OPENED, updated, notify=notify, quiet=quiet)
 
     def _retitle(self, incident: Incident, signal: Signal, headline: bool = False) -> Incident:
         """Rename the incident for a `headline` signal that has just joined, or when the thing
@@ -563,6 +670,8 @@ class Engine:
         for incident_id in held:
             incident = self.store.get_incident(incident_id, now)
             active = incident.state in (IncidentState.OPEN, IncidentState.DIAGNOSED)
+            if incident.severity is Severity.INFO:
+                continue  # neither in the number nor in the severity of the summary
             if active and incident.user_state is not UserState.DOWN and not incident.muted:
                 self.store.set_user_state(incident_id, UserState.DOWN)
                 told.append(incident)

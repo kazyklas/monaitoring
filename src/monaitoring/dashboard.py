@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .host import Vitals
+from .logsources import is_covered
 from .models import (
     DiagnosisRecord,
     Incident,
@@ -27,6 +28,7 @@ from .models import (
     NotificationRecord,
     ProbeRow,
     ServiceLink,
+    Severity,
     SignalRecord,
     clean_link,
 )
@@ -145,6 +147,9 @@ class Overview(BaseModel):
     diagnosis_enabled: bool
     failing: list[FailingNotifier] = []
     checks: list[BrokenCheck] = []  # monaitoring's own checks that stopped working
+    # Log sources with an open `info` incident; `info` is in none of the numbers above.
+    quiet_log_sources: int = 0
+    log_learning_until: datetime | None = None  # until then no log burst sends a message
 
 
 class ServiceDetail(BaseModel):
@@ -209,13 +214,19 @@ def services(
     probes: list[tuple[str, str]],
     dns_names: list[str],
     links: LinkTable | None = None,
+    *,
+    quiet_logs: bool = False,
 ) -> list[ServiceSummary]:
-    """`probes` is (name, url) from the config."""
-    active = store.list_incidents(ACTIVE, limit=500)
+    """`probes` is (name, url) from the config. `quiet_logs`: also the log sources that only
+    had `info` incidents, which are no tile but have a page."""
+    active = store.list_incidents(ACTIVE, limit=500, info=False)
+    active += store.list_incidents(ACTIVE, limit=500, info=True)
     failing: dict[str, Incident] = {}
     for inc in active:
         for key in store.failing_keys(inc.id):
-            failing.setdefault(key, inc)
+            # Known errors in its log do not make a service "down".
+            if not (inc.severity is Severity.INFO and key.startswith("journal:")):
+                failing.setdefault(key, inc)
     muted = store.muted_keys(now)
 
     seen: set[str] = set()
@@ -223,7 +234,7 @@ def services(
 
     def status_for(key: str, ok: bool | None) -> tuple[Status, int | None]:
         inc = failing.get(key)
-        if key in muted or (inc and inc.muted):
+        if is_covered(key, muted) or (inc and inc.muted):
             return "muted", inc.id if inc else None
         if inc is not None:
             return "down", inc.id
@@ -260,7 +271,8 @@ def services(
         out.append(
             ServiceSummary(name=name, key=key, kind="dns", status=status, open_incident=inc_id)
         )
-    for key, subject in sorted(store.subject_keys(), key=lambda ks: ks[1]):
+    keys = store.subject_keys() if quiet_logs else store.service_keys()
+    for key, subject in sorted(keys, key=lambda ks: ks[1]):
         # monaitoring's own troubles (its checks, systemd or the log out of sight) are
         # incidents, not services of the host.
         if key in seen or key.startswith("monaitoring:"):
@@ -307,8 +319,17 @@ def overview(
     links: LinkTable | None = None,
     failing: list[FailingNotifier] | None = None,
     checks: list[BrokenCheck] | None = None,
+    log_learning_until: datetime | None = None,
 ) -> Overview:
-    rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100)]
+    rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100, info=False)]
+    muted = store.muted_keys(now)
+    quiet = {
+        key
+        for incident in store.list_incidents(ACTIVE, limit=500, info=True)
+        if not incident.muted
+        for key in store.failing_keys(incident.id)
+        if key.startswith("journal:") and not is_covered(key, muted)
+    }
     headline = None
     if rows:
         first = rows[0]
@@ -325,6 +346,8 @@ def overview(
         diagnosis_enabled=diagnosis_enabled,
         failing=failing or [],
         checks=checks or [],
+        quiet_log_sources=len(quiet),
+        log_learning_until=log_learning_until,
     )
 
 

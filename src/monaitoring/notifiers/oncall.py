@@ -38,9 +38,21 @@ PAGERDUTY_SEVERITY = {
     Severity.CRITICAL: "critical",
     Severity.MAJOR: "error",
     Severity.MINOR: "warning",
+    Severity.INFO: "info",
 }
-JSM_PRIORITY = {Severity.CRITICAL: "P1", Severity.MAJOR: "P2", Severity.MINOR: "P3"}
-SPLUNK_TYPE = {Severity.CRITICAL: "CRITICAL", Severity.MAJOR: "CRITICAL", Severity.MINOR: "WARNING"}
+# `info` only reaches an on-call tool whose `min_severity` asks for it.
+JSM_PRIORITY = {
+    Severity.CRITICAL: "P1",
+    Severity.MAJOR: "P2",
+    Severity.MINOR: "P3",
+    Severity.INFO: "P5",
+}
+SPLUNK_TYPE = {
+    Severity.CRITICAL: "CRITICAL",
+    Severity.MAJOR: "CRITICAL",
+    Severity.MINOR: "WARNING",
+    Severity.INFO: "WARNING",  # Splunk's own INFO opens no incident
+}
 
 
 class _OnCall:

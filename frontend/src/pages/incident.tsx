@@ -117,11 +117,12 @@ export function IncidentPage() {
             })}
           </h1>
           <SeverityBadge severity={inc.severity} />
-          <StateBadge state={inc.state} muted={inc.muted} />
+          <StateBadge state={inc.state} muted={inc.muted} info={inc.severity === "info"} />
           {inc.flapping && <span className="text-xs text-warn">flapping</span>}
           {inc.host_event && <HostEventBadge ev={inc.host_event} openedAt={inc.opened_at} />}
         </div>
-        <p className="text-sm text-fg-2">{inc.title}</p>
+        <p className="text-sm break-words text-fg-2">{inc.title}</p>
+        <WhyQuiet data={data} />
         {inc.host_event && (
           <p className="text-sm text-warn">
             {hostEventText(inc.host_event, inc.opened_at, true)}. It may be part of that; the diagnosis
@@ -131,7 +132,7 @@ export function IncidentPage() {
         <div className="flex flex-wrap gap-x-4 text-xs text-fg-2">
           <span title={full(inc.opened_at)}>opened {clock(inc.opened_at)}</span>
           <span>
-            {active ? "down for" : "lasted"}{" "}
+            {inc.severity === "info" ? "seen for" : active ? "down for" : "lasted"}{" "}
             <span className="num">{duration(inc.down_since, inc.recovered_at ?? inc.resolved_at)}</span>
           </span>
           {inc.recovered_at && <span>recovered {clock(inc.recovered_at)}</span>}
@@ -166,7 +167,8 @@ export function IncidentPage() {
               <CheckCheck /> Resolve
             </Button>
           )}
-          {inc.state !== "resolved" &&
+          {/* Known log errors are soon resolved; muting them must stay possible. */}
+          {(inc.state !== "resolved" || inc.severity === "info") &&
             (inc.muted_until && inc.muted ? (
               <Button
                 disabled={busy != null}
@@ -225,6 +227,30 @@ export function IncidentPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+const WHY_QUIET: Record<string, string> = {
+  known: "Not enough of these errors are new: the others came before.",
+  learning: "monaitoring was still learning what is usual on this computer.",
+  noisy: "This source kept writing errors that look new, so more of them are only listed.",
+};
+
+/** For a burst of log errors of severity info: why it is only shown here. */
+function WhyQuiet({ data }: { data: IncidentDetail }) {
+  if (data.incident.severity !== "info") return null;
+  const why = [...data.signals]
+    .reverse()
+    .find((s) => s.source === "journal" && s.status === "failing")?.details.why;
+  const text = typeof why === "string" ? WHY_QUIET[why] : undefined;
+  if (!text) return null;
+  return (
+    <p className="text-sm break-words">
+      {text}
+      {data.notifications.length === 0 && " No message was sent."}
+      {!data.incident.muted &&
+        ' "Mute forever" takes this source off the overview, and new errors from it send no message either.'}
+    </p>
   );
 }
 

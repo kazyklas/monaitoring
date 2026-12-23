@@ -229,7 +229,8 @@ class JournalDetector(_Section):
     # starts a traceback or panic); count: every line, like any other unit; ignore: none.
     # `patterns` match container lines in every mode.
     container_stderr: Literal["level", "count", "ignore"] = "level"
-    # An incident clears after this long without errors from that unit.
+    # An incident clears after this long without a burst of its own lines (of any lines if
+    # it is `info`) and without a pattern match; see detectors/journal.py.
     quiet_s: int = Field(default=900, ge=60)
 
 

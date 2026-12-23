@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { Link } from "react-router";
 import { IncidentItem } from "@/components/incident-list";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLiveQuery } from "@/lib/live";
@@ -48,7 +49,11 @@ export function DigestPage() {
       )}
       <h1 className="text-2xl font-semibold tracking-tight">Digest, last 14 days</h1>
       {days.size === 0 && <p className="text-fg-2">A quiet two weeks: no incidents.</p>}
-      {[...days.entries()].map(([day, incs]) => {
+      {[...days.entries()].map(([day, all]) => {
+        // One line for all of severity info, not one card each.
+        const incs = all.filter((i) => i.severity !== "info");
+        const info = all.filter((i) => i.severity === "info");
+        const sources = new Set(info.flatMap((i) => i.affected)).size;
         const crit = incs.filter((i) => i.severity === "critical").length;
         return (
           <Card key={day}>
@@ -67,6 +72,15 @@ export function DigestPage() {
               {incs.map((inc) => (
                 <IncidentItem key={inc.id} inc={inc} />
               ))}
+              {info.length > 0 && (
+                <p className="text-sm break-words text-fg-2">
+                  Severity info: <span className="num">{info.length}</span> from{" "}
+                  <span className="num">{sources}</span> source{sources === 1 ? "" : "s"}.{" "}
+                  <Link to="/incidents?severity=info&range=all" className="font-medium text-accent hover:underline">
+                    Show them
+                  </Link>
+                </p>
+              )}
             </CardContent>
           </Card>
         );

@@ -21,13 +21,15 @@ class SignalStatus(StrEnum):
 
 
 class Severity(StrEnum):
+    # Shown on the dashboard and counted in the digest; no channel gets it by default.
+    INFO = "info"
     MINOR = "minor"
     MAJOR = "major"
     CRITICAL = "critical"
 
     @property
     def rank(self) -> int:
-        return ("minor", "major", "critical").index(self.value)
+        return ("info", "minor", "major", "critical").index(self.value)
 
 
 class IncidentState(StrEnum):

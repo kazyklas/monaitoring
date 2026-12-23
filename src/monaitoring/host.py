@@ -40,6 +40,10 @@ log = logging.getLogger(__name__)
 
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
 _MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+")
+MATCH_FIELDS = frozenset(
+    {"_TRANSPORT", "_SYSTEMD_USER_UNIT", "_SYSTEMD_OWNER_UID", "SYSLOG_IDENTIFIER"}
+    | {"CONTAINER_NAME"}
+)
 NIX_PROFILES = Path("/nix/var/nix/profiles")
 MAX_TEXT_OUTPUT_LINES = 20_000  # journalctl counts entries, one entry can have many lines
 OLDER_OMITTED = "[older lines omitted: the read reached its size limit]"
@@ -287,6 +291,7 @@ class Journal:
         priority: int | None = None,
         lines: int = 300,
         grep: str | None = None,
+        matches: tuple[str, ...] = (),
     ) -> list[str]:
         if self.exe is None:
             raise JournalError("journalctl not found")
@@ -312,6 +317,14 @@ class Journal:
             if not 0 < len(grep) <= 200 or "\n" in grep:
                 raise ValueError("invalid pattern")
             argv += ["--case-sensitive=false", f"--grep={grep}"]
+        for match in matches:
+            # The values are names from the log itself: one argument each, never a shell.
+            field, equals, value = match.partition("=")
+            if field not in MATCH_FIELDS or not equals or not 0 < len(value) <= 256:
+                raise ValueError("invalid match")
+            if not value.isprintable():
+                raise ValueError("invalid match")
+            argv.append(match)
         out = await self._output(argv, MAX_TEXT_LINE, MAX_TEXT_OUTPUT_LINES)
         text = await asyncio.to_thread(_text_lines, out.lines)
         return [OLDER_OMITTED, *text] if out.truncated else text
@@ -326,8 +339,9 @@ class Journal:
         lines: int = 2000,
         matches: tuple[str, ...] = (),
     ) -> list[dict[str, str]]:
-        """Journal entries as dicts (unit, identifier, transport, container, message, realtime
-        usec). `matches` are fixed field matches such as `_TRANSPORT=kernel`. `container` is
+        """Journal entries as dicts (unit, user_unit, owner_uid, identifier, transport,
+        container, message, realtime usec). `matches` are fixed field matches such as
+        `_TRANSPORT=kernel`. `container` is
         set for lines a container log driver wrote (Podman's and Docker's journald drivers add
         CONTAINER_NAME)."""
         if self.exe is None:
@@ -339,7 +353,8 @@ class Journal:
             "--output=json",
             "--reverse",
             "--all",  # or a field over 4096 bytes is null
-            "--output-fields=_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME",
+            "--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_SYSTEMD_OWNER_UID,SYSLOG_IDENTIFIER,"
+            "MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME",
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 5000))}",
         ]
@@ -439,6 +454,8 @@ def _json_entries(raw_lines: list[bytes | LongLine]) -> tuple[list[dict[str, str
         entries.append(
             {
                 "unit": str(raw.get("_SYSTEMD_UNIT") or ""),
+                "user_unit": str(raw.get("_SYSTEMD_USER_UNIT") or ""),
+                "owner_uid": str(raw.get("_SYSTEMD_OWNER_UID") or ""),
                 "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
                 "transport": str(raw.get("_TRANSPORT") or ""),
                 "container": str(raw.get("CONTAINER_NAME") or ""),

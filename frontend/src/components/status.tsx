@@ -42,6 +42,7 @@ const SEVERITY: Record<Severity, string> = {
   critical: "border-bad/40 bg-bad/10 text-bad",
   major: "border-warn/40 bg-warn/10 text-warn",
   minor: "border-border text-fg-2",
+  info: "border-dashed border-border text-muted",
 };
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
@@ -55,10 +56,21 @@ const STATE: Record<IncidentState, { label: string; status: ServiceStatus }> = {
   resolved: { label: "Resolved", status: "ok" },
 };
 
-export function StateBadge({ state, muted }: { state: IncidentState; muted?: boolean }) {
+export function StateBadge({
+  state,
+  muted,
+  info,
+}: {
+  state: IncidentState;
+  muted?: boolean;
+  /** Severity info: an open one is nothing that is down. */
+  info?: boolean;
+}) {
   const s = STATE[state];
-  const Icon = STATUS[muted && (state === "open" || state === "diagnosed") ? "muted" : s.status].icon;
-  const color = STATUS[muted && (state === "open" || state === "diagnosed") ? "muted" : s.status].color;
+  const active = state === "open" || state === "diagnosed";
+  const look = STATUS[muted && active ? "muted" : info && active ? "unknown" : s.status];
+  const Icon = look.icon;
+  const color = look.color;
   return (
     <Badge className={cn("status-mark", color)}>
       <Icon className="size-3" aria-hidden />

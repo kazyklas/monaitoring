@@ -448,6 +448,11 @@ class Monitor:
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
 
+    def log_learning_until(self) -> datetime | None:
+        """While the journal detector learns what is usual here, when that ends."""
+        found = next((d for d in self.detectors if isinstance(d, JournalDetector)), None)
+        return found.learning_until(utcnow()) if found else None
+
     def claude_code_providers(self) -> list[tuple[str, ClaudeCodeProvider]]:
         """Every claude-code provider in use, labelled like Settings shows it."""
         found = []
@@ -717,7 +722,11 @@ class Monitor:
             self._settled(event)
             self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
             return
-        starts = event.kind in (EventKind.OPENED, EventKind.REOPENED)
+        # No model is asked by itself about `info`; the button on the page still works.
+        starts = (
+            event.kind in (EventKind.OPENED, EventKind.REOPENED)
+            and event.incident.severity is not Severity.INFO
+        )
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
             fresh = event.kind is EventKind.OPENED or latest is None
@@ -1259,9 +1268,16 @@ def create_app(
     ) -> list[IncidentRow]:
         if since is not None and since.tzinfo is None:
             since = since.replace(tzinfo=UTC)  # a bare timestamp means UTC, never server-local
-        incidents = monitor.store.list_incidents(
-            [state] if state else None, service=service, since=since
-        )
+        # The newest 200 of severity `info` and the newest 200 of the others, so that
+        # known log errors cannot push real incidents out of the list.
+        incidents = [
+            i
+            for info in (False, True)
+            for i in monitor.store.list_incidents(
+                [state] if state else None, service=service, since=since, info=info
+            )
+        ]
+        incidents.sort(key=lambda i: -i.id)
         return [dashboard.incident_row(monitor.store, i) for i in incidents]
 
     def _require(monitor: Monitor, incident_id: int) -> Incident:
@@ -1330,6 +1346,7 @@ def create_app(
             _links(monitor),
             monitor.failing_notifiers(),
             monitor.selfwatch.broken(),
+            monitor.log_learning_until(),
         )
 
     @app.get("/api/services")
@@ -1351,6 +1368,7 @@ def create_app(
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             _links(monitor),
+            quiet_logs=True,
         )
         match = next((x for x in all_services if x.key == name), None) or next(
             (x for x in all_services if x.name == name), None
