@@ -375,7 +375,12 @@ class Monitor:
         if det.journal.enabled and self.journal.available:
             self.detectors.append(
                 JournalDetector(
-                    det.journal, self.journal, self.store, redact=self.redact, health=log_reads
+                    det.journal,
+                    self.journal,
+                    self.store,
+                    redact=self.redact,
+                    health=log_reads,
+                    kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
                 )
             )
         # "Cannot read the system log" is reported again on every check while true. If nothing

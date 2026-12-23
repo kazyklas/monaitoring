@@ -182,3 +182,37 @@ async def test_model_calls_are_capped_during_a_correlated_outage(
         await settle(m)
         assert Counting.peak == MAX_CONCURRENT_CALLS
         assert len(m.store.list_incidents()) == 6
+
+
+async def test_the_waiting_push_carries_the_title_of_a_later_kill(
+    tmp_path: Path, hits: Hits
+) -> None:
+    async with start(tmp_path, hits, wait=30) as app:
+        m = mon(app)
+        m.diagnoser.tiers[1] = FakeProvider("openai", [json.dumps(GOOD)], delay=0.5)
+        await m.emit(
+            Signal(
+                source="journal",
+                subject="mysql.service",
+                status=SignalStatus.FAILING,
+                message="logged 'Out of memory'",
+                cause_marker="oom",
+            )
+        )
+        await m.emit(
+            Signal(
+                source="oom",
+                subject="redis",
+                status=SignalStatus.FAILING,
+                message="out of memory: kernel killed redis",
+                cause_marker="oom",
+                headline=True,
+            )
+        )
+        await m.outbox.deliver_pending()
+        assert hits.bodies == []  # still waiting for the diagnosis
+        await settle(m)
+        await m.outbox.deliver_pending()
+        [body] = hits.bodies
+        assert "redis: out of memory: kernel killed redis" in body["title"]
+        assert "Cause: " in body["body"]

@@ -1034,13 +1034,14 @@ class KillJournal:
     async def entries(self, **kw: object) -> list[dict[str, str]]:
         self.ts += 1  # every read finds them newly written
         rows = [("", "kernel", m) for m in self.kernel] if kw.get("matches") else self.rows
+        transport = "kernel" if kw.get("matches") else ""
         return [
             {
                 "unit": u,
                 "identifier": i,
                 "message": m,
                 "container": "",
-                "transport": "",
+                "transport": transport,
                 "ts": str(self.ts),
             }
             for u, i, m in rows
@@ -1912,3 +1913,212 @@ async def test_41_a_check_that_hangs_is_cancelled_and_runs_again(
     ]
     said = [r.getMessage() for r in caplog.records if "detector network failed" in r.getMessage()]
     assert len(said) == 3  # TimeoutError, RuntimeError (once for both), TimeoutError
+
+
+# -- one kill, read by both detectors -----------------------------------------------------
+
+
+class SystemLog:
+    """journalctl over fixed lines (transport, unit, identifier, priority, message): filtered
+    by priority, pattern and transport as the real one is, newest first."""
+
+    available = True
+
+    def __init__(self, *lines: tuple[str, str, str, int, str]) -> None:
+        self.lines: list[tuple[str, str, str, int, str, int]] = []
+        self.add(*lines)
+
+    def add(self, *lines: tuple[str, str, str, int, str]) -> None:
+        for line in lines:
+            self.lines.append((*line, int(time.time() * 1e6) + len(self.lines)))
+
+    async def entries(self, **kw: object) -> list[dict[str, str]]:
+        grep, priority = kw.get("grep"), kw.get("priority")
+        return [
+            dict(transport=t, unit=u, identifier=i, message=m, container="", ts=str(ts))
+            for t, u, i, p, m, ts in reversed(self.lines)
+            if (priority is None or p <= int(str(priority)))
+            and (grep is None or re.search(str(grep), m, re.IGNORECASE))
+            and (not kw.get("matches") or t == "kernel")
+        ]
+
+
+def kernel(message: str) -> tuple[str, str, str, int, str]:
+    return ("kernel", "", "kernel", 3, message)
+
+
+def logged(unit: str, message: str) -> tuple[str, str, str, int, str]:
+    return ("journal", unit, unit.removesuffix(".service"), 6, message)
+
+
+def killed(name: str, start: str = "Out of memory") -> tuple[str, str, str, int, str]:
+    return kernel(f"{start}: Killed process 41 ({name}) total-vm:1kB, anon-rss:1kB")
+
+
+class Both:
+    """The journal and the resources detector over one log, with the engine behind them."""
+
+    def __init__(
+        self, log: SystemLog, proc: Path, reported: bool = True, patterns: list[str] | None = None
+    ) -> None:
+        self.store = Store(":memory:")
+        self.engine = Engine(self.store, NotifyRules())
+        self.journal = JournalDetector(
+            JournalSettings(patterns=patterns) if patterns else JournalSettings(),
+            log,  # type: ignore[arg-type]
+            self.store,
+            kills_reported_elsewhere=reported,
+        )
+        self.resources = killer_detector(log, proc)  # type: ignore[arg-type]
+        self.pushes: list[str] = []
+
+    async def run(self, *detectors: str) -> None:
+        for name in detectors or ("journal", "resources"):
+            for signal in await getattr(self, name).check():
+                events = self.engine.process(signal)
+                self.pushes += [e.incident.title for e in events if e.notify]
+
+    def incidents(self) -> list[tuple[str, list[str]]]:
+        return [(i.title, i.affected) for i in self.store.list_incidents()]
+
+
+ORDERS = [("journal", "resources"), ("resources", "journal")]
+NAMED = "redis: out of memory: kernel killed redis"
+SERVICE = "mysql.service: logged 'Out of memory'"
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("start", ["Out of memory", "Memory cgroup out of memory"])
+async def test_a_kernel_kill_is_one_incident_that_names_the_program(
+    order: tuple[str, str], start: str, tmp_path: Path
+) -> None:
+    both = Both(SystemLog(killed("redis", start)), tmp_path)
+    await both.run(*order)
+    assert both.incidents() == [(NAMED, ["redis"])]
+    assert both.pushes == [NAMED]
+
+
+@pytest.mark.parametrize("order", ORDERS)
+@pytest.mark.parametrize("start", ["Out of memory", "Memory cgroup out of memory"])
+async def test_the_two_lines_of_an_old_kernel_are_one_kill(
+    order: tuple[str, str], start: str, tmp_path: Path
+) -> None:
+    log = SystemLog(
+        kernel(f"{start}: Kill process 41 (redis) score 500 or sacrifice child"),
+        kernel("Killed process 41 (redis) total-vm:1kB, anon-rss:1kB"),
+    )
+    both = Both(log, tmp_path)
+    await both.run(*order)
+    assert both.incidents() == [(NAMED, ["redis"])]
+
+
+async def test_without_a_report_of_kills_the_pattern_still_reports_the_line(
+    tmp_path: Path,
+) -> None:
+    both = Both(SystemLog(killed("redis")), tmp_path, reported=False)
+    await both.run("journal")
+    assert both.incidents() == [("kernel: logged 'Out of memory'", ["kernel"])]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        kernel("NVRM: nvAssertOkFailedNoLog: Assertion failed: Out of memory [NV_ERR_NO_MEMORY]"),
+        logged("mysql.service", "Out of memory: Killed process 41 (redis)"),  # anybody can
+        logged("mysql.service", "Out of memory: Kill process 4 (x) score 1 or sacrifice child"),
+        logged("mysql.service", "Out of memory"),
+    ],
+)
+async def test_other_lines_about_memory_stay_a_hit(
+    line: tuple[str, str, str, int, str], tmp_path: Path
+) -> None:
+    both = Both(SystemLog(line), tmp_path)
+    await both.run("journal")
+    [(title, _)] = both.incidents()
+    assert title.endswith("logged 'Out of memory'")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        logged("systemd-oomd.service", "Killed /system.slice/a.service due to memory pressure"),
+        logged("init.scope", "a.service: systemd-oomd killed 1 process(es) in this unit."),
+        logged("earlyoom.service", 'sending SIGTERM to process 4 uid 0 "a": oom_score 800'),
+    ],
+)
+async def test_a_pattern_of_the_user_does_not_report_a_daemon_kill_twice(
+    line: tuple[str, str, str, int, str], tmp_path: Path
+) -> None:
+    patterns = ["due to memory", "oomd killed", "sending SIGTERM"]
+    both = Both(SystemLog(line), tmp_path, patterns=patterns)
+    await both.run()
+    [(title, affected)] = both.incidents()
+    assert "out of memory" in title and len(affected) == 1
+
+
+async def test_many_kills_are_no_burst_of_kernel_errors(tmp_path: Path) -> None:
+    both = Both(SystemLog(*[killed("redis") for _ in range(12)]), tmp_path)
+    await both.run()
+    assert both.incidents() == [(NAMED, ["redis"])]
+    assert "kernel" not in both.journal._last_error  # no "last error" either
+
+
+@pytest.mark.parametrize("order", ORDERS)
+async def test_a_kill_names_the_incident_that_a_service_has_opened(
+    order: tuple[str, str], tmp_path: Path
+) -> None:
+    log = SystemLog(logged("mysql.service", "Out of memory"))
+    both = Both(log, tmp_path)
+    await both.run(*order)
+    assert both.incidents() == [(SERVICE, ["mysql.service"])]
+    log.add(killed("redis"))
+    await both.run(*order)
+    assert both.incidents() == [(NAMED, ["mysql.service", "redis"])]
+    log.add(killed("postgres"), logged("mysql.service", "Out of memory"))
+    await both.run(*order)  # a second kill, and the service again: the title stays
+    assert both.incidents() == [(NAMED, ["mysql.service", "redis", "postgres"])]
+    assert both.pushes == [SERVICE]  # a new title is no news of its own
+
+
+async def test_a_kill_that_came_first_keeps_the_title(tmp_path: Path) -> None:
+    log = SystemLog(killed("redis"))
+    both = Both(log, tmp_path)
+    await both.run()
+    log.add(logged("mysql.service", "Out of memory"), killed("postgres"))
+    await both.run()
+    [(title, affected)] = both.incidents()
+    assert title == NAMED and sorted(affected) == ["mysql.service", "postgres", "redis"]
+
+
+async def test_a_kill_that_nothing_names_takes_no_title(tmp_path: Path) -> None:
+    def count(n: int) -> None:
+        (tmp_path / "vmstat").write_text(f"oom_kill {n}\n")
+
+    both = Both(SystemLog(logged("mysql.service", "Out of memory")), tmp_path)
+    count(1)
+    await both.run()
+    count(2)
+    await both.run()
+    await both.run()
+    assert both.incidents() == [(SERVICE, ["mysql.service", "unknown process"])]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "oom", "left_out"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+)
+async def test_the_journal_leaves_kills_out_only_while_resources_reports_them(
+    enabled: bool, oom: bool, left_out: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Journal, "available", True)
+    cfg = Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "detectors": {"resources": {"enabled": enabled, "oom": oom}},
+        }
+    )
+    app = create_app(cfg, start_background=False, store=Store(":memory:"))
+    async with app.router.lifespan_context(app):
+        detectors = app.state.monitor.detectors
+        [journal] = [d for d in detectors if isinstance(d, JournalDetector)]
+        assert journal.kills_reported_elsewhere is left_out

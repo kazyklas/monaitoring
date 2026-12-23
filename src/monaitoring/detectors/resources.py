@@ -7,7 +7,6 @@ read, or when the time of the kill is too old to be read at all.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
@@ -18,13 +17,12 @@ from ..disks import DiskProblem
 from ..host import Journal, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
-from ..oomkills import GREP, parse_kill
+from ..oomkills import GREP, find_kill
 from .journalwatch import LogRead
 from .pressure import MEMORY_MARKER
 
 OOM_SOURCE = "oom"
 OOM_TTL_S = 1800  # an OOM kill is an event: its incident closes quietly after 30 min
-_KILLED = re.compile(r"Killed process (\d+) \(([^)]{1,64})\)")
 
 
 def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
@@ -169,6 +167,7 @@ class ResourcesDetector:
                 rose = max(0, counted[0] - self._kill_count)
             self._kill_count = counted[0]
         kills: dict[str, tuple[str, str]] = {}  # subject -> (message, journal line)
+        by_name: set[str] = set()  # the subjects that are what was killed
         named = False
         complete = True  # the journal has said all it can about the kills counted so far
         if self.journal is not None and self.journal.available:
@@ -181,14 +180,15 @@ class ResourcesDetector:
             )
             complete = self._kernel_read.complete
             for entry in lines:
-                m = _KILLED.search(entry["message"])
-                if m:
-                    named = True
-                    message = f"out of memory: kernel killed {m.group(2)}"
-                    kills.setdefault(m.group(2), (message, entry["message"]))
-            for entry in await self._read(self._daemon_read, now, grep=GREP):
-                kill = parse_kill(entry)
+                kill = find_kill(entry)
                 if kill:
+                    named = True
+                    by_name.add(kill[0])
+                    kills.setdefault(kill[0], (kill[1], entry["message"]))
+            for entry in await self._read(self._daemon_read, now, grep=GREP):
+                kill = find_kill(entry)
+                if kill:
+                    by_name.add(kill[0])
                     kills.setdefault(kill[0], (kill[1], entry["message"]))
         unnamed = self._count_unnamed(now, rose, named, complete)
         if unnamed:
@@ -208,6 +208,7 @@ class ResourcesDetector:
                 severity=Severity.MAJOR,
                 ts=now,
                 cause_marker="oom",
+                headline=subject in by_name,
                 # Redact before cutting: half a secret no longer looks like one.
                 details={"line": self.redact(line)[-300:]} if line else {},
             )
