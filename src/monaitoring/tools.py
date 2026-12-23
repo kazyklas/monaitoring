@@ -26,6 +26,7 @@ import httpx
 
 from .containers import ContainerClient, describe_container
 from .detectors.dns import SystemResolver, make_resolver
+from .detectors.systemd import SystemdUnavailable
 from .evidence import format_vitals, newest
 from .fetch import INCOMPLETE, fetch
 from .host import NIX_PROFILES, Journal, VitalsReader, recent_changes
@@ -282,6 +283,9 @@ class KnownUnits:
         if self._cache is None or now - self._cache[0] > 60:
             try:
                 self._cache = (now, set(await self.lister()))
+            except SystemdUnavailable:  # keep the old names: the journal can still be read
+                if self._cache is None:
+                    raise ToolError("cannot ask systemd right now") from None
             except Exception:
                 self._cache = (now, set())
         return unit in self._cache[1]
@@ -321,7 +325,7 @@ class ToolBox:
             out = [s for s in out if s.name != "container_info"]
         if self.journal is None or not self.journal.available:
             out = [s for s in out if s.name not in {"unit_logs", "search_logs"}]
-        if self.units is None:
+        if self.units is None or not getattr(self.units, "expected", True):
             out = [s for s in out if s.name != "unit_status"]
         if self.nixos is not None:
             out += NIXOS_SPECS

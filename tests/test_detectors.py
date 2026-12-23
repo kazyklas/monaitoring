@@ -1,35 +1,51 @@
 import asyncio
+import gc
 import json
 import logging
 import os
 import re
+import shutil
 import socket
 import tempfile
 import tracemalloc
 import zlib
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from dbus_fast import Message, Variant
+from dbus_fast.aio import MessageBus
+from dbus_fast.service import ServiceInterface, method
 
 from monaitoring import containers
-from monaitoring.app import Monitor
+from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
 from monaitoring.config import DnsDetector as DnsSettings
 from monaitoring.config import PressureDetector as PressureSettings
 from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import SystemdDetector as SystemdSettings
 from monaitoring.detectors import run_periodic
+from monaitoring.detectors import systemd as systemd_module
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.dns import DnsDetector, SystemResolver
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.pressure import PressureDetector as PressureDet
 from monaitoring.detectors.resources import ResourcesDetector as ResourcesDet
-from monaitoring.detectors.systemd import UnitInfo, UnitRecoveryDetector, UnitScanDetector
-from monaitoring.engine import Engine
+from monaitoring.detectors.systemd import (
+    CALL_TIMEOUT_S,
+    UNKNOWN,
+    DbusUnits,
+    SystemdUnavailable,
+    SystemdWatchDetector,
+    UnitInfo,
+    UnitRecoveryDetector,
+    UnitScanDetector,
+)
+from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector, format_vitals
 from monaitoring.host import Vitals, VitalsReader
 from monaitoring.memstat import SwapRate
@@ -38,6 +54,7 @@ from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, ut
 from monaitoring.oomkills import GREP
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
+from monaitoring.tools import KnownUnits, ToolError
 
 from .conftest import live_server, raw_client
 
@@ -1171,3 +1188,391 @@ async def test_evidence_reads_the_unit_that_systemd_oomd_killed(tmp_path: Path) 
     collector = Collector(Config(), store, units=Units(), vitals=VitalsReader([str(tmp_path)]))
     await collector.collect(event.incident, utcnow())
     assert "jellyfin.service" in asked
+
+
+# -- systemd: the D-Bus connection (issue #34) --------------------------------------------
+
+
+UNIT_ROWS = "a(ssssssouso)"  # dbus-fast reads the signature from the annotation
+
+
+class Manager(ServiceInterface):
+    """Just enough of org.freedesktop.systemd1.Manager for ListUnits."""
+
+    def __init__(self) -> None:
+        super().__init__("org.freedesktop.systemd1.Manager")
+
+    @method()
+    def ListUnits(self) -> UNIT_ROWS:  # type: ignore[valid-type]  # noqa: N802
+        path = "/org/freedesktop/systemd1/unit/a"
+        return [["a.timer", "A", "loaded", "active", "waiting", "", path, 0, "", "/"]]
+
+
+@pytest.mark.skipif(shutil.which("dbus-daemon") is None, reason="dbus-daemon is not installed")
+async def test_real_bus_restart_is_survived(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A private bus stands in for the system bus: it is killed and started again."""
+    with tempfile.TemporaryDirectory() as tmp:  # short path: unix sockets are limited
+        address = f"unix:path={tmp}/bus"
+        monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", address)
+
+        config = Path(tmp) / "bus.conf"  # our own: no dependence on the host's bus config
+        config.write_text(
+            f"<busconfig><listen>{address}</listen><auth>EXTERNAL</auth>"
+            '<policy context="default"><allow user="*"/><allow own="*"/>'
+            '<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>'
+            "</policy></busconfig>"
+        )
+
+        async def start() -> tuple[asyncio.subprocess.Process, MessageBus]:
+            daemon = await asyncio.create_subprocess_exec(
+                "dbus-daemon",
+                f"--config-file={config}",
+                "--nofork",
+                "--print-address",
+                stdout=asyncio.subprocess.PIPE,
+            )
+            assert daemon.stdout is not None
+            await daemon.stdout.readline()  # listening
+            service = await MessageBus(bus_address=address).connect()
+            service.export("/org/freedesktop/systemd1", Manager())
+            await service.request_name("org.freedesktop.systemd1")
+            return daemon, service
+
+        async def stop(daemon: asyncio.subprocess.Process, service: MessageBus) -> None:
+            service.disconnect()
+            daemon.kill()
+            await daemon.wait()
+
+        running = await start()
+        units = DbusUnits()
+        try:
+            assert await units.list_services() == []
+            await stop(*running)
+            await asyncio.sleep(0.1)  # the loss is noticed while nothing is being asked
+            with suppress(FileNotFoundError):
+                os.remove(f"{tmp}/bus")
+            running = await start()
+            assert await units.list_services() == []  # not one failed call
+            gc.collect()
+            assert "never retrieved" not in caplog.text
+        finally:
+            units.close()
+            await stop(*running)
+
+
+class FakeSystemd:
+    """A fake system bus with systemd on it. `mode` says how the next calls go."""
+
+    def __init__(self) -> None:
+        self.mode = "ok"  # ok, hangs, refused, broken (once), no-systemd
+        self.units: list[tuple[str, str, int]] = []  # name, active state, restarts
+        self.buses: list[FakeBus] = []
+        self.attempts = 0
+
+    async def connect(self) -> "FakeBus":
+        self.attempts += 1
+        await asyncio.sleep(0)
+        if self.mode == "refused":
+            raise ConnectionRefusedError("refused")
+        self.buses.append(FakeBus(self))
+        return self.buses[-1]
+
+
+class FakeBus:
+    def __init__(self, systemd: FakeSystemd) -> None:
+        self.systemd = systemd
+        self.connected = True
+
+    def disconnect(self) -> None:
+        self.connected = False
+
+    async def call(self, msg: Message) -> Message:
+        await asyncio.sleep(0)
+        mode = self.systemd.mode
+        if mode == "broken" or not self.connected:
+            self.systemd.mode = "ok"
+            self.connected = False
+            raise OSError(9, "Bad file descriptor")
+        if mode == "hangs":
+            await asyncio.Event().wait()
+        msg.serial = 1
+        if mode == "no-systemd":
+            return Message.new_error(msg, "org.freedesktop.DBus.Error.ServiceUnknown", "none")
+        if msg.member == "LoadUnit":
+            return Message.new_method_return(msg, "o", ["/u/" + str(msg.body[0]).replace(".", "_")])
+        if msg.member == "Get":
+            unit = str(msg.path).removeprefix("/u/").replace("_", ".")
+            [(state, restarts)] = [(a, r) for n, a, r in self.systemd.units if n == unit]
+            value = Variant("u", restarts) if msg.body[1] == "NRestarts" else Variant("s", state)
+            return Message.new_method_return(msg, "v", [value])
+        rows = [
+            [name, "", "loaded", state, "running", "", "/u/" + name.replace(".", "_"), 0, "", "/"]
+            for name, state, _ in self.systemd.units
+        ]
+        return Message.new_method_return(msg, "a(ssssssouso)", [rows])
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def fake_units(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, socket_there: bool = True
+) -> tuple[FakeSystemd, DbusUnits, Clock]:
+    path = tmp_path / "bus"
+    if socket_there:
+        with socket.socket(socket.AF_UNIX) as sock:
+            monkeypatch.chdir(tmp_path)  # unix socket paths are limited to about 100 bytes
+            sock.bind("bus")
+    monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", f"unix:path={path}")
+    monkeypatch.setattr(systemd_module, "SYSTEMD_RUNTIME", str(tmp_path / "not-booted"))
+    systemd, clock = FakeSystemd(), Clock()
+    units = DbusUnits(clock)
+    monkeypatch.setattr(units, "_new_bus", systemd.connect)
+    return systemd, units, clock
+
+
+async def test_a_broken_connection_is_renewed_and_the_call_repeated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, _ = fake_units(monkeypatch, tmp_path)
+    await units.ping()
+    systemd.mode = "broken"
+    assert await units.list_services() == []
+    assert len(systemd.buses) == 2
+    systemd.buses[-1].connected = False  # noticed by the bus itself, between two calls
+    assert await units.list_services() == []
+    assert len(systemd.buses) == 3
+
+
+async def test_calls_failing_together_share_one_reconnect(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, _ = fake_units(monkeypatch, tmp_path)
+    await units.ping()
+    systemd.buses[0].connected = False
+    await asyncio.gather(*(units.ping() for _ in range(20)))
+    assert systemd.attempts == 2
+
+
+async def test_failed_connects_wait_longer_each_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    systemd.mode = "refused"
+    waits = []
+    for _ in range(9):
+        before = systemd.attempts
+        start = clock.now
+        while systemd.attempts == before:
+            with pytest.raises(SystemdUnavailable):
+                await units.ping()
+            if systemd.attempts == before:
+                clock.now += 1
+        waits.append(clock.now - start)
+    assert waits[1:] == [1, 2, 4, 8, 16, 32, 60, 60]
+
+
+async def test_a_bus_that_never_answers_is_given_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(systemd_module, "CALL_TIMEOUT_S", 0.05)
+    systemd, units, _ = fake_units(monkeypatch, tmp_path)
+    systemd.mode = "hangs"
+    with pytest.raises(SystemdUnavailable, match="no answer"):
+        await units.list_services()
+    assert await units.unit_state("a.service") == UNKNOWN  # at once: no second wait
+    assert await units.unit_properties("a.service") is None
+    assert systemd.attempts == 1
+
+
+async def test_a_socket_that_accepts_and_stays_silent_is_given_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real library against a real socket: the time limit covers connecting."""
+    monkeypatch.setattr(systemd_module, "CALL_TIMEOUT_S", 0.2)
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as server:
+        server.bind(f"{tmp}/bus")
+        server.listen()
+        monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", f"unix:path={tmp}/bus")
+        units = DbusUnits()
+        with pytest.raises(SystemdUnavailable, match="TimeoutError"):
+            await units.ping()
+        assert units.expected
+
+
+async def test_blind_for_5_minutes_opens_an_incident_and_keeps_the_others(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    engine.ttl["systemd:"] = 3600
+    watch = SystemdWatchDetector(units, engine.ttl, clock)
+    scan = UnitScanDetector(units, store, SystemdSettings())
+    recovery = UnitRecoveryDetector(units, store, SystemdSettings())
+
+    async def poll() -> list[str]:
+        opened = []
+        for det in (watch, recovery, scan):
+            for signal in await det.check():
+                opened += [
+                    e.incident.title
+                    for e in engine.process(signal)
+                    if e.kind is EventKind.OPENED and e.notify
+                ]
+        return opened
+
+    systemd.units = [("a.service", "failed", 0)]
+    assert len(await poll()) == 0  # the first scan: announced in the start-up summary
+    assert engine.ttl == {}
+    systemd.mode = "refused"
+    systemd.buses[-1].connected = False
+    assert await poll() == []
+    clock.now += 299
+    assert await poll() == []
+    clock.now += 61
+    assert await poll() == ["systemd: monaitoring cannot see systemd"]
+    assert await poll() == []
+    assert engine.sweep(utcnow() + timedelta(hours=5))  # the start-up summary, no expiry
+    assert {i.state for i in store.list_incidents()} == {IncidentState.OPEN}
+
+    systemd.units = [("a.service", "active", 0), ("b.service", "failed", 0)]
+    systemd.mode = "ok"
+    clock.now += 60
+    assert await poll() == ["b.service: unit entered failed state"]
+    states = {i.title.split(":")[0]: i.state for i in store.list_incidents()}
+    assert states == {
+        "a.service": IncidentState.RECOVERED,
+        "systemd": IncidentState.RECOVERED,
+        "b.service": IncidentState.OPEN,
+    }
+
+
+@pytest.mark.parametrize(("mode", "socket_there"), [("refused", False), ("no-systemd", True)])
+async def test_a_host_without_systemd_stays_quiet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, socket_there: bool
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path, socket_there=socket_there)
+    systemd.mode = mode
+    ttl = {"systemd:": 3600}
+    watch = SystemdWatchDetector(units, ttl, clock)
+    scan = UnitScanDetector(units, Store(":memory:"), SystemdSettings())
+    for _ in range(3):
+        assert await watch.check() == [] == await scan.check()
+        clock.now += 600
+    assert ttl == {"systemd:": 3600}  # hook reports still expire
+
+
+async def test_a_bus_that_appears_after_the_start_is_used(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    systemd.mode, systemd.units = "refused", [("a.service", "failed", 0)]
+    scan = UnitScanDetector(units, Store(":memory:"), SystemdSettings())
+    assert await scan.check() == []
+    systemd.mode = "ok"
+    clock.now += 60
+    [signal] = await scan.check()
+    assert signal.subject == "a.service" and signal.baseline
+
+
+async def test_after_a_long_blind_start_failed_units_are_announced_one_by_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    systemd.mode, systemd.units = "refused", [("a.service", "failed", 0)]
+    scan = UnitScanDetector(units, Store(":memory:"), SystemdSettings())
+    assert await scan.check() == []
+    assert scan._first_try is not None
+    scan._first_try -= 301
+    systemd.mode = "ok"
+    clock.now += 60
+    [signal] = await scan.check()
+    assert not signal.baseline and signal.message == "unit entered failed state"
+
+
+async def test_a_crash_loop_is_not_cleared_just_because_we_looked_away(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    scan = UnitScanDetector(units, store, SystemdSettings())
+    for restarts in (0, 5):
+        systemd.units = [("a.service", "active", restarts)]
+        for signal in await scan.check():
+            engine.process(signal)
+    systemd.mode = "refused"
+    systemd.buses[-1].connected = False
+    assert await scan.check() == [] and not scan.looping
+    scan._history["a.service"].clear()  # the outage was longer than the window ...
+    scan._history["a.service"].append((utcnow() - timedelta(hours=1), 5))
+    systemd.units, systemd.mode = [("a.service", "active", 7)], "ok"  # ... and it restarted
+    clock.now += 60
+    assert await scan.check() == []  # neither failing again nor "no longer restarting"
+    scan._hold_ok["a.service"] = utcnow()  # a quiet window later
+    [signal] = await scan.check()
+    assert signal.status is OK
+
+
+async def test_monitor_starts_with_a_silent_bus(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Start-up must not wait for D-Bus at all."""
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as server:
+        server.bind(f"{tmp}/bus")
+        server.listen()
+        monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", f"unix:path={tmp}/bus")
+        config = Config(server=ServerConfig(state_dir=tmp_path))
+        config.detectors.probes.enabled = config.detectors.network.enabled = False
+        config.detectors.resources.enabled = config.detectors.journal.enabled = False
+        config.detectors.containers.enabled = config.detectors.tls.enabled = False
+        config.detectors.pressure.enabled = False
+        config.images.enabled = False  # never the container API of the machine under test
+        app = create_app(config, store=Store(":memory:"))
+
+        async def start_and_stop() -> list[str]:
+            async with app.router.lifespan_context(app):
+                return [d.name for d in app.state.monitor.detectors]
+
+        names = await asyncio.wait_for(start_and_stop(), CALL_TIMEOUT_S - 1)
+        assert names == ["systemd-watch", "systemd-recovery", "systemd-scan"]
+
+
+async def test_a_systemd_host_with_a_broken_bus_at_start_is_not_quiet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path, socket_there=False)
+    monkeypatch.setattr(systemd_module, "SYSTEMD_RUNTIME", str(tmp_path))  # booted with it
+    systemd.mode = "refused"
+    watch = SystemdWatchDetector(units, {}, clock)
+    assert await watch.check() == []
+    clock.now += 300
+    [signal] = await watch.check()
+    assert signal.message == "monaitoring cannot see systemd"
+
+
+async def test_tools_keep_the_last_unit_names_while_systemd_is_away() -> None:
+    names = ["a.service"]
+
+    async def lister() -> list[str]:
+        if not names:
+            raise SystemdUnavailable("down")
+        return names
+
+    known = KnownUnits(lister)
+    with pytest.raises(ToolError, match="cannot ask systemd"):
+        names.clear()
+        await known.contains("a.service")
+    names.append("a.service")
+    assert await known.contains("a.service")
+    names.clear()
+    assert known._cache is not None
+    known._cache = (0.0, known._cache[1])  # the cache has run out
+    assert await known.contains("a.service")
