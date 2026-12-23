@@ -70,6 +70,9 @@ class Signal(BaseModel):
     # Says more exactly what happened than what else is in an incident (a kill names the
     # program): if the first signal of its source to join says so, it gives the title.
     headline: bool = False
+    # For a failure read from log lines: since when the lines that it needs were written.
+    # Lines from before its service was healthy again only go into the history.
+    since: AwareDatetime | None = None
 
     @property
     def key(self) -> str:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from ..host import JournalError
 from ..models import Severity, Signal, SignalStatus
@@ -120,6 +120,14 @@ def _usec(entry: dict[str, str]) -> int:
         return int(entry["ts"])
     except ValueError:
         return 0
+
+
+def logged_at(entry: dict[str, str], now: datetime) -> datetime:
+    """When the line was written; `now` if the entry does not say it."""
+    try:
+        return min(now, datetime.fromtimestamp(int(entry["ts"]) / 1e6, UTC))
+    except (KeyError, ValueError, OverflowError, OSError):
+        return now
 
 
 class JournalWatchDetector:

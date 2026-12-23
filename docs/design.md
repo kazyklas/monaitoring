@@ -47,7 +47,7 @@ The first two are one root cause showing up in several places. Correlating sympt
 | ID | Requirement |
 | --- | --- |
 | F1 | Open an incident when a systemd unit fails, a probe fails twice in a row, a resource crosses a threshold, or an app reports an error. |
-| F2 | Group symptoms with one cause into one incident (same fingerprint, or same time window and shared signal such as DNS). |
+| F2 | Group symptoms with one cause into one incident (same fingerprint, or same time window and shared signal such as DNS, or the same service). |
 | F3 | Collect an evidence bundle per incident automatically (logs, status, recent changes, probe history). |
 | F4 | Produce a diagnosis: summary, probable cause, confidence, supporting evidence, suggested fix, commands to verify. |
 | F5 | Escalate from the default model to a stronger one automatically when confidence is low or severity is high, or on request. |
@@ -206,6 +206,7 @@ An incident is one problem, however many signals it produces. Each signal gets a
 Correlation rules on top of fingerprints:
 
 - Signals within 5 minutes that share a cause marker (DNS failure, disk full, OOM, a full memory, Tailscale down, a NixOS switch) are folded into one incident, listing each affected service. The signal that opened it gives the title. One exception: when the first signal of a source to join an incident that something else opened says more exactly what happened (an OOM kill that names the program), it takes the title over. A new title alone sends no message.
+- Symptoms of one **service** within 5 minutes are one incident (#45). A service is a compose service, a container, or a unit; `topology.py` works out which one a container, unit, log, OOM kill or probe belongs to, from what the detectors read anyway (container labels, published ports and addresses, unit names, the probe's `unit:` or `container:` key, its URL, its name). Nothing is stored; containers that are gone are remembered in memory (500). An uncertain match is no match: two problems in one incident are worse than two messages. A symptom joins an incident that is only about its service, or one in which the service already fails with something at least as telling (OOM kill, then container and unit, then probe, then log), so a crash does not disappear in a DNS incident. It never joins a muted incident, a muted thing never joins, and a failure to resolve a name says nothing about a service. The most telling failing symptom gives the title, without a message of its own; an incident with several things that reopens takes the title of what reopened it. A symptom within 5 minutes of a recovery that was not told yet opens that incident again silently and counts no bounce (not for an OOM kill, which cannot say "ok" again). When nothing of the service that can say "ok" fails any more, its log errors and OOM kills are cleared too, and log lines written before that moment only go into the history. Not used: `ss --cgroup` for ports of units (it needs more rights in every install method).
 - A subject that fails and recovers more than 3 times in an hour is marked flapping: one incident, one notification.
 
 *Diagram: One problem is one incident, from first signal to resolved (incident lifecycle · 4 states)*

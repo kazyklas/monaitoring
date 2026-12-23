@@ -1,0 +1,213 @@
+"""Which service does a watched thing belong to?
+
+A crashed container shows up as a container, a systemd unit, a log and a failed probe. The
+engine puts them into one incident when this module gives them the same service. It works
+with what the detectors read anyway (the container list, the unit names, the probes), does
+no I/O of its own and stores nothing: the answer is computed when it is asked for.
+
+When a match is not certain there is none: two problems in one incident are worse than two
+messages.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+from collections import OrderedDict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
+from urllib.parse import urlsplit
+
+from .config import ProbeConfig
+from .containers import ContainerInfo
+
+# Containers that are gone are remembered: `--rm` removes a container that crashed, and its
+# probe fails only after that. At most this many, the longest gone are forgotten first.
+GONE_LIMIT = 500
+UNIT_SOURCES = ("systemd", "systemd-restart", "journal", "oom")
+# Units that carry the logs of many programs: never one service.
+SHARED_UNITS = ("docker.service", "podman.service", "containerd.service")
+CONTAINER_PREFIXES = ("podman-", "docker-", "container-")
+_UP = ("running", "restarting", "paused")
+_ANY_ADDRESS = ("", "0.0.0.0", "::")
+
+
+@dataclass(frozen=True)
+class _Container:
+    info: ContainerInfo  # for ports and addresses: from the last time it ran
+    listed: bool  # in the last container list
+    up: bool  # it was running then
+
+    @property
+    def service(self) -> str:
+        if self.info.compose:
+            return f"compose:{self.info.compose}"
+        return f"container:{self.info.name}"
+
+
+def _running_first(found: list[_Container]) -> list[_Container]:
+    """For ports and addresses: who has one now wins over who had it before."""
+    return [c for c in found if c.up] or found
+
+
+def _listed_first(found: list[_Container]) -> list[_Container]:
+    """For names and labels, which a stopped container keeps."""
+    return [c for c in found if c.listed] or found
+
+
+def _stem(unit: str) -> str:
+    name = unit.removesuffix(".service")
+    for prefix in CONTAINER_PREFIXES:
+        if name.startswith(prefix) and name != prefix:
+            return name.removeprefix(prefix)
+    return name
+
+
+def _ip(text: str) -> str:
+    """One way to write an address, or "" if `text` is none."""
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return ""
+
+
+class Topology:
+    def __init__(
+        self,
+        probes: Callable[[], list[ProbeConfig]],
+        addresses: Callable[[], list[str]],
+        hostname: str,
+    ) -> None:
+        self.probes = probes
+        self.addresses = addresses  # this machine's, without loopback
+        self.hostname = hostname.lower()
+        self._containers: OrderedDict[str, _Container] = OrderedDict()
+        self._units: frozenset[str] = frozenset()
+        self._reindex()
+
+    # -- what the detectors saw ------------------------------------------------------------
+
+    def saw_containers(self, found: list[ContainerInfo]) -> None:
+        """The whole container list, after every good answer of the engine."""
+        listed = {info.name for info in found}
+        for name, old in self._containers.items():
+            if name not in listed:
+                self._containers[name] = _Container(old.info, listed=False, up=False)
+        for info in found:
+            up = info.state in _UP
+            old_entry = self._containers.pop(info.name, None)
+            if old_entry is not None and not up:
+                # A stopped container is listed without its ports and addresses.
+                info = replace(
+                    info,
+                    ports=info.ports or old_entry.info.ports,
+                    addresses=info.addresses or old_entry.info.addresses,
+                )
+            self._containers[info.name] = _Container(info, listed=True, up=up)
+        gone = [name for name, c in self._containers.items() if not c.listed]
+        for name in gone[: max(0, len(gone) - GONE_LIMIT)]:
+            del self._containers[name]
+        self._reindex()
+
+    def saw_units(self, names: Iterable[str]) -> None:
+        units = frozenset(names)
+        if units != self._units:
+            self._units = units
+            self._reindex()
+
+    def _reindex(self) -> None:
+        self._labelled: dict[str, list[_Container]] = {}
+        self._publishing: dict[int, list[tuple[str, _Container]]] = {}
+        self._at: dict[str, list[_Container]] = {}
+        self._named: dict[str, list[_Container]] = {}
+        for c in self._containers.values():
+            if c.info.unit:
+                self._labelled.setdefault(c.info.unit, []).append(c)
+            for address, port in c.info.ports:
+                self._publishing.setdefault(port, []).append((_ip(address) or address, c))
+            for address in c.info.addresses:
+                self._at.setdefault(_ip(address), []).append(c)
+            names = {c.info.name.lower(), c.info.compose.partition("/")[2].lower()}
+            for name in names - {""}:
+                self._named.setdefault(name, []).append(c)
+        self._unit_stems: dict[str, list[str]] = {}
+        for unit in self._units:
+            self._unit_stems.setdefault(_stem(unit).lower(), []).append(unit)
+
+    # -- the question ----------------------------------------------------------------------
+
+    def service_of(self, source: str, subject: str) -> str | None:
+        """An id that is the same for all watched things of one service, or None."""
+        if source == "container":
+            return self._container(subject)
+        if source in UNIT_SOURCES:
+            return self._unit(subject)
+        if source == "probe":
+            return self._probe(subject)
+        return None
+
+    def _container(self, name: str) -> str:
+        known = self._containers.get(name)
+        return known.service if known is not None else f"container:{name}"
+
+    def _unit(self, unit: str) -> str | None:
+        if not unit.endswith(".service") or unit in SHARED_UNITS or unit.startswith("user@"):
+            return None
+        labelled = _listed_first(self._labelled.get(unit, []))
+        if labelled:
+            return labelled[0].service if len(labelled) == 1 else f"unit:{unit}"
+        name = unit.removesuffix(".service")
+        stem = _stem(unit)
+        if stem != name:
+            return self._container(stem)
+        known = self._containers.get(name)
+        if (
+            known is not None
+            and not known.info.compose
+            and known.info.unit in ("", unit)
+            # With a podman-NAME.service next to it, NAME.service is a program of the host.
+            and not any(f"{p}{name}.service" in self._units for p in CONTAINER_PREFIXES)
+        ):
+            return known.service
+        return f"unit:{unit}"
+
+    def _probe(self, subject: str) -> str | None:
+        probe = next((p for p in self.probes() if p.name == subject), None)
+        if probe is None:
+            return None
+        if probe.container:
+            return self._container(probe.container)
+        if probe.unit:
+            return self._unit(probe.unit)
+        found = self._by_address(str(probe.url))
+        if found:
+            services = {c.service for c in found}
+            return services.pop() if len(services) == 1 else None
+        return self._by_name(probe.name.lower())
+
+    def _by_address(self, url: str) -> list[_Container]:
+        """The containers that answer at the address of a probe."""
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        ip = _ip(host)
+        by_name = host == "localhost" or host == self.hostname
+        local = by_name or (
+            ip != "" and (ipaddress.ip_address(ip).is_loopback or ip in map(_ip, self.addresses()))
+        )
+        if not local:
+            return _running_first(self._at.get(ip, [])) if ip else []
+        if host == "localhost":
+            reaches: tuple[str, ...] | None = (*_ANY_ADDRESS, "127.0.0.1", "::1")
+        elif ip:
+            reaches = (*_ANY_ADDRESS, ip)
+        else:
+            reaches = None  # the host name: which of the addresses it is, we do not ask
+        return _running_first(
+            [c for on, c in self._publishing.get(port, []) if reaches is None or on in reaches]
+        )
+
+    def _by_name(self, name: str) -> str | None:
+        """A container, compose service or unit of this name, if all lead to one service."""
+        services = {c.service for c in _listed_first(self._named.get(name, []))}
+        services |= {s for u in self._unit_stems.get(name, []) if (s := self._unit(u))}
+        return services.pop() if len(services) == 1 else None

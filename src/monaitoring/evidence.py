@@ -223,7 +223,8 @@ class Collector:
     async def collect(self, incident: Incident, now: datetime) -> dict[str, str]:
         """Gather every part. A part that fails is recorded as such; it never aborts the rest."""
         subjects = self.store.subjects_of(incident.id)
-        units = [s for k, s, _ in subjects if k.split(":", 1)[0] in UNIT_SOURCES]
+        # One unit comes from several sources (its state, its restarts, its log): once.
+        units = list(dict.fromkeys(s for k, s, _ in subjects if k.split(":", 1)[0] in UNIT_SOURCES))
         # systemd-oomd names the unit it killed; the kernel only names a process.
         units += [
             s
@@ -236,7 +237,9 @@ class Collector:
 
         steps: dict[str, Callable[[], Awaitable[str]]] = {
             "site_notes": self._async(self.site_notes),
-            "nixos_config": lambda: self._nixos_config(units + containers + probes),
+            "nixos_config": lambda: self._nixos_config(
+                list(dict.fromkeys(units + containers + probes))
+            ),
             "signals": self._async(lambda: self._signals(incident)),
             "unit_state": lambda: self._unit_state(units),
             "unit_logs": lambda: self._unit_logs(units, start, now),

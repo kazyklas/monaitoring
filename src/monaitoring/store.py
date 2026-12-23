@@ -35,6 +35,7 @@ from .models import (
     SignalRecord,
     SignalStatus,
     UserState,
+    incident_title,
     utcnow,
 )
 from .notifier_ids import Changes, Known, match, match_old_names
@@ -521,7 +522,7 @@ class Store:
             down_since=datetime.fromisoformat(row["down_since"]),
             recovered_at=_dt(row["recovered_at"]),
             resolved_at=_dt(row["resolved_at"]),
-            affected=[s["subject"] for s in subjects],
+            affected=_affected([s["subject"] for s in subjects], row["title"]),
             cause_marker=row["cause_marker"],
             ack_by=row["ack_by"],
             flapping=bool(row["flapping"]),
@@ -659,6 +660,55 @@ class Store:
             out += [(r["incident_id"], r["key"], r["subject"]) for r in rows]
         return out
 
+    def active_subjects(self, since: datetime) -> dict[int, list[tuple[str, str, bool]]]:
+        """(key, subject, failing) of the active incidents that saw a signal since `since`."""
+        return self._subjects_by_incident(
+            "i.state IN ('open','diagnosed') AND i.last_signal_at>=?", (_ts(since),)
+        )
+
+    def recovered_subjects(self, since: datetime) -> dict[int, list[tuple[str, str, bool]]]:
+        """The same for incidents that recovered since `since` and whose recovery the user
+        has not heard of yet."""
+        return self._subjects_by_incident(
+            "i.state='recovered' AND i.user_state='down' AND i.recovered_at>=?", (_ts(since),)
+        )
+
+    def _subjects_by_incident(
+        self, where: str, params: tuple[Any, ...]
+    ) -> dict[int, list[tuple[str, str, bool]]]:
+        rows = self._all(
+            "SELECT s.incident_id, s.key, s.subject, s.failing FROM incidents i"
+            f" JOIN incident_subjects s ON s.incident_id=i.id WHERE {where} ORDER BY s.rowid",
+            params,
+        )
+        out: dict[int, list[tuple[str, str, bool]]] = {}
+        for r in rows:
+            entry = (r["key"], r["subject"], bool(r["failing"]))
+            out.setdefault(r["incident_id"], []).append(entry)
+        return out
+
+    def cleared_since(self, since: datetime) -> list[tuple[int, str, str, bool, datetime]]:
+        """(incident_id, key, subject, failing, last_seen): every subject of the incidents,
+        active or just recovered, in which something became healthy since `since`."""
+        rows = self._all(
+            "SELECT s.incident_id, s.key, s.subject, s.failing, s.last_seen FROM incidents i"
+            " JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE i.state IN ('open','diagnosed','recovered') AND EXISTS"
+            " (SELECT 1 FROM incident_subjects c WHERE c.incident_id=i.id AND c.failing=0"
+            "  AND c.last_seen>=?)",
+            (_ts(since),),
+        )
+        return [
+            (
+                r["incident_id"],
+                r["key"],
+                r["subject"],
+                bool(r["failing"]),
+                datetime.fromisoformat(r["last_seen"]),
+            )
+            for r in rows
+        ]
+
     def touch_subject(
         self, incident_id: int, key: str, subject: str, signal: Signal
     ) -> SubjectTouch:
@@ -720,8 +770,14 @@ class Store:
         return int(row[0])
 
     def set_state(
-        self, incident_id: int, state: IncidentState, when: datetime | None = None
+        self,
+        incident_id: int,
+        state: IncidentState,
+        when: datetime | None = None,
+        *,
+        resume: bool = False,
     ) -> None:
+        """`resume`: open again, and it is still the same outage (`down_since` stays)."""
         when = when or utcnow()
         with self._tx() as c:
             if state is IncidentState.RECOVERED:
@@ -733,6 +789,11 @@ class Store:
                 c.execute(
                     "UPDATE incidents SET state=?, resolved_at=? WHERE id=?",
                     (state.value, _ts(when), incident_id),
+                )
+            elif resume:
+                c.execute(
+                    "UPDATE incidents SET state=?, recovered_at=NULL WHERE id=?",
+                    (state.value, incident_id),
                 )
             else:  # reopening: a new outage period starts now
                 c.execute(
@@ -1874,6 +1935,21 @@ def _sync_unheard(c: sqlite3.Connection, changes: Changes, new: Sequence[str]) -
             "INSERT OR IGNORE INTO unheard VALUES (?,?)",
             [(name, r[0]) for r in open_ids if r[0] not in told],
         )
+
+
+def _affected(subjects: list[str], title: str) -> list[str]:
+    """Each name once, the one the title is about first (summaries take `affected[0]`)."""
+    names = list(dict.fromkeys(subjects))
+    about = [
+        n
+        for n in names
+        if title == incident_title(n, "") or title.startswith(f"{incident_title(n, '')}: ")
+    ]
+    if about:
+        first = max(about, key=len)
+        names.remove(first)
+        names.insert(0, first)
+    return names
 
 
 def _host_event(row: sqlite3.Row) -> HostEvent:

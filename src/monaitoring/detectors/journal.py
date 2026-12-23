@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import heapq
 import re
 from collections import deque
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 
 from ..config import JournalDetector as JournalSettings
@@ -29,7 +30,7 @@ from ..host import Journal
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..oomkills import is_reported_kill
 from ..store import Store
-from .journalwatch import LogRead
+from .journalwatch import LogRead, logged_at
 
 SOURCE = "journal"
 # Patterns that point at a shared cause, so the incident joins e.g. the DNS one.
@@ -79,13 +80,6 @@ def _subject(entry: dict[str, str]) -> str:
     return entry["identifier"] or "unknown"
 
 
-def _logged_at(entry: dict[str, str], now: datetime) -> datetime:
-    try:
-        return min(now, datetime.fromtimestamp(int(entry["ts"]) / 1e6, UTC))
-    except (ValueError, OverflowError, OSError):
-        return now
-
-
 class JournalDetector:
     name = "journal"
 
@@ -108,6 +102,9 @@ class JournalDetector:
         self._match_read = LogRead("patterns", cfg.interval_s)
         self._health = [] if health is None else health  # the reads made, for the watch
         self._errors: dict[str, deque[datetime]] = {}
+        # When the newest `errors_to_open` of those lines were written (a heap): a burst
+        # needs that many, so it says since when (`Signal.since`).
+        self._newest: dict[str, list[datetime]] = {}
         self._last_error: dict[str, datetime] = {}
         self._started = utcnow()
         self._pattern_re = "|".join(re.escape(p) for p in cfg.patterns) if cfg.patterns else None
@@ -146,12 +143,16 @@ class JournalDetector:
         window = timedelta(seconds=self.cfg.window_s)
         signals: list[Signal] = []
         hit_pattern: dict[str, tuple[str, str]] = {}
+        written: dict[str, datetime] = {}  # the newest line that matched a pattern
         for e in matches:
             subject = _subject(e)
             if self._ignored(subject) or self._left_out(e):
                 continue
             lowered = e["message"].lower()
             pattern = next((p for p in self.cfg.patterns if p.lower() in lowered), None)
+            if pattern:
+                logged = logged_at(e, now)
+                written[subject] = max(logged, written.get(subject, logged))
             if pattern and subject not in hit_pattern:
                 # Redact before cutting: half a secret no longer looks like one.
                 hit_pattern[subject] = (pattern, self.redact(e["message"])[:300])
@@ -164,9 +165,13 @@ class JournalDetector:
             if self._ignored(subject) or not self._counts(e) or self._left_out(e):
                 continue
             # Lines read late count at their own time, or an hour of them looks like a burst.
-            at = _logged_at(e, now) if self._error_read.late else now
+            at = logged_at(e, now) if self._error_read.late else now
             times = self._errors.setdefault(subject, deque())
             times.append(at)
+            newest = self._newest.setdefault(subject, [])
+            heapq.heappush(newest, logged_at(e, now))
+            if len(newest) > self.cfg.errors_to_open:
+                heapq.heappop(newest)
             while at - times[0] > window:
                 times.popleft()
             if len(times) >= self.cfg.errors_to_open:
@@ -184,13 +189,16 @@ class JournalDetector:
                     ts=now,
                     cause_marker=CAUSES.get(pattern.lower()),
                     details={"line": line},
+                    since=written[subject],
                 )
             )
         for subject, times in list(self._errors.items()):
             while times and now - times[0] > window:
                 times.popleft()
+            newest = self._newest.get(subject, [])
             if not times:
                 del self._errors[subject]
+                self._newest.pop(subject, None)
             count = max(len(times), bursts.get(subject, 0))  # also a burst of a missed time
             if count >= self.cfg.errors_to_open and subject not in hit_pattern:
                 minutes = self.cfg.window_s // 60
@@ -202,6 +210,7 @@ class JournalDetector:
                         message=f"{count} errors in {minutes} min",
                         severity=Severity.MINOR,
                         ts=now,
+                        since=newest[0] if newest else None,
                     )
                 )
 

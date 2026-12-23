@@ -2073,10 +2073,11 @@ async def test_a_kill_names_the_incident_that_a_service_has_opened(
     assert both.incidents() == [(SERVICE, ["mysql.service"])]
     log.add(killed("redis"))
     await both.run(*order)
-    assert both.incidents() == [(NAMED, ["mysql.service", "redis"])]
+    # The name the title is about comes first.
+    assert both.incidents() == [(NAMED, ["redis", "mysql.service"])]
     log.add(killed("postgres"), logged("mysql.service", "Out of memory"))
     await both.run(*order)  # a second kill, and the service again: the title stays
-    assert both.incidents() == [(NAMED, ["mysql.service", "redis", "postgres"])]
+    assert both.incidents() == [(NAMED, ["redis", "mysql.service", "postgres"])]
     assert both.pushes == [SERVICE]  # a new title is no news of its own
 
 

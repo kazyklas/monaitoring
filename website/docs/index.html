@@ -559,6 +559,8 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
               <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of the incident when it fails.</td></tr>
               <tr><td><code>expect_status</code></td><td>none</td><td>Exact status required; otherwise anything up to <code>max_ok_status</code> is up.</td></tr>
               <tr><td><code>max_ok_status</code></td><td><code>399</code></td><td>Highest status that counts as up.</td></tr>
+              <tr><td><code>container</code></td><td>none</td><td>Name of the container behind the URL, so that a failed check joins that container's <a href="#one-service">incident</a>. Only needed when monaitoring does not find it by itself.</td></tr>
+              <tr><td><code>unit</code></td><td>none</td><td>The same for a systemd service: <code>nextcloud</code> means <code>nextcloud.service</code>. Set <code>unit</code> or <code>container</code>, not both.</td></tr>
               <tr><td><code>link</code></td><td>none</td><td>Where you open the service (<code>http</code>/<code>https</code> only). Shown on the dashboard, never probed; replaces the discovered <a href="#links">links</a>.</td></tr>
             </tbody>
           </table></div>
@@ -573,6 +575,7 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
     link: https://jellyfin.example.com/   # shown on the dashboard, not probed
   - name: nextcloud
     url: https://cloud.example.org/status.php
+    container: nextcloud   # one incident with this container
     severity: critical
     expect_status: 200
 links:
@@ -703,7 +706,7 @@ links:
             <tbody>
               <tr><td><code>reopen_window_s</code></td><td><code>1800</code></td><td>A failure within this time after recovery reopens the same incident.</td></tr>
               <tr><td><code>flap_threshold</code></td><td><code>2</code></td><td>Reopens within <code>flap_window_s</code> (<code>3600</code>) that count as flapping.</td></tr>
-              <tr><td><code>cause_window_s</code></td><td><code>300</code></td><td>Symptoms with the same cause within this window fold into one incident.</td></tr>
+              <tr><td><code>cause_window_s</code></td><td><code>300</code></td><td>Symptoms with the same cause, or of the same <a href="#one-service">service</a>, fold into one incident if it had news within this window. Also the time after a recovery in which a symptom of the service can still open it again, as long as "Recovered" was not sent.</td></tr>
               <tr><td><code>recovery_holddown_s</code></td><td><code>120</code></td><td>A "Recovered" push waits this long, doubling after each recent reopen.</td></tr>
               <tr><td><code>delivery_ttl_s</code></td><td><code>86400</code></td><td>How long a push is retried, also after refusals, before it is dropped and reported in <code>/api/health</code>.</td></tr>
             </tbody>
@@ -925,6 +928,15 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>One incident per watched thing</b> (<code>source:subject</code>), however the error text changes.</li>
             <li><b>A restart that works is only counted.</b> A systemd service that crashes and is running again within seconds sends nothing. You hear about it at the third restart within 10 minutes (<a href="#self-restart">details</a>).</li>
             <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
+            <li id="one-service"><b>One broken service is one incident.</b> Say the container <code>nextcloud</code> crashes. Its container, its systemd unit, its log and its website check all start to fail, one after the other. You get one incident and one message, and the incident page lists all four. One exception: if the log errors come first, they are a small (minor) problem, and the crash sends a second message, "Worse".
+              <ul>
+                <li>The title names what says the most: an out-of-memory kill, then the container or unit, then the website check, then the log.</li>
+                <li>When the container, the unit and the website check are fine again, the log errors are closed too. Lines written before that do not open a new problem. New errors do.</li>
+                <li>The container is often back before the website is. If the website check fails before "Recovered" was sent, the same incident opens again, without a new message.</li>
+                <li>If you muted the log errors of a service and then it crashes, you still get a message. Two services stay two incidents, also two services of one Compose project.</li>
+                <li>When monaitoring is not sure that two things belong together, it sends two messages (<a href="#two-alerts">how to help it</a>).</li>
+              </ul>
+            </li>
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
             <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. So does a wrong key or a "not found" from a restarting proxy. Each notifier sends on its own, so a dead one does not delay the others (see <a href="#notifiers">Notifiers</a>). An alert that <a href="#ai">waits for the AI diagnosis</a> is in the outbox too, so a crash or a power cut does not lose it. It shows as <i>pending</i> on the incident page. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order (except the ones a new webhook <a href="#new-notifier">has no use for</a>).</li>
@@ -1947,6 +1959,14 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="#settle">quiet time</a>. If you remove a path from the list, restart monaitoring and press <b>Resolve</b> on its incident.</p>
           <p>An empty mount point that exists but has nothing mounted on it shows the disk below it. monaitoring cannot tell that apart.</p>
           <p>With some FUSE file systems, a hung drive can hold on to a program that asked it something. monaitoring still shuts down within seconds, but its process may stay in the process list, and <code>systemctl stop</code> may take long, until the drive answers, the FUSE program ends, or you run <code>umount -f</code> on the drive as root.</p>
+          <h4 id="two-alerts">One service still sends two alerts</h4>
+          <p>monaitoring puts things into one incident only when it can see that they belong together:</p>
+          <ul>
+            <li>A <b>unit and a container</b>: the container's label <code>PODMAN_SYSTEMD_UNIT</code> names the unit, or the unit is called <code>podman-NAME.service</code>, <code>docker-NAME.service</code>, <code>container-NAME.service</code> or <code>NAME.service</code> (the last one only for a container that is not part of Compose).</li>
+            <li>A <b>website check</b>: its <code>container</code> or <code>unit</code> key; else its URL (a port that one container publishes on this machine, or a container's own address); else its name (the same as a container, a Compose service or a unit).</li>
+          </ul>
+          <p>If a website check sends its own alert, add <code>container:</code> or <code>unit:</code> to it (<a href="#cfg-probes">probes</a>). This also helps after a restart of monaitoring: a stopped container no longer says which port it had.</p>
+          <p>Some things are never put together by service: certificates, DNS, disks, apps, and the logs of <code>docker.service</code>, <code>podman.service</code>, <code>containerd.service</code> and <code>user@….service</code>, which hold the lines of many programs. A new symptom joins only an incident that had news in the last 5 minutes (<code>notify_rules.cause_window_s</code>). A check that keeps failing counts as news.</p>
           <h4>Actions return 401</h4>
           <p>Without a proxy login: paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings. With a <a href="#proxy">proxy login</a>, the message says more:</p>
           <ul>

@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import logging
 import re
+import socket
 import sqlite3
 import time
 from collections import deque
@@ -27,7 +28,7 @@ from . import __version__, dashboard
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .config import AppConfig, Config, ProbeConfig
-from .containers import ContainerClient, check_container_api
+from .containers import ContainerClient, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
 from .detectors.containers import ContainerDetector
@@ -89,6 +90,7 @@ from .settle import Settle, SettleStatus
 from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
 from .tools import ToolBox
+from .topology import Topology
 from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
 from .watchdog import Watchdog
 
@@ -104,6 +106,7 @@ FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
 # Longest wait for a diagnosis; a larger notify_wait_s (even `.inf`) is no usable time.
 MAX_HOLD_S = 24 * 3600
+ADDRESSES_S = 60  # this machine's addresses are read again after this long
 SELFCHECK_INTERVAL_S = 15
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
 # The subject of an incident about monaitoring itself is "check <name>": it must not start
@@ -127,6 +130,20 @@ def _storage_may_fail(what: str) -> Iterator[None]:
         if not is_storage_error(exc):
             raise
         log.error("could not %s: %s", what, exc)
+
+
+def _cached_addresses() -> Callable[[], list[str]]:
+    """This machine's addresses (two reads under /proc/net), kept for a minute."""
+    found: list[str] = []
+    read_at = float("-inf")
+
+    def get() -> list[str]:
+        nonlocal found, read_at
+        if time.monotonic() - read_at >= ADDRESSES_S:
+            found, read_at = own_addresses(), time.monotonic()
+        return found
+
+    return get
 
 
 def _hash(token: str) -> str:
@@ -161,8 +178,14 @@ class Monitor:
         # Boots and NixOS rebuilds: hold notifications while the host settles. Polled once
         # here, before any detector runs, so the first scan already counts as settling.
         self.settle = Settle(config.settle, store)
+        # Which container, unit and probe are one service: they share an incident.
+        self.topology = Topology(self.all_probes, _cached_addresses(), socket.gethostname())
         self.engine = Engine(
-            store, config.notify_rules, ttl, self.settle if config.settle.enabled else None
+            store,
+            config.notify_rules,
+            ttl,
+            self.settle if config.settle.enabled else None,
+            self.topology.service_of,
         )
         self.outbox = Outbox(
             store,
@@ -395,7 +418,11 @@ class Monitor:
             self.detectors.append(JournalWatchDetector(log_reads))
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
-            self.detectors.append(ContainerDetector(det.containers, self.containers, self.store))
+            self.detectors.append(
+                ContainerDetector(
+                    det.containers, self.containers, self.store, self.topology.saw_containers
+                )
+            )
         # "Cannot see systemd" is reported again on every check while true. If nothing checks
         # any more (detector switched off, the bus socket taken away), it closes quietly.
         self.engine.ttl[f"{SystemdWatchDetector.SOURCE}:systemd"] = FALLBACK_SYSTEMD_TTL_S
@@ -405,7 +432,9 @@ class Monitor:
                 self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
                 self.detectors.append(SystemdWatchDetector(self.units, self.engine.ttl))  # type: ignore[arg-type]
             self.detectors.append(UnitRecoveryDetector(self.units, self.store, det.systemd))
-            self.unit_scan = UnitScanDetector(self.units, self.store, det.systemd)
+            self.unit_scan = UnitScanDetector(
+                self.units, self.store, det.systemd, self.topology.saw_units
+            )
             self.detectors.append(self.unit_scan)
         elif det.systemd.enabled:  # only without background tasks (tests)
             # Without D-Bus we cannot see a unit come back, so let reports expire.
