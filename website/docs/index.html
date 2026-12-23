@@ -419,10 +419,21 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
             You do not have to set a state folder: the unit's <code>StateDirectory=</code> gives monaitoring
             <code>/var/lib/monaitoring</code>. After a later change to the config, run
             <code>sudo systemctl restart monaitoring</code>.
+            The unit has a <a href="#watchdog">watchdog</a> that restarts a monaitoring that hangs.
             monaitoring warns at startup if the config holds secrets but is readable by other users.
             Optional extras: <code>uv tool install 'monaitoring[anthropic]'</code> for the Anthropic provider,
             <code>'monaitoring[apprise]'</code> for Apprise. Install <code>git</code> from your distribution
             (<code>apt install git</code>, <code>dnf install git</code>) if you link a <a href="#nixos-repo">NixOS repository</a>.
+          </p>
+
+          <p id="watchdog">
+            <b>Watchdog.</b> The unit (and the NixOS module) sets <code>WatchdogSec=300</code>. monaitoring tells
+            systemd regularly that it is alive. If the program hangs, it stops doing that, writes to the log where it
+            hangs, and systemd restarts it, within 8 minutes. A slow start (a large database, a full disk) is
+            never killed, and a failing check is no reason for a restart (<a href="#self-checks">see there</a>). No core
+            file is written (<code>LimitCORE=0</code>), because it would hold keys and tokens. A container has no
+            watchdog. If you use your own unit file, add <code>WatchdogSec=300</code>, <code>NotifyAccess=main</code>
+            and <code>LimitCORE=0</code>.
           </p>
 
           <h3 id="onfailure">Report failed units (<code>OnFailure=</code>)</h3>
@@ -1767,6 +1778,8 @@ auth:
           <p>Press <b>Reload</b>. If the text says that monaitoring was probably updated, the open page was older than the program; reloading gets the new one. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
           <h4 id="cannot-check">"monaitoring cannot check ..."</h4>
           <p>One of monaitoring's <a href="#self-checks">own checks</a> failed or gave no answer for at least 5 minutes, so what it watches is not watched just now. The overview page and <code>GET /api/health</code> show the error. The log has the details (<code>journalctl -u monaitoring</code>, or the container's log). If it stays, report it as a bug.</p>
+          <h4>The log says "monaitoring hangs"</h4>
+          <p>The program stopped answering and systemd's <a href="#watchdog">watchdog</a> restarts it (<code>Watchdog timeout</code> in <code>journalctl -u monaitoring</code>). The lines after it show where it hung. Please report them as a bug.</p>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
           <h4 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h4>

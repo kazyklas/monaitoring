@@ -57,6 +57,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens), cached in the `image_checks` table. Tests in `tests/test_images.py`. |
 | `src/monaitoring/selfwatch.py` | monaitoring watches its own checks and loops: time limits, when one counts as broken, restarting a loop. A new detector or loop needs a name in `CANNOT`. Tests in `tests/test_selfwatch.py`. |
+| `src/monaitoring/watchdog.py` | The systemd watchdog thread (`WatchdogSec=` in the unit and the Nix module). Tests in `tests/test_watchdog.py`. |
 | `src/monaitoring/storage_alarm.py` | The alert sent without the database when it cannot be written (full disk, read-only, moved, damaged). Tests in `tests/test_store_unwritable.py`. |
 | `src/monaitoring/store.py` | SQLite store; schema versioned with `PRAGMA user_version` and the `MIGRATIONS` list. |
 | `src/monaitoring/models.py` | Shared pydantic data shapes (`Signal`, `Incident`, ...). |

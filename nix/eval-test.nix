@@ -60,6 +60,13 @@ let
 in
 assert check "no assertion fails" (failed c == [ ]);
 assert check "no warning" (c.warnings == [ ]);
+assert check "a hanging monaitoring is restarted, without a core file" (
+  svc.serviceConfig.WatchdogSec == 300
+  && svc.serviceConfig.NotifyAccess == "main"
+  && svc.serviceConfig.LimitCORE == 0
+  # Type=notify would make a boot and a switch wait for READY=1.
+  && (svc.serviceConfig.Type or "simple") == "simple"
+);
 assert check "claude-code on PATH" (builtins.elem "claude-code" (map lib.getName svc.path));
 assert check "a crash loop's last report is not dropped" (
   c.systemd.services."monaitoring-report@".unitConfig.StartLimitBurst == 10

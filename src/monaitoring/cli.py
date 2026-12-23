@@ -49,6 +49,15 @@ def configure_logging() -> None:
 
 def _run(args: argparse.Namespace) -> int:
     import asyncio
+    import faulthandler
+
+    from .watchdog import Watchdog
+
+    faulthandler.enable()  # systemd's watchdog ends a hanging program with SIGABRT
+    # First of all: a start that takes long must not look like a hang.
+    watchdog = Watchdog.from_environment()
+    if watchdog is not None:
+        watchdog.start()
 
     import uvicorn
 
@@ -61,7 +70,7 @@ def _run(args: argparse.Namespace) -> int:
         store, told = asyncio.run(open_store(config))
     except asyncio.CancelledError:
         return 0  # stopped while waiting for a database that can be written
-    app = create_app(config, store=store, told=told)
+    app = create_app(config, store=store, told=told, watchdog=watchdog)
     uvicorn.Server(server_config(app, config)).run()
     return 0
 

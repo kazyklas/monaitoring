@@ -541,6 +541,12 @@ in
           EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
           Restart = "on-failure";
           RestartSec = 5;
+          # A monaitoring that hangs is restarted. 300 s and not less: a computer that is
+          # out of memory is slow, and that is when monaitoring is needed.
+          WatchdogSec = 300;
+          NotifyAccess = "main";
+          # No core file when the watchdog ends it: it would hold keys and tokens.
+          LimitCORE = 0;
           User = "monaitoring";
           Group = "monaitoring";
           StateDirectory = "monaitoring";

@@ -90,6 +90,7 @@ from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
 from .tools import ToolBox
 from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
+from .watchdog import Watchdog
 
 log = logging.getLogger(__name__)
 
@@ -1086,6 +1087,7 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
     units: UnitSource | None = None,
     told: dict[str, Told] | None = None,
+    watchdog: Watchdog | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
@@ -1118,9 +1120,13 @@ def create_app(
         with _storage_may_fail("send the pushes that waited for a diagnosis"):
             # No answer can come for them any more, and one that failed gets a new try.
             db.release_waiting(utcnow())
+        if watchdog is not None:  # the server is about to run: now the loop has to be alive
+            tasks.append(asyncio.create_task(watchdog.run_beat()))
         try:
             yield
         finally:
+            if watchdog is not None:
+                watchdog.disarm()
             tasks += list(monitor._tasks)
             for t in tasks:
                 t.cancel()
