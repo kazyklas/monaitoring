@@ -99,13 +99,13 @@ class _OnCall:
     def endpoint(self, default: str | None = None) -> str:
         url = self.cfg.secret_url() or default
         if url is None:
-            raise NotifierError("url_file could not be read")
+            raise NotifierError("url_file could not be read", channel=True)
         return url
 
     def token(self) -> str:
         token = self.cfg.secret_token()
         if not token:
-            raise NotifierError("token_file could not be read")
+            raise NotifierError("token_file could not be read", channel=True)
         return token
 
 

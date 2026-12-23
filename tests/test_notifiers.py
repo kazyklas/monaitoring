@@ -257,7 +257,9 @@ async def test_ntfy_email_and_webhook_bodies_are_clean(
 ) -> None:
     password = "correct-horse-battery"
     sent: list[str] = []
-    monkeypatch.setattr(EmailNotifier, "_deliver", lambda self, mail: sent.append(mail.as_string()))
+    monkeypatch.setattr(
+        EmailNotifier, "_deliver", lambda self, mail, sessions: sent.append(mail.as_string())
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(request.content.decode())

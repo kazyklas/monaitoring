@@ -70,7 +70,7 @@ from .models import (
     utcnow,
 )
 from .nixos_repo import NixosRepo
-from .notifiers import Outbox, build_notifiers
+from .notifiers import Notifier, Outbox, build_notifiers
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
@@ -1151,9 +1151,8 @@ def create_app(
 
     @app.post("/api/notify/test")
     async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:
-        from .notifiers import Message, describe_error
+        from .notifiers import Message, describe_error, send_within
 
-        out: list[TestResult] = []
         message = Message(
             kind="test",
             title="monaitoring test notification",
@@ -1162,15 +1161,17 @@ def create_app(
             incident_id=0,
             payload={},
         )
-        for notifier in monitor.outbox.notifiers.values():
+
+        async def attempt(notifier: Notifier) -> TestResult:
             try:
-                await notifier.send(message)
+                await send_within(notifier, message)
             except Exception as exc:
                 error = monitor.redact(describe_error(exc))
-                out.append(TestResult(notifier=notifier.name, ok=False, error=error))
-            else:
-                out.append(TestResult(notifier=notifier.name, ok=True))
-        return out
+                return TestResult(notifier=notifier.name, ok=False, error=error)
+            return TestResult(notifier=notifier.name, ok=True)
+
+        # All at once, so a dead one does not hold up the answer; the order is the config's.
+        return list(await asyncio.gather(*map(attempt, monitor.outbox.notifiers.values())))
 
     @app.get("/api/digests")
     async def list_digests(monitor: MonitorDep) -> list[Digest]:

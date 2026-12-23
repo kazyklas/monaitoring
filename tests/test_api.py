@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -23,7 +24,7 @@ from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.tls import CertStatus, TlsDetector
 from monaitoring.models import Severity, Signal, SignalStatus
-from monaitoring.notifiers import NotifierError
+from monaitoring.notifiers import NotifierError, channel
 from monaitoring.store import Store
 
 APP_TOKEN = "app-token-0123456789"
@@ -438,3 +439,30 @@ async def test_notifier_error_texts_are_redacted(app: FastAPI) -> None:
     assert PASSWORD not in (m.store.notifications_for(1)[0].last_error or "")
     async with client(app, headers=admin(app)) as c:
         assert PASSWORD not in (await c.post("/api/notify/test")).text
+
+
+async def test_the_test_send_tries_all_channels_at_once_and_keeps_their_order(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(channel, "SEND_LIMIT_S", 0.2)
+    second_started = asyncio.Event()
+
+    class Fake:
+        min_severity = Severity.MINOR
+        coalesce = False
+        pages = False
+
+        def __init__(self, name: str, hangs: bool) -> None:
+            self.name, self.hangs = name, hangs
+
+        async def send(self, message: object) -> None:
+            if self.hangs:
+                await second_started.wait()  # only passes if both run at once
+                await asyncio.Event().wait()
+            second_started.set()
+
+    monitor(app).outbox.notifiers = {"a": Fake("a", True), "b": Fake("b", False)}
+    async with client(app, headers=admin(app)) as c:
+        got = (await c.post("/api/notify/test")).json()
+    assert [(r["notifier"], r["ok"]) for r in got] == [("a", False), ("b", True)]
+    assert got[0]["error"] == "no complete answer within 0.2 s"

@@ -56,14 +56,23 @@ class NotifierError(Exception):
 
     Build the message from constants and `safe_detail()` only: never from a URL, a token or
     a raw response that could echo one.
+
+    `channel` says the trouble is with the service or the way to it, not with this message:
+    the whole channel then rests.
     """
 
     def __init__(
-        self, message: str, *, permanent: bool = False, retry_after: float | None = None
+        self,
+        message: str,
+        *,
+        permanent: bool = False,
+        retry_after: float | None = None,
+        channel: bool = False,
     ) -> None:
         super().__init__(message)
         self.permanent = permanent
         self.retry_after = retry_after
+        self.channel = channel
 
 
 PERMANENT_STATUSES = range(400, 500)
@@ -124,7 +133,7 @@ def check_response(
         else parse_retry_after(resp.headers.get("Retry-After"))
     )
     text = f"HTTP {code}" + (f": {detail}" if detail else "")
-    raise NotifierError(text, permanent=permanent, retry_after=wait)
+    raise NotifierError(text, permanent=permanent, retry_after=wait, channel=not permanent)
 
 
 def json_or_empty(resp: httpx.Response) -> dict[str, Any]:
