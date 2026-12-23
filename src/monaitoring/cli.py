@@ -102,16 +102,36 @@ def _check_config(args: argparse.Namespace) -> int:
     from . import listener
     from .nixos_repo import NO_GIT, git_available  # lazy: `report` must stay light
 
-    config = load_config(args.config)
-    if config.nixos.enabled and not git_available():
-        # A warning, not a failure: check-config may run where the service does not (a CI
-        # job, a shell without the unit's PATH), and the config itself is valid.
-        print(f"monaitoring: warning: nixos.enabled: {NO_GIT}", file=sys.stderr)
-    _report_redact_files(config)
-    for problem in listener.problems(config.server):
-        print(f"monaitoring: warning: {problem}", file=sys.stderr)
-    print("config ok")
+    warned = _Warnings()
+    package = logging.getLogger(__package__)
+    package.addHandler(warned)  # what loading the config warns about
+    try:
+        config = load_config(args.config)
+        if config.nixos.enabled and not git_available():
+            # A warning, not a failure: check-config may run where the service does not (a CI
+            # job, a shell without the unit's PATH), and the config itself is valid.
+            package.warning("nixos.enabled: %s", NO_GIT)
+        _report_redact_files(config)
+        for problem in listener.problems(config.server):
+            package.warning("%s", problem)
+    finally:
+        package.removeHandler(warned)
+    count = warned.count
+    plural = "" if count == 1 else "s"
+    print(f"config ok, but {count} warning{plural} (see above)" if count else "config ok")
     return 0
+
+
+class _Warnings(logging.Handler):
+    """Prints each warning to standard error and counts them, for check-config."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.count = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.count += 1
+        print(f"monaitoring: warning: {record.getMessage()}", file=sys.stderr)
 
 
 def _report_redact_files(config: Config) -> None:
@@ -123,10 +143,10 @@ def _report_redact_files(config: Config) -> None:
         found = read_redact_file(path, config.redact.values_from_all_keys)
         if found.problem:
             # Not an error: check-config may run as a user who cannot read the service's files.
-            print(
-                f"monaitoring: warning: redact.files: {path} {found.problem}; run check-config "
-                "as the service's user to check this file",
-                file=sys.stderr,
+            log.warning(
+                "redact.files: %s %s; run check-config as the service's user to check this file",
+                path,
+                found.problem,
             )
         else:
             print(f"redact: {path.name}: {found.summary()}")
@@ -174,7 +194,8 @@ def _config_url(path: Path, command: str) -> str:
     try:
         server = load_server_address(path)
     except ConfigError as exc:
-        print(f"monaitoring {command}: {exc}; trying {DEFAULT_URL}", file=sys.stderr)
+        why = exc.short.rstrip(".")
+        print(f"monaitoring {command}: {why}; trying {DEFAULT_URL}", file=sys.stderr)
         return DEFAULT_URL
     return server.local_url()
 

@@ -611,8 +611,10 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
           </p>
           <ul>
             <li>Validate before restarting: <code>monaitoring check-config /etc/monaitoring/config.yaml</code> (exit code 2 on errors).</li>
-            <li>Unknown keys are ignored with a warning, not rejected, so rolling back to an older version with a newer config still starts. The warning catches typos.</li>
-            <li>Validation errors never echo values, since they can be tokens.</li>
+            <li>A mistake is reported with the line of the file and what to do about it. All wrong values are listed together, in the order of the file (at most 50).</li>
+            <li>Unknown keys are ignored with a warning, not rejected, so rolling back to an older version with a newer config still starts. The warning catches typos, in every section, and names the key you probably meant.</li>
+            <li>A key that is written twice gets a warning too: YAML only keeps the last one, so a second <code>notify:</code> further down switches off the first.</li>
+            <li>Messages never show a value from the file, since it can be a token. A line of the file is shown with its key only, and <code>...</code> for the rest.</li>
             <li>Keep secrets out of the file where you can: <code>token_file</code>, <code>url_file</code> and <code>api_key_file</code> are read at use time, so rotation needs no restart.</li>
             <li>Durations ending in <code>_s</code> are seconds. Severities are <code>info</code>, <code>minor</code>, <code>major</code> and <code>critical</code> (<a href="#severities">what they mean</a>).</li>
           </ul>
@@ -2087,7 +2089,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <tbody>
               <tr><td><code>monaitoring --version</code></td><td>Print the version and exit.</td></tr>
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
-              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH, or when this computer does not have the address in <code>server.listen</code>.</td></tr>
+              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warnings go to standard error and do not change the exit code; the last line is then <code>config ok, but 3 warnings (see above)</code>. It warns about unknown keys, keys written twice, a config with secrets that other users can read, a <code>redact.files</code> file it cannot use, <code>nixos.enabled</code> without <code>git</code> on the PATH, and a <code>server.listen</code> address that this computer does not have. <code>run</code> writes the same texts about the config into its log. See <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
@@ -2135,6 +2137,18 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>Found a vulnerability? Please report it privately through <a href="https://github.com/kazyklas/monaitoring/security/advisories/new">GitHub security advisories</a> rather than a public issue. A report is seen only by you, the maintainer and people the maintainer adds. One person looks after monaitoring in their free time, so there is no fixed answer time. <a href="https://github.com/kazyklas/monaitoring/blob/main/SECURITY.md">SECURITY.md</a> says what to write, and what to do if nobody answers.</p>
 
           <h2 id="troubleshooting">Troubleshooting</h2>
+          <h4 id="config-mistakes">monaitoring says something about a line of the config file</h4>
+          <p>Open the file, go to that line, do what the message says and run <code>monaitoring check-config</code> again. After a mistake in how the file is written (YAML), only the first one is shown. A tab where spaces belong:</p>
+<div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3: this line starts with a tab. YAML only allows spaces. Put spaces there.
+
+  2 | probes:
+  3 |  - name: ...
+    | ^</pre></div>
+          <p>A wrong value, here an address without <code>https://</code> and a word where a number belongs:</p>
+<div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3, notify[0].url: this is not a full address. Write it with https:// (or http://) in front, for example https://ntfy.sh/your-topic
+config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write only the number, without %, units or letters.</pre></div>
+          <p><code>notify[0]</code> is the first entry of the list <code>notify</code>. A misspelled key does not stop monaitoring, but the setting you meant is not used:</p>
+<div class="code"><pre data-lang="text">monaitoring: warning: config.yaml, line 2, models.default.modle: unknown key, ignored. Did you mean "model"?</pre></div>
           <h4>The dashboard answers 503</h4>
           <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
           <h4 id="refused-name">"monaitoring does not answer to the name ..."</h4>

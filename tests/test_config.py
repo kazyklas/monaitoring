@@ -87,14 +87,14 @@ def test_13_duplicate_probe_names_rejected() -> None:
 
 
 def test_13_notifier_url_is_validated() -> None:
-    with pytest.raises(ConfigError, match="notify.0.url"):
+    with pytest.raises(ConfigError, match=r"notify\[0\]\.url"):
         parse_config({"notify": [{"type": "ntfy", "url": "not a url"}]})
 
 
 def test_9_short_tokens_are_rejected_and_never_echoed() -> None:
     with pytest.raises(ConfigError) as exc:
         parse_config({"apps": [{"name": "finance", "token": "change-me"}]})
-    assert "apps.0.token" in str(exc.value)
+    assert "apps[0].token" in str(exc.value)
     assert "change-me" not in str(exc.value)
 
 
@@ -331,7 +331,7 @@ def test_service_links_default_parse_and_reject_other_schemes(
     for bad in ["javascript:alert(1)", "ftp://x.test/", "/relative"]:
         with pytest.raises(ConfigError, match="links"):
             parse_config({"links": {"x": bad}})
-        with pytest.raises(ConfigError, match="probes.0.link"):
+        with pytest.raises(ConfigError, match=r"probes\[0\]\.link"):
             parse_config({"probes": [{"name": "a", "url": "http://a.test/", "link": bad}]})
     with pytest.raises(ConfigError, match="at most 10"):
         parse_config({"links": {"x": [f"https://h{i}.test/" for i in range(11)]}})
@@ -373,7 +373,7 @@ def test_notifier_field_validation() -> None:
     with pytest.raises(ConfigError, match="chat_id"):
         parse_config({"notify": [{"type": "telegram", "token": "t", "chat_id": "not a chat"}]})
     email = {"type": "email", "smtp_host": "h", "from_address": "a@b.c", "to": ["x"]}
-    with pytest.raises(ConfigError, match=r"to\.0"):
+    with pytest.raises(ConfigError, match=r"to\[0\]"):
         parse_config({"notify": [email]})
     matrix = {"type": "matrix", "url": "https://m.x", "token": "t", "room_id": "#a"}
     with pytest.raises(ConfigError, match="room_id"):
@@ -653,7 +653,7 @@ def test_notifier_names_are_checked_and_unique() -> None:
     ok = parse_config({"notify": [entry("Phone_2.home-" + "x" * 27), entry("b")]})
     assert [n.name for n in ok.notify][1] == "b"
     for bad in ("", "x" * 41, "two words", "ntfy:0", "ntfy (removed)", "a\n"):
-        with pytest.raises(ConfigError, match=r"notify\.0\.name: .*1 to 40 letters.*no spaces"):
+        with pytest.raises(ConfigError, match=r"notify\[0\]\.name: .*1 to 40 letters.*no spaces"):
             parse_config({"notify": [entry(bad)]})
     with pytest.raises(ConfigError, match="two entries are called 'a', each needs its own name"):
         parse_config({"notify": [entry("a"), entry("a")]})
