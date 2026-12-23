@@ -1855,3 +1855,60 @@ async def test_journal_entries_of_a_search_are_oldest_first(tmp_path: Path) -> N
     )
     [sig] = await detector.check()
     assert sig.details["line"] == "segfault first"
+
+
+# -- Issue #41: a check that hangs, one that always raises, one that recovers ------------
+
+
+class _Scripted:
+    """Each run does the next thing of the script; after the last one it stops running."""
+
+    name = "network"
+    interval_s = 1.0
+
+    def __init__(self, *script: str) -> None:
+        self.script = list(script)
+        self.done = asyncio.Event()
+
+    async def check(self) -> list[Signal]:
+        if not self.script:
+            self.done.set()
+            await asyncio.Event().wait()
+        step = self.script.pop(0)
+        if step == "hang":
+            await asyncio.Event().wait()
+        if step == "raise":
+            raise RuntimeError("boom")
+        if step == "own timeout":
+            raise TimeoutError("the server was slow")
+        return [Signal(source="network", subject="x", status=SignalStatus.OK)]
+
+
+async def test_41_a_check_that_hangs_is_cancelled_and_runs_again(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(asyncio, "sleep", lambda _s: real_sleep(0))
+    seen: list[tuple[bool, str]] = []
+    det = _Scripted("hang", "raise", "raise", "own timeout", "ok")
+
+    def observe(name: str, seconds: float, ok: bool, error: BaseException | None) -> None:
+        seen.append((ok, str(error or "")))
+
+    async def emit(signal: Signal) -> None:
+        raise OSError("the outbox is full")  # not a failed check
+
+    task = asyncio.create_task(run_periodic(det, emit, observe, limit_s=0.05))
+    await asyncio.wait_for(det.done.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert seen == [
+        (False, "no answer within 0 s"),
+        (False, "boom"),
+        (False, "boom"),
+        (False, "the server was slow"),
+        (True, ""),
+    ]
+    said = [r.getMessage() for r in caplog.records if "detector network failed" in r.getMessage()]
+    assert len(said) == 3  # TimeoutError, RuntimeError (once for both), TimeoutError

@@ -7,6 +7,12 @@ Wants=network-online.target
 ExecStart=/usr/local/bin/monaitoring run --config /etc/monaitoring/config.yaml
 Restart=on-failure
 RestartSec=5
+# A monaitoring that hangs is restarted. 300 s and not less: a computer that is out of
+# memory is slow, and that is when monaitoring is needed.
+WatchdogSec=300
+NotifyAccess=main
+# No core file when the watchdog ends it: it would hold keys and tokens.
+LimitCORE=0
 
 # Least privilege: its own non-root user, a read-only view of the system, one writable
 # state directory. The user is static (see monaitoring.sysusers.conf) so the config file can

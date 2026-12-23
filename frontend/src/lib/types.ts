@@ -136,6 +136,14 @@ export interface Vitals {
   pressure: Pressure | null;
 }
 
+/** A check or loop of monaitoring itself that stopped working. */
+export interface BrokenCheck {
+  check: string;
+  title: string;
+  error: string;
+  since: string;
+}
+
 /** A channel that is not working: 3 or more tries failed over 5 minutes, nothing got through. */
 export interface FailingNotifier {
   notifier: string;
@@ -155,6 +163,7 @@ export interface Overview {
   vitals: Vitals | null;
   diagnosis_enabled: boolean;
   failing: FailingNotifier[];
+  checks?: BrokenCheck[];
 }
 
 export interface EvidenceItem {
@@ -315,6 +324,7 @@ export interface Settings {
   probes: { name: string; severity: Severity; expect_status: number | null }[];
   notifiers: { name: string; type: string; min_severity: Severity }[];
   failing: FailingNotifier[];
+  checks?: BrokenCheck[];
   apps: { name: string; max_severity: Severity; rate_limit_per_min: number }[];
   models: Record<string, ModelInfo | null>;
   tier2_budget: number | null;

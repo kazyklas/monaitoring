@@ -70,7 +70,7 @@ The first two are one root cause showing up in several places. Correlating sympt
 | N4 | One notification per change of state the user has not already been told about: open, escalation, recovery, and coming back after a recovery push. Repeats while the last word to the user is already "down" stay silent, a recovery waits a hold-down that doubles with each bounce, and the second reopen within an hour is flapping: one notice, then silence. A service that bounces every 5 minutes produces at most 4 pushes, not one per bounce. |
 | N5 | Under 200 MB RAM and negligible CPU at idle; no GPU needed by monaitoring itself. |
 | N6 | Survives restarts; all state in one SQLite file in a single state directory, easy to back up. |
-| N7 | Its own failure is noticed: optional heartbeat to an outside dead-man’s switch. |
+| N7 | Its own failure is noticed: every check and internal loop is watched (a time limit for each run, broken after 5 minutes or 3 intervals without a success, one incident, health `degraded`), a hanging program is restarted by the systemd watchdog, and an optional heartbeat goes to an outside dead-man’s switch. |
 | N8 | One config file, sensible defaults; a working setup needs only a model endpoint and one notifier. |
 | N9 | Runs the same as a native service or in a container, with the same data access (see Packaging). |
 
@@ -348,7 +348,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `POST /api/incidents/{id}/investigate` | Run tier 2 now |
 | `POST /api/incidents/{id}/ack`, `/resolve`, `/mute`, `DELETE /api/incidents/{id}/mute` | State changes; need the admin token or a trusted-proxy identity header. An incident mute ends with the incident. Resolve answers 409 while a unit of the incident is still `failed` or crash-looping |
 | `GET /api/mutes`, `POST /api/mutes`, `DELETE /api/mutes/{key}` | List, add and clear mutes on a watched thing (`source:subject`); writes need credentials |
-| `GET /api/health` | `ok` (HTTP 200) or `degraded` (HTTP 503: a notifier is not working, notifications were dropped, or the database cannot be written, with the reason), with counts of pending and failed notifications |
+| `GET /api/health` | `ok` (HTTP 200) or `degraded` (HTTP 503: a notifier is not working, notifications were dropped, the database cannot be written, or one of its own checks stopped working, with the reason), with counts of pending and failed notifications |
 | `POST /api/incidents/{id}/messages` | Follow-up question; answer streamed over SSE |
 | `GET /api/stream` | Server-Sent Events: signals, incident changes, diagnosis tokens |
 | `POST /api/events` | App-reported event, bearer token per app |
@@ -493,6 +493,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | Model spend on noise | Tier 2 off by default, daily budget, escalation only on low confidence or critical severity |
 | Secrets reach a prompt | Value-based and pattern redaction, cloud opt-in, dashboard shows exactly what was sent |
 | The state disk is full (or the database read-only, moved or damaged), so no incident or alert can be saved | One message sent straight to every notifier without the database, repeated every 6 h while it lasts; health `degraded`, heartbeat stopped; a test write every 15 s, and “can save again” after 5 minutes without a failure. At start, monaitoring does not exit: it sends the same message and waits until the database opens |
+| A check hangs or fails every time, or an internal loop dies, and nobody sees it | Each run of a check has a time limit (2 minutes or 3 intervals). The state of every check and loop is kept in memory with the monotonic clock; health, heartbeat, metrics and dashboard read it directly, so they do not depend on an incident that a dead loop cannot open. Loops that end are started again after 30 s. A program that hangs altogether is restarted by systemd’s watchdog: a thread sends `WATCHDOG=1` always while monaitoring starts, and afterwards only while the event loop is alive (not `Type=notify`, so a boot never waits for it) |
 | monaitoring itself is down, so silence looks like health | Optional heartbeat to an outside dead-man’s switch (e.g. healthchecks.io) |
 | Host differences break detectors (distros, journal setups, Docker vs Podman) | Detectors are plugins that turn off cleanly when their source is missing; CI on Debian, Fedora, Arch and NixOS |
 

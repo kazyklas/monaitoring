@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import secrets
@@ -48,6 +49,15 @@ def configure_logging() -> None:
 
 def _run(args: argparse.Namespace) -> int:
     import asyncio
+    import faulthandler
+
+    from .watchdog import Watchdog
+
+    faulthandler.enable()  # systemd's watchdog ends a hanging program with SIGABRT
+    # First of all: a start that takes long must not look like a hang.
+    watchdog = Watchdog.from_environment()
+    if watchdog is not None:
+        watchdog.start()
 
     import uvicorn
 
@@ -60,7 +70,7 @@ def _run(args: argparse.Namespace) -> int:
         store, told = asyncio.run(open_store(config))
     except asyncio.CancelledError:
         return 0  # stopped while waiting for a database that can be written
-    app = create_app(config, store=store, told=told)
+    app = create_app(config, store=store, told=told, watchdog=watchdog)
     uvicorn.Server(server_config(app, config)).run()
     return 0
 
@@ -124,9 +134,21 @@ def _health(args: argparse.Namespace) -> int:
     try:
         with opener.open(request, timeout=4):
             return 0
-    except (urllib.error.URLError, OSError) as exc:  # a 503 (degraded) is an HTTPError
+    except urllib.error.HTTPError as exc:  # 503: degraded, and the answer says why
+        print(f"monaitoring health: {_reason(exc) or exc}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as exc:
         print(f"monaitoring health: {exc}", file=sys.stderr)
         return 1
+
+
+def _reason(answer: urllib.error.HTTPError) -> str | None:
+    """The `reason` of a degraded health answer, if it is one of ours."""
+    try:
+        reason = json.loads(answer.read(64 * 1024)).get("reason")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return " ".join(reason.split()) if isinstance(reason, str) else None
 
 
 def _report(args: argparse.Namespace) -> int:

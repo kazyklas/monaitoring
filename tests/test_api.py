@@ -29,6 +29,8 @@ from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import NotifierError, channel
 from monaitoring.store import Store
 
+from .conftest import live_server
+
 APP_TOKEN = "app-token-0123456789"
 
 
@@ -770,3 +772,26 @@ async def test_43_a_job_still_working_is_counted_even_if_no_scan_reads_it(
     await scan(unit_app)
     store = monitor(unit_app).store
     assert store.restarts_since(datetime.now(UTC) - timedelta(hours=24)) == {"app.service": 1}
+
+
+async def test_41_health_overview_and_settings_name_a_broken_check(tmp_path: Path) -> None:
+    async with live_server(Config(server=ServerConfig(state_dir=tmp_path))) as live:
+        watch = live.monitor.selfwatch
+        now = [0.0]
+        watch.clock = lambda: now[0]
+        watch.watch("containers", interval_s=60)
+        watch.failed("containers", RuntimeError("no socket at https://ntfy.test/" + "t" * 20))
+        async with httpx.AsyncClient(base_url=live.url) as c:
+            assert (await c.get("/api/health")).json()["status"] == "ok"
+            assert (await c.get("/api/settings")).json()["checks"] == []
+            now[0] = 301
+            answer = await c.get("/api/health")
+            overview = (await c.get("/api/overview")).json()
+            settings = (await c.get("/api/settings")).json()
+    assert answer.status_code == 503
+    body = answer.json()
+    assert body["reason"] == "monaitoring cannot check the containers: RuntimeError"
+    [check] = body["checks"]
+    assert check["check"] == "containers" and check["since"]
+    assert check["error"] == "RuntimeError: no socket at [address]"
+    assert overview["checks"] == settings["checks"] == body["checks"]

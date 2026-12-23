@@ -45,6 +45,7 @@ from .notifier_ids import notifier_names
 if TYPE_CHECKING:
     from .app import Monitor
     from .config import Config
+    from .selfwatch import Selfwatch
 
 # No `*_created` series: in the Prometheus text format they are an extra gauge per counter
 # and histogram series that nobody queries, nearly doubling the series count.
@@ -197,15 +198,24 @@ class Metrics:
 
         self.loop_last_success = Gauge(
             "monaitoring_loop_last_success_timestamp_seconds",
-            "Unix time of the last completed pass of an internal loop (sweep, outbox, discovery).",
+            "Unix time of the last completed pass of an internal loop (sweep, outbox, vitals, "
+            "selfcheck, discovery).",
             ["loop"],
             registry=r,
         )
         self.heartbeat_last_success: float | None = None
+        self.selfwatch: Selfwatch | None = None  # told about every run and pass
 
     # -- recording helpers -----------------------------------------------------------------
 
-    def detector_run(self, detector: str, seconds: float, ok: bool) -> None:
+    def detector_run(
+        self, detector: str, seconds: float, ok: bool, error: BaseException | None = None
+    ) -> None:
+        if self.selfwatch is not None:
+            if ok:
+                self.selfwatch.ok(detector)
+            elif error is not None:
+                self.selfwatch.failed(detector, error)
         self.detector_runs.labels(detector, "ok" if ok else "error").inc()
         self.detector_duration.labels(detector).observe(seconds)
         if ok:
@@ -245,8 +255,19 @@ class Metrics:
         if ok and confidence is not None:
             self.diagnosis_confidence.labels(t).observe(confidence)
 
-    def loop_done(self, loop: str) -> None:
+    def loop_done(self, loop: str, part: str = "") -> None:
         self.loop_last_success.labels(loop).set(time.time())
+        if self.selfwatch is not None:
+            self.selfwatch.ok(loop, part)
+
+    def loop_alive(self, loop: str, part: str) -> None:
+        """A long pass is making progress; only the watch over the loops is told."""
+        if self.selfwatch is not None:
+            self.selfwatch.alive(loop, part)
+
+    def loop_failed(self, loop: str, error: BaseException, part: str = "") -> bool:
+        """True when the failure is worth a log line (see `Selfwatch.failed`)."""
+        return self.selfwatch is None or self.selfwatch.failed(loop, error, part)
 
     def watch(self, monitor: Monitor) -> None:
         """Add the gauges that are read from the monitor's state at scrape time."""
@@ -314,6 +335,17 @@ class StateCollector(Collector):
         for name in m.outbox.notifiers:
             failing.add_metric([name], 1 if name in broken else 0)
         yield failing
+
+        stopped = {b.check for b in m.selfwatch.broken()}
+        checks = GaugeMetricFamily(
+            "monaitoring_check_failing",
+            "1 while one of monaitoring's own checks or loops has stopped working "
+            "(/api/health reports degraded); else 0.",
+            labels=["check"],
+        )
+        for name in m.selfwatch.names():
+            checks.add_metric([name], 1 if name in stopped else 0)
+        yield checks
 
         yield GaugeMetricFamily(
             "monaitoring_diagnoses_in_progress",

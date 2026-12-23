@@ -44,6 +44,11 @@ class UserState(StrEnum):
     RECOVERED = "recovered"
 
 
+# The shared cause marker of "monaitoring cannot check ...": several broken checks are one
+# incident, and its push says what to do.
+CHECKS_MARKER = "monaitoring:checks"
+
+
 class Signal(BaseModel):
     """One observation from a detector. `status=ok` clears a previously failing subject."""
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FailingChannels } from "@/components/failing";
+import { BrokenChecks, FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, getToken, setToken } from "@/lib/api";
@@ -267,6 +267,12 @@ export function SettingsPage() {
           <span className="text-xs text-fg-2">read-only, from the config file · v{data.version}</span>
         </CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-3">
+          {data.checks?.length === 0 && <p className="text-sm text-fg-2 md:col-span-3">All checks are running.</p>}
+          {!!data.checks?.length && (
+            <div className="md:col-span-3">
+              <BrokenChecks checks={data.checks} />
+            </div>
+          )}
           {!data.pressure_available && data.detectors.pressure?.enabled === true && (
             <p className="text-sm text-warn md:col-span-3">
               This kernel reports no pressure values (PSI), so the pressure detector cannot warn about memory,
