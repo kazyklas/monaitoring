@@ -1,7 +1,8 @@
 import { BellOff, ExternalLink } from "lucide-react";
 import { useState } from "react";
-import { useParams } from "react-router";
+import { useLocation } from "react-router";
 import { LatencyChart, UptimeBar } from "@/components/charts";
+import { NotFound, Part } from "@/components/errors";
 import { IncidentItem } from "@/components/incident-list";
 import { linkLabel, linkSource, safeHref } from "@/components/links";
 import { StatusMark } from "@/components/status";
@@ -10,22 +11,27 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { clock, full, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
+import { serviceName } from "@/lib/service-path";
 import type { ServiceDetail } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function ServicePage() {
-  const params = useParams();
-  const key = decodeURIComponent(params["*"] ?? "");
-  const { data, error, reload } = useLiveQuery<ServiceDetail>(
-    `/api/services/${encodeURIComponent(key)}`,
+  const key = serviceName(useLocation().pathname);
+  const { data, error, status, reload } = useLiveQuery<ServiceDetail>(
+    key ? `/api/services/${encodeURIComponent(key)}` : null,
     ["signal", "incident"],
   );
   const [msg, setMsg] = useState<string | null>(null);
+  if (!key || (!data && status === 404 && error === "no such service")) {
+    return (
+      <NotFound title="Service not found">
+        {key && `monaitoring knows no service called "${key}".`}
+      </NotFound>
+    );
+  }
   if (error && !data) return <p className="text-bad">{error}</p>;
   if (!data) return <p className="text-fg-2">Loading...</p>;
   const s = data.service;
-  const checks = data.daily.reduce((a, b) => a + b.checks, 0);
-  const ok = data.daily.reduce((a, b) => a + b.ok, 0);
 
   async function mute(forever = false) {
     if (forever && !window.confirm(`Never notify about ${s.name} again?`)) return;
@@ -93,34 +99,9 @@ export function ServicePage() {
       )}
 
       {s.kind === "probe" && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Last 30 days</CardTitle>
-            <span className="text-xs text-fg-2">
-              uptime <span className="num text-fg">{checks ? pct((100 * ok) / checks, 2) : "-"}</span>
-            </span>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div>
-              <div className="mb-1 text-xs text-fg-2">Uptime per day</div>
-              <UptimeBar buckets={data.daily} height={28} daily />
-            </div>
-            <div>
-              <div className="mb-1 text-xs text-fg-2">Average latency per day</div>
-              <LatencyChart
-                points={data.daily.map((b) => ({
-                  t: b.start,
-                  v: b.avg_latency_ms,
-                  label: new Date(b.start).toLocaleDateString([], { month: "short", day: "numeric" }),
-                }))}
-              />
-            </div>
-            <div>
-              <div className="mb-1 text-xs text-fg-2">Last 24 hours</div>
-              <UptimeBar buckets={s.buckets} height={20} />
-            </div>
-          </CardContent>
-        </Card>
+        <Part>
+          <History data={data} />
+        </Part>
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -189,5 +170,40 @@ export function ServicePage() {
         )}
       </div>
     </div>
+  );
+}
+
+function History({ data }: { data: ServiceDetail }) {
+  const checks = data.daily.reduce((a, b) => a + b.checks, 0);
+  const ok = data.daily.reduce((a, b) => a + b.ok, 0);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Last 30 days</CardTitle>
+        <span className="text-xs text-fg-2">
+          uptime <span className="num text-fg">{checks ? pct((100 * ok) / checks, 2) : "-"}</span>
+        </span>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div>
+          <div className="mb-1 text-xs text-fg-2">Uptime per day</div>
+          <UptimeBar buckets={data.daily} height={28} daily />
+        </div>
+        <div>
+          <div className="mb-1 text-xs text-fg-2">Average latency per day</div>
+          <LatencyChart
+            points={data.daily.map((b) => ({
+              t: b.start,
+              v: b.avg_latency_ms,
+              label: new Date(b.start).toLocaleDateString([], { month: "short", day: "numeric" }),
+            }))}
+          />
+        </div>
+        <div>
+          <div className="mb-1 text-xs text-fg-2">Last 24 hours</div>
+          <UptimeBar buckets={data.service.buckets} height={20} />
+        </div>
+      </CardContent>
+    </Card>
   );
 }

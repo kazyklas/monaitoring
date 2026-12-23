@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 
 // One EventSource for the whole app; components subscribe to event kinds.
 type Listener = (kind: string, data: Record<string, unknown>) => void;
@@ -83,6 +83,7 @@ export function useLiveQuery<T>(
 ) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<number | null>(null); // HTTP status of `error`
   const timer = useRef<number | null>(null);
   // Refetches overlap (live events, actions, navigation); only the newest may land, or a
   // slow older response would overwrite fresh data, or show the previous page's data.
@@ -99,11 +100,13 @@ export function useLiveQuery<T>(
     } catch (e) {
       if (mine !== seq.current) return;
       setError(e instanceof Error ? e.message : String(e));
+      setStatus(e instanceof ApiError ? e.status : null);
     }
   }, [path]);
 
   useEffect(() => {
     setData(null);
+    setError(null); // the previous page's error says nothing about this one
     void load();
   }, [load]);
 
@@ -114,5 +117,5 @@ export function useLiveQuery<T>(
     timer.current = window.setTimeout(() => void load(), 250);
   });
 
-  return { data, error, reload: load };
+  return { data, error, status, reload: load };
 }

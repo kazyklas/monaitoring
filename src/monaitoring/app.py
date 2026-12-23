@@ -1411,6 +1411,10 @@ def _mount_ui(app: FastAPI) -> None:
                 "public, max-age=31536000, immutable" if "/assets/" in f"/{path}" else "no-cache"
             )
             return FileResponse(candidate, headers={"Cache-Control": cache})
+        if path.startswith("assets/"):
+            # A script or style file of an older version: the page must see an error, not
+            # index.html under the old name, which the browser cannot read as a script.
+            raise HTTPException(404, "not found")
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 

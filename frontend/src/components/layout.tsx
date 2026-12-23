@@ -1,5 +1,6 @@
 import { Activity, Boxes, LayoutGrid, ScrollText, Settings, Siren, type LucideIcon } from "lucide-react";
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useLocation } from "react-router";
+import { Part } from "@/components/errors";
 import { SettleBanner } from "@/components/settle";
 import { useConnection } from "@/lib/live";
 import { cn } from "@/lib/utils";
@@ -45,6 +46,7 @@ function LivePill({ live }: { live: boolean }) {
 
 export function Layout() {
   const live = useConnection();
+  const location = useLocation();
   return (
     <div className="min-h-dvh lg:flex">
       {/* Desktop sidebar */}
@@ -97,8 +99,12 @@ export function Layout() {
         </header>
 
         <main className="mx-auto w-full max-w-[1400px] px-3 pt-4 pb-28 sm:px-5 lg:px-6 lg:py-6">
-          <SettleBanner />
-          <Outlet />
+          <Part resetKey={location.key}>
+            <SettleBanner />
+          </Part>
+          <Part resetKey={location.key}>
+            <Outlet />
+          </Part>
         </main>
 
         {/* Mobile bottom tab bar */}

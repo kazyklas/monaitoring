@@ -2,6 +2,7 @@ import { CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type 
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
+import { Part } from "@/components/errors";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
@@ -26,12 +27,16 @@ export function OverviewPage() {
   const down = data.services.filter((s) => s.status === "down").length;
   return (
     <div className="flex flex-col gap-5">
-      <Hero data={data} />
+      <Part>
+        <Hero data={data} />
+      </Part>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-5">
           {data.incidents.length > 0 && (
             <section className="xl:hidden">
-              <OpenIncidents data={data} />
+              <Part>
+                <OpenIncidents data={data} />
+              </Part>
             </section>
           )}
           <Card>
@@ -57,7 +62,9 @@ export function OverviewPage() {
               ) : (
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
                   {data.services.map((s) => (
-                    <ServiceTile key={s.key} s={s} />
+                    <Part key={s.key}>
+                      <ServiceTile s={s} />
+                    </Part>
                   ))}
                 </div>
               )}
@@ -67,11 +74,17 @@ export function OverviewPage() {
         <div className="flex flex-col gap-5">
           {data.incidents.length > 0 && (
             <section className="hidden xl:block">
-              <OpenIncidents data={data} />
+              <Part>
+                <OpenIncidents data={data} />
+              </Part>
             </section>
           )}
-          <HostPanel vitals={data.vitals} host={data.host} />
-          <ImagesCard />
+          <Part>
+            <HostPanel vitals={data.vitals} host={data.host} />
+          </Part>
+          <Part>
+            <ImagesCard />
+          </Part>
           {!data.diagnosis_enabled && (
             <p className="px-1 text-xs text-fg-2">
               AI diagnosis is off: set <code className="num">models.default</code> in the config.
@@ -320,8 +333,10 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
               value={vitals.memory_percent}
               sub={`${bytes(vitals.memory_used_bytes)} of ${bytes(vitals.memory_total_bytes)}`}
             />
-            <SwapMeter vitals={vitals} />
-            <PressureValuesRow pressure={vitals.pressure} />
+            <Part>
+              <SwapMeter vitals={vitals} />
+              <PressureValuesRow pressure={vitals.pressure} />
+            </Part>
             {vitals.disks.map((d) => (
               <Meter
                 key={d.path}
@@ -330,31 +345,9 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
                 sub={`${bytes(d.used_bytes)} of ${bytes(d.total_bytes)}`}
               />
             ))}
-            {vitals.gpus.map((g, i) => (
-              <div key={i} className="flex flex-col gap-4">
-                <Meter
-                  label={`GPU temp${vitals.gpus.length > 1 ? ` ${i}` : ""}`}
-                  value={g.temperature_c}
-                  display={g.temperature_c != null ? `${g.temperature_c} °C` : "-"}
-                  warn={75}
-                  bad={85}
-                  sub={g.name}
-                />
-                <Meter
-                  label="VRAM"
-                  value={
-                    g.memory_used_mb != null && g.memory_total_mb
-                      ? (100 * g.memory_used_mb) / g.memory_total_mb
-                      : null
-                  }
-                  sub={
-                    g.memory_used_mb != null
-                      ? `${bytes(g.memory_used_mb * 2 ** 20)} of ${bytes((g.memory_total_mb ?? 0) * 2 ** 20)}`
-                      : undefined
-                  }
-                />
-              </div>
-            ))}
+            <Part>
+              <Gpus gpus={vitals.gpus} />
+            </Part>
             <dl className="grid grid-cols-2 gap-2 text-xs">
               {vitals.uptime_s != null && (
                 <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
@@ -376,6 +369,34 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
       </CardContent>
     </Card>
   );
+}
+
+function Gpus({ gpus }: { gpus: Vitals["gpus"] }) {
+  return gpus.map((g, i) => (
+    <div key={i} className="flex flex-col gap-4">
+      <Meter
+        label={`GPU temp${gpus.length > 1 ? ` ${i}` : ""}`}
+        value={g.temperature_c}
+        display={g.temperature_c != null ? `${g.temperature_c} °C` : "-"}
+        warn={75}
+        bad={85}
+        sub={g.name}
+      />
+      <Meter
+        label="VRAM"
+        value={
+          g.memory_used_mb != null && g.memory_total_mb
+            ? (100 * g.memory_used_mb) / g.memory_total_mb
+            : null
+        }
+        sub={
+          g.memory_used_mb != null
+            ? `${bytes(g.memory_used_mb * 2 ** 20)} of ${bytes((g.memory_total_mb ?? 0) * 2 ** 20)}`
+            : undefined
+        }
+      />
+    </div>
+  ));
 }
 
 function ImagesCard() {

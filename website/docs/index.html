@@ -1486,6 +1486,13 @@ scrape_configs:
             notification) need the admin token: paste it once under Settings (it stays in that browser), or put
             monaitoring behind a <a href="#proxy">trusted proxy</a>.
           </p>
+          <p>
+            If something on a page fails, a box says <b>This part could not be shown</b>. It takes the place of one card, such as
+            the evidence, or of the whole page next to the menu. The menu keeps working. <b>Reload</b> loads the page again.
+            <b>Copy details</b> copies the error for a bug report;
+            it leaves out your admin token and the address of your server, but read it before you post it, because it can
+            hold names of your services.
+          </p>
           <h3 id="themes">Themes</h3>
           <p>Set <code>server.themes_dir</code> and drop a <code>theme.css</code> there that overrides the CSS variables:</p>
 <div class="code"><pre>:root {
@@ -1614,6 +1621,8 @@ auth:
           <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
           <h4>"monaitoring cannot save anything"</h4>
           <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, it waits and tries every 15 seconds; the log says <code>cannot open</code> with the reason, and the port stays closed until it can start.</p>
+          <h4>The dashboard says "This part could not be shown"</h4>
+          <p>Press <b>Reload</b>. If the text says that monaitoring was probably updated, the open page was older than the program; reloading gets the new one. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
           <h4>Actions return 401</h4>
@@ -1675,6 +1684,7 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy
 MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
 
 cd frontend && npm ci && npm run build    # then open http://127.0.0.1:9130
+npm test                                  # dashboard tests
 npm run dev                               # hot reload; proxies /api to :9130</pre>
           </div>
           <ul>
