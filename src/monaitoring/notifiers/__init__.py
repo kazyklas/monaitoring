@@ -2,7 +2,9 @@
 
 Events are written to the store first (one row per notifier) and delivered by a worker, so
 a slow or down ntfy never blocks a detector or an HTTP handler, and an alert is retried
-instead of lost.
+instead of lost. That goes for a refusal (a 404 while a reverse proxy's backend restarts, a
+wrong key) as well. A channel that stays broken is reported in the health check and, once a
+day, through the other channels.
 """
 
 from __future__ import annotations
@@ -24,8 +26,9 @@ from ..models import Incident, Severity, UserState, one_line, utcnow
 from ..settle import describe as describe_host_event
 from ..store import OutboxRow, Store, is_storage_error
 from .base import (
+    ADDRESS_STATUSES,
     PAGE_KINDS,
-    PERMANENT_STATUSES,
+    REFUSED_STATUSES,
     RETRYABLE_CLIENT_STATUSES,
     Message,
     Notifier,
@@ -62,7 +65,7 @@ __all__ = [
     "build_notifiers",
     "click_url",
     "describe_error",
-    "is_permanent",
+    "is_refusal",
     "render",
     "send_within",
 ]
@@ -72,6 +75,13 @@ log = logging.getLogger(__name__)
 NTFY_PRIORITY = {"urgent": 5, "default": 3, "low": 2}
 GOTIFY_PRIORITY = {"urgent": 8, "default": 5, "low": 2}
 BASELINE_LISTED = 20  # units named in the start-up summary; the rest are counted
+SHORT_BODY = "The details are in monaitoring."  # some services refuse an empty body
+# Refusals that may be about the words: a firewall's 403, and those without an HTTP status
+# (a mail server, Telegram's `ok: false`). A 401 or a 404 is about the address or the key.
+TEXT_STATUSES = (403, None)
+REFUSALS_KEPT = 1000  # messages whose refusals are counted
+CHANNEL_WARNING = "channel_failing"  # the message kind: "alerts via X are not arriving"
+WARN_AGAIN = timedelta(hours=24)
 
 
 def render(event: Event) -> tuple[str, str, str]:
@@ -163,7 +173,7 @@ def _payload(event: Event) -> dict[str, Any]:
 def _endpoint(cfg: NotifierConfig) -> str:
     url = cfg.secret_url()
     if url is None:
-        raise NotifierError("url_file could not be read")
+        raise NotifierError("url_file could not be read", channel=True)
     return url
 
 
@@ -198,7 +208,12 @@ class NtfyNotifier:
         resp.raise_for_status()
 
 
-_TAGS = {"recovered": "white_check_mark", "digest": "newspaper", "test": "bell"}
+_TAGS = {
+    "recovered": "white_check_mark",
+    "digest": "newspaper",
+    "test": "bell",
+    CHANNEL_WARNING: "warning",
+}
 
 
 class GotifyNotifier:
@@ -232,9 +247,9 @@ class GotifyNotifier:
 class AppriseError(Exception):
     """Apprise reported that no service took the message (it gives no detail)."""
 
-    def __init__(self, message: str, *, permanent: bool = False) -> None:
+    def __init__(self, message: str, *, refused: bool = False) -> None:
         super().__init__(message)
-        self.permanent = permanent
+        self.refused = refused
 
 
 class AppriseNotifier:
@@ -255,7 +270,7 @@ class AppriseNotifier:
             apprise: Any = importlib.import_module("apprise")
         except ImportError:
             raise AppriseError(
-                "apprise is not installed: monaitoring[apprise]", permanent=True
+                "apprise is not installed: monaitoring[apprise]", refused=True
             ) from None
         body = message.body
         click = click_url(self.cfg.base_url, message)
@@ -361,14 +376,24 @@ def retry_after(exc: BaseException) -> float | None:
     return None
 
 
-def is_permanent(exc: BaseException) -> bool:
-    """A client error (bad URL, bad credentials) will not fix itself by retrying."""
-    if getattr(exc, "permanent", False):
-        return True
+def status_of(exc: BaseException) -> int | None:
+    if isinstance(exc, NotifierError):
+        return exc.status
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code
+    return None
+
+
+def is_refusal(exc: BaseException) -> bool:
+    """The service, or our setup of it, said no: a 4xx other than "later", or an error of
+    the same sort. Sending again at once would not help; sending later often does."""
+    if isinstance(exc, NotifierError | AppriseError):
+        return exc.refused
+    status = status_of(exc)
     return (
-        isinstance(exc, httpx.HTTPStatusError)
-        and exc.response.status_code in PERMANENT_STATUSES
-        and exc.response.status_code not in RETRYABLE_CLIENT_STATUSES
+        status is not None
+        and status in REFUSED_STATUSES
+        and status not in RETRYABLE_CLIENT_STATUSES
     )
 
 
@@ -376,7 +401,7 @@ def is_channel_error(exc: BaseException) -> bool:
     """Is it the channel that does not work (no answer, no connection, 5xx, 429), and not
     something about this one message? An error we do not know counts for the message only,
     so that a bug of ours cannot silence a channel."""
-    if is_permanent(exc):
+    if is_refusal(exc):
         return False
     if isinstance(exc, NotifierError):
         return exc.channel or exc.retry_after is not None
@@ -395,6 +420,7 @@ class Outbox:
         # else when to try again. Without this a full disk repeats a push every few seconds.
         self._unsaved: dict[int, datetime | None] = {}
         self._channels: dict[str, ChannelState] = {}
+        self._refused: dict[int, int] = {}  # how often each waiting row was refused
 
     def enqueue(
         self, event: Event, now: datetime | None = None, *, not_before: datetime | None = None
@@ -547,6 +573,80 @@ class Outbox:
             queued += 1
         return queued
 
+    def _state(self, name: str) -> ChannelState:
+        return self._channels.setdefault(name, ChannelState(name))
+
+    def failing(self, now: datetime) -> list[tuple[str, str, datetime, int]]:
+        """The notifiers that are not working: (name, error, since, waiting messages)."""
+        out = []
+        for name, state in list(self._channels.items()):
+            if state.since is None or not state.failing(now):
+                continue
+            try:
+                waiting = self.store.waiting_notifications(name, now)
+            except sqlite3.DatabaseError as exc:
+                if not is_storage_error(exc):
+                    raise
+                waiting = 0  # a damaged database must not hide which channel is broken
+            out.append((name, state.error, state.since, waiting))
+        return out
+
+    def note_success(self, name: str) -> None:
+        """A test message got through: the channel works, whatever it did before."""
+        if self._state(name).succeeded():
+            self._release(name, utcnow())
+
+    def _warn(self, state: ChannelState, now: datetime, *, final: bool) -> None:
+        """Tell the other channels that this one is not working, once a day. Called right
+        after a failed try, never from a timer: when the network comes back, one channel
+        works some minutes before the other one is tried again."""
+        if state.since is None or not state.failing(now):
+            return
+        others = [
+            name
+            for name, notifier in self.notifiers.items()
+            if name != state.name and not notifier.pages and self._state(name).since is None
+        ]
+        if not others:
+            return  # the next failed try decides again
+        try:
+            if self.store.has_channel_warning(state.name, now - WARN_AGAIN):
+                return
+            waiting = self.store.waiting_notifications(state.name, now)
+            title = f"Alerts to {state.name} are not arriving"
+            body = self._warning_text(state.name, state.since, state.error, waiting, final)
+            for name in others:
+                self.store.enqueue_notification(
+                    incident_id=None,
+                    ts=now,
+                    kind=CHANNEL_WARNING,
+                    priority="default",
+                    notifier=name,
+                    title=title,
+                    body=body,
+                    payload={"notifier": state.name, "since": state.since.isoformat()},
+                )
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise  # else the next failed try queues it
+
+    def _warning_text(
+        self, name: str, since: datetime, error: str, waiting: int, final: bool
+    ) -> str:
+        """True also when it is read later: it says what was so when it was written."""
+        local = since.astimezone()
+        text = f"Nothing got through since {local:%H:%M} on {local.day} {local:%b} ({error})."
+        ttl = _span(self.rules.delivery_ttl_s)
+        if final:  # a webhook that cannot use an event, for example: that one is not kept
+            return f"{text} The last message could not be sent and was given up."
+        if waiting:
+            what = "message was" if waiting == 1 else "messages were"
+            text += f" {waiting} {what} waiting when this was written."
+        return (
+            f"{text} A message is kept for {ttl} and sent when {name} works again; after "
+            "that it is given up."
+        )
+
     async def deliver_pending(self, now: datetime | None = None) -> int:
         """Deliver everything that is due, to all channels at the same time. Returns how
         many notifications were sent."""
@@ -577,7 +677,7 @@ class Outbox:
 
     async def _deliver_channel(self, name: str, clock: Callable[[], datetime]) -> int:
         notifier = self.notifiers[name]
-        state = self._channels.setdefault(name, ChannelState(name))
+        state = self._state(name)
         sent = 0
         async with state.lock:
             # Each round handles the head of every incident's queue once; a row that
@@ -606,15 +706,28 @@ class Outbox:
                             blocked = True
                             continue
                     started = clock()
+                    # A message that was itself refused twice goes short the third time: a
+                    # firewall in front of the service may refuse words in it. Then full
+                    # again. A message that was never refused always goes in full.
+                    short = notifier.coalesce and self._refused.get(row.id, 0) % 3 == 2
                     try:
-                        await self._send(notifier, row)
+                        await self._send(notifier, row, short)
                     except Exception as exc:  # delivery failures must never take the loop down
                         ended = clock()
                         pause_until = None
-                        if is_channel_error(exc):
-                            error = self.redact(describe_error(exc))
+                        error = self.redact(describe_error(exc))
+                        if is_refusal(exc):
+                            if status_of(exc) in TEXT_STATUSES:
+                                self._count_refusal(row.id)
+                            pause_until = state.failed(
+                                started, ended, error, retry_after(exc), refused=True
+                            )
+                            blocked = True
+                        elif is_channel_error(exc):
                             pause_until = state.failed(started, ended, error, retry_after(exc))
                             blocked = True
+                        else:
+                            state.note(started, error)
                         try:
                             self._failed(row, exc, ended, pause_until)
                             self._unsaved.pop(row.id, None)
@@ -624,10 +737,13 @@ class Outbox:
                             later = ended + timedelta(seconds=MAX_BACKOFF_S)
                             self._unsaved[row.id] = pause_until or later
                             blocked = True
+                        final = isinstance(exc, NotifierError) and exc.final
+                        self._warn(state, ended, final=final)
                         if pause_until is not None:
                             break
                     else:
                         self._count(row.notifier, "sent")
+                        self._refused.pop(row.id, None)
                         sent += 1
                         blocked |= not self._record_sent(row.id, clock())
                         if state.succeeded():
@@ -638,10 +754,19 @@ class Outbox:
                 self._expire(state, clock())
         return sent
 
+    def _count_refusal(self, row_id: int) -> None:
+        # Rows that were replaced or expired leave their count behind, so the oldest goes.
+        count = self._refused.pop(row_id, 0) + 1
+        if len(self._refused) >= REFUSALS_KEPT:
+            del self._refused[next(iter(self._refused))]
+        self._refused[row_id] = count
+
     def _release(self, name: str, now: datetime) -> None:
-        """The channel works: what waits for a retry does not have to wait any longer."""
+        """The channel works: what waits for a retry does not have to wait any longer, and
+        a warning about it that did not go out yet is not needed any more."""
         try:
             self.store.release_retries(name, now)
+            self.store.drop_channel_warnings(name)
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise  # else they go at their own time
@@ -667,24 +792,58 @@ class Outbox:
         for _ in range(dropped):
             self._count(state.name, "dropped")
 
-    async def _send(self, notifier: Notifier, row: OutboxRow) -> None:
+    async def _send(self, notifier: Notifier, row: OutboxRow, short: bool) -> None:
+        """One try for one row. `short` sends the short form from the start."""
         message = _message(row)
+        if short:
+            message = _short(message)
         try:
             await send_within(notifier, message)
-            return
         except (ValueError, TypeError) as exc:
             # The notifier could not build a message from this row (a character its channel
             # refuses, a shape it did not expect). Waiting never fixes that, so a short plain
             # form of the alert goes out once instead of repeating.
             # The logs name the row and the error, never the title or the body.
             error = describe_error(exc)
+        except Exception as exc:
+            status = status_of(exc)
+            if status is None or status in ADDRESS_STATUSES or not is_refusal(exc):
+                raise
+            if not notifier.coalesce:
+                # A program gets every event in order: one that it cannot use must not hold
+                # up the later ones of the incident for a day.
+                raise NotifierError(describe_error(exc), status=status, final=True) from exc
+            if short:
+                raise
+            # 400, 413, 422...: it may be the text. Try the short form at once.
+            try:
+                await send_within(notifier, _short(message))
+            except Exception as second:
+                if is_refusal(second):
+                    raise exc from None  # the text was not the reason (a wrong chat or key)
+                raise
+            log.warning(
+                "notification %s via %s was refused (%s); sent a short form",
+                row.id,
+                row.notifier,
+                self.redact(describe_error(exc)),
+            )
+            return
+        else:
+            if short:
+                log.warning(
+                    "notification %s via %s was sent in a short form after refusals",
+                    row.id,
+                    row.notifier,
+                )
+            return
         plain = replace(
             message, title=one_line(message.title, 200), body=one_line(message.body, 500)
         )
         try:
             await send_within(notifier, plain)
         except (ValueError, TypeError) as exc:
-            raise NotifierError(error, permanent=True) from exc
+            raise NotifierError(error, final=True) from exc
         log.warning(
             "notification %s via %s failed (%s); sent a short plain form",
             row.id,
@@ -712,7 +871,8 @@ class Outbox:
         channel does, and the channel's own log line speaks for it."""
         error = self.redact(describe_error(exc))
         expired = (now - row.created_at).total_seconds() >= self.rules.delivery_ttl_s
-        if is_permanent(exc) or expired:
+        if (isinstance(exc, NotifierError) and exc.final) or expired:
+            self._refused.pop(row.id, None)
             log.error("giving up on notification %s via %s: %s", row.id, row.notifier, error)
             self.store.mark_failed_attempt(row.id, error, None)
             self._count(row.notifier, "dropped")
@@ -760,6 +920,26 @@ class Outbox:
                     log.exception("outbox pass failed (%s)", name or "unconfigured notifiers")
                 broken = True
             await asyncio.sleep(interval_s)
+
+
+def _short(message: Message) -> Message:
+    """The form for a service that refuses the full one: the title and a fixed sentence. The
+    payload loses what tools would put into their own fields (diagnosis, affected)."""
+    keep = ("severity", "opened_at")
+    return replace(
+        message,
+        title=one_line(message.title, 200),
+        body=SHORT_BODY,
+        payload={k: v for k, v in message.payload.items() if k in keep},
+    )
+
+
+def _span(seconds: int) -> str:
+    for size, unit in ((3600, "hour"), (60, "minute")):
+        if seconds % size == 0 and seconds:
+            n = seconds // size
+            return f"{n} {unit}{'' if n == 1 else 's'}"
+    return f"{seconds} seconds"
 
 
 def _message(row: OutboxRow) -> Message:

@@ -153,6 +153,7 @@ class Monitor:
         )
         # Events whose push could not be stored; queued again once saving works.
         self._unqueued: list[Event] = []
+        self._heartbeat_broken = ""  # the notifiers the last skipped heartbeat was about
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
@@ -702,6 +703,12 @@ class Monitor:
         except Exception:
             log.exception("daily digest failed")
 
+    def failing_notifiers(self) -> list[dashboard.FailingNotifier]:
+        return [
+            dashboard.FailingNotifier(notifier=name, error=error, since=since, waiting=waiting)
+            for name, error, since, waiting in self.outbox.failing(utcnow())
+        ]
+
     def heartbeat_url(self) -> str | None:
         hb = self.config.heartbeat
         if hb.url_file is not None:
@@ -713,7 +720,7 @@ class Monitor:
         return str(hb.url) if hb.url else None
 
     async def heartbeat_once(self) -> bool:
-        """Ping while healthy. When notifications are being dropped, stay silent instead,
+        """Ping while healthy. When notifications do not arrive, stay silent instead,
         so the outside dead-man's switch raises the alarm through its own channel."""
         url = self.heartbeat_url()
         if url is None:
@@ -725,6 +732,13 @@ class Monitor:
         if failed:
             log.warning("heartbeat skipped: %d notifications could not be delivered", failed)
             return False
+        broken = ", ".join(name for name, *_ in self.outbox.failing(utcnow()))
+        if broken:
+            if broken != self._heartbeat_broken:  # once, not at every ping
+                log.warning("heartbeat skipped: notifications via %s are not arriving", broken)
+            self._heartbeat_broken = broken
+            return False
+        self._heartbeat_broken = ""
         try:
             resp = await fetch(self.client, "GET", url, deadline_s=10, max_bytes=0, truncate=True)
             resp.raise_for_status()
@@ -830,6 +844,7 @@ class Settings(BaseModel):
     discovery_errors: dict[str, str] = {}
     digest: dict[str, Any] = {}
     heartbeat: bool = False
+    failing: list[dashboard.FailingNotifier] = []
     tools: list[str] = []
     containers: str | None = None
     nixos: dict[str, Any] | None = None
@@ -856,12 +871,14 @@ class Accepted(BaseModel):
 
 
 class Health(BaseModel):
-    # "ok" (HTTP 200), or "degraded" (HTTP 503): cannot save, or notifications were dropped
+    # "ok" (HTTP 200), or "degraded" (HTTP 503): cannot save, notifications were dropped, or
+    # a notifier is not working
     status: str
     version: str
     notifications_pending: int = 0
     notifications_failed: int = 0
-    reason: str | None = None  # why nothing can be saved
+    reason: str | None = None  # why it is degraded, in words
+    failing: list[dashboard.FailingNotifier] = []  # the notifiers that are not working
 
 
 def get_monitor(request: Request) -> Monitor:
@@ -939,7 +956,7 @@ def create_app(
             if db.interrupted_diagnoses():
                 log.info("marked diagnoses interrupted by the last restart as failed")
         with _storage_may_fail("send the pushes that waited for a diagnosis"):
-            # No answer can come for them any more.
+            # No answer can come for them any more, and one that failed gets a new try.
             db.release_waiting(utcnow())
         try:
             yield
@@ -973,12 +990,18 @@ def create_app(
             if error is None or not is_storage_error(exc):
                 raise
             pending = failed = 0  # a damaged database may not be readable either
-        degraded = bool(failed) or error is not None
-        if degraded:
+        failing = monitor.failing_notifiers()
+        reasons = [f"cannot save to the database: {error}"] if error else []
+        reasons += [f"notifications via {f.notifier} are not arriving: {f.error}" for f in failing]
+        if failed:
+            what = "notification was" if failed == 1 else "notifications were"
+            reasons.append(f"{failed} {what} given up on")
+        if reasons:
             response.status_code = 503  # dead-man checks often look at the status code only
         return Health(
-            status="degraded" if degraded else "ok",
-            reason=f"cannot save to the database: {error}" if error else None,
+            status="degraded" if reasons else "ok",
+            reason="; ".join(reasons) or None,
+            failing=failing,
             version=__version__,
             notifications_pending=pending,
             notifications_failed=failed,
@@ -1062,6 +1085,7 @@ def create_app(
             monitor.vitals,
             monitor.diagnoser.enabled,
             _links(monitor),
+            monitor.failing_notifiers(),
         )
 
     @app.get("/api/services")
@@ -1169,6 +1193,7 @@ def create_app(
             discovery_errors=dict(monitor.discovery.errors),
             digest=cfg.digest.model_dump(mode="json"),
             heartbeat=bool(cfg.heartbeat.url or cfg.heartbeat.url_file),
+            failing=monitor.failing_notifiers(),
             tools=[t.name for t in monitor.toolbox.specs()],
             containers=monitor.containers.describe() if monitor.containers is not None else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
@@ -1205,6 +1230,7 @@ def create_app(
             except Exception as exc:
                 error = monitor.redact(describe_error(exc))
                 return TestResult(notifier=notifier.name, ok=False, error=error)
+            monitor.outbox.note_success(notifier.name)
             return TestResult(notifier=notifier.name, ok=True)
 
         # All at once, so a dead one does not hold up the answer; the order is the config's.

@@ -95,18 +95,20 @@ class EmailNotifier:
         except NotifierError:
             raise
         except smtplib.SMTPNotSupportedError:
-            raise NotifierError("SMTP server does not offer STARTTLS", permanent=True) from None
-        except smtplib.SMTPRecipientsRefused:
-            raise NotifierError("SMTP recipients refused", permanent=True) from None
-        except smtplib.SMTPResponseException as exc:
-            # 5xx is final (bad login, relay denied); 4xx is "try again later".
-            code = exc.smtp_code
-            permanent = 500 <= code < 600
+            raise NotifierError("SMTP server does not offer STARTTLS", refused=True) from None
+        except smtplib.SMTPRecipientsRefused as exc:
+            # A 4xx for every address is "try again later" (greylisting), not a no.
+            later = all(400 <= code < 500 for code, _ in exc.recipients.values())
             raise NotifierError(
-                f"SMTP {code}", permanent=permanent, channel=not permanent
+                "SMTP recipients refused", refused=not later, channel=later
             ) from None
+        except smtplib.SMTPResponseException as exc:
+            # 5xx is a no (bad login, relay denied); 4xx is "try again later".
+            code = exc.smtp_code
+            refused = 500 <= code < 600
+            raise NotifierError(f"SMTP {code}", refused=refused, channel=not refused) from None
         except ssl.SSLCertVerificationError:
-            raise NotifierError("SMTP TLS certificate not trusted", permanent=True) from None
+            raise NotifierError("SMTP TLS certificate not trusted", refused=True) from None
         except (smtplib.SMTPException, OSError) as exc:
             # Connection refused, timeouts, a dropped session: worth retrying. The text of
             # these can name the host, so only the type is reported.

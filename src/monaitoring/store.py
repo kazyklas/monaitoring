@@ -1217,11 +1217,12 @@ class Store:
             )
 
     def release_waiting(self, now: datetime) -> int:
-        """Make every row that still waits for its first attempt due: after a start."""
+        """Make every waiting row due: after a start. Also those that were tried before, so
+        that a corrected key works at once."""
         with self._tx() as c:
             return c.execute(
                 "UPDATE notifications SET next_attempt_at=? WHERE state='pending'"
-                " AND next_attempt_at>? AND attempts=0",
+                " AND next_attempt_at>?",
                 (_ts(now), _ts(now)),
             ).rowcount
 
@@ -1289,6 +1290,39 @@ class Store:
                 " AND notifier=? AND attempts>0 AND next_attempt_at>?",
                 (_ts(now), notifier, _ts(now)),
             )
+
+    def waiting_notifications(self, notifier: str, now: datetime) -> int:
+        """Pending rows of this notifier that are due or were tried; not those that still
+        wait for the AI."""
+        row = self._one(
+            "SELECT COUNT(*) FROM notifications WHERE state='pending' AND notifier=?"
+            " AND (attempts>0 OR next_attempt_at<=?)",
+            (notifier, _ts(now)),
+        )
+        return int(row[0]) if row else 0
+
+    def has_channel_warning(self, about: str, after: datetime) -> bool:
+        """Was a warning about this notifier queued since `after`? One that was dropped
+        unsent, because the notifier worked again, does not count."""
+        return (
+            self._one(
+                "SELECT 1 FROM notifications WHERE kind='channel_failing'"
+                " AND state!='superseded' AND ts>? AND json_extract(payload, '$.notifier')=?"
+                " LIMIT 1",
+                (_ts(after), about),
+            )
+            is not None
+        )
+
+    def drop_channel_warnings(self, about: str) -> None:
+        """Drop the waiting warnings about a notifier that works again."""
+        where = (
+            "state='pending' AND kind='channel_failing' AND json_extract(payload, '$.notifier')=?"
+        )
+        if self._one(f"SELECT 1 FROM notifications WHERE {where} LIMIT 1", (about,)) is None:
+            return
+        with self._tx() as c:
+            c.execute(f"UPDATE notifications SET state='superseded' WHERE {where}", (about,))
 
     def expire_notifications(self, notifier: str, before: datetime, error: str) -> int:
         """Give up on this notifier's pending rows created before `before`, without

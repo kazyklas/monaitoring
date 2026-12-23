@@ -122,6 +122,16 @@ class LinkTable:
         return list(self.discovered.get(key, [])) if kind in LINK_KINDS else []
 
 
+class FailingNotifier(BaseModel):
+    """A notification channel that is not working: at least 3 failed tries over 5 minutes
+    or more, and nothing got through."""
+
+    notifier: str
+    error: str  # already redacted
+    since: datetime
+    waiting: int  # messages that wait for it
+
+
 class Overview(BaseModel):
     host: str
     version: str
@@ -132,6 +142,7 @@ class Overview(BaseModel):
     services: list[ServiceSummary]
     vitals: Vitals | None
     diagnosis_enabled: bool
+    failing: list[FailingNotifier] = []
 
 
 class ServiceDetail(BaseModel):
@@ -290,6 +301,7 @@ def overview(
     vitals: Vitals | None,
     diagnosis_enabled: bool,
     links: LinkTable | None = None,
+    failing: list[FailingNotifier] | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100)]
     headline = None
@@ -306,6 +318,7 @@ def overview(
         services=services(store, now, probes, dns_names, links),
         vitals=vitals,
         diagnosis_enabled=diagnosis_enabled,
+        failing=failing or [],
     )
 
 

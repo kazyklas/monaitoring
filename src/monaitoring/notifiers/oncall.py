@@ -254,7 +254,7 @@ class SplunkOnCallNotifier(_OnCall):
         detail = safe_detail(data.get("message"), self.cfg.secrets())
         check_response(resp, detail=detail)
         if data.get("result") == "failure":
-            raise NotifierError(f"rejected: {detail}" if detail else "rejected", permanent=True)
+            raise NotifierError(f"rejected: {detail}" if detail else "rejected", refused=True)
 
     async def trigger(self, message: Message, key: str) -> None:
         sev = severity_of(message)

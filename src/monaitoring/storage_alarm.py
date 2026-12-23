@@ -22,7 +22,7 @@ import httpx
 
 from .config import Config
 from .models import Severity, utcnow
-from .notifiers import Message, Notifier, build_notifiers, describe_error, is_permanent
+from .notifiers import Message, Notifier, build_notifiers, describe_error, is_refusal
 from .redact import Redactor
 from .scrub import scrub_live
 from .store import Store, is_storage_error
@@ -34,6 +34,8 @@ REPEAT_AFTER = timedelta(hours=6)  # for one problem that goes on
 # a failure in between needs no new alert, and one after it alerts at once.
 CLEAR_AFTER = timedelta(minutes=5)
 BUSY_GRACE = timedelta(seconds=15)  # a lock must last this long to be worth an alert
+# After a refusal (wrong key, a 404 from a proxy): not every 15 s, each may be a failed login.
+REFUSED_RETRY = timedelta(minutes=5)
 SEND_TIMEOUT_S = 30
 OPEN_RETRY_S = 15.0
 # OSErrors that mean the state directory cannot be written, not that the config is wrong.
@@ -81,6 +83,7 @@ class StorageAlarm:
         self.told = {} if told is None else told
         self.consequence = consequence
         self._lock = asyncio.Lock()
+        self._refused_until: dict[str, datetime] = {}
 
     async def update(self, now: datetime | None = None) -> None:
         """Send what is due, given whether writes work. Safe to call at any time; a send that
@@ -93,6 +96,10 @@ class StorageAlarm:
         state = self.state
         reason = state.write_error
         told = self.told.get(notifier.name)
+        if reason is None and told is None:
+            self._refused_until.pop(notifier.name, None)
+        elif (until := self._refused_until.get(notifier.name)) is not None and now < until:
+            return
         if reason is not None:
             began = state.write_error_since or now
             if state.write_error_busy and now - began < BUSY_GRACE:
@@ -119,9 +126,10 @@ class StorageAlarm:
             await asyncio.wait_for(notifier.send(message), SEND_TIMEOUT_S)
         except Exception as exc:
             log.error("could not send via %s: %s", notifier.name, describe_error(exc))
-            if not is_permanent(exc):
-                return  # try again on the next call
-            # A wrong URL or key: asking again every few seconds would not help.
+            if is_refusal(exc):
+                self._refused_until[notifier.name] = now + REFUSED_RETRY
+            return  # try again on a later call
+        self._refused_until.pop(notifier.name, None)
         if reason is not None:
             self.told[notifier.name] = Told(now, since)
         else:

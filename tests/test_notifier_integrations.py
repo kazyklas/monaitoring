@@ -26,7 +26,7 @@ from monaitoring.notifiers import (
     NotifierError,
     Outbox,
     build_notifiers,
-    is_permanent,
+    is_refusal,
     render,
 )
 from monaitoring.notifiers.smtp import EmailNotifier
@@ -230,7 +230,7 @@ async def test_manual_resolve_closes_the_page_only_in_paging_tools() -> None:
     assert sum(r.url.host == "ntfy.example" for r in fake.requests) == 1  # only the alert
 
 
-async def test_pagerduty_rejection_is_permanent_and_never_echoes_the_key(
+async def test_pagerduty_rejection_is_kept_and_never_echoes_the_key(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     reply = httpx.Response(400, json={"status": "invalid", "errors": [f"bad routing {PD_KEY}"]})
@@ -239,7 +239,7 @@ async def test_pagerduty_rejection_is_permanent_and_never_echoes_the_key(
     box.enqueue(opened(store), T0)
     await box.deliver_pending(T0)
     [row] = store.notifications_for(1)
-    assert row.state == "failed"
+    assert row.state == "pending"
     assert row.last_error == "HTTP 400: bad routing ***"
     assert PD_KEY not in caplog.text
 
@@ -332,7 +332,7 @@ async def test_splunk_oncall_uses_entity_id_and_recovery() -> None:
     assert trigger["entity_id"] == recovery["entity_id"]
 
 
-async def test_splunk_oncall_failure_result_is_permanent_and_the_url_is_not_leaked() -> None:
+async def test_splunk_oncall_failure_result_is_kept_and_the_url_is_not_leaked() -> None:
     url = "https://alert.victorops.com/integrations/generic/20131114/alert/apikey/routing"
     reply = httpx.Response(200, json={"result": "failure", "message": f"bad key at {url}"})
     store = Store(":memory:")
@@ -340,7 +340,7 @@ async def test_splunk_oncall_failure_result_is_permanent_and_the_url_is_not_leak
     box.enqueue(opened(store), T0)
     await box.deliver_pending(T0)
     [row] = store.notifications_for(1)
-    assert row.state == "failed" and row.last_error == "rejected: bad key at ***"
+    assert row.state == "pending" and row.last_error == "rejected: bad key at ***"
 
 
 def test_error_details_drop_urls_and_token_like_strings() -> None:
@@ -380,7 +380,7 @@ async def test_slack_url_file_is_read_at_send_time_and_errors_are_scrubbed(
     await box.deliver_pending(T0)
     assert str(fake.requests[0].url) == hook
     [row] = store.notifications_for(1)
-    assert row.state == "failed" and row.last_error == "HTTP 404: channel_not_found"
+    assert row.state == "pending" and row.last_error == "HTTP 404: channel_not_found"
 
 
 async def test_discord_embed_never_pings_and_honours_retry_after() -> None:
@@ -427,7 +427,7 @@ async def test_telegram_sends_escaped_html_and_keeps_the_token_out_of_errors(
     assert body["chat_id"] == "-1001234567890" and body["message_thread_id"] == 7
     assert "&lt;b&gt;x&lt;/b&gt;" in body["text"] and body["parse_mode"] == "HTML"
     [row] = store.notifications_for(1)
-    assert row.state == "failed" and row.last_error == "HTTP 400: Bad Request: chat not found"
+    assert row.state == "pending" and row.last_error == "HTTP 400: Bad Request: chat not found"
     assert BOT not in caplog.text
 
 
@@ -457,14 +457,14 @@ async def test_pushover_form_and_priorities() -> None:
     assert first["priority"] == "1" and second["priority"] == "-1"
 
 
-async def test_pushover_bad_user_key_is_permanent() -> None:
+async def test_pushover_bad_user_key_is_kept() -> None:
     reply = httpx.Response(400, json={"status": 0, "errors": ["user identifier is invalid"]})
     store = Store(":memory:")
     box = outbox(store, [ncfg("pushover", token="t", user_key="u")], Recorder(reply))
     box.enqueue(opened(store), T0)
     await box.deliver_pending(T0)
     [row] = store.notifications_for(1)
-    assert row.state == "failed" and row.last_error == "HTTP 400: user identifier is invalid"
+    assert row.state == "pending" and row.last_error == "HTTP 400: user identifier is invalid"
 
 
 async def test_matrix_retries_reuse_the_transaction_id() -> None:
@@ -599,11 +599,11 @@ async def test_email_smtp_errors_are_classified_and_never_carry_the_password(
     msg = Message("test", "t", "b", "low", 0, {})
     with pytest.raises(NotifierError) as err:
         await notifier.send(msg)
-    assert str(err.value) == "SMTP 535" and is_permanent(err.value)
+    assert str(err.value) == "SMTP 535" and is_refusal(err.value)
     FakeSMTP.code = 454  # "try again later"
     with pytest.raises(NotifierError) as err:
         await notifier.send(msg)
-    assert not is_permanent(err.value)
+    assert not is_refusal(err.value)
 
 
 async def test_email_connection_refused_is_retried() -> None:
@@ -621,7 +621,7 @@ async def test_email_connection_refused_is_retried() -> None:
     )
     with pytest.raises(NotifierError) as err:
         await EmailNotifier("email:0", email).send(Message("test", "t", "b", "low", 0, {}))
-    assert str(err.value) == "SMTP ConnectionRefusedError" and not is_permanent(err.value)
+    assert str(err.value) == "SMTP ConnectionRefusedError" and not is_refusal(err.value)
 
 
 # -- titles and long bodies (issue #42) ----------------------------------------------------

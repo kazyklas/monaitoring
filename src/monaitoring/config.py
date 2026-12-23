@@ -496,6 +496,7 @@ class NotifierConfig(_Section):
             self.secret_url(),
             self.secret_user_key(),
             self.secret_password(),
+            self.chat_id,  # not a key, but the error texts are shown to everybody
         )
 
 
@@ -525,8 +526,8 @@ class NotifyRules(_Section):
     # minutes never leaves the user's last push saying "Recovered" while it is down.
     # It doubles with every recent reopen (capped at reopen_window_s).
     recovery_holddown_s: int = 120
-    # Keep retrying a notification (backoff capped at 15 min) for this long, then give up
-    # and report it in /api/health.
+    # Keep retrying a notification (backoff capped at 15 min), also after refusals, for this
+    # long, then give up and report it in /api/health.
     delivery_ttl_s: int = 24 * 3600
 
 
@@ -659,8 +660,9 @@ class DigestConfig(_Section):
 
 class HeartbeatConfig(_Section):
     """Pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) while
-    monaitoring is healthy. When notifications are being dropped it stops pinging, so the
-    outside service raises the alarm. The URL is a secret, like a notifier URL."""
+    monaitoring is healthy. When notifications are being dropped or a notifier is not working
+    it stops pinging, so the outside service raises the alarm. The URL is a secret, like a
+    notifier URL."""
 
     url: HttpUrl | None = None
     url_file: Path | None = None  # file holding the URL, read at ping time

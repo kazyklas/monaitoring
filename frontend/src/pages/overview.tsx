@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { Part } from "@/components/errors";
+import { FailingChannels } from "@/components/failing";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
@@ -27,6 +28,9 @@ export function OverviewPage() {
   const down = data.services.filter((s) => s.status === "down").length;
   return (
     <div className="flex flex-col gap-5">
+      <Part>
+        <FailingChannels failing={data.failing} />
+      </Part>
       <Part>
         <Hero data={data} />
       </Part>
