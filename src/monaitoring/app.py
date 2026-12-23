@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import hmac
 import logging
@@ -10,8 +11,8 @@ import re
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -59,6 +60,7 @@ from .memstat import read_pressure
 from .memusers import describe_memory_users
 from .metrics import Metrics
 from .models import (
+    CHECKS_MARKER,
     FOREVER,
     HostEvent,
     Incident,
@@ -82,6 +84,7 @@ from .providers import (
 )
 from .redact import RedactorCache
 from .scrub import scrub_history, scrub_live
+from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
 from .settle import Settle, SettleStatus
 from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
@@ -97,6 +100,12 @@ FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
 # Longest wait for a diagnosis; a larger notify_wait_s (even `.inf`) is no usable time.
 MAX_HOLD_S = 24 * 3600
+SELFCHECK_INTERVAL_S = 15
+STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
+# The subject of an incident about monaitoring itself is "check <name>": it must not start
+# like "journal" or "systemd", whose incidents expire (engine.ttl).
+CHECK_SUBJECT = "check "
+CHECKS_TITLE = "monaitoring cannot run several of its checks"
 
 
 def _same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -136,6 +145,13 @@ class Monitor:
         self.auth = Auth(config.auth, config.server.state_dir)
         # Always counted (it is cheap); exposed on /metrics only when metrics.enabled.
         self.metrics = Metrics(config)
+        # Has every check and loop done its work lately? Fed through the metrics calls.
+        self.selfwatch = Selfwatch(
+            redact=self.redact,
+            excused=lambda exc: self.store.write_error is not None and is_storage_error(exc),
+        )
+        self.metrics.selfwatch = self.selfwatch
+        self._heartbeat_checks = ""  # the checks the last skipped heartbeat was about
         # Push-style sources never send "ok": they recover after a silence.
         ttl = {f"app:{a.name}:": a.expire_after_s for a in config.apps if a.expire_after_s}
         # Boots and NixOS rebuilds: hold notifications while the host settles. Polled once
@@ -447,26 +463,163 @@ class Monitor:
         return self.redaction()(text)
 
     async def emit(self, signal: Signal) -> None:
+        await self._emit([signal])
+
+    async def _emit(
+        self, signals: list[Signal], before_dispatch: Callable[[], None] | None = None
+    ) -> None:
+        # The engine is synchronous, so signals cannot interleave on the event loop.
+        was_saving = self.store.write_error is None
+        try:
+            events: list[Event] = []
+            try:
+                for signal in signals:
+                    events += self._process(signal)
+                if before_dispatch is not None:
+                    before_dispatch()
+                    events = [
+                        e.with_diagnosis(e.diagnosis, self.store.get_incident(e.incident.id))
+                        for e in events
+                    ]
+            finally:
+                # The engine counts the user as told: what it returned goes out even when
+                # a later signal could not be saved.
+                for event in events:
+                    self.dispatch(event)
+        finally:
+            # Tell at once when saving stops; the sweep does the retries, so that a slow
+            # notifier does not hold up every later signal.
+            if was_saving and self.store.write_error is not None:
+                await self.storage.update()
+
+    def _process(self, signal: Signal) -> list[Event]:
         # Cleaned here, once, before anything is stored, shown or sent. `source` and
         # `subject` stay as they are: they are the identity of the problem.
         redact = self.redaction()
         signal = signal.model_copy(
             update={"message": redact(signal.message), "details": redact.data(signal.details)}
         )
-        # The engine is synchronous, so signals cannot interleave on the event loop.
-        was_saving = self.store.write_error is None
-        try:
-            events = self.engine.process(signal)
-            self.metrics.signals.labels(signal.source, signal.status.value).inc()
-            if signal.status is SignalStatus.FAILING or events:
-                self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
-            for event in events:
-                self.dispatch(event)
-        finally:
-            # Tell at once when saving stops; the sweep does the retries, so that a slow
-            # notifier does not hold up every later signal.
-            if was_saving and self.store.write_error is not None:
-                await self.storage.update()
+        events = self.engine.process(signal)
+        self.metrics.signals.labels(signal.source, signal.status.value).inc()
+        if signal.status is SignalStatus.FAILING or events:
+            self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
+        return events
+
+    # -- monaitoring itself --------------------------------------------------------------
+
+    async def report_checks(self) -> None:
+        """One incident for the checks and loops that stopped working; it closes when they
+        work again. Writes nothing while nothing changes."""
+        broken = {b.check: b for b in self.selfwatch.broken()}
+        prefix = f"monaitoring:{CHECK_SUBJECT}"
+        reported = {
+            subject.removeprefix(CHECK_SUBJECT): (incident_id, key, subject)
+            for incident_id, key, subject in self.store.active_failing_keys(prefix)
+        }
+        signals: list[Signal] = []
+        for name, check in broken.items():
+            if name not in reported:
+                log.warning("%s: %s", check.title, check.error)
+                signals.append(self._check_signal(name, SignalStatus.FAILING, check))
+        for name, (incident_id, key, subject) in reported.items():
+            if name in broken:
+                continue
+            if name not in self.selfwatch.names():
+                for event in self.engine.close_without_recovery(
+                    incident_id, key, subject, "this check is switched off now", utcnow()
+                ):
+                    self.dispatch(event)
+                self.bus.publish("incident", {"id": incident_id})
+            elif self.selfwatch.healthy(name):
+                signals.append(self._check_signal(name, SignalStatus.OK))
+        incidents = {incident_id for incident_id, _key, _subject in reported.values()}
+        await self._emit(signals, functools.partial(self._title_checks, incidents))
+
+    def _check_signal(
+        self, name: str, status: SignalStatus, check: BrokenCheck | None = None
+    ) -> Signal:
+        return Signal(
+            source="monaitoring",
+            subject=f"{CHECK_SUBJECT}{name}",
+            status=status,
+            # The error is what the incident page shows: its timeline lists the messages.
+            message=f"{check.title}: {check.error}" if check else "the check works again",
+            severity=Severity.MAJOR,
+            cause_marker=CHECKS_MARKER,  # several at once are one incident
+        )
+
+    def _title_checks(self, was_open: set[int]) -> None:
+        """The title names the one check that is broken, or says that there are several.
+        When all work again it is about all of them, as the "Recovered" push will be."""
+        failing: dict[int, list[str]] = {}
+        for incident_id, _key, subject in self.store.active_failing_keys(
+            f"monaitoring:{CHECK_SUBJECT}"
+        ):
+            failing.setdefault(incident_id, []).append(subject.removeprefix(CHECK_SUBJECT))
+        titles = {
+            incident_id: title_of(names[0]) if len(names) == 1 else CHECKS_TITLE
+            for incident_id, names in failing.items()
+        }
+        for incident_id in was_open - failing.keys():
+            if len(self.store.subjects_of(incident_id)) > 1:
+                titles[incident_id] = CHECKS_TITLE
+        for incident_id, title in titles.items():
+            if self.store.get_incident(incident_id).title != title:
+                self.store.set_title(incident_id, title)
+
+    async def selfcheck_forever(self) -> None:
+        while True:
+            await asyncio.sleep(SELFCHECK_INTERVAL_S)
+            try:
+                await self.report_checks()
+                self.metrics.loop_done("selfcheck")
+            except Exception as exc:
+                if self.metrics.loop_failed("selfcheck", exc):
+                    log.exception("could not report on the checks")
+
+    def background(self) -> list[asyncio.Task[None]]:
+        """Start every check and loop, watched and started again if it ends."""
+        tasks: list[asyncio.Task[None]] = []
+
+        def loop(name: str, run: Callable[[], Awaitable[object]]) -> None:
+            tasks.append(asyncio.create_task(supervise(self.selfwatch, name, run)))
+
+        def passing(name: str, run: Callable[[], Awaitable[object]], interval_s: float) -> None:
+            self.selfwatch.watch(name, interval_s=interval_s)
+            loop(name, run)
+
+        def running(name: str, run: Callable[[], Awaitable[object]]) -> None:
+            self.selfwatch.watch(name, passes=False)
+            loop(name, run)
+
+        for d in self.detectors:
+            # A probe may take as long as its `timeout_s` says, which has no upper bound.
+            slow = d.timeout_s if isinstance(d, HttpProbeDetector) else 0
+            self.selfwatch.watch(d.name, interval_s=d.interval_s, slow_s=slow)
+            limit = check_limit(d.interval_s, slow)
+            loop(
+                d.name,
+                functools.partial(run_periodic, d, self.emit, self.metrics.detector_run, limit),
+            )
+        for channel in ("", *self.outbox.notifiers):
+            self.selfwatch.watch("outbox", part=channel)
+        loop("outbox", self.outbox.run_forever)
+        passing("sweep", self.sweep_forever, SWEEP_INTERVAL_S)
+        passing("vitals", self.vitals_forever, 15)
+        passing("selfcheck", self.selfcheck_forever, SELFCHECK_INTERVAL_S)
+        running("prune", self.prune_forever)
+        config = self.config
+        if self.discovery.enabled:
+            running("discovery", self.discovery_forever)
+        if config.digest.enabled:
+            running("digest", self.digest_forever)
+        if config.heartbeat.url or config.heartbeat.url_file:
+            running("heartbeat", self.heartbeat_forever)
+        if self.nixos is not None:
+            running("nixos", self.nixos.refresh_forever)
+        if self.images is not None:
+            running("images", self.images.run_forever)
+        return tasks
 
     async def check_storage(self) -> None:
         """Try a write; tell the notifiers directly if saving stopped or started again."""
@@ -659,8 +812,10 @@ class Monitor:
                 # The dashboard shows the last values rather than wait for a slow disk.
                 self.vitals = await self.vitals_reader.read(disk_wait_s=0.5)
                 self.bus.publish("vitals", {})
-            except Exception:
-                log.exception("reading vitals failed")
+                self.metrics.loop_done("vitals")
+            except Exception as exc:
+                if self.metrics.loop_failed("vitals", exc):
+                    log.exception("reading vitals failed")
             await asyncio.sleep(interval_s)
 
     def send_digest(self, now: datetime) -> int:
@@ -720,7 +875,7 @@ class Monitor:
         if hb.url_file is not None:
             try:
                 return hb.url_file.read_text().strip() or None
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 log.warning("heartbeat: cannot read url_file (%s)", type(exc).__name__)
                 return None
         return str(hb.url) if hb.url else None
@@ -749,10 +904,19 @@ class Monitor:
             self._heartbeat_broken = broken
             return False
         self._heartbeat_broken = ""
+        # Not the heartbeat's own loop: it would keep itself silent.
+        stopped = ", ".join(b.check for b in self.selfwatch.broken() if b.check != "heartbeat")
+        if stopped:
+            if stopped != self._heartbeat_checks:  # once, not at every ping
+                log.warning("heartbeat skipped: these checks stopped working: %s", stopped)
+            self._heartbeat_checks = stopped
+            return False
+        self._heartbeat_checks = ""
         try:
             resp = await fetch(self.client, "GET", url, deadline_s=10, max_bytes=0, truncate=True)
             resp.raise_for_status()
-        except httpx.HTTPError as exc:
+        # The last two: an address that is none (two lines in url_file, a bad host name).
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
             from .notifiers import describe_error
 
             log.warning("heartbeat failed: %s", describe_error(exc))  # never the URL
@@ -777,8 +941,9 @@ class Monitor:
                 for event in self.engine.sweep(utcnow()):
                     self.dispatch(event)
                 self.metrics.loop_done("sweep")
-            except Exception:
-                log.exception("sweep failed")
+            except Exception as exc:
+                if self.metrics.loop_failed("sweep", exc):
+                    log.exception("sweep failed")
 
     async def prune_forever(self) -> None:
         r = self.config.retention
@@ -855,6 +1020,7 @@ class Settings(BaseModel):
     digest: dict[str, Any] = {}
     heartbeat: bool = False
     failing: list[dashboard.FailingNotifier] = []
+    checks: list[BrokenCheck] = []
     tools: list[str] = []
     containers: str | None = None
     nixos: dict[str, Any] | None = None
@@ -881,14 +1047,15 @@ class Accepted(BaseModel):
 
 
 class Health(BaseModel):
-    # "ok" (HTTP 200), or "degraded" (HTTP 503): cannot save, notifications were dropped, or
-    # a notifier is not working
+    # "ok" (HTTP 200), or "degraded" (HTTP 503): cannot save, notifications were dropped, a
+    # notifier is not working, or a check of monaitoring stopped working
     status: str
     version: str
     notifications_pending: int = 0
     notifications_failed: int = 0
     reason: str | None = None  # why it is degraded, in words
     failing: list[dashboard.FailingNotifier] = []  # the notifiers that are not working
+    checks: list[BrokenCheck] = []  # monaitoring's own checks and loops that stopped working
 
 
 def get_monitor(request: Request) -> Monitor:
@@ -940,27 +1107,8 @@ def create_app(
                 await asyncio.wait_for(monitor.refresh_discovery(), 15)
             except Exception as exc:
                 log.warning("discovery at start failed: %s", type(exc).__name__)
-            tasks = [
-                asyncio.create_task(run_periodic(d, monitor.emit, monitor.metrics.detector_run))
-                for d in monitor.detectors
-            ]
-            tasks += [
-                asyncio.create_task(monitor.outbox.run_forever()),
-                asyncio.create_task(monitor.sweep_forever()),
-                asyncio.create_task(monitor.prune_forever()),
-                asyncio.create_task(monitor.vitals_forever()),
-                asyncio.create_task(scrub_history(db, monitor.redaction)),
-            ]
-            if monitor.discovery.enabled:
-                tasks.append(asyncio.create_task(monitor.discovery_forever()))
-            if config.digest.enabled:
-                tasks.append(asyncio.create_task(monitor.digest_forever()))
-            if config.heartbeat.url or config.heartbeat.url_file:
-                tasks.append(asyncio.create_task(monitor.heartbeat_forever()))
-            if monitor.nixos is not None:
-                tasks.append(asyncio.create_task(monitor.nixos.refresh_forever()))
-            if monitor.images is not None:
-                tasks.append(asyncio.create_task(monitor.images.run_forever()))
+            tasks = monitor.background()
+            tasks.append(asyncio.create_task(scrub_history(db, monitor.redaction)))
             if config.detectors.containers.enabled or config.images.enabled:
                 sockets = config.detectors.containers.sockets
                 tasks.append(asyncio.create_task(check_container_api(sockets)))
@@ -976,9 +1124,15 @@ def create_app(
             tasks += list(monitor._tasks)
             for t in tasks:
                 t.cancel()
-            for t in tasks:
-                with suppress(asyncio.CancelledError):
-                    await t
+            if tasks:
+                # A task that failed earlier must not keep the clients and the database
+                # from being closed, and one that does not end must not hold up the stop.
+                done, hanging = await asyncio.wait(tasks, timeout=STOP_WAIT_S)
+                for t in done:
+                    if not t.cancelled() and (failure := t.exception()) is not None:
+                        log.error("a background task had failed", exc_info=failure)
+                if hanging:
+                    log.warning("%d background task(s) did not stop", len(hanging))
             if http_client is None:
                 await client.aclose()
             if isinstance(source, DbusUnits):
@@ -1006,6 +1160,8 @@ def create_app(
         failing = monitor.failing_notifiers()
         reasons = [f"cannot save to the database: {error}"] if error else []
         reasons += [f"notifications via {f.notifier} are not arriving: {f.error}" for f in failing]
+        checks = monitor.selfwatch.broken()
+        reasons += [f"{c.title}: {c.error.partition(':')[0]}" for c in checks]
         failed = sum(given_up.values())
         if failed:
             what = "notification" if failed == 1 else "notifications"
@@ -1017,6 +1173,7 @@ def create_app(
             status="degraded" if reasons else "ok",
             reason="; ".join(reasons) or None,
             failing=failing,
+            checks=checks,
             version=__version__,
             notifications_pending=pending,
             notifications_failed=failed,
@@ -1101,6 +1258,7 @@ def create_app(
             monitor.diagnoser.enabled,
             _links(monitor),
             monitor.failing_notifiers(),
+            monitor.selfwatch.broken(),
         )
 
     @app.get("/api/services")
@@ -1209,6 +1367,7 @@ def create_app(
             digest=cfg.digest.model_dump(mode="json"),
             heartbeat=bool(cfg.heartbeat.url or cfg.heartbeat.url_file),
             failing=monitor.failing_notifiers(),
+            checks=monitor.selfwatch.broken(),
             tools=[t.name for t in monitor.toolbox.specs()],
             containers=monitor.containers.describe() if monitor.containers is not None else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,

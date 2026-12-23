@@ -670,8 +670,9 @@ class DigestConfig(_Section):
 
 class HeartbeatConfig(_Section):
     """Pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) while
-    monaitoring is healthy. When notifications are being dropped or a notifier is not working
-    it stops pinging, so the outside service raises the alarm. The URL is a secret, like a
+    monaitoring is healthy. When notifications are being dropped, a notifier is not working
+    or one of the checks stopped working it stops pinging, so the outside service raises the
+    alarm. The URL is a secret, like a
     notifier URL."""
 
     url: HttpUrl | None = None

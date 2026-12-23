@@ -91,6 +91,7 @@
           <li><a href="#detectors">Detectors</a></li>
           <li><a href="#images">Container images</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
+          <li><a href="#self-checks">monaitoring's own checks</a></li>
           <li><a href="#settle">After a boot or rebuild</a></li>
           <li><a href="#silence">Silencing known problems</a></li>
           <li><a href="#ai">AI diagnosis</a></li>
@@ -373,7 +374,7 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
             <li><code>CONTAINER_SOCKET</code> is the socket the proxy reads. The default is Docker's. Rootful Podman: <code>/run/podman/podman.sock</code>. Rootless Podman: <code>$XDG_RUNTIME_DIR/podman/podman.sock</code>. Podman creates its socket only after <code>systemctl enable --now podman.socket</code> (rootless: add <code>--user</code>). monaitoring does not wait for the proxy: it starts at once and finds the socket within about a minute.</li>
             <li>Recorded changes: also mount <code>/nix/var/nix/profiles</code> or <code>/var/log/apt</code> read-only, whichever your distribution has.</li>
             <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
-            <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
+            <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. It fails while monaitoring is <code>degraded</code>, also when <a href="#self-checks">one of its checks stopped working</a>. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
             <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or use the units in <code>packaging/systemd</code>.</li>
             <li>The <code>claude-code</code> provider: the image does not bundle the proprietary <code>claude</code> CLI; mount it, plus your login as a Podman secret (the block in <code>compose.yaml</code>), see <a href="#claude-subscription">Claude subscription</a>.</li>
           </ul>
@@ -915,13 +916,39 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
             <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. So does a wrong key or a "not found" from a restarting proxy. Each notifier sends on its own, so a dead one does not delay the others (see <a href="#notifiers">Notifiers</a>). An alert that <a href="#ai">waits for the AI diagnosis</a> is in the outbox too, so a crash or a power cut does not lose it. It shows as <i>pending</i> on the incident page. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
-            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when a notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), when messages had to be given up, or when monaitoring cannot save to its database, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone. <code>reason</code> says which.</li>
+            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when a notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), when messages had to be given up, when monaitoring cannot save to its database, or when <a href="#self-checks">one of its own checks stopped working</a>, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone. <code>reason</code> says which.</li>
             <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is. While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A damaged database needs a restart after you have repaired or deleted it.</li>
             <li><b>Also at start.</b> If the database cannot be opened or written when monaitoring starts (for example the disk is completely full), it sends the same message, waits, and tries again every 15 seconds. It watches nothing and the web page does not answer until it can start. A restart during this time sends the message again.</li>
             <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
             <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours or forever, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one. See <a href="#silence">Silencing known problems</a>.</li>
             <li><b>Quiet after a boot or rebuild.</b> For 15 minutes after a boot and 5 minutes after a NixOS switch, incidents open but nothing is sent; then one summary lists what is still failing. See <a href="#settle">After a boot or rebuild</a>.</li>
             <li>Push-style sources that go silent are closed quietly: apps after <code>expire_after_s</code>, and unit reports after 1 h if systemd has not answered since monaitoring started (without systemd nothing can tell when a unit is healthy again). That is not a recovery, so nobody is told it recovered; only an open page in an on-call tool is resolved.</li>
+          </ul>
+
+          <h3 id="self-checks">When a check of monaitoring stops working</h3>
+          <p>monaitoring watches its own checks and internal loops. A broken one means: what it looks after is <b>not watched</b> just now. You see it like this:</p>
+          <ul>
+            <li>One message, "monaitoring cannot check the containers". Several at once are one incident, "monaitoring cannot run several of its checks". The incident page shows the error.</li>
+            <li>A red box on the overview page.</li>
+            <li><code>GET /api/health</code> answers <code>degraded</code> (503) with the reason.</li>
+            <li>The heartbeat stops.</li>
+          </ul>
+          <p>All of it ends with the next success.</p>
+          <p><b>What to do:</b> look at the log of monaitoring (<code>journalctl -u monaitoring</code>, or the container's log). If the problem stays, report it as a bug. Until there is a fix you can switch that detector off in the config, for example <code>detectors.network.enabled: false</code>, and restart monaitoring. Its incident then closes without a "Recovered" message and health is fine again.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What</th><th>When it counts as broken</th></tr></thead>
+            <tbody>
+              <tr><td>A check</td><td>No success for 5 minutes, or 3 times its interval if that is more (the certificate check runs every 6 hours, so 18 hours). One run is stopped and counts as failed after 2 minutes, or 3 times the interval if that is more.</td></tr>
+              <tr><td>The HTTP probes</td><td>Like a check. With a long <code>timeout_s</code> they get longer: one run may take <code>timeout_s</code> plus 30 s, and they are broken only after their interval plus <code>timeout_s</code> plus 30 s without a success.</td></tr>
+              <tr><td>The loops that send notifications, close incidents, read the host's values and report on the checks</td><td>No finished pass for 5 minutes, or it keeps ending with an error for 5 minutes.</td></tr>
+              <tr><td>The other loops (digest, heartbeat, discovery, images, NixOS repository, deleting old data)</td><td>It keeps ending with an error for 5 minutes. A loop that ends is started again after 30 s.</td></tr>
+            </tbody>
+          </table></div>
+          <p>Never reported:</p>
+          <ul>
+            <li>one failed run;</li>
+            <li>anything in the first 5 minutes after a start;</li>
+            <li>the time the computer sleeps.</li>
           </ul>
 
           <h2 id="settle">After a boot or rebuild</h2>
@@ -1441,7 +1468,7 @@ heartbeat:
           </p>
           <p>
             The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every minute while monaitoring is healthy, and stops while
-            a notifier is not working, notifications are being given up or monaitoring cannot save to its database, so the outside service raises the alarm when monaitoring cannot.
+            a notifier is not working, notifications are being given up, monaitoring cannot save to its database or <a href="#self-checks">one of its own checks stopped working</a>, so the outside service raises the alarm when monaitoring cannot.
             The health check, the log and the digest name the notifiers that gave messages up. Given-up notifications stop counting when that notifier delivers a later message, when its <b>Send test</b> gets through, or when you remove it from <code>notify</code>.
           </p>
 
@@ -1491,7 +1518,7 @@ scrape_configs:
               <tr><td><code>monaitoring_detector_runs_total</code></td><td>counter</td><td><code>detector</code>, <code>outcome</code> (ok, error)</td><td>Detector checks; <code>error</code> means the check itself crashed.</td></tr>
               <tr><td><code>monaitoring_detector_run_duration_seconds</code></td><td>histogram</td><td><code>detector</code></td><td>How long one check took.</td></tr>
               <tr><td><code>monaitoring_detector_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>detector</code></td><td>Freshness: the last check that did not crash.</td></tr>
-              <tr><td><code>monaitoring_loop_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>loop</code> (sweep, outbox, discovery)</td><td>Freshness of the internal loops.</td></tr>
+              <tr><td><code>monaitoring_loop_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>loop</code> (sweep, outbox, vitals, selfcheck, discovery)</td><td>Freshness of the internal loops.</td></tr>
               <tr><td><code>monaitoring_diagnosis_runs_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>outcome</code> (success, failure)</td><td>AI diagnosis attempts; each provider tried in a fallback chain counts once.</td></tr>
               <tr><td><code>monaitoring_diagnosis_duration_seconds</code></td><td>histogram</td><td><code>tier</code></td><td>Wall time of a run, tool calls included.</td></tr>
               <tr><td><code>monaitoring_diagnosis_tokens_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code></td><td>Tokens used (input plus output, as the provider reports them).</td></tr>
@@ -1502,6 +1529,7 @@ scrape_configs:
               <tr><td><code>monaitoring_notification_deliveries_total</code></td><td>counter</td><td><code>notifier</code> (the <a href="#notifier-names">name</a>: <code>ntfy</code>, ...), <code>outcome</code> (sent, retry, dropped)</td><td>Delivery attempts.</td></tr>
               <tr><td><code>monaitoring_notifications_pending</code></td><td>gauge</td><td></td><td>Queued, not delivered yet. Includes alerts that wait for the AI diagnosis or for a retry; that alone is not a problem.</td></tr>
               <tr><td><code>monaitoring_notifier_failing</code></td><td>gauge</td><td><code>notifier</code></td><td>1 while the notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), else 0.</td></tr>
+              <tr><td><code>monaitoring_check_failing</code></td><td>gauge</td><td><code>check</code> (<code>containers</code>, <code>network</code>, <code>sweep</code>, ...: fixed names)</td><td>1 while this check or loop of monaitoring has <a href="#self-checks">stopped working</a>, else 0.</td></tr>
               <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since the last success or passed test of that notifier; only notifiers in the config count. &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
               <tr><td><code>monaitoring_app_events_total</code></td><td>counter</td><td><code>app</code>, <code>outcome</code> (accepted, rate_limited)</td><td>Events posted to <code>/api/events</code>.</td></tr>
               <tr><td><code>monaitoring_discovery_up</code></td><td>gauge</td><td><code>proxy</code> (caddy, traefik)</td><td>1 if the last route discovery worked (only with discovery on).</td></tr>
@@ -1625,7 +1653,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
           <div class="table-wrap"><table>
             <thead><tr><th>Method &amp; path</th><th>Auth</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, or nothing can be saved; then <code>reason</code> says why, and <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
+              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
               <tr><td><code>GET /api/overview</code></td><td>open</td><td>Banner, counts and vitals for the dashboard.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>open</td><td>Incident list.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
@@ -1706,7 +1734,7 @@ auth:
             <tbody>
               <tr><td><code>monaitoring run [--config PATH]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults.</td></tr>
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warns, still exiting 0, when <code>nixos.enabled</code> is set but <code>git</code> is not on the PATH.</td></tr>
-              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
+              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. The address comes from <code>server.listen</code> and <code>server.port</code> in the config, or <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config, or <code>http://127.0.0.1:9130</code>.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
@@ -1737,6 +1765,8 @@ auth:
           <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, it waits and tries every 15 seconds; the log says <code>cannot open</code> with the reason, and the port stays closed until it can start.</p>
           <h4>The dashboard says "This part could not be shown"</h4>
           <p>Press <b>Reload</b>. If the text says that monaitoring was probably updated, the open page was older than the program; reloading gets the new one. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
+          <h4 id="cannot-check">"monaitoring cannot check ..."</h4>
+          <p>One of monaitoring's <a href="#self-checks">own checks</a> failed or gave no answer for at least 5 minutes, so what it watches is not watched just now. The overview page and <code>GET /api/health</code> show the error. The log has the details (<code>journalctl -u monaitoring</code>, or the container's log). If it stays, report it as a bug.</p>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
           <h4 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h4>

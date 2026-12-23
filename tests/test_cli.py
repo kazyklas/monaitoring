@@ -231,7 +231,9 @@ async def test_108_health_fails_when_degraded_or_down(
         path.write_text(f"server:\n  port: {live.url.rsplit(':', 1)[1]}\n")
         monkeypatch.setattr(live.monitor.store, "given_up", lambda: {"ntfy": 1})
         assert await health_exit(path) == 1
-        assert "503" in capsys.readouterr().err
+        said = capsys.readouterr().err
+        assert "monaitoring health: 1 notification via ntfy was given up on\n" in said
+        assert "HTTP Error" not in said
     assert await health_exit(path) == 1  # the server is gone
     assert "monaitoring health" in capsys.readouterr().err
 
@@ -270,3 +272,18 @@ def test_43_report_sends_how_the_unit_ended(
         server.shutdown()
     assert exc.value.code == 0
     assert _Capture.seen[0][0] == f"/internal/unit-failed/a.service{query}"
+
+
+async def test_41_health_prints_why(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    config = Config.model_validate({"server": {"state_dir": str(tmp_path)}})
+    path = tmp_path / "c.yaml"
+    async with live_server(config) as live:
+        path.write_text(f"server:\n  port: {live.url.rsplit(':', 1)[1]}\n")
+        now = [0.0]
+        live.monitor.selfwatch.clock = lambda: now[0]
+        live.monitor.selfwatch.watch("network", interval_s=60)
+        now[0] = 600
+        assert await health_exit(path) == 1
+    assert (
+        "monaitoring cannot check the network: no result for 10 minutes" in capsys.readouterr().err
+    )

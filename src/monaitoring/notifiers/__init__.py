@@ -22,7 +22,7 @@ import httpx
 
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind
-from ..models import Incident, Severity, UserState, one_line, utcnow
+from ..models import CHECKS_MARKER, Incident, Severity, UserState, one_line, utcnow
 from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
 from ..store import OutboxRow, Store, is_storage_error
@@ -130,7 +130,7 @@ def render(event: Event) -> tuple[str, str, str]:
         case EventKind.REOPENED:
             if event.diagnosis:
                 return f"Down again: {title}", _diagnosis_body(event, affected), urgent
-            return f"Down again: {title}", f"{inc.severity} · affected: {affected}", urgent
+            return f"Down again: {title}", _plain_body(inc, affected), urgent
         case EventKind.FLAPPING:
             body = (
                 "Failing and recovering repeatedly. Further changes are folded into this "
@@ -148,7 +148,16 @@ def render(event: Event) -> tuple[str, str, str]:
         case _:
             if event.diagnosis:
                 return title, _diagnosis_body(event, affected), urgent
-            return title, f"{inc.severity} · affected: {affected}", urgent
+            return title, _plain_body(inc, affected), urgent
+
+
+def _plain_body(incident: Incident, affected: str) -> str:
+    """The body of a problem without a diagnosis. A check of monaitoring itself says what to
+    do, as there is nothing on the host to look at."""
+    body = f"{incident.severity} · affected: {affected}"
+    if incident.cause_marker == CHECKS_MARKER:
+        body += ". Look at the log of monaitoring. If it stays, report it as a bug."
+    return body
 
 
 def _diagnosis_body(event: Event, affected: str) -> str:
@@ -722,6 +731,9 @@ class Outbox:
                     break
                 blocked = False
                 for row in rows:
+                    # A long queue for a slow service is work, not a loop that stopped.
+                    if self.metrics is not None:
+                        self.metrics.loop_alive("outbox", name)
                     if row.id in self._unsaved:
                         retry_at = self._unsaved[row.id]
                         if retry_at is None:  # sent: only the note that it was is missing
@@ -921,14 +933,20 @@ class Outbox:
 
     async def run_forever(self, interval_s: float = 5) -> None:
         """One loop for each channel, so that a slow one delays nobody else."""
-        await asyncio.gather(
-            self._repeat(None, interval_s),
-            *(self._repeat(name, interval_s) for name in self.notifiers),
-        )
+        loops = [
+            asyncio.ensure_future(self._repeat(name, interval_s))
+            for name in (None, *self.notifiers)
+        ]
+        try:
+            await asyncio.gather(*loops)
+        finally:
+            # None may be left over when one ends: started again, it would send twice.
+            for loop in loops:
+                loop.cancel()
+            await asyncio.gather(*loops, return_exceptions=True)
 
     async def _repeat(self, name: str | None, interval_s: float) -> None:
         """The loop of one channel; without a name, of the rows that have no channel."""
-        broken = False
         while True:
             try:
                 self.sync()
@@ -937,14 +955,13 @@ class Outbox:
                 else:
                     await self._deliver_channel(name, utcnow)
                 if self.metrics is not None:
-                    self.metrics.loop_done("outbox")
-                broken = False
+                    self.metrics.loop_done("outbox", name or "")
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                if not broken:  # once, not every few seconds
+            except Exception as exc:
+                # Once for one problem, not every few seconds.
+                if self.metrics is None or self.metrics.loop_failed("outbox", exc, name or ""):
                     log.exception("outbox pass failed (%s)", name or "unconfigured notifiers")
-                broken = True
             await asyncio.sleep(interval_s)
 
 

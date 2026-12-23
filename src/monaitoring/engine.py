@@ -271,24 +271,25 @@ class Engine:
             for incident_id, key, subject in self.store.stale_failing(
                 [prefix], now - timedelta(seconds=ttl)
             ):
-                source = key[: len(key) - len(subject) - 1]
                 note = f"no reports for {ttl} s, closed without a recovery"
-                self.store.add_signal(
-                    Signal(
-                        source=source,
-                        subject=subject,
-                        status=SignalStatus.OK,
-                        message=note,
-                        ts=now,
-                    ),
-                    incident_id,
-                )
-                if self.store.clear_subject(incident_id, key, now) == 0:
-                    self.store.set_state(incident_id, IncidentState.RESOLVED, now)
-                    closed = self.store.get_incident(incident_id, now)
-                    if closed.user_state is UserState.DOWN:  # a page can be open
-                        out.append(Event(EventKind.EXPIRED, closed, notify=False, page_only=True))
+                out += self.close_without_recovery(incident_id, key, subject, note, now)
         return out
+
+    def close_without_recovery(
+        self, incident_id: int, key: str, subject: str, note: str, now: datetime
+    ) -> list[Event]:
+        """Stop watching `key`: its incident closes when nothing else in it still fails."""
+        source = key[: len(key) - len(subject) - 1]
+        self.store.add_signal(
+            Signal(source=source, subject=subject, status=SignalStatus.OK, message=note, ts=now),
+            incident_id,
+        )
+        if self.store.clear_subject(incident_id, key, now) == 0:
+            self.store.set_state(incident_id, IncidentState.RESOLVED, now)
+            closed = self.store.get_incident(incident_id, now)
+            if closed.user_state is UserState.DOWN:  # a page can be open
+                return [Event(EventKind.EXPIRED, closed, notify=False, page_only=True)]
+        return []
 
     def _recovery_pushes(self, now: datetime) -> list[Event]:
         out: list[Event] = []

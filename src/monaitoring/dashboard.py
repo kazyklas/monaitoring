@@ -30,6 +30,7 @@ from .models import (
     SignalRecord,
     clean_link,
 )
+from .selfwatch import BrokenCheck
 from .store import Store
 
 Status = Literal["ok", "degraded", "down", "muted", "unknown"]
@@ -143,6 +144,7 @@ class Overview(BaseModel):
     vitals: Vitals | None
     diagnosis_enabled: bool
     failing: list[FailingNotifier] = []
+    checks: list[BrokenCheck] = []  # monaitoring's own checks that stopped working
 
 
 class ServiceDetail(BaseModel):
@@ -259,7 +261,9 @@ def services(
             ServiceSummary(name=name, key=key, kind="dns", status=status, open_incident=inc_id)
         )
     for key, subject in sorted(store.subject_keys(), key=lambda ks: ks[1]):
-        if key in seen:
+        # monaitoring's own troubles (its checks, systemd or the log out of sight) are
+        # incidents, not services of the host.
+        if key in seen or key.startswith("monaitoring:"):
             continue
         seen.add(key)
         status, inc_id = status_for(key, True)
@@ -302,6 +306,7 @@ def overview(
     diagnosis_enabled: bool,
     links: LinkTable | None = None,
     failing: list[FailingNotifier] | None = None,
+    checks: list[BrokenCheck] | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100)]
     headline = None
@@ -319,6 +324,7 @@ def overview(
         vitals=vitals,
         diagnosis_enabled=diagnosis_enabled,
         failing=failing or [],
+        checks=checks or [],
     )
 
 
