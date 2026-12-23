@@ -8,7 +8,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npx tsc -b && npx vite build --outDir /dashboard --emptyOutDir
 
-FROM ghcr.io/astral-sh/uv:0.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.14 AS uv
 
 FROM docker.io/library/python:3.12-slim-bookworm AS build
 COPY --from=uv /uv /usr/local/bin/uv
