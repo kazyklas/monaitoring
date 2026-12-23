@@ -152,6 +152,27 @@ class ResourcesDetector(_Section):
     oom: bool = True  # report OOM kills from the kernel journal
 
 
+class PressureDetector(_Section):
+    """Swap and pressure (PSI): the share of time in which programs had to wait."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=30, ge=5, le=300)
+    # Memory: time in which everything waited (full), averaged over 60 s.
+    memory_percent: float = Field(default=10, gt=0, le=100)
+    memory_critical_percent: float = Field(default=40, gt=0, le=100)
+    memory_for_s: int = Field(default=180, ge=0, le=86400)
+    # Drives: the same (full), averaged over 300 s.
+    io_percent: float = Field(default=40, gt=0, le=100)
+    io_for_s: int = Field(default=600, ge=0, le=86400)
+    # Processor: time in which at least one program waited (some), averaged over 300 s.
+    cpu_percent: float = Field(default=60, gt=0, le=100)
+    cpu_for_s: int = Field(default=900, ge=0, le=86400)
+    swap: bool = True  # swap almost full while pages still move in or out
+    swap_percent: float = Field(default=90, gt=0, le=100)
+    # Under half of a limit for this long before a problem clears.
+    clear_s: int = Field(default=300, ge=0, le=86400)
+
+
 class TlsDetector(_Section):
     """Certificate expiry of every https probe target."""
 
@@ -216,6 +237,7 @@ class DetectorsConfig(_Section):
     dns: DnsDetector = Field(default_factory=DnsDetector)
     systemd: SystemdDetector = Field(default_factory=SystemdDetector)
     resources: ResourcesDetector = Field(default_factory=ResourcesDetector)
+    pressure: PressureDetector = Field(default_factory=PressureDetector)
     tls: TlsDetector = Field(default_factory=TlsDetector)
     network: NetworkDetector = Field(default_factory=NetworkDetector)
     journal: JournalDetector = Field(default_factory=JournalDetector)

@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
+
 log = logging.getLogger(__name__)
 
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
@@ -53,6 +55,13 @@ class Vitals(BaseModel):
     gpus: list[GpuInfo]
     uptime_s: float | None
     last_switch: datetime | None  # last NixOS generation switch, if this is NixOS
+    # None = unknown. Without swap, swap_total_bytes is 0.
+    swap_total_bytes: int | None = None
+    swap_used_bytes: int | None = None
+    swap_in_per_s: float | None = None  # bytes per second, needs two readings
+    swap_out_per_s: float | None = None
+    swap_devices: list[str] = []  # "zram" or the device or file
+    pressure: Pressure | None = None  # None: the kernel reports none (no PSI)
 
 
 class VitalsReader:
@@ -63,6 +72,7 @@ class VitalsReader:
         self.disk_paths = disk_paths or ["/"]
         self._last_cpu: tuple[float, float] | None = None
         self._gpu_cache: tuple[float, list[GpuInfo]] | None = None
+        self._swap_rate = SwapRate(min_s=5, max_age_s=120)
 
     def _cpu_percent(self) -> float | None:
         try:
@@ -130,7 +140,15 @@ class VitalsReader:
             uptime = float((self.proc / "uptime").read_text().split()[0])
         except (OSError, ValueError, IndexError):
             uptime = None
+        swap = read_swap(self.proc)
+        rate = self._swap_rate.read(self.proc)
         return Vitals(
+            swap_total_bytes=swap[0] if swap else None,
+            swap_used_bytes=swap[1] if swap else None,
+            swap_in_per_s=rate[0] if rate else None,
+            swap_out_per_s=rate[1] if rate else None,
+            swap_devices=read_swap_devices(self.proc),
+            pressure=read_pressure(self.proc),
             ts=datetime.now(UTC),
             cpu_percent=self._cpu_percent(),
             load=load,

@@ -34,6 +34,7 @@ from .detectors.dns import DnsDetector
 from .detectors.http_probe import HttpProbeDetector
 from .detectors.journal import JournalDetector
 from .detectors.network import NetworkDetector
+from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
 from .detectors.systemd import (
     DbusUnits,
@@ -52,6 +53,8 @@ from .fetch import fetch
 from .host import Journal, Vitals, VitalsReader
 from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
+from .memstat import read_pressure
+from .memusers import describe_memory_users
 from .metrics import Metrics
 from .models import (
     FOREVER,
@@ -205,7 +208,7 @@ class Monitor:
             containers=self.containers,
             probe_urls=lambda: [str(p.url) for p in self.all_probes()],
             http=client,
-            vitals=VitalsReader(self.disk_paths),
+            vitals=self.vitals_reader,  # one reader, so that it knows the swap traffic
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
             nixos=self.nixos,
@@ -302,10 +305,18 @@ class Monitor:
         if det.resources.enabled:
             self.detectors.append(
                 ResourcesDetector(
-                    det.resources, self.disk_paths, journal=self.journal, redact=self.redact
+                    det.resources,
+                    self.disk_paths,
+                    journal=self.journal,
+                    memory_users=lambda: describe_memory_users(containers=self.containers),
+                    redact=self.redact,
                 )
             )
             self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
+        if det.pressure.enabled:
+            self.detectors.append(
+                PressureDetector(det.pressure, self.store, containers=self.containers)
+            )
         if det.network.enabled:
             self.detectors.append(NetworkDetector(det.network))
         if det.journal.enabled and self.journal.available:
@@ -779,6 +790,7 @@ class Settings(BaseModel):
     containers: str | None = None
     nixos: dict[str, Any] | None = None
     settle: dict[str, Any] = {}
+    pressure_available: bool = False  # the kernel reports pressure (PSI)
 
 
 class Digest(BaseModel):
@@ -1114,6 +1126,7 @@ def create_app(
             containers=monitor.containers.describe() if monitor.containers is not None else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
             settle=cfg.settle.model_dump(mode="json"),
+            pressure_available=read_pressure(monitor.vitals_reader.proc) is not None,
         )
 
     @app.get("/api/settle")
