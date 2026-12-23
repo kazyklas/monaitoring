@@ -956,6 +956,14 @@ class Store:
             for r in rows
         ]
 
+    def last_message(self, incident_id: int, key: str) -> str:
+        """What the last logged failure of a watched thing in an incident said."""
+        row = self._one(
+            "SELECT last_message FROM incident_subjects WHERE incident_id=? AND key=?",
+            (incident_id, key),
+        )
+        return str(row["last_message"]) if row else ""
+
     def subjects_of(self, incident_id: int) -> list[tuple[str, str, bool]]:
         """(key, subject, failing) of every watched thing in an incident, in join order."""
         rows = self._all(

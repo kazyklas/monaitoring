@@ -201,7 +201,7 @@ export function SettingsPage() {
           </div>
           <div className={row}>
             <span>Containers</span>
-            <span className="text-fg-2">{data.containers ?? "no socket found"}</span>
+            <span className="text-fg-2">{data.containers ?? "off"}</span>
           </div>
           <div className={row}>
             <span>Discovered probes</span>

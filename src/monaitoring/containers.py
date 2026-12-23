@@ -11,11 +11,13 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -23,6 +25,8 @@ log = logging.getLogger(__name__)
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _EXIT_RE = re.compile(r"Exited \((-?\d+)\)")
+# While there is no engine socket, look for one at most this often.
+LOOK_AGAIN_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -40,46 +44,143 @@ class ContainerInfo:
         return "(unhealthy)" in self.status
 
 
-def usable_socket(path: str) -> bool:
-    """A unix socket this user can connect to. A directory it cannot traverse (rootful
-    /run/podman for a non-root user) makes stat raise instead of returning False."""
+def socket_state(path: str) -> str:
+    """ "usable", "missing" (nothing there, or not a socket) or "denied" (this user may not
+    use it). A directory it cannot traverse (rootful /run/podman for a non-root user) makes
+    stat raise instead of returning False."""
     try:
-        return Path(path).is_socket() and os.access(path, os.R_OK | os.W_OK)
+        if not stat.S_ISSOCK(Path(path).stat().st_mode):
+            return "missing"
+    except PermissionError:
+        return "denied"
     except OSError:
-        return False
+        return "missing"
+    return "usable" if os.access(path, os.R_OK | os.W_OK) else "denied"
+
+
+def usable_socket(path: str) -> bool:
+    """A unix socket this user can connect to."""
+    return socket_state(path) == "usable"
 
 
 def valid_name(name: str) -> bool:
     return bool(_NAME_RE.fullmatch(name))
 
 
+def _is_url(candidate: str) -> bool:
+    return candidate.startswith(("http://", "https://"))
+
+
+def _without_userinfo(url: str) -> str:
+    """A proxy URL as it may be shown and logged: a user and password in it are secrets."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1]))
+
+
 class ContainerClient:
-    """Talks to the first socket (or http URL) from the list that exists."""
+    """Talks to the first socket (or http URL) from the list that exists.
+
+    The engine may start after monaitoring, so the choice is made when the client is used:
+    while there is none, it looks again every `LOOK_AGAIN_S`. A choice is kept, also while
+    the engine is down, so two engines do not take turns. Only one that never answered can
+    be given up (`try_next`), because a socket file may be left over with nobody behind it.
+    """
 
     def __init__(self, sockets: list[str], timeout_s: float = 10) -> None:
+        self.sockets = sockets
+        self.timeout_s = timeout_s
         self.endpoint: str | None = None
-        self._client: httpx.AsyncClient | None = None
-        for candidate in sockets:
-            if candidate.startswith(("http://", "https://")):
-                self.endpoint = candidate
-                self._client = httpx.AsyncClient(base_url=candidate.rstrip("/"), timeout=timeout_s)
-                break
-            if usable_socket(candidate):
-                self.endpoint = candidate
-                self._client = httpx.AsyncClient(
-                    transport=httpx.AsyncHTTPTransport(uds=candidate),
-                    base_url="http://container-api",
-                    timeout=timeout_s,
-                )
-                break
+        self.answered = False  # the container list was read from this endpoint at least once
+        self.problem: str | None = None  # why the last read of the container list failed
+        self.engine = "Container engine"  # "Docker" or "Podman", once it has said so
+        self._clients: dict[str, httpx.AsyncClient] = {}
+        self._looked_at: float | None = None
+        self._closed = False
+        self._look()
+        if self.endpoint is None:
+            log.info("containers: no usable engine socket yet; looking again while running")
 
     @property
     def available(self) -> bool:
-        return self._client is not None
+        """Whether there is something to talk to (not whether it answers)."""
+        self._look()
+        return self.endpoint is not None
+
+    @property
+    def label(self) -> str:
+        """The endpoint without secrets: the incident subject, and safe to show."""
+        endpoint = self.endpoint or ""
+        return _without_userinfo(endpoint) if _is_url(endpoint) else endpoint
+
+    def describe(self) -> str:
+        """One line for Settings: what is used, or why nothing is."""
+        if not self.available:
+            if not self.sockets:
+                return "no socket configured (detectors.containers.sockets)"
+            looked = ", ".join(_without_userinfo(c) if _is_url(c) else c for c in self.sockets)
+            denied = [c for c in self.sockets if not _is_url(c) and socket_state(c) == "denied"]
+            if denied:
+                return (
+                    f"no usable socket: no permission for {', '.join(denied)} (looked at {looked})"
+                )
+            return f"no socket found, looked at {looked}"
+        if self.problem is not None:
+            who = f"{self.engine} at " if self.answered else ""
+            return f"{who}{self.label} does not answer ({self.problem})"
+        if not self.answered:
+            return f"{self.label} (not asked yet)"
+        return f"{self.engine} at {self.label}"
+
+    def _look(self) -> None:
+        if self.endpoint is not None or self._closed:
+            return
+        now = time.monotonic()
+        if self._looked_at is not None and now - self._looked_at < LOOK_AGAIN_S:
+            return
+        self._looked_at = now
+        for candidate in self.sockets:
+            if _is_url(candidate) or usable_socket(candidate):
+                self._use(candidate)
+                return
+
+    def _use(self, candidate: str) -> None:
+        self.endpoint = candidate
+        self.problem = None
+        self.engine = "Container engine"
+        log.info("containers: using %s", self.label)
+
+    def try_next(self) -> None:
+        """Give up an endpoint that never answered for the next usable one, if any."""
+        if self.answered or self.endpoint is None or self.endpoint not in self.sockets:
+            return
+        i = self.sockets.index(self.endpoint)
+        for candidate in self.sockets[i + 1 :] + self.sockets[:i]:
+            if candidate != self.endpoint and (_is_url(candidate) or usable_socket(candidate)):
+                self._use(candidate)
+                return
+
+    @property
+    def _client(self) -> httpx.AsyncClient | None:
+        endpoint = self.endpoint
+        if endpoint is None:
+            return None
+        client = self._clients.get(endpoint)
+        if client is None:
+            if _is_url(endpoint):
+                client = httpx.AsyncClient(base_url=endpoint.rstrip("/"), timeout=self.timeout_s)
+            else:
+                client = httpx.AsyncClient(
+                    transport=httpx.AsyncHTTPTransport(uds=endpoint),
+                    base_url="http://container-api",
+                    timeout=self.timeout_s,
+                )
+            self._clients[endpoint] = client
+        return client
 
     async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
+        self._closed = True
+        for client in list(self._clients.values()):
+            await client.aclose()
 
     async def _get(self, path: str, **params: Any) -> httpx.Response:
         assert self._client is not None
@@ -87,12 +188,45 @@ class ContainerClient:
         resp.raise_for_status()
         return resp
 
+    def _why(self, exc: Exception) -> str:
+        if isinstance(exc, httpx.HTTPStatusError):
+            return f"HTTP {exc.response.status_code}"
+        if isinstance(exc, httpx.TimeoutException):
+            return f"no answer in {self.timeout_s:g} s"
+        if isinstance(exc, ValueError):
+            return "answer not understood"
+        if self.endpoint and not _is_url(self.endpoint):
+            if socket_state(self.endpoint) == "denied":
+                return "no permission"
+        return "cannot connect" if isinstance(exc, httpx.ConnectError) else "connection failed"
+
+    async def _list(self) -> list[Any]:
+        """The container list. Remembers whether the engine answered, for Settings and the
+        `container engine does not answer` incident."""
+        endpoint = self.endpoint
+        try:
+            resp = await self._get("/containers/json", all="true")
+            data = resp.json()
+            if not isinstance(data, list):
+                raise ValueError("the container list is not a list")
+        except (httpx.HTTPError, ValueError) as exc:
+            if endpoint == self.endpoint:
+                self.problem = self._why(exc)
+            raise
+        if endpoint == self.endpoint:
+            self.answered, self.problem = True, None
+            server = resp.headers.get("server", "")
+            if server.startswith("Docker/"):
+                self.engine = "Docker"
+            elif server.startswith("Libpod/"):
+                self.engine = "Podman"
+        return data
+
     async def ps(self) -> list[ContainerInfo]:
-        if self._client is None:
+        if not self.available:
             return []
-        data = (await self._get("/containers/json", all="true")).json()
         out: list[ContainerInfo] = []
-        for c in data if isinstance(data, list) else []:
+        for c in await self._list():
             names = c.get("Names") or []
             name = str(names[0]).lstrip("/") if names else str(c.get("Id", ""))[:12]
             status = str(c.get("Status", ""))
@@ -115,7 +249,7 @@ class ContainerClient:
 
     async def images(self) -> list[dict[str, Any]]:
         """The raw image list (`Id`, `RepoTags`, `RepoDigests`, `Created`, `Size`)."""
-        if self._client is None:
+        if not self.available:
             return []
         data = (await self._get("/images/json")).json()
         return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []

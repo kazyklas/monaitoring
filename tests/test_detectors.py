@@ -1,21 +1,34 @@
 import asyncio
+import json
+import logging
+import os
+import socket
+import tempfile
 import tracemalloc
 import zlib
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
+from monaitoring import containers
+from monaitoring.app import Monitor
+from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
 from monaitoring.config import DnsDetector as DnsSettings
-from monaitoring.config import NotifyRules, ProbeConfig
 from monaitoring.config import SystemdDetector as SystemdSettings
 from monaitoring.detectors import run_periodic
+from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.dns import DnsDetector, SystemResolver
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.systemd import UnitInfo, UnitRecoveryDetector, UnitScanDetector
 from monaitoring.engine import Engine
 from monaitoring.models import IncidentState, Signal, SignalStatus
 from monaitoring.store import Store
+
+from .conftest import live_server, raw_client
 
 FAIL, OK = SignalStatus.FAILING, SignalStatus.OK
 
@@ -509,3 +522,249 @@ async def test_probe_that_crashes_is_a_failed_probe(caplog: pytest.LogCaptureFix
     assert got["odd"].message == "the check itself failed: ValueError"
     await det.check()
     assert len([r for r in caplog.records if r.exc_info]) == 1  # logged once, not every round
+
+
+# -- the container engine ------------------------------------------------------------------
+
+
+class FakeEngine:
+    """A Docker-like API on a real unix socket, which can be stopped and started again."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.containers: dict[str, str] = {"web": "running"}  # name -> state
+        self.mute = False  # accept, then never answer
+        self.server: asyncio.Server | None = None
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            request = (await reader.readuntil(b"\r\n\r\n")).split()[1].decode()
+            if self.mute:
+                await reader.read()  # until the client gives up
+                return
+            data: Any = {}
+            if request.startswith("/containers/json"):
+                data = [
+                    {"Id": n, "Names": [f"/{n}"], "Image": "img", "State": state, "Status": ""}
+                    | ({"ExitCode": 0} if state == "exited" else {})
+                    for n, state in self.containers.items()
+                ]
+            elif request.startswith("/images/json"):
+                data = [{"Id": "sha256:" + "a" * 64, "RepoTags": ["img:1"]}]
+            body = json.dumps(data).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nServer: Docker/29.0 (linux)\r\nConnection: close\r\n"
+                + f"Content-Length: {len(body)}\r\n\r\n".encode()
+                + body
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def start(self) -> None:
+        self.path.unlink(missing_ok=True)
+        self.server = await asyncio.start_unix_server(self._serve, str(self.path))
+
+    async def stop(self) -> None:
+        assert self.server is not None
+        self.server.close()
+        await self.server.wait_closed()
+        self.path.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def sockdir(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setattr(containers, "LOOK_AGAIN_S", 0)
+    # Not tmp_path: the path of a unix socket is limited to about 100 bytes.
+    with tempfile.TemporaryDirectory() as folder:
+        yield Path(folder)
+
+
+def engine_config(state: Path, *sockets: Path) -> Config:
+    cfg = Config(server=ServerConfig(state_dir=state), images=ImagesConfig(enabled=True))
+    cfg.detectors.containers.sockets = [str(p) for p in sockets]
+    return cfg
+
+
+class Watch:
+    """A monitor's container detector, feeding an engine of its own."""
+
+    def __init__(self, cfg: Config, store: Store | None = None) -> None:
+        self.store = store or Store(":memory:")
+        self.client = httpx.AsyncClient()
+        self.monitor = Monitor(cfg, self.store, self.client)
+        [self.detector] = [d for d in self.monitor.detectors if isinstance(d, ContainerDetector)]
+        self.engine = Engine(self.store, NotifyRules())
+        self.events: list[tuple[str, str]] = []
+
+    async def check(self, times: int = 1) -> list[Signal]:
+        signals: list[Signal] = []
+        for _ in range(times):
+            signals = await self.detector.check()
+            for signal in signals:
+                for e in self.engine.process(signal):
+                    if e.kind.value != "updated":
+                        self.events.append((e.kind.value, e.incident.title))
+        return signals
+
+    def open(self) -> list[list[str]]:
+        rows = self.store.active_failing_keys("")
+        ids = sorted({i for i, _k, _s in rows})
+        return [sorted(k for i, k, _s in rows if i == n) for n in ids]
+
+
+async def test_an_engine_that_starts_after_monaitoring_is_used(
+    tmp_path: Path, sockdir: Path
+) -> None:
+    fake = FakeEngine(sockdir / "docker.sock")
+    watch = Watch(engine_config(tmp_path, fake.path))
+    assert await watch.check() == []
+    assert watch.monitor.images is not None
+    assert "no usable container socket" in str(watch.monitor.images.report().error)
+    assert "container_info" not in [t.name for t in watch.monitor.toolbox.specs()]
+    await fake.start()
+    try:
+        signals = await watch.check()
+        assert {(s.key, s.status) for s in signals} == {
+            ("container:web", OK),
+            (f"container-engine:{fake.path}", OK),
+        }
+        await watch.monitor.images.refresh()
+        report = watch.monitor.images.report()
+        assert report.error is None and report.images[0].containers == ["web"]
+        assert "container_info" in [t.name for t in watch.monitor.toolbox.specs()]
+        assert watch.monitor.containers is not None
+        assert watch.monitor.containers.describe() == f"Docker at {fake.path}"
+    finally:
+        await fake.stop()
+
+
+async def test_a_stopped_engine_is_one_incident_and_one_recovery(
+    tmp_path: Path, sockdir: Path
+) -> None:
+    fake = FakeEngine(sockdir / "docker.sock")
+    fake.containers = {"web": "running", "db": "running", "job": "running"}
+    await fake.start()
+    watch = Watch(engine_config(tmp_path, fake.path))
+    await watch.check()
+    await fake.stop()
+    assert await watch.check(2) == [] and watch.events == []  # two failures: not yet
+    [down] = await watch.check()
+    assert down.key == f"container-engine:{fake.path}" and down.severity.value == "critical"
+    assert down.message == "container engine does not answer (cannot connect)"
+    await watch.check(3)
+    assert [kind for kind, _ in watch.events] == ["opened"]
+    assert watch.open() == [[f"container-engine:{fake.path}"]]  # no single container
+    # Back: "db" stayed stopped (cleanly, as an engine stops them), "job" is gone.
+    fake.containers = {"web": "running", "db": "exited"}
+    await fake.start()
+    try:
+        await watch.check()  # containers may still be starting
+        assert [kind for kind, _ in watch.events] == ["opened", "recovered"]
+        assert watch.open() == []
+        await watch.check(2)
+        assert watch.open() == [["container:db", "container:job"]]  # one for both
+        assert len(watch.events) == 3
+        # monaitoring restarts: the lost containers must not read as recovered.
+        again = Watch(engine_config(tmp_path, fake.path), watch.store)
+        await again.check(2)
+        assert again.events == [] and again.open() == watch.open()
+        fake.containers = {"web": "running", "db": "running", "job": "running"}
+        await again.check()
+        assert [kind for kind, _ in again.events] == ["recovered"] and again.open() == []
+        # The next outage alerts again at once.
+        await fake.stop()
+        await again.check(3)
+        assert again.open() == [[f"container-engine:{fake.path}"]]
+        await fake.start()
+    finally:
+        await fake.stop()
+
+
+async def test_lost_containers_that_are_dealt_with_stay_quiet(
+    tmp_path: Path, sockdir: Path
+) -> None:
+    fake = FakeEngine(sockdir / "docker.sock")
+    fake.containers = {"old": "running", "gone": "running", "back": "running"}
+    await fake.start()
+    watch = Watch(engine_config(tmp_path, fake.path))
+    await watch.check()
+    await fake.stop()
+    await watch.check(3)
+    fake.containers = {"old": "exited", "back": "exited"}
+    await fake.start()
+    try:
+        fake.containers["back"] = "running"  # started while the engine settles
+        await watch.check()
+        assert watch.open() == []
+        await watch.check()
+        assert watch.open() == [["container:gone", "container:old"]]
+        del fake.containers["old"]  # removed by hand: not a problem any more
+        await watch.check()
+        assert watch.open() == [["container:gone"]]
+        [(incident_id, _key, _subject)] = watch.store.active_failing_keys("container:")
+        watch.engine.resolve_by_hand(incident_id, datetime.now(UTC))
+        await watch.check(3)
+        assert watch.open() == []
+    finally:
+        await fake.stop()
+
+
+async def test_a_host_without_an_engine_is_silent(
+    tmp_path: Path, sockdir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = sockdir / "docker.sock"
+    watch = Watch(engine_config(tmp_path, missing))
+    with caplog.at_level(logging.WARNING):
+        assert await watch.check(5) == []
+    assert [r for r in caplog.records if "container" in r.getMessage().lower()] == []
+    assert watch.monitor.containers is not None
+    assert watch.monitor.containers.describe() == f"no socket found, looked at {missing}"
+
+
+async def test_a_left_over_socket_raises_no_alert_and_gives_way(
+    tmp_path: Path, sockdir: Path
+) -> None:
+    stale, fake = sockdir / "podman.sock", FakeEngine(sockdir / "docker.sock")
+    with socket.socket(socket.AF_UNIX) as left_over:
+        left_over.bind(str(stale))  # a socket file with nothing listening
+    watch = Watch(engine_config(tmp_path, stale, fake.path))
+    assert await watch.check(10) == [] and watch.events == []
+    assert watch.monitor.containers is not None
+    assert watch.monitor.containers.describe() == f"{stale} does not answer (cannot connect)"
+    await fake.start()
+    try:
+        await watch.check(4)
+        assert watch.monitor.containers.describe() == f"Docker at {fake.path}"
+    finally:
+        await fake.stop()
+
+
+async def test_an_engine_that_hangs_is_an_incident(tmp_path: Path, sockdir: Path) -> None:
+    fake = FakeEngine(sockdir / "docker.sock")
+    await fake.start()
+    watch = Watch(engine_config(tmp_path, fake.path))
+    await watch.check()
+    assert watch.monitor.containers is not None
+    client = watch.monitor.containers
+    fake.mute = True
+    client.timeout_s = 0.2
+    assert client._client is not None
+    client._client.timeout = httpx.Timeout(0.2)
+    try:
+        [down] = await watch.check(3)
+        assert down.message == "container engine does not answer (no answer in 0.2 s)"
+    finally:
+        await fake.stop()
+
+
+async def test_settings_say_when_the_socket_may_not_be_used(tmp_path: Path, sockdir: Path) -> None:
+    path = sockdir / "docker.sock"
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        path.chmod(0)
+        if os.access(path, os.R_OK | os.W_OK):  # running as root
+            pytest.skip("root ignores file permissions")
+        async with live_server(engine_config(tmp_path, path)) as live, raw_client() as c:
+            shown = (await c.get(f"{live.url}/api/settings")).json()["containers"]
+    assert shown == f"no usable socket: no permission for {path} (looked at {path})"

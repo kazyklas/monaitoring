@@ -114,7 +114,7 @@ Detection is plain code with no AI: cheap, fast and predictable. Every detector 
 | HTTP probes | GET each URL from the config and from route discovery (Caddy admin API, Traefik API, container labels) | 60 s | 2 failures in a row; via proxy fails but direct works = proxy problem. The status decides and the body is not read; the whole check has one deadline (`timeout_s`) |
 | TLS | Expiry of probed certificates | 6 h | Under 14 days left |
 | DNS | Resolve a configurable list (empty by default) through the system resolver and through a public resolver; flag malformed replies | 60 s | System resolver fails twice in a row where public works |
-| Containers | Podman or Docker: state, health, restart count (via systemd units, the Podman API, or a read-only Docker socket proxy) | 60 s | A container exited, restarts more than 3 times in 10 min, or is unhealthy |
+| Containers | Podman or Docker: state, health, restart count (via systemd units, the Podman API, or a read-only Docker socket proxy) | 60 s | A container exited, restarts more than 3 times in 10 min, or is unhealthy. The engine may start after monaitoring (while there is no socket, each check looks again, at most every 30 s). An engine that answered and then fails 3 checks in a row is one critical incident; containers it did not bring back are one more |
 | Resources | Disk, memory, OOM kills from the kernel journal; GPU temperature and memory if `nvidia-smi` exists; optional Glances or Netdata as source | 60 s | Disk > 90 %, OOM kill, GPU > 85 °C |
 | Network | Default route, link state, optional VPN check (Tailscale, WireGuard) | 60 s | No default route, VPN down |
 | Timers | Failed or missed systemd timers | 5 min | A timer’s last run failed |

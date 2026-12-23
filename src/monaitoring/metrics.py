@@ -363,7 +363,7 @@ class StateCollector(Collector):
                 value=len(m.discovery.probes),
             )
 
-        if m.images is not None:
+        if m.images is not None and m.images.client.available:
             report = m.images.report()
             images = GaugeMetricFamily(
                 "monaitoring_images",
