@@ -501,6 +501,13 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
 
           <h3 id="cfg-probes">probes</h3>
           <p>A list of HTTP checks. Discovered routes (see <a href="#discovery">discovery</a>) are added to these.</p>
+          <p>
+            Each check is one GET. The status code of the answer decides; the page itself is not downloaded, so a camera
+            stream or a live log page that never ends counts as up. This also means that a page which sends its status
+            and then stops counts as up. Redirects are followed. The whole check has to finish within
+            <code>timeout_s</code> (see <a href="#cfg-detectors">detectors</a>). The latency shown is the time until the
+            status arrives.
+          </p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -537,7 +544,7 @@ links:
               <tr><td colspan="3"><b>detectors.probes</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>60</code></td><td>Seconds between probe rounds.</td></tr>
               <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed GETs in a row before an incident opens.</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>10</code></td><td>Request timeout.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>10</code></td><td>Seconds one check of one address may take as a whole: connecting, redirects and waiting for the status. A server that keeps sending a little at a time cannot stretch it. A slow page that answers in time is up.</td></tr>
               <tr><td colspan="3"><b>detectors.dns</b></td></tr>
               <tr><td><code>names</code></td><td><code>[]</code></td><td>Names this host must resolve through the system resolver. Empty by default, so an offline host never alerts on a made-up name.</td></tr>
               <tr><td><code>public_resolvers</code></td><td><code>[1.1.1.1, 9.9.9.9]</code></td><td>Used to tell "my resolver is broken" from "the name is gone".</td></tr>
@@ -596,6 +603,7 @@ links:
               <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of discovered probes.</td></tr>
             </tbody>
           </table></div>
+          <p>Each request to the proxy's API may take 10 s as a whole and answer with at most 16 MiB. Otherwise the discovery of that proxy fails, and the service log says so.</p>
 
           <h3 id="cfg-notify">notify</h3>
           <p>A list of notifiers; several at once is fine.</p>
@@ -884,7 +892,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>unit_status</code></td><td>State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, ExecStart). Only units on this host.</td></tr>
               <tr><td><code>unit_logs</code></td><td>Journal of one unit, newest lines last, repeated lines folded.</td></tr>
               <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit.</td></tr>
-              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only hosts monaitoring already probes, or loopback; never follows a redirect.</td></tr>
+              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only hosts monaitoring already probes, or loopback; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
               <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies.</td></tr>
               <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>
               <tr><td><code>recent_changes</code></td><td>Recorded system changes: NixOS generation switches and package manager history (up to 7 days).</td></tr>
@@ -1312,7 +1320,7 @@ scrape_configs:
               <tr><td><code>monaitoring_signals_total</code></td><td>counter</td><td><code>source</code> (probe, systemd, dns, tls, disk, journal, container, <code>app:&lt;name&gt;</code>, ...), <code>status</code> (ok, failing)</td><td>Signals from detectors, the hook and apps.</td></tr>
               <tr><td><code>monaitoring_probe_success</code></td><td>gauge</td><td><code>probe</code></td><td>1 if the probe's last check succeeded, else 0 (like blackbox exporter's <code>probe_success</code>).</td></tr>
               <tr><td><code>monaitoring_probe_checks_total</code></td><td>counter</td><td><code>probe</code>, <code>result</code> (success, failure)</td><td>HTTP probe requests.</td></tr>
-              <tr><td><code>monaitoring_probe_duration_seconds</code></td><td>histogram</td><td><code>probe</code></td><td>Probe request duration.</td></tr>
+              <tr><td><code>monaitoring_probe_duration_seconds</code></td><td>histogram</td><td><code>probe</code></td><td>Time until the probe got its status, or gave up.</td></tr>
               <tr><td><code>monaitoring_tls_certificate_expiry_timestamp_seconds</code></td><td>gauge</td><td><code>target</code> (host:port)</td><td>When the certificate expires.</td></tr>
               <tr><td><code>monaitoring_detector_runs_total</code></td><td>counter</td><td><code>detector</code>, <code>outcome</code> (ok, error)</td><td>Detector checks; <code>error</code> means the check itself crashed.</td></tr>
               <tr><td><code>monaitoring_detector_run_duration_seconds</code></td><td>histogram</td><td><code>detector</code></td><td>How long one check took.</td></tr>
@@ -1553,6 +1561,10 @@ auth:
           <p>Discovered links need <code>discovery.caddy</code> or <code>discovery.traefik</code> on, and go only to the probe of that upstream and to a unit or container with exactly the same name (<code>jellyfin.service</code>, container <code>jellyfin</code>). For other names, or when the proxy's scheme is judged wrong (for example TLS ended by another proxy in front), set <code>link:</code> on the probe or an entry in <code>links:</code>; it replaces the discovered links.</p>
           <h4>"N errors in 5 min" for a healthy container (<code>podman-*.service</code>, <code>docker.service</code>)</h4>
           <p>Podman's and Docker's journald log drivers log everything a container prints on stderr at priority err, so access logs (health checks) and INFO lines look like errors. With the default <code>detectors.journal.container_stderr: level</code> only lines whose own level is error or worse count. If the program writes errors without a level, set <code>count</code> for the old behaviour, add a <code>patterns</code> entry for the message, or skip the unit with <code>ignore_units</code>. Rootless containers log under <code>user@&lt;uid&gt;.service</code>.</p>
+          <h4>A probe says "no complete answer within 10 s"</h4>
+          <p>The address did not send its status in time, redirects included. Open it with <code>curl -v</code> from the same host. If the page is just slow, raise <code>detectors.probes.timeout_s</code>, or probe a lighter address such as a health page.</p>
+          <h4>A probe says "the check itself failed"</h4>
+          <p>monaitoring could not finish this one check, for example because of an unusual reply. The other checks go on. The service log has the details (<code>journalctl -u monaitoring</code>); please report it as a bug.</p>
           <h4>DNS or probes fail only in the container</h4>
           <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
           <h4>"this is the address from the example, put your own topic here" or "this is still the address from the example, put your own here"</h4>

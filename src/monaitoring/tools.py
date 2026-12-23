@@ -27,6 +27,7 @@ import httpx
 from .containers import ContainerClient, describe_container
 from .detectors.dns import SystemResolver, make_resolver
 from .evidence import format_vitals, newest
+from .fetch import INCOMPLETE, fetch
 from .host import NIX_PROFILES, Journal, VitalsReader, recent_changes
 from .models import utcnow
 
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 12_000
+HTTP_BODY_BYTES = 8 * 1024  # enough for the 1500 characters that http_check shows
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}\.(service|socket|timer|mount|target|path)$")
 _HOST_RE = re.compile(
     r"^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)*"
@@ -447,7 +449,9 @@ class ToolBox:
         started = time.perf_counter()
         try:
             # No redirects: a redirect could leave the allowlist.
-            resp = await self.http.get(url, follow_redirects=False, timeout=10)
+            resp = await fetch(
+                self.http, "GET", url, deadline_s=10, max_bytes=HTTP_BODY_BYTES, truncate=True
+            )
         except httpx.HTTPError as exc:
             ms = (time.perf_counter() - started) * 1000
             return f"error after {ms:.0f} ms: {type(exc).__name__}: {exc}"
@@ -459,6 +463,8 @@ class ToolBox:
         body = resp.text[:1500] if resp.content else ""
         if body:
             lines += ["", body]
+        if resp.extensions.get(INCOMPLETE):
+            lines += ["", "(the body was still not complete after 10 s)"]
         return "\n".join(lines)
 
     async def _t_dns_check(self, args: dict[str, Any]) -> str:

@@ -36,6 +36,7 @@ from pydantic import BaseModel
 
 from .config import ImagesConfig
 from .containers import ContainerClient, ContainerInfo, valid_name
+from .fetch import DeadlineExceeded, ResponseTooLarge, fetch
 from .models import utcnow
 from .store import Store
 
@@ -61,6 +62,7 @@ MANIFEST_TYPES = ", ".join(
 )
 REGISTRY_TIMEOUT_S = 15
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_REPLY_BYTES = 16 * 1024 * 1024  # any registry reply; a tag list page is far smaller
 MAX_CHECKS_PER_PASS = 20  # spreads a host with many images over several passes
 CHECK_PAUSE_S = 1.0
 ERROR_RETRY_S = 3600  # a failed check is retried sooner than a good one is repeated
@@ -175,7 +177,9 @@ async def _anonymous_token(
     if params.get("service"):
         query["service"] = params["service"]
     try:
-        resp = await http.get(realm, params=query, timeout=timeout_s, follow_redirects=False)
+        resp = await fetch(
+            http, "GET", realm, params=query, deadline_s=timeout_s, max_bytes=MAX_MANIFEST_BYTES
+        )
         data = resp.json() if resp.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
         return None
@@ -209,8 +213,13 @@ class _Registry:
         h = dict(headers)
         if self.token:
             h["Authorization"] = f"Bearer {self.token}"
-        return await self.http.request(
-            method, url, headers=h, timeout=self.timeout_s, follow_redirects=False
+        return await fetch(
+            self.http,
+            method,
+            url,
+            headers=h,
+            deadline_s=self.timeout_s,
+            max_bytes=MAX_REPLY_BYTES,
         )
 
 
@@ -236,6 +245,8 @@ async def remote_digest(
             if len(resp.content) > MAX_MANIFEST_BYTES:
                 raise RegistryError("the registry sent an oversized manifest")
             digest = "sha256:" + hashlib.sha256(resp.content).hexdigest()
+    except (DeadlineExceeded, ResponseTooLarge) as exc:
+        raise RegistryError(f"registry request failed: {exc}") from None
     except httpx.HTTPError as exc:
         raise RegistryError(f"registry unreachable ({type(exc).__name__})") from None
     if not _DIGEST_RE.fullmatch(digest):
@@ -265,6 +276,8 @@ async def list_tags(
             if next_url is None:
                 break
             url = next_url
+    except (DeadlineExceeded, ResponseTooLarge) as exc:
+        raise RegistryError(f"registry request failed: {exc}") from None
     except httpx.HTTPError as exc:
         raise RegistryError(f"registry unreachable ({type(exc).__name__})") from None
     except ValueError:

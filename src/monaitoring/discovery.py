@@ -22,6 +22,7 @@ import httpx
 from pydantic import HttpUrl, ValidationError
 
 from .config import ProbeConfig, ProxyDiscovery
+from .fetch import fetch
 from .models import ServiceLink, clean_link
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,8 @@ _HOST_RULE = re.compile(r"\bHost\(([^)]*)\)")
 _PATH_RULE = re.compile(r"\bPathPrefix\(\s*`([^`]+)`")
 _BACKTICKED = re.compile(r"`([^`]+)`")
 MAX_LINKS = 10  # per upstream
+# A proxy's whole configuration as JSON: far more than hundreds of routes need.
+MAX_CONFIG_BYTES = 16 * 1024 * 1024
 
 
 class Route(NamedTuple):
@@ -298,7 +301,7 @@ class Discovery:
         return bool(self.cfg.caddy.enabled or self.cfg.traefik.enabled)
 
     async def _json(self, url: str) -> Any:
-        resp = await self.client.get(url, timeout=10)
+        resp = await fetch(self.client, "GET", url, deadline_s=10, max_bytes=MAX_CONFIG_BYTES)
         resp.raise_for_status()
         return resp.json()
 
