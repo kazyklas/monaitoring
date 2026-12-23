@@ -8,6 +8,9 @@ Description=Report failure of %i to monaitoring
 # A failed report must not linger in `systemctl --failed` (monaitoring also never reports
 # its own report units, see UnitScanDetector).
 CollectMode=inactive-or-failed
+# A crash loop starts this unit 6 times within seconds before systemd gives up. The default
+# limit of 5 starts in 10 s would drop the last report, the one that says so.
+StartLimitBurst=10
 
 [Service]
 Type=oneshot

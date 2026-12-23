@@ -252,9 +252,19 @@ MIGRATIONS: list[str] = [
     CREATE TABLE cleanups (name TEXT PRIMARY KEY);
     INSERT INTO cleanups VALUES ('redact'), ('vacuum');
     """,
+    # v10: automatic restarts of systemd services, per unit and hour.
+    """
+    CREATE TABLE unit_restarts (
+        unit TEXT NOT NULL,
+        hour TEXT NOT NULL,
+        n INTEGER NOT NULL,
+        PRIMARY KEY (unit, hour)
+    );
+    """,
 ]
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
+RESTART_DAYS = 2  # only the last 24 h are shown
 VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
 # After a failed write, saving counts as working again only if this much new data fits and
 # the disk has this much room. A small write can fit into a full database.
@@ -1438,6 +1448,24 @@ class Store:
                 columns = ", ".join(f"{name}=?" for name in values)
                 c.execute(f"UPDATE {table} SET {columns} WHERE rowid=?", (*values.values(), row_id))
 
+    # -- unit restarts -------------------------------------------------------------------
+
+    def add_restarts(self, counts: dict[str, int], now: datetime) -> None:
+        hour = _ts(now.replace(minute=0, second=0, microsecond=0))
+        with self._tx() as c:
+            c.executemany(
+                "INSERT INTO unit_restarts(unit, hour, n) VALUES (?,?,?)"
+                " ON CONFLICT(unit, hour) DO UPDATE SET n=n+excluded.n",
+                [(unit, hour, n) for unit, n in counts.items()],
+            )
+
+    def restarts_since(self, since: datetime) -> dict[str, int]:
+        """unit -> restarts in the hours that began after `since`."""
+        rows = self._all(
+            "SELECT unit, SUM(n) AS n FROM unit_restarts WHERE hour>? GROUP BY unit", (_ts(since),)
+        )
+        return {r["unit"]: int(r["n"]) for r in rows}
+
     # -- retention -----------------------------------------------------------------------
 
     def prune(
@@ -1465,6 +1493,8 @@ class Store:
             incidents = c.execute(
                 "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?", (incident_cutoff,)
             ).rowcount
+            restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
+            c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
             c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
             # Sent notifications of live incidents are history too; keep a year like incidents.
             c.execute(

@@ -137,8 +137,19 @@ def _report(args: argparse.Namespace) -> int:
     token = _read_hook_token(args)
     base = _base_url(args).rstrip("/")
     unit = urllib.parse.quote(args.unit, safe="")
+    # How it ended: systemd (251 and newer) tells the unit that OnFailure= starts.
+    ended = {
+        name: value
+        for name, variable in (
+            ("result", "MONITOR_SERVICE_RESULT"),
+            ("exit_code", "MONITOR_EXIT_CODE"),
+            ("exit_status", "MONITOR_EXIT_STATUS"),
+        )
+        if (value := os.environ.get(variable))
+    }
+    query = f"?{urllib.parse.urlencode(ended)}" if ended else ""
     request = urllib.request.Request(
-        f"{base}/internal/unit-failed/{unit}",
+        f"{base}/internal/unit-failed/{unit}{query}",
         method="POST",
         headers={"Authorization": f"Bearer {token}"},
     )

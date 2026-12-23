@@ -256,6 +256,7 @@ in
       description = ''
         Add `OnFailure=monaitoring-report@%n.service` to every service, so a failure is
         reported the moment it happens (the D-Bus scan still catches it within 30 s without).
+        A service that systemd restarts by itself is only counted.
       '';
     };
 
@@ -604,6 +605,8 @@ in
       unitConfig = {
         DefaultDependencies = false;
         CollectMode = "inactive-or-failed";
+        # A crash loop starts this 6 times in seconds; the default limit is 5 in 10 s.
+        StartLimitBurst = 10;
       };
       serviceConfig = hardening // {
         Type = "oneshot";

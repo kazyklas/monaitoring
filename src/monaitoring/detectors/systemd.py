@@ -1,9 +1,10 @@
 """systemd over D-Bus: failed-unit scan, recovery and crash-loop detection.
 
-The `OnFailure=` hook reports a unit once, when it enters `failed`. It is missed while
-monaitoring is down, nothing tells us when the unit is healthy again, and a unit with
-`Restart=always` never reaches `failed` at all. Polling unit state over the system bus
-(read-only calls) closes all three gaps.
+The `OnFailure=` hook reports a unit when it enters `failed`. It is missed while monaitoring
+is down, and nothing tells us when the unit is healthy again. A unit that systemd restarts
+goes through `failed` on every crash (and not at all with `RestartMode=direct`), so its
+restarts are counted instead (see unit_hook.py). Polling unit state over the system bus
+(read-only calls) does all of this.
 
 The connection can break (D-Bus is restarted) or not be there yet (early boot, a socket that
 appears later). `DbusUnits` therefore connects when it is first asked and again after a
@@ -16,17 +17,18 @@ import asyncio
 import fnmatch
 import logging
 import os
+import sqlite3
 import stat
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from ..config import SystemdDetector as SystemdSettings
 from ..models import Severity, Signal, SignalStatus, utcnow
-from ..store import Store
+from ..store import Store, is_storage_error
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +102,7 @@ UNIT_PROPERTIES: dict[str, tuple[str, ...]] = {
         "NRestarts",
         "Restart",
         "MainPID",
+        "Type",
         "ExecStart",
     ),
 }
@@ -403,6 +406,34 @@ class UnitScanDetector:
         # Units that restarted while we could not look: no "ok" until a window has passed.
         self._hold_ok: dict[str, datetime] = {}
         self.looping: set[str] = set()  # units the last scan found crash-looping
+        # Units the hook reported that are still being looked at (set by UnitReports).
+        self.reporting: Container[str] = ()
+        # Restart counters from just before a restart the hook saw, for units with no history.
+        self._before_hook: dict[str, int] = {}
+        self._restarted: dict[str, int] = {}  # restarts of this scan, to be stored
+
+    def note_restart(self, unit: str, n_restarts: int) -> None:
+        """systemd has just restarted `unit`. Without this a unit the scan has not seen yet
+        would start counting at its current value and miss the restarts so far."""
+        self._before_hook.setdefault(unit, max(0, n_restarts - 1))
+
+    def count_job(self, unit: str, n_restarts: int, *, over: bool) -> None:
+        """Count the restarts of a job that works or is over. It can be `inactive` at the
+        next scan, which then does not read its counter."""
+        history = self._history.setdefault(unit, deque())
+        now = utcnow()
+        if not history:
+            history.append((now, max(0, n_restarts - 1)))
+        elif n_restarts < history[-1][1]:
+            history.clear()  # a new run: its counter began at 0
+            history.append((now, 0))
+        new = n_restarts - history[-1][1]
+        if over:
+            history.clear()  # the next run counts from 0 again
+        history.append((now, 0 if over else n_restarts))
+        if new:
+            self._restarted[unit] = new
+            self._store_restarts(now)
 
     def _ignored(self, unit: str) -> bool:
         return is_ignored(unit, self.cfg.ignore_units)
@@ -429,7 +460,10 @@ class UnitScanDetector:
             if self._ignored(unit.name):
                 continue
             seen.add(unit.name)
-            if unit.active_state == "failed":
+            failed = unit.active_state == "failed"
+            # Not the short step before an automatic restart; a reported unit says it itself.
+            failed &= not unit.sub_state.endswith("-before-auto-restart")
+            if failed and unit.name not in self.reporting:
                 signals.append(
                     Signal(
                         source="systemd",
@@ -449,7 +483,10 @@ class UnitScanDetector:
             if self._is_looping(unit, now, window):
                 looping[unit.name] = "restarting repeatedly"
         self.looping = set(looping)
-        for gone in (set(self._history) | set(self._auto_restart_polls)) - seen:
+        self._store_restarts(now)
+        known = set(self._history) | set(self._auto_restart_polls) | set(self._before_hook)
+        for gone in known - seen:
+            self._before_hook.pop(gone, None)
             self._history.pop(gone, None)
             self._auto_restart_polls.pop(gone, None)
 
@@ -484,6 +521,14 @@ class UnitScanDetector:
         """A single restart is normal. It takes several restarts inside the window."""
         if unit.n_restarts is not None:
             history = self._history.setdefault(unit.name, deque())
+            before = self._before_hook.pop(unit.name, None)
+            if not history and before is not None and before <= unit.n_restarts:
+                history.append((now, before))
+            if history and unit.n_restarts < history[-1][1]:
+                history.clear()  # started by hand: the counter is at 0 again
+                history.append((now, 0))
+            if history and unit.n_restarts > history[-1][1]:
+                self._restarted[unit.name] = unit.n_restarts - history[-1][1]
             history.append((now, unit.n_restarts))
             while history and now - history[0][0] > window:
                 history.popleft()
@@ -496,6 +541,19 @@ class UnitScanDetector:
         )
         self._auto_restart_polls[unit.name] = polls
         return polls >= self.cfg.auto_restart_polls
+
+    def _store_restarts(self, now: datetime) -> None:
+        """For "restarts in 24 h" on the service page. No write when nothing restarted."""
+        restarted, self._restarted = self._restarted, {}
+        if not restarted:
+            return
+        try:
+            self.store.add_restarts(restarted, now)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            # The storage alarm tells the user; the signals of this scan must still go out.
+            log.debug("restart counts not saved: %s", exc)
 
     def _delta(self, name: str) -> int:
         history = self._history.get(name)

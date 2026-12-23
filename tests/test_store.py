@@ -331,3 +331,21 @@ def test_a_bug_in_a_write_is_not_reported_as_an_unwritable_database(tmp_path: Pa
     with pytest.raises(sqlite3.IntegrityError):
         store.add_message(999, "user", "no such incident", datetime.now(UTC))
     assert store.write_error is None
+
+
+def test_migration_v10_adds_unit_restarts_to_an_older_database(tmp_path: Path) -> None:
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    for step in range(9):
+        for statement in _split(MIGRATIONS[step]):
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version=9")
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 10
+    now = datetime.now(UTC)
+    store.add_restarts({"a.service": 2}, now)
+    store.add_restarts({"a.service": 1}, now)
+    assert store.restarts_since(now - timedelta(hours=24)) == {"a.service": 3}
