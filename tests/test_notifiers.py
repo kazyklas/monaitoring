@@ -57,7 +57,8 @@ async def test_ntfy_publishes_utf8_json_with_priority_and_click() -> None:
     body = json.loads(req.content)
     assert body["topic"] == "alerts"
     assert body["priority"] == 5
-    assert "účty\nbank" in body["title"]  # UTF-8 and newlines survive; no header mangling
+    # UTF-8 survives; the line break in the subject is folded (issue #42: a title is one line)
+    assert body["title"] == "účty bank: HTTP 503"
     assert body["click"] == "https://mon.example/incidents/1"
 
 

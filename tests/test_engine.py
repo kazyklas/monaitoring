@@ -12,6 +12,7 @@ from monaitoring.models import (
     UserState,
     fingerprint,
     normalise_message,
+    one_line,
 )
 from monaitoring.store import Store
 
@@ -75,6 +76,53 @@ def test_normalise_keeps_interface_names_apart() -> None:
 
 def test_normalise_keeps_plain_words_that_look_like_hex() -> None:
     assert "defaced" in normalise_message("defaced page")
+
+
+# -- titles -------------------------------------------------------------------------------
+
+
+def test_multiline_message_titles_are_one_clean_line(engine: Engine, store: Store) -> None:
+    """Issue #42: a trace as the message must not put a line break into the title, and for
+    a traceback the last non-empty line says more than the first."""
+    trace = (
+        "Traceback (most recent call last):\n"
+        '  File "/opt/job.py", line 10, in run\n'
+        "ValueError: boom"
+    )
+    [event] = engine.process(sig(message=trace))
+    assert event.incident.title == "finance: ValueError: boom"
+    [record] = store.signals_for(1)
+    assert record.message == trace  # the full text stays in the signal for the incident page
+
+
+def test_plain_multiline_message_is_folded_into_one_line(engine: Engine) -> None:
+    [event] = engine.process(sig(message="first line\nsecond\tline\r\nthird"))
+    assert event.incident.title == "finance: first line second line third"
+
+
+def test_one_line_folds_control_characters_and_cuts_with_an_ellipsis() -> None:
+    assert one_line("  a\x00\x07  b\tc  ", 100) == "a b c"
+    assert one_line("line one\n\nline  two", 100) == "line one line two"
+    assert one_line("abcdefghij", 5) == "abcd…"
+
+
+def test_a_signal_without_a_message_is_titled_with_the_cleaned_subject(engine: Engine) -> None:
+    """Issue #42: the subject alone is a title too — cleaned and cut like any other."""
+    subject = "x\n" * 135  # 270 characters with line breaks
+    [event] = engine.process(sig(subject=subject, message=""))
+    assert event.incident.title == one_line(subject, 200)
+    assert len(event.incident.title) <= 200
+
+
+def test_a_message_that_folds_to_nothing_leaves_no_trailing_colon(engine: Engine) -> None:
+    """Issue #42: a message of only white space or control characters (or only the
+    traceback header) must not leave the joiner, or its colon, at the end of the title."""
+    [event] = engine.process(sig(message=" "))
+    assert event.incident.title == "finance"
+    [event] = engine.process(sig(subject="other", message="\x00"))
+    assert event.incident.title == "other"
+    [event] = engine.process(sig(subject="third", message="Traceback (most recent call last):"))
+    assert event.incident.title == "third: Traceback (most recent call last)"
 
 
 # -- opening and joining ------------------------------------------------------------------

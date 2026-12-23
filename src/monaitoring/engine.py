@@ -29,7 +29,16 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from .config import NotifyRules
-from .models import HostEvent, Incident, IncidentState, Severity, Signal, SignalStatus, UserState
+from .models import (
+    HostEvent,
+    Incident,
+    IncidentState,
+    Severity,
+    Signal,
+    SignalStatus,
+    UserState,
+    incident_title,
+)
 from .store import Store, is_storage_error
 
 if TYPE_CHECKING:
@@ -129,14 +138,13 @@ class Engine:
         if recovered is not None:
             return self._reopen(recovered, signal, quiet)
 
-        title = f"{signal.subject}: {signal.message}" if signal.message else signal.subject
         muted = self.store.muted_keys(now).get(key) is not None
         # Announced in one summary: by the next sweep, or when the settle period ends.
         held = (signal.baseline or quiet) and not muted
         cause = self.settle.cause_of(now) if self.settle is not None else None
         incident = self.store.create_incident(
             fingerprint=signal.fingerprint,
-            title=title[:200],
+            title=incident_title(signal.subject, signal.message),
             severity=signal.severity,
             opened_at=now,
             key=key,

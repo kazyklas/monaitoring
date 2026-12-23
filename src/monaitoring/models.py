@@ -197,6 +197,8 @@ _TS = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2
 # Whole-number tokens only, so "eth0" and "eth1" stay distinct while "conn 4711" folds.
 _NUM = re.compile(r"\b\d+\b")
 _WS = re.compile(r"\s+")
+# C0 and C1 control characters (line breaks, tabs, bell, ...): never part of a title.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
 def normalise_message(message: str) -> str:
@@ -205,6 +207,40 @@ def normalise_message(message: str) -> str:
     text = _HEX.sub("", text)
     text = _NUM.sub("", text)
     return _WS.sub(" ", text).strip().lower()
+
+
+def one_line(text: str, limit: int) -> str:
+    """`text` as one clean line: control characters and runs of white space become one
+    space, the ends are stripped, and the result is cut with "…" at `limit` characters.
+    Incident titles are made from messages that may carry line breaks (an app reports a
+    trace), but no channel accepts a title with one: email headers (smtplib) refuse it
+    outright, and chat channels cut it mid-markup."""
+    text = _WS.sub(" ", _CONTROL.sub(" ", text)).strip()
+    if limit < 1:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _headline(message: str) -> str:
+    """The part of a failure message that names the problem for a title. For a traceback
+    the last non-empty line ("ValueError: boom") says more than the first ("Traceback
+    (most recent call last)"). The full message stays in the signal for the incident page."""
+    if message.lstrip().startswith("Traceback (most recent call last)"):
+        lines = [line for line in message.splitlines() if line.strip()]
+        if lines:
+            return lines[-1]
+    return message
+
+
+def incident_title(subject: str, message: str) -> str:
+    """The title goes to every channel, and most accept one line only: an app error trace
+    must not put line breaks into it. It never ends with a colon: a message that folds to
+    nothing (only white space, or only the "Traceback (most recent call last):" header)
+    must not leave the joiner behind."""
+    title = one_line(f"{subject}: {_headline(message)}" if message else subject, 200)
+    return title[:-1] if len(title) > 1 and title.endswith(":") else title
 
 
 def fingerprint(source: str, subject: str, message: str) -> str:
