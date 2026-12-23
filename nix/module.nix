@@ -9,7 +9,7 @@
 #       models.escalation = {
 #         provider = "claude-code";
 #         fallbacks = [ { provider = "openai"; url = "https://api.openai.com/v1";
-#                         model = "gpt-5"; api_key_env = "OPENAI_API_KEY"; } ];
+#                         model = "gpt-6.2-sol"; api_key_env = "OPENAI_API_KEY"; } ];
 #       };
 #       discovery.caddy.enabled = true;
 #       metrics.enabled = true;  # Prometheus / OpenTelemetry scrape on :9130/metrics

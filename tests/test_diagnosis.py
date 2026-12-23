@@ -193,7 +193,7 @@ async def test_provider_errors_never_carry_the_url() -> None:
     )
     with pytest.raises(ProviderError) as err:
         await p.complete("s", [], json_output=False)
-    assert str(err.value) == "HTTP 503"
+    assert str(err.value).startswith("HTTP 503; ") and "secret-host" not in str(err.value)
 
 
 def test_model_defaults_depend_on_provider() -> None:

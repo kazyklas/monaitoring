@@ -270,7 +270,7 @@ function DiagnosisCard({
         <CardHeader>
           <CardTitle>Diagnosis</CardTitle>
         </CardHeader>
-        <CardContent className="text-sm text-fg-2">
+        <CardContent className="break-words text-sm text-fg-2">
           {running ? (
             <span className="flex items-center gap-2">
               <Loader2 className="size-4 animate-spin" /> Reading the evidence...
@@ -368,7 +368,7 @@ function DiagnosisCard({
             <summary className="cursor-pointer">All runs ({diagnoses.length})</summary>
             <ul className="mt-1 flex flex-col gap-0.5">
               {diagnoses.map((d) => (
-                <li key={d.id} className="num">
+                <li key={d.id} className="num break-words">
                   {clock(d.started_at)} tier {d.tier} {d.fallback && "fallback "}
                   {d.provider}/{d.model} {d.status}
                   {d.result && ` conf ${d.result.confidence.toFixed(2)}`}
@@ -478,7 +478,7 @@ function Chat({ data }: { data: IncidentDetail }) {
           <div
             key={m.id}
             className={cn(
-              "rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap",
+              "rounded-2xl px-3.5 py-2 text-sm break-words whitespace-pre-wrap",
               m.role === "user" ? "ml-8 rounded-br-md bg-accent-soft" : "mr-8 rounded-bl-md bg-surface-2",
             )}
           >

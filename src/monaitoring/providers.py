@@ -1,8 +1,9 @@
 """Model providers. Each one turns (system, messages) into text; diagnosis parses it.
 
 - `openai`: any OpenAI-compatible chat completions API (Ollama, llama.cpp server, vLLM,
-  LM Studio, OpenAI, OpenRouter), over plain HTTP. Function calling when the server
-  supports it; a server that refuses `tools` gets one pass over the evidence instead.
+  LM Studio, OpenAI, OpenRouter), over plain HTTP. A server that refuses a part of the
+  request (`max_tokens`, `temperature`, JSON mode, function calling) gets it again without
+  that part; without tools it answers in one pass over the evidence.
 - `anthropic`: the Anthropic API through the official SDK (`pip install
   monaitoring[anthropic]`), imported only when configured.
 - `claude-code`: the Claude Code CLI in headless mode (`claude -p`), with no built-in
@@ -13,7 +14,9 @@ tools.py); the session enforces the call budget and records every call.
 
 API keys are read from `api_key_file` (or the variable named by `api_key_env`) at call
 time, so they never sit in the config file and a rotated key file needs no restart. Errors
-carry status codes and class names only.
+of the `openai` provider say what happened, the server's own words (redacted, without key
+and address, see model_errors.py) and what to do; the others carry status codes and class
+names.
 
 A tier can list `fallbacks`; the Diagnoser tries them in order when a provider fails.
 """
@@ -26,26 +29,44 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import stat
 import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
 
+from . import model_errors
 from .config import ProviderConfig, ServerConfig
+from .fetch import INCOMPLETE, fetch
+from .notifiers.base import parse_retry_after
+from .redact import Redactor
 from .tools import ToolSession
 
 log = logging.getLogger(__name__)
 
 MAX_ROUNDS_EXTRA = 3  # model turns allowed beyond one per tool call
+# The `openai` provider:
+MAX_REPLY_BYTES = 8 * 1024 * 1024  # far above any answer; an endless one must not fill memory
+MAX_CHANGES = 5  # requests sent again with something left out, per call
+FORGET_S = 24 * 3600  # then a left-out part is tried again: the server may have been updated
+# Some servers take `max_tokens` out of the context, so a small model may have room for a
+# short answer only. Tried once when the limit is refused: it was the default before 4000.
+SHORT_ANSWER = 1500
+BUSY = (429, 502, 503, 504)
+BUSY_WAIT_S = 5  # without a Retry-After
+MAX_BUSY_WAIT_S = 20
 
 
 class ProviderError(Exception):
-    """A model call failed. The message is safe to store and show (no URLs, no keys)."""
+    """A model call failed. The message is safe to store and show (no URLs, no keys; at
+    most the host and port of the model server)."""
 
 
 @dataclass(frozen=True)
@@ -79,32 +100,187 @@ def _read_key(cfg: ProviderConfig) -> str | None:
 
 
 def _add(total: int | None, more: Any) -> int | None:
-    if more is None:
+    """A server that counts no tokens, or says nonsense, adds none."""
+    if not isinstance(more, int | float) or not 0 <= more < 1e9:  # False also for NaN
         return total
     return (total or 0) + int(more)
+
+
+def _text(content: Any) -> str:
+    """The words of an answer. Some servers send them in parts."""
+    if isinstance(content, list):
+        parts = [p.get("text") for p in content if isinstance(p, dict)]
+        content = "".join(p for p in parts if isinstance(p, str))
+    if not isinstance(content, str):
+        return ""
+    return content.encode("utf-8", "replace").decode()  # half an emoji cannot be stored
+
+
+def _arguments(raw: Any) -> dict[str, Any] | None:
+    """Of a tool call: JSON in a text, or with some servers the object itself."""
+    try:
+        args = json.loads(raw or "{}") if not isinstance(raw, dict) else raw
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return args if isinstance(args, dict) else None
+
+
+def _complete_json(text: str) -> bool:
+    """Whether the outermost object of an answer is closed."""
+    start = text.find("{")
+    if start == -1:
+        return False
+    try:
+        json.JSONDecoder().raw_decode(text, start)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _without_thinking(text: str) -> str:
+    """An answer without its `<think>` blocks, also one that never ended."""
+    out, at = [], 0
+    while (start := text.find("<think>", at)) != -1:
+        out.append(text[at:start])
+        end = text.find("</think>", start)
+        if end == -1:
+            return "".join(out).strip()
+        at = end + len("</think>")
+    return "".join([*out, text[at:]]).strip()
 
 
 class OpenAIProvider:
     name = "openai"
 
-    def __init__(self, cfg: ProviderConfig, client: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        cfg: ProviderConfig,
+        client: httpx.AsyncClient,
+        redact: Callable[[str], str] | None = None,
+    ) -> None:
         self.cfg = cfg
         self.model = cfg.model or ""
         self.client = client
         self.url = str(cfg.url).rstrip("/") + "/chat/completions"
-        # Some servers reject `response_format` or `tools`; remember the first refusal.
-        self._json_mode = True
-        self._tools_ok = True
+        self.redact = redact or Redactor()
+        self.clock: Callable[[], float] = time.monotonic
+        self.sleep = asyncio.sleep
+        # Parts of a request this server refused and then worked without, with the time.
+        # "max_tokens" means: send `max_completion_tokens` instead.
+        self._left_out: dict[str, float] = {}
+
+    async def _send(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+        try:
+            resp = await fetch(
+                self.client,
+                "POST",
+                self.url,
+                json=body,
+                headers=headers,
+                deadline_s=self.cfg.timeout_s,
+                max_bytes=MAX_REPLY_BYTES,
+                truncate=True,  # keeps the status of a refusal whose body never ends
+            )
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise ProviderError(model_errors.transport_error(exc, self.cfg)) from None
+        if resp.is_success:
+            if resp.extensions.get(INCOMPLETE):
+                late = httpx.ReadTimeout("incomplete")
+                raise ProviderError(model_errors.transport_error(late, self.cfg))
+            if len(resp.content) >= MAX_REPLY_BYTES:
+                raise ProviderError(
+                    f"the answer is larger than {MAX_REPLY_BYTES // 1024 // 1024} MiB; "
+                    "check `url`, it normally ends with /v1"
+                )
+        return resp
 
     async def _post(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
-        try:
-            # httpx's own timeout restarts with every byte of the reply.
-            async with asyncio.timeout(self.cfg.timeout_s):
-                return await self.client.post(
-                    self.url, json=body, headers=headers, timeout=self.cfg.timeout_s
+        """One request, sent once more after a wait when the server is busy. A stop of the
+        program cancels the wait."""
+        resp = await self._send(body, headers)
+        if resp.status_code not in BUSY or b"insufficient_quota" in resp.content:
+            return resp  # a used-up quota does not come back by waiting
+        wait = parse_retry_after(resp.headers.get("retry-after"))
+        await self.sleep(BUSY_WAIT_S if wait is None else min(wait, MAX_BUSY_WAIT_S))
+        return await self._send(body, headers)
+
+    def _error(self, resp: httpx.Response, key: str | None) -> ProviderError:
+        words, codes = model_errors.read(resp.content)
+        status = resp.status_code
+        said = model_errors.clean(words, self.redact, self.cfg, key)
+        low = f"{words} {codes}".lower()
+        if model_errors.context_error(status, low):
+            return ProviderError(
+                model_errors.message(
+                    f"the evidence does not fit into the model (HTTP {status})",
+                    said,
+                    "give the model a larger context or lower `max_tokens`",
                 )
-        except (httpx.HTTPError, TimeoutError) as exc:
-            raise ProviderError(type(exc).__name__) from None
+            )
+        if model_errors.output_limit_error(low):
+            advice = "lower `max_tokens`"
+        else:
+            advice = model_errors.hint(status, words, codes, self.cfg)
+        return ProviderError(model_errors.message(f"HTTP {status}", said, advice))
+
+    def _refused(
+        self, resp: httpx.Response, body: dict[str, Any], changed: set[str], may_drop_tools: bool
+    ) -> str | None:
+        """What to leave out after this refusal, or None when leaving out cannot help."""
+        words, codes = model_errors.read(resp.content)
+        # The model's name is no part of the refusal ("model 'tool-llm' not found").
+        name = rf"(?<![\w-]){re.escape(self.model.lower())}(?![\w-])"
+        low = re.sub(name, " ", f"{words} {codes}".lower())
+        status = resp.status_code
+        if model_errors.context_error(status, low) or model_errors.output_limit_error(low):
+            return None
+        if not (
+            status in (400, 422)
+            # LiteLLM, and llama.cpp without --jinja
+            or (status == 500 and ("does not support parameters" in low or "--jinja" in low))
+            or (status == 404 and "support tool" in low)  # OpenRouter
+        ):
+            return None
+        present = {
+            "max_tokens": True,
+            "temperature": "temperature" in body,
+            "response_format": "response_format" in body,
+            "tools": "tools" in body and may_drop_tools,
+        }
+        named = False
+        for feature, pattern in model_errors.FEATURES:
+            if feature == "max_tokens":  # only the field that was sent
+                field = "max_tokens" if "max_tokens" in body else "max_completion_tokens"
+                found = re.search(rf"\b{field}\b", low) is not None
+            else:
+                found = pattern.search(low) is not None
+            named = named or found
+            if found and present[feature] and feature not in changed:
+                return feature
+        if named or status not in (400, 422):
+            return None
+        # Nothing we know is named: first the tools, then the JSON mode.
+        for feature in ("tools", "response_format"):
+            if present[feature] and feature not in changed:
+                return feature
+        return None
+
+    @staticmethod
+    def _no_room(resp: httpx.Response) -> bool:
+        """Is `max_tokens`, with the prompt or alone, more than the model can take?"""
+        low = " ".join(model_errors.read(resp.content)).lower()
+        return model_errors.context_error(resp.status_code, low) or model_errors.output_limit_error(
+            low
+        )
+
+    def _remember(self, changed: set[str], off: set[str]) -> None:
+        """Called when a request without the `changed` parts was accepted."""
+        for feature in sorted(changed):
+            if feature in off:
+                self._left_out[feature] = self.clock()
+                log.info("model server %s: left out %s for 24 h", self.model, feature)
+            else:  # back to `max_tokens`
+                self._left_out.pop(feature, None)
 
     async def complete(
         self,
@@ -119,17 +295,21 @@ class OpenAIProvider:
         key = _read_key(self.cfg)
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        use_tools = tools is not None and self._tools_ok and bool(tools.specs())
+        now = self.clock()
+        self._left_out = {f: t for f, t in self._left_out.items() if now - t < FORGET_S}
+        off = set(self._left_out)
+        changed: set[str] = set()  # left out in this call, not yet proven to be the cause
+        changes = 0
+        limit = self.cfg.max_tokens
+        doubled = just_doubled = False
         tokens: int | None = None
         rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
-        for _ in range(rounds):
-            body: dict[str, Any] = {
-                "model": self.model,
-                "messages": msgs,
-                "temperature": 0.2,
-                "max_tokens": self.cfg.max_tokens,
-                "stream": False,
-            }
+        while rounds > 0:
+            body: dict[str, Any] = {"model": self.model, "messages": msgs, "stream": False}
+            body["max_completion_tokens" if "max_tokens" in off else "max_tokens"] = limit
+            if "temperature" not in off:
+                body["temperature"] = 0.2
+            use_tools = tools is not None and "tools" not in off and bool(tools.specs())
             if use_tools:
                 assert tools is not None
                 body["tools"] = [
@@ -144,54 +324,87 @@ class OpenAIProvider:
                     for s in tools.specs()
                 ]
                 body["tool_choice"] = "none" if tools.exhausted else "auto"
-            use_json = json_output and self._json_mode and not use_tools
-            if use_json:
+            if json_output and not use_tools and "response_format" not in off:
                 body["response_format"] = {"type": "json_object"}
             resp = await self._post(body, headers)
-            if resp.status_code in (400, 422) and (use_json or (use_tools and not tools.calls)):  # type: ignore[union-attr]
-                # Drop what the server may not support, once, and retry.
-                if use_tools:
-                    log.info("model server refused tools; using one pass without them")
-                    self._tools_ok = use_tools = False
-                    body.pop("tools", None)
-                    body.pop("tool_choice", None)
-                    if json_output and self._json_mode:
-                        body["response_format"] = {"type": "json_object"}
-                        use_json = True
-                    resp = await self._post(body, headers)
-                if use_json and resp.status_code in (400, 422):
-                    self._json_mode = False
-                    body.pop("response_format", None)
-                    resp = await self._post(body, headers)
+            if not resp.is_success:
+                # Most likely twice the limit is more than the model allows.
+                if just_doubled and resp.status_code in (400, 422):
+                    raise self._cut_off(limit // 2, refused=True)
+                if limit > SHORT_ANSWER and self._no_room(resp):
+                    limit = SHORT_ANSWER
+                    continue
+                feature = self._refused(resp, body, changed, not (tools and tools.calls))
+                if feature is None or changes >= MAX_CHANGES:
+                    raise self._error(resp, key)
+                changes += 1
+                changed.add(feature)
+                off ^= {feature}
+                continue
+            self._remember(changed, off)
+            changed = set()
+            just_doubled = False
             try:
-                resp.raise_for_status()
-                data = resp.json()
-            except httpx.HTTPStatusError as exc:
-                raise ProviderError(f"HTTP {exc.response.status_code}") from None
-            except ValueError as exc:
-                raise ProviderError(type(exc).__name__) from None
+                # No NaN or Infinity: they could not be sent back with the tool calls.
+                data = json.loads(resp.content, parse_constant=lambda _: None)
+            except (ValueError, RecursionError):
+                raise ProviderError(
+                    "the answer of the server is not JSON; check `url`, it normally ends with /v1"
+                ) from None
             try:
-                message = data["choices"][0]["message"]
-                text = message.get("content") or ""
-                calls = message.get("tool_calls") or []
+                choice = data["choices"][0]
+                message = choice["message"]
+                text = _text(message.get("content"))
+                calls = [(c, c["function"].get("name")) for c in message.get("tool_calls") or []]
+                cut = choice.get("finish_reason") == "length"
             except (KeyError, IndexError, TypeError, AttributeError):
-                raise ProviderError("unexpected response shape") from None
-            tokens = _add(tokens, (data.get("usage") or {}).get("total_tokens"))
+                if isinstance(data, dict) and data.get("error"):
+                    words, _ = model_errors.read(resp.content)
+                    raise ProviderError(
+                        model_errors.message(
+                            "the server answered with an error",
+                            model_errors.clean(words, self.redact, self.cfg, key),
+                            "look at the log of the model server",
+                        )
+                    ) from None
+                raise ProviderError(
+                    "unexpected response shape; check `url`, it normally ends with /v1"
+                ) from None
+            usage = data.get("usage")
+            tokens = _add(tokens, usage.get("total_tokens") if isinstance(usage, dict) else None)
+            if cut:
+                visible = _without_thinking(text)
+                if json_output and _complete_json(visible):
+                    return Completion(text=text, tokens=tokens)
+                if not json_output and visible and not calls:
+                    note = f"(The answer was cut off at max_tokens ({limit}).)"
+                    return Completion(text=f"{visible}\n\n{note}", tokens=tokens)
+                if doubled:
+                    raise self._cut_off(limit)
+                doubled = just_doubled = True
+                limit *= 2
+                continue
             if not calls or not use_tools or tools is None:
-                return Completion(text=str(text), tokens=tokens)
-            msgs.append({"role": "assistant", "content": text or None, "tool_calls": calls})
-            for call in calls:
-                fn = call.get("function") or {}
-                try:
-                    args = json.loads(fn.get("arguments") or "{}")
-                except (TypeError, ValueError):
-                    args = None
-                if not isinstance(args, dict):
+                return Completion(text=text, tokens=tokens)
+            rounds -= 1
+            made = message["tool_calls"]
+            msgs.append({"role": "assistant", "content": text or None, "tool_calls": made})
+            for call, name in calls:
+                args = _arguments(call["function"].get("arguments"))
+                if args is None:
                     result = "error: arguments must be a JSON object"
                 else:
-                    result, _ok = await tools.call(str(fn.get("name", "")), args)
+                    result, _ok = await tools.call(str(name or ""), args)
                 msgs.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
         raise ProviderError("model kept calling tools without answering")
+
+    @staticmethod
+    def _cut_off(limit: int, refused: bool = False) -> ProviderError:
+        advice = "give the model a larger context" if refused else "raise `max_tokens`"
+        return ProviderError(
+            f"the answer was cut off at max_tokens ({limit}); "
+            f"{advice} or take a model that thinks less"
+        )
 
 
 class AnthropicProvider:
@@ -774,9 +987,10 @@ def build_provider(
     *,
     server: ServerConfig | None = None,
     mcp: McpSessions | None = None,
+    redact: Callable[[str], str] | None = None,
 ) -> Provider:
     if cfg.provider == "anthropic":
         return AnthropicProvider(cfg)
     if cfg.provider == "claude-code":
         return ClaudeCodeProvider(cfg, server or ServerConfig(), mcp or McpSessions())
-    return OpenAIProvider(cfg, client)
+    return OpenAIProvider(cfg, client, redact)
