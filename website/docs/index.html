@@ -864,7 +864,9 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
             <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
             <li><b>Nothing is lost.</b> Pushes go through a database outbox, retried with backoff for up to 24 hours, so a down ntfy delays an alert instead of losing it. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order.</li>
-            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone.</li>
+            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when notifications had to be dropped or monaitoring cannot save to its database, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone.</li>
+            <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is. While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A damaged database needs a restart after you have repaired or deleted it.</li>
+            <li><b>Also at start.</b> If the database cannot be opened or written when monaitoring starts (for example the disk is completely full), it sends the same message, waits, and tries again every 15 seconds. It watches nothing and the web page does not answer until it can start. A restart during this time sends the message again.</li>
             <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
             <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours or forever, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one. See <a href="#silence">Silencing known problems</a>.</li>
             <li><b>Quiet after a boot or rebuild.</b> For 15 minutes after a boot and 5 minutes after a NixOS switch, incidents open but nothing is sent; then one summary lists what is still failing. See <a href="#settle">After a boot or rebuild</a>.</li>
@@ -1297,7 +1299,7 @@ heartbeat:
           </p>
           <p>
             The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every minute while monaitoring is healthy, and stops while
-            notifications are being dropped, so the outside service raises the alarm when monaitoring cannot.
+            notifications are being dropped or monaitoring cannot save to its database, so the outside service raises the alarm when monaitoring cannot.
           </p>
 
           <h2 id="metrics">Prometheus and OpenTelemetry metrics</h2>
@@ -1464,7 +1466,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
           <div class="table-wrap"><table>
             <thead><tr><th>Method &amp; path</th><th>Auth</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when notifications were dropped.</td></tr>
+              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when notifications were dropped, or nothing can be saved; then <code>reason</code> says why.</td></tr>
               <tr><td><code>GET /api/overview</code></td><td>open</td><td>Banner, counts and vitals for the dashboard.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>open</td><td>Incident list.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
@@ -1572,6 +1574,8 @@ auth:
           <h2 id="troubleshooting">Troubleshooting</h2>
           <h4>The dashboard answers 503</h4>
           <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
+          <h4>"monaitoring cannot save anything"</h4>
+          <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, it waits and tries every 15 seconds; the log says <code>cannot open</code> with the reason, and the port stays closed until it can start.</p>
           <h4>"pre-release version" at startup</h4>
           <p>The state directory was created by another development version. Until the first release, delete it and start again.</p>
           <h4>Actions return 401</h4>

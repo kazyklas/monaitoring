@@ -7,10 +7,14 @@ The schema is versioned with `PRAGMA user_version`; add new steps to MIGRATIONS.
 from __future__ import annotations
 
 import json
+import logging
+import os
+import shutil
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -252,6 +256,35 @@ MIGRATIONS: list[str] = [
 
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
 VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
+# After a failed write, saving counts as working again only if this much new data fits and
+# the disk has this much room. A small write can fit into a full database.
+PROBE_BYTES = 64 * 1024
+MIN_FREE_BYTES = 1024 * 1024
+# While saving works, a test write this often; every one is a commit, and small machines
+# (SD cards, sleeping drives) should not get one every few seconds.
+HEALTHY_TEST_EVERY_S = 60
+# Another program holds the database (a backup, VACUUM): often over in a moment.
+_BUSY = {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}
+# DatabaseErrors that mean a bug in a statement, not a database that cannot be written.
+_BUGS = (
+    sqlite3.IntegrityError,
+    sqlite3.ProgrammingError,
+    sqlite3.DataError,
+    sqlite3.NotSupportedError,
+)
+# A damaged file does not repair itself, and writing something new may still work.
+_CORRUPT = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
+
+log = logging.getLogger(__name__)
+
+
+def is_storage_error(exc: BaseException) -> bool:
+    """True when the database could not be read or written; False for a bug in our own
+    statements (a broken constraint, a wrong query), which must not be taken for that."""
+    if not isinstance(exc, sqlite3.DatabaseError) or isinstance(exc, _BUGS):
+        return False
+    # SQLite's generic code is what it gives for a wrong statement.
+    return getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_ERROR
 
 
 def _ts(value: datetime) -> str:
@@ -289,10 +322,23 @@ class Store:
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA foreign_keys=ON")
-            self._migrate()
+        # Why the last write failed, and since when; None while saving works.
+        self.write_error: str | None = None
+        self.write_error_since: datetime | None = None
+        self.write_error_busy = False  # the last failure was only another program's lock
+        self.recovered_at: datetime | None = None  # when saving last started to work again
+        self._corrupt = False
+        self._next_test = 0.0  # monotonic; the next test write while all is well
+        try:
+            with self._lock:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA foreign_keys=ON")
+                self._migrate()
+        except BaseException:
+            self._conn.close()  # the caller may try again every few seconds
+            raise
+        self._path = None if str(path) == ":memory:" else Path(path)
+        self._inode = self._file_id()
 
     def _migrate(self) -> None:
         version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
@@ -310,15 +356,17 @@ class Store:
                 f"(v{len(MIGRATIONS)}); refusing to open it"
             )
         for step in range(version, len(MIGRATIONS)):
-            self._conn.execute("BEGIN")
             try:
+                self._conn.execute("BEGIN")
                 for statement in _split(MIGRATIONS[step]):
                     self._conn.execute(statement)
                 self._conn.execute(f"PRAGMA user_version={step + 1}")
+                self._conn.execute("COMMIT")
             except BaseException:
-                self._conn.execute("ROLLBACK")
+                if self._conn.in_transaction:  # as in _tx: keep the first error
+                    with suppress(sqlite3.Error):
+                        self._conn.execute("ROLLBACK")
                 raise
-            self._conn.execute("COMMIT")
 
     def schema_version(self) -> int:
         with self._lock:
@@ -330,14 +378,75 @@ class Store:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            self._conn.execute("BEGIN")
             try:
+                self._conn.execute("BEGIN")
                 yield self._conn
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
                 self._conn.execute("COMMIT")
+            except BaseException as exc:
+                # A full disk can make SQLite roll back by itself, and a failed COMMIT can
+                # leave the transaction open. Either way, the first error is the one to raise.
+                if self._conn.in_transaction:
+                    with suppress(sqlite3.Error):
+                        self._conn.execute("ROLLBACK")
+                if is_storage_error(exc):
+                    code = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
+                    self._corrupt |= code in _CORRUPT
+                    self._cannot_write(str(exc), busy=code in _BUSY)
+                raise
+
+    def _cannot_write(self, reason: str, *, busy: bool = False) -> None:
+        if self.write_error is None:
+            log.error("cannot save to the database: %s", reason)
+            self.write_error_since = utcnow()
+        self.write_error = reason
+        self.write_error_busy = busy
+
+    def _file_id(self) -> tuple[int, int] | None:
+        if self._path is None:
+            return None
+        try:
+            st = os.stat(self._path)
+        except OSError:
+            return None
+        return st.st_dev, st.st_ino
+
+    def check_writable(self) -> None:
+        """Try a write, so that a problem and its end are noticed with no news to save: at
+        every call while there is a problem, else once a minute. Only this clears
+        `write_error`."""
+        if self._file_id() != self._inode:
+            # SQLite keeps writing to a file that was moved or deleted, and nobody sees it.
+            self._cannot_write("the database file was moved or deleted")
+            return
+        try:
+            if self.write_error is None:
+                if time.monotonic() < self._next_test:
+                    return
+                self._next_test = time.monotonic() + HEALTHY_TEST_EVERY_S
+                with self._tx() as c:
+                    c.execute(f"PRAGMA user_version={len(MIGRATIONS)}")
+                return
+            if self._corrupt:
+                return
+            # A table made for the test and dropped again, so the schema stays as it is.
+            with self._tx() as c:
+                c.execute("DROP TABLE IF EXISTS write_probe")
+                c.execute("CREATE TABLE write_probe(data BLOB)")
+                c.execute("INSERT INTO write_probe VALUES (zeroblob(?))", (PROBE_BYTES,))
+            with self._tx() as c:
+                c.execute("DROP TABLE write_probe")
+            if self._path and shutil.disk_usage(self._path.parent).free < MIN_FREE_BYTES:
+                return
+        except OSError:
+            return
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return  # already recorded by _tx
+        log.warning("saving to the database works again")
+        self.write_error = self.write_error_since = None
+        self.write_error_busy = False
+        self.recovered_at = utcnow()
 
     def _all(self, query: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:

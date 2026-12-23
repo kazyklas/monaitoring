@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,7 +30,7 @@ from pydantic import AwareDatetime, BaseModel
 from . import host
 from .config import SettleConfig
 from .models import HostEvent, Severity
-from .store import Store
+from .store import Store, is_storage_error
 
 log = logging.getLogger(__name__)
 
@@ -193,6 +194,9 @@ class Settle:
         self.watchers: list[HostWatcher] = (
             watchers if watchers is not None else [BootWatcher(), NixosWatcher()]
         )
+        # Seen, but the database did not take them (a full disk). A watcher reports an event
+        # once, so they are saved from here at the next poll that can.
+        self._unsaved: list[Found] = []
 
     @property
     def enabled(self) -> bool:
@@ -206,30 +210,39 @@ class Settle:
         """Ask every watcher; record and return the events that are new."""
         if not self.enabled:
             return []
-        new: list[HostEvent] = []
+        waiting, self._unsaved = self._unsaved, []
+        found = list(waiting)
         for watcher in self.watchers:
             try:
-                found = watcher.poll(now, self.store)
+                found += watcher.poll(now, self.store)
             except Exception:  # a watcher must never take the sweep down
                 log.exception("settle: watcher %s failed", watcher.name)
-                continue
-            for f in found:
+        new: list[HostEvent] = []
+        for f in found:
+            try:
                 event = self.store.add_host_event(f.kind, f.ts, f.detail, f.ident, f.ref)
-                if event is not None:
-                    new.append(event)
-                    if self.cfg.window(f.kind) and now < f.ts + timedelta(
-                        seconds=self.cfg.window(f.kind)
-                    ):
-                        log.info(
-                            "settle: %s at %s; notifications wait until %s",
-                            f.detail,
-                            f.ts.isoformat(timespec="seconds"),
-                            (f.ts + timedelta(seconds=self.cfg.window(f.kind))).isoformat(
-                                timespec="seconds"
-                            ),
-                        )
-                    else:
-                        log.info("settle: recorded %s at %s", f.detail, f.ts.isoformat())
+            except sqlite3.DatabaseError as exc:
+                if not is_storage_error(exc):
+                    raise
+                if f not in waiting:
+                    log.warning("settle: could not save the %s yet", f.detail)
+                self._unsaved.append(f)
+                continue
+            if event is not None:
+                new.append(event)
+                if self.cfg.window(f.kind) and now < f.ts + timedelta(
+                    seconds=self.cfg.window(f.kind)
+                ):
+                    log.info(
+                        "settle: %s at %s; notifications wait until %s",
+                        f.detail,
+                        f.ts.isoformat(timespec="seconds"),
+                        (f.ts + timedelta(seconds=self.cfg.window(f.kind))).isoformat(
+                            timespec="seconds"
+                        ),
+                    )
+                else:
+                    log.info("settle: recorded %s at %s", f.detail, f.ts.isoformat())
         return new
 
     def _recent(self, now: datetime, horizon_s: int) -> list[HostEvent]:

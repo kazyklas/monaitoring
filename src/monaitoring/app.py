@@ -7,9 +7,11 @@ import hashlib
 import hmac
 import logging
 import re
+import sqlite3
 import time
 from collections import deque
-from contextlib import asynccontextmanager, suppress
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -75,7 +77,8 @@ from .providers import (
 from .redact import RedactorCache
 from .scrub import scrub_history, scrub_live
 from .settle import Settle, SettleStatus
-from .store import Store
+from .storage_alarm import StorageAlarm, Told
+from .store import Store, is_storage_error
 from .tools import ToolBox
 
 log = logging.getLogger(__name__)
@@ -91,6 +94,18 @@ def _same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return norm == " ".join(str(b.get("probable_cause", "")).lower().split())
 
 
+@contextmanager
+def _storage_may_fail(what: str) -> Iterator[None]:
+    """Around the database work of a start: a damaged or full database must not end it, or
+    the service manager restarts us for ever. The storage alarm tells the user."""
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if not is_storage_error(exc):
+            raise
+        log.error("could not %s: %s", what, exc)
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -102,6 +117,7 @@ class Monitor:
         store: Store,
         client: httpx.AsyncClient,
         units: UnitSource | None = None,
+        told: dict[str, Told] | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -122,11 +138,18 @@ class Monitor:
         self.outbox.metrics = self.metrics
         self.redaction = RedactorCache(config.redact.files)
         self.outbox.redact = self.redact
+        # `told`: whom the start already warned that the database cannot be written.
+        self.storage = StorageAlarm(
+            store, self.outbox.notifiers, config.server.state_dir, told=told
+        )
+        # Events whose push could not be stored; queued again once saving works.
+        self._unqueued: list[Event] = []
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
         self._settle_active = False
-        self.poll_settle(utcnow())
+        with _storage_may_fail("look for a boot or rebuild"):
+            self.poll_settle(utcnow())
         self.journal = Journal()
         self.disk_paths = list(
             dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
@@ -369,12 +392,54 @@ class Monitor:
             update={"message": redact(signal.message), "details": redact.data(signal.details)}
         )
         # The engine is synchronous, so signals cannot interleave on the event loop.
-        events = self.engine.process(signal)
-        self.metrics.signals.labels(signal.source, signal.status.value).inc()
-        if signal.status is SignalStatus.FAILING or events:
-            self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
-        for event in events:
-            self.dispatch(event)
+        was_saving = self.store.write_error is None
+        try:
+            events = self.engine.process(signal)
+            self.metrics.signals.labels(signal.source, signal.status.value).inc()
+            if signal.status is SignalStatus.FAILING or events:
+                self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
+            for event in events:
+                self.dispatch(event)
+        finally:
+            # Tell at once when saving stops; the sweep does the retries, so that a slow
+            # notifier does not hold up every later signal.
+            if was_saving and self.store.write_error is not None:
+                await self.storage.update()
+
+    async def check_storage(self) -> None:
+        """Try a write; tell the notifiers directly if saving stopped or started again."""
+        self.store.check_writable()
+        if self.store.write_error is None:
+            unqueued, self._unqueued = self._unqueued, []
+            for event in unqueued:
+                self._enqueue_again(event)
+        await self.storage.update()
+
+    def _enqueue(self, event: Event) -> None:
+        try:
+            self.outbox.enqueue(event)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            # The engine already counts the user as told, so nothing else would push this.
+            log.error("could not queue the push for #%d; kept in memory", event.incident.id)
+            self._unqueued.append(event)
+
+    def _enqueue_again(self, event: Event) -> None:
+        try:
+            incident = self.store.get_incident(event.incident.id)
+        except KeyError:
+            log.info("#%d is gone; its unsent push is dropped", event.incident.id)
+            return
+        down = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED, EventKind.FLAPPING)
+        # "Down" after the user heard "recovered", or the other way round, would be wrong.
+        stale = (event.kind in down and incident.user_state is not UserState.DOWN) or (
+            event.kind is EventKind.RECOVERED and incident.user_state is not UserState.RECOVERED
+        )
+        if stale:
+            log.info("#%d changed since; its unsent %s push is dropped", incident.id, event.kind)
+            return
+        self._enqueue(event)
 
     # -- delivery and diagnosis ----------------------------------------------------------
 
@@ -402,24 +467,24 @@ class Monitor:
                 self._spawn(self._release_later(inc_id))
             elif event.notify:
                 known = latest.result if latest and not fresh else None
-                self.outbox.enqueue(event.with_diagnosis(known, event.incident))
+                self._enqueue(event.with_diagnosis(known, event.incident))
             if fresh and not event.quiet:  # settling: diagnosed when the period ends
                 self.start_investigation(inc_id)
         else:
-            self.outbox.enqueue(event)
+            self._enqueue(event)
         self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
 
     def _settled(self, event: Event) -> None:
         """The settle period ended and these incidents are still failing: one summary to the
         chat channels, then normal per-incident behaviour. On-call tools get a page per
         incident (they never take summaries), and the diagnosis held back starts now."""
-        self.outbox.enqueue(event)
+        self._enqueue(event)
         for incident_id in event.incident_ids:
             try:
                 incident = self.store.get_incident(incident_id)
             except KeyError:
                 continue
-            self.outbox.enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
+            self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
             if self.diagnoser.enabled and self.store.latest_diagnosis(incident_id) is None:
                 self.start_investigation(incident_id)
 
@@ -434,7 +499,7 @@ class Monitor:
             incident = self.store.get_incident(incident_id)
         except KeyError:
             return
-        self.outbox.enqueue(event.with_diagnosis(diagnosis, incident))
+        self._enqueue(event.with_diagnosis(diagnosis, incident))
 
     async def _release_later(self, incident_id: int) -> None:
         await asyncio.sleep(self.config.diagnosis.notify_wait_s)
@@ -513,7 +578,7 @@ class Monitor:
         notify = incident.user_state is UserState.DOWN and not incident.muted
         event = Event(EventKind.IMPROVED, incident, notify=notify, diagnosis=after)
         self._count_event(event)
-        self.outbox.enqueue(event)
+        self._enqueue(event)
         self.bus.publish("incident", {"id": incident_id, "kind": "improved"})
 
     async def ask(self, incident_id: int, question: str) -> None:
@@ -598,6 +663,9 @@ class Monitor:
         url = self.heartbeat_url()
         if url is None:
             return False
+        if self.store.write_error is not None:
+            log.warning("heartbeat skipped: cannot save (%s)", self.store.write_error)
+            return False
         _pending, failed = self.store.notification_counts()
         if failed:
             log.warning("heartbeat skipped: %d notifications could not be delivered", failed)
@@ -621,6 +689,10 @@ class Monitor:
     async def sweep_forever(self) -> None:
         while True:
             await asyncio.sleep(SWEEP_INTERVAL_S)
+            try:
+                await self.check_storage()
+            except Exception:
+                log.exception("storage check failed")
             try:
                 self.poll_settle(utcnow())
                 for event in self.engine.sweep(utcnow()):
@@ -728,10 +800,12 @@ class Accepted(BaseModel):
 
 
 class Health(BaseModel):
-    status: str  # "ok" (HTTP 200), or "degraded" (HTTP 503) when notifications were dropped
+    # "ok" (HTTP 200), or "degraded" (HTTP 503): cannot save, or notifications were dropped
+    status: str
     version: str
     notifications_pending: int = 0
     notifications_failed: int = 0
+    reason: str | None = None  # why nothing can be saved
 
 
 def get_monitor(request: Request) -> Monitor:
@@ -761,6 +835,7 @@ def create_app(
     store: Store | None = None,
     http_client: httpx.AsyncClient | None = None,
     units: UnitSource | None = None,
+    told: dict[str, Told] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
@@ -769,7 +844,7 @@ def create_app(
         source = units
         if source is None and start_background and config.detectors.systemd.enabled:
             source = await DbusUnits.connect()
-        monitor = Monitor(config, db, client, source)
+        monitor = Monitor(config, db, client, source, told)
         app.state.monitor = monitor
         # Before anything is sent or served: titles and waiting pushes of an older version.
         scrub_live(db, monitor.redaction())
@@ -804,8 +879,9 @@ def create_app(
             if config.detectors.containers.enabled or config.images.enabled:
                 sockets = config.detectors.containers.sockets
                 tasks.append(asyncio.create_task(check_container_api(sockets)))
-        if db.interrupted_diagnoses():
-            log.info("marked diagnoses interrupted by the last restart as failed")
+        with _storage_may_fail("mark interrupted diagnoses as failed"):
+            if db.interrupted_diagnoses():
+                log.info("marked diagnoses interrupted by the last restart as failed")
         try:
             yield
         finally:
@@ -833,11 +909,19 @@ def create_app(
 
     @app.get("/api/health")
     async def health(monitor: MonitorDep, response: Response) -> Health:
-        pending, failed = monitor.store.notification_counts()
-        if failed:
+        error = monitor.store.write_error
+        try:
+            pending, failed = monitor.store.notification_counts()
+        except sqlite3.DatabaseError as exc:
+            if error is None or not is_storage_error(exc):
+                raise
+            pending = failed = 0  # a damaged database may not be readable either
+        degraded = bool(failed) or error is not None
+        if degraded:
             response.status_code = 503  # dead-man checks often look at the status code only
         return Health(
-            status="degraded" if failed else "ok",
+            status="degraded" if degraded else "ok",
+            reason=f"cannot save to the database: {error}" if error else None,
             version=__version__,
             notifications_pending=pending,
             notifications_failed=failed,
