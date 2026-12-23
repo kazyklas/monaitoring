@@ -1,0 +1,70 @@
+# Updates of dependencies. What to do with these pull requests: AGENTS.md, "Dependabot".
+#
+# Once a month and at most one pull request for each kind, because one person looks at all of
+# them. A new major version often needs changes in the code, so it is chosen by hand (only
+# the actions come with everything). Alerts about unsafe packages do not wait for this:
+# GitHub shows them at once.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+    # Leave the lowest versions in pyproject.toml alone when the lock file is enough: the Nix
+    # package takes its versions from nixpkgs, which can be older than the newest release.
+    versioning-strategy: increase-if-necessary
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+    groups:
+      python:
+        patterns: ["*"]
+
+  # An npm update also needs a new npmDepsHash in nix/package.nix, else the CI job `nix` fails.
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+    groups:
+      dashboard:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The Containerfile. Its Python and Node versions are chosen by hand: CI tests them, and
+  # ci.yml and flake.nix have to use the same ones.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    ignore:
+      - dependency-name: library/node
+      - dependency-name: library/python
+      - dependency-name: "*"
+        update-types: [version-update:semver-major]
+    groups:
+      images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: /packaging/container
+    schedule:
+      interval: monthly
+    ignore:
+      # monaitoring's own image, on `latest`.
+      - dependency-name: kazyklas/monaitoring
+      # Every second minor version of HAProxy gets fixes for years (3.4, 3.6). Stay on one.
+      - dependency-name: library/haproxy
+        update-types: [version-update:semver-major, version-update:semver-minor]
+    groups:
+      compose:
+        patterns: ["*"]

@@ -1,0 +1,15 @@
+# Hits of `gitleaks git` that are made-up values in tests. CI reads this file.
+# A line is one finding: commit, file, rule, line. Add one only after you read the value in
+# that commit and it is certainly made up, and only for a commit that is already on `main`
+# (other hashes change with a rebase). A new test value: see AGENTS.md, "Secrets". A real
+# secret never goes here: change it at its service first.
+f3e405ea4c413d5034600373fa92bdd918862be2:tests/test_api.py:generic-api-key:30
+995bfffc7c4fa5b21121f6c791dac49f01b80b18:tests/test_api.py:generic-api-key:156
+3436b8bc6fc203e5d9fa38627eae47c3ac85c201:tests/test_diagnosis.py:generic-api-key:55
+3436b8bc6fc203e5d9fa38627eae47c3ac85c201:tests/test_diagnosis.py:generic-api-key:72
+3436b8bc6fc203e5d9fa38627eae47c3ac85c201:tests/test_diagnosis.py:generic-api-key:405
+995bfffc7c4fa5b21121f6c791dac49f01b80b18:tests/test_notifier_integrations.py:generic-api-key:27
+b610d42139252f40d49ca3af50fb938424ff0a26:tests/test_redact.py:private-key:21
+a70780acfce4fbf2d4718d0d0c0102bd28a270ae:tests/test_redact.py:generic-api-key:212
+a70780acfce4fbf2d4718d0d0c0102bd28a270ae:tests/test_redact.py:curl-auth-user:233
+c9e07375fc751b7dc735f461ae912030469468b6:tests/test_review_fixes.py:generic-api-key:77

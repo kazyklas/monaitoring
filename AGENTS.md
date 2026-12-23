@@ -77,6 +77,9 @@ Read the relevant section before changing behaviour.
 | `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
+| `SECURITY.md` | How to report a security problem and what counts as one. At most 25 lines. |
+| `.github/dependabot.yml` | Monthly updates of dependencies, see [Dependabot](#dependabot). |
+| `.gitleaksignore` | Made-up values in old commits that the search for secrets may pass, see [Secrets](#secrets). |
 
 ## Development setup
 
@@ -223,6 +226,49 @@ To release, bump the version in **all** of these together, then tag:
 
 There is no CHANGELOG file. Describe user-visible changes in the pull request; do not
 create a changelog unless asked.
+
+## Secrets
+
+CI (job `nix`) searches every commit for passwords, keys and tokens with `gitleaks`. Do the
+same before you push. It reads commits only, so commit first:
+
+```sh
+nix run --inputs-from . nixpkgs#gitleaks -- git --redact --verbose --log-opts="--full-history HEAD"
+```
+
+- A made-up value in a test starts with `made-up-`, so nobody can take it for real.
+- Where a test needs a value that looks real (also `curl -u name:made-up-...`), put
+  `# gitleaks:allow` at the end of its line. GitHub's push protection does not read that
+  comment: a value shaped like a token of a known service is built from pieces.
+- The comment must be in the commit that adds the value. A later commit does not help,
+  neither does removing the value: change the commit itself (amend or rebase).
+- Do not add your commit to `.gitleaksignore`: its hash changes with every rebase.
+- A real secret: change it at its service first. Then take it out of the commits.
+
+## Dependabot
+
+Once a month it opens at most one pull request for each kind of dependency
+(`.github/dependabot.yml`). It leaves out new major versions, except for the actions: look
+for them by hand before a release (`uv tree --outdated --depth 1`, and `npm outdated` in
+`frontend/`). A package with a known security problem does not wait for that: GitHub shows an
+alert at once under *Security*, *Dependabot*, and a button there opens the pull request.
+
+CI must be green. Then, by kind:
+
+- **Python** (`uv`): `nix/package.nix` changes only when the list of dependencies changes.
+  The `nix` job can still fail: nixpkgs may be older than a new lowest version in
+  `pyproject.toml`. The range of `uv_build` there is also written in `nix/package.nix`
+  (`--replace-fail`): change both together.
+- **npm**: put the new `npmDepsHash` into `nix/package.nix`
+  (`nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`) and push it to
+  Dependabot's branch.
+- **GitHub Actions**: CI does not try the new version in `release.yml` (runs on a tag only)
+  or in the deploy of `website.yml` (no secret for Dependabot). Read the release notes.
+- **Images**: the `image` job builds and starts the `Containerfile`, the `compose` job tries
+  the socket proxy. Python and Node are changed by hand, together in `Containerfile`,
+  `ci.yml` and `flake.nix`, and so is the minor version of HAProxy (3.4 and 3.6 get fixes
+  for years, 3.5 does not). Dependabot does not see the `curl` image in
+  `.github/scripts/compose-ports.sh`.
 
 ## Coding conventions
 

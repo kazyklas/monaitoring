@@ -53,7 +53,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the search for secrets reads the whole history
       - uses: cachix/install-nix-action@v31
+      # Passwords, keys and tokens in the history of this commit, with the gitleaks of
+      # flake.lock. Only of this commit: a hit on another branch must not fail every pull
+      # request. --redact keeps the value out of this public log. What to do on a hit:
+      # AGENTS.md, "Secrets".
+      - run: >-
+          nix run --inputs-from . nixpkgs#gitleaks --
+          git --redact --no-banner --verbose --log-opts="--full-history HEAD"
       # Fails when frontend/package-lock.json changed without updating npmDepsHash in
       # nix/package.nix (nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json).
       - run: nix build .#monaitoring -L

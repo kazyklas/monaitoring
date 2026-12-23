@@ -387,7 +387,7 @@ monaitoring reads everything on the host, so it is built to be unable to change 
 - **App tokens.** Random per app (at least 16 characters), stored hashed; an app can only post events, not read anything. Each app has a severity cap, a rate limit and a size limit on its events.
 - **The hook has its own token.** `OnFailure` reports are authenticated with a token that monaitoring creates in its state directory (mode 0600); the report unit reads the file as the same user. Not through `LoadCredential=`: inside a system container, older systemd versions give the unit an empty folder. Being able to reach the port is never enough, whether or not the caller is local.
 - **Secrets stay out of logs and the API.** Webhook URLs (generic, Slack, Discord, Teams, Splunk On-Call), ntfy topics and notifier tokens are secrets (a webhook URL is a password; each can be read from a `*_file` at send time), so error text, log lines and API responses carry status codes, exception names and the service's own reason with configured secrets, URLs and token-like strings removed, and request logging by the HTTP client is turned off.
-- **Supply chain.** Pinned dependencies, signed container images, reproducible Nix build.
+- **Supply chain.** Pinned dependencies, signed container images, reproducible Nix build. Dependabot proposes updates once a month, and CI searches the history for secrets.
 
 ## Packaging and deployment
 
