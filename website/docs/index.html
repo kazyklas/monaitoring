@@ -255,7 +255,7 @@ services.monaitoring = {
   extraGroups = [ "podman" ];        # to read the container API socket
   path = [ pkgs.claude-code ];       # for the claude-code provider
   # The repository this host is built from, as context for the model.
-  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/beast"; };
+  nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
   environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
 };</pre>
           </div>
@@ -284,7 +284,7 @@ services.monaitoring = {
                 <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section; git comes with the package). With <code>configFile</code>, put the <code>nixos:</code> section in that file instead. See <a href="#nixos-repo">NixOS repository</a>.</td></tr>
                 <tr><td><code>nixosRepo.url</code></td><td>required</td><td><code>https://</code> (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code>. No credentials in the URL.</td></tr>
                 <tr><td><code>nixosRepo.branch</code></td><td><code>null</code></td><td>The branch this host is built from; default: the remote's default branch.</td></tr>
-                <tr><td><code>nixosRepo.path</code></td><td><code>null</code></td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code> (a hint for the model).</td></tr>
+                <tr><td><code>nixosRepo.path</code></td><td><code>null</code></td><td>Where this host's configuration lives, e.g. <code>hosts/myhost</code> (a hint for the model).</td></tr>
                 <tr><td><code>nixosRepo.tokenFile</code></td><td><code>null</code></td><td>Token for a private repository and pull requests. Passed with <code>LoadCredential</code>, so the file may be root-only (agenix).</td></tr>
                 <tr><td><code>nixosRepo.pullRequests</code></td><td><code>false</code></td><td>Let the models open pull requests (merge requests on GitLab) with a proposed fix, one per incident. Needs <code>tokenFile</code>.</td></tr>
                 <tr><td><code>nixosRepo.pullRequestTiers</code></td><td><code>[ 1 2 ]</code></td><td>Which tiers may open them (<code>pr_tiers</code>); <code>[ 2 ]</code> keeps them to tier 2.</td></tr>
@@ -667,7 +667,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>enabled</code></td><td><code>false</code></td><td>Check out the repository and give it to the model as context. Needs <code>git</code> on the service's PATH (the Nix package and the image include it); <code>check-config</code> warns without it.</td></tr>
               <tr><td><code>repo</code></td><td>required when enabled</td><td><code>https://</code> URL (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code> for a repository on this host. Credentials in the URL are rejected.</td></tr>
               <tr><td><code>branch</code></td><td>the remote's default</td><td>The branch this host is built from, and the base of pull requests.</td></tr>
-              <tr><td><code>path</code></td><td>none</td><td>Where this host's configuration lives, e.g. <code>hosts/beast</code>. A hint; the whole repository stays readable.</td></tr>
+              <tr><td><code>path</code></td><td>none</td><td>Where this host's configuration lives, e.g. <code>hosts/myhost</code>. A hint; the whole repository stays readable.</td></tr>
               <tr><td><code>token_file</code></td><td>none</td><td>A token for a private repository and for pull requests, read at use time and redacted everywhere. See the token each forge needs in <a href="#nixos-repo">NixOS repository</a>.</td></tr>
               <tr><td><code>pr_enabled</code></td><td><code>false</code></td><td>Let the models of the tiers in <code>pr_tiers</code> open a pull request (a merge request on GitLab) with a proposed fix. Needs <code>token_file</code>, an <code>https://</code> URL and a known forge.</td></tr>
               <tr><td><code>pr_tiers</code></td><td><code>[1, 2]</code></td><td>Which tiers may propose a fix, each with its fallbacks: <code>1</code> (<code>models.default</code>), <code>2</code> (<code>models.escalation</code>). <code>[2]</code> keeps pull requests to tier 2. A listed tier whose models all have <code>tools: false</code> cannot propose; config validation warns.</td></tr>
@@ -680,7 +680,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
 <div class="code"><pre data-lang="yaml">nixos:
   enabled: true
   repo: https://github.com/me/nixos-config
-  path: hosts/beast
+  path: hosts/myhost
   token_file: /etc/monaitoring/github-token   # private repository / pull requests
   pr_enabled: true
   # pr_tiers: [2]                             # default [1, 2]: every tier may open one</pre></div>
@@ -1042,7 +1042,7 @@ services.monaitoring = {
 <div class="code"><pre data-lang="nix">services.monaitoring.nixosRepo = {
   enable = true;
   url = "https://github.com/me/nixos-config";
-  path = "hosts/beast";
+  path = "hosts/myhost";
   tokenFile = config.age.secrets.monaitoring-github.path;   # private repos / pull requests
   pullRequests = true;
   # pullRequestTiers = [ 2 ];   # default [ 1 2 ]: every tier may open one
@@ -1529,7 +1529,7 @@ npm run dev                               # hot reload; proxies /api to :9130</p
           </div>
           <ul>
             <li>Read <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a> first: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key updates these docs, the landing page and the example config in the same pull request; the README only changes when its quick start, feature list, docs links or status change.</li>
-            <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/monaitoring%20AI%20monitoring%20for%20Linux%20hosts%20%E2%80%94%20design%20doc.md">design doc</a>.</li>
+            <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/docs/design.md">design doc</a>.</li>
             <li>This website lives in <code>website/</code> (plain HTML/CSS/JS, no build step; preview with <code>uv run python -m http.server -d website</code>) and deploys to Azure Static Web Apps on every push to <code>main</code> that touches <code>website/</code>; pull requests get a preview URL.</li>
             <li>Releases: a <code>v*</code> tag builds the wheel with the dashboard, publishes to PyPI and pushes the container image to GHCR.</li>
           </ul>

@@ -92,10 +92,10 @@ def test_redaction_keeps_ordinary_logs() -> None:
 
 def test_repeated_lines_fold_ignoring_timestamp_and_pid() -> None:
     lines = [
-        "2026-12-22T11:42:01+0100 beast finance[100]: Name or service not known",
-        "2026-12-22T11:42:31+0100 beast finance[101]: Name or service not known",
-        "2026-12-22T11:43:01+0100 beast finance[102]: sync aborted",
-        "2026-12-22T11:43:31+0100 beast finance[103]: Name or service not known",
+        "2026-12-22T11:42:01+0100 myhost finance[100]: Name or service not known",
+        "2026-12-22T11:42:31+0100 myhost finance[101]: Name or service not known",
+        "2026-12-22T11:43:01+0100 myhost finance[102]: sync aborted",
+        "2026-12-22T11:43:31+0100 myhost finance[103]: Name or service not known",
     ]
     folded = fold_repeats(lines)
     assert len(folded) == 2

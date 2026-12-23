@@ -1,6 +1,6 @@
 # monaitoring with Podman or Docker: `podman compose up -d` (or `docker compose up -d`).
 #
-# Two rules (see the design doc, "Container: what to mount"):
+# Two rules (see docs/design.md, "Container: what to mount"):
 # - host networking, or DNS checks test the container's resolver and loopback services
 #   are unreachable;
 # - never mount the Podman/Docker socket writable: it is root on the host. Use the

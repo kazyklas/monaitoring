@@ -593,7 +593,7 @@ class NixosConfig(_Section):
     # repository on this host. Credentials never go in the URL: use token_file.
     repo: str | None = Field(default=None, max_length=500)
     branch: str | None = None  # default: the remote's default branch
-    # Where this host's configuration lives in the repository, e.g. hosts/beast. A hint for
+    # Where this host's configuration lives in the repository, e.g. hosts/myhost. A hint for
     # the model; the whole repository stays readable (shared modules live elsewhere).
     path: str | None = Field(default=None, max_length=300)
     # A token for a private repository and for pull requests, read at use time. GitHub: a

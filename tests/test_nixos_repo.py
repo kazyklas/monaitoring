@@ -62,11 +62,12 @@ def git(*args: str, cwd: Path) -> str:
 def remote(tmp_path: Path) -> Path:
     """A bare repository with a small flake-style configuration on `main`."""
     src = tmp_path / "src"
-    (src / "hosts" / "beast").mkdir(parents=True)
+    (src / "hosts" / "myhost").mkdir(parents=True)
     (src / "modules").mkdir()
     (src / "flake.nix").write_text("{ outputs = { ... }: { }; }\n")
-    (src / "hosts" / "beast" / "default.nix").write_text(
-        '{ ... }:\n{\n  imports = [ ../../modules/web.nix ];\n  networking.hostName = "beast";\n}\n'
+    (src / "hosts" / "myhost" / "default.nix").write_text(
+        "{ ... }:\n{\n  imports = [ ../../modules/web.nix ];\n"
+        '  networking.hostName = "myhost";\n}\n'
     )
     (src / "modules" / "web.nix").write_text(
         '{ ... }:\n{\n  services.nginx.enable = true;\n  services.nginx.virtualHosts."x".root = '
@@ -98,11 +99,11 @@ def make_repo(
             repo=url,
             pr_enabled=True,
             token_file=token_file,
-            path="hosts/beast",
+            path="hosts/myhost",
             **cfg,
         )
     else:
-        nixos = NixosConfig(enabled=True, repo=f"file://{remote}", path="hosts/beast", **cfg)
+        nixos = NixosConfig(enabled=True, repo=f"file://{remote}", path="hosts/myhost", **cfg)
     http = httpx.AsyncClient(
         transport=httpx.MockTransport(handler or (lambda r: httpx.Response(500)))
     )
@@ -113,7 +114,7 @@ def make_repo(
         state,
         http,
         lambda: Redactor([("SECRET", SECRET), ("gh-token", TOKEN)]),
-        host="beast",
+        host="myhost",
     )
     repo.repo = f"file://{remote}"  # git talks to the local remote; the API URL stays GitHub
     return repo
@@ -234,7 +235,7 @@ async def test_fetch_and_read(tmp_path: Path, remote: Path) -> None:
     assert await repo.refresh()
     assert repo.base_branch == "main" and repo.commit and repo.error is None
     files = repo.list_files()
-    assert "hosts/beast/default.nix" in files and "modules/web.nix" in files
+    assert "hosts/myhost/default.nix" in files and "modules/web.nix" in files
     assert ".git" not in files
     text = repo.read_file("modules/web.nix", 3, 1)
     assert "services.nginx.enable = true;" in text and "of 6" in text
@@ -297,7 +298,7 @@ async def test_context_shows_how_the_affected_service_is_configured(
     repo = make_repo(tmp_path, remote)
     await repo.refresh()
     ctx = repo.context(["nginx.service", "getty@tty1.service"])
-    assert "this host's configuration: hosts/beast" in ctx
+    assert "this host's configuration: hosts/myhost" in ctx
     assert "modules/web.nix:3: services.nginx.enable = true;" in ctx
 
 
@@ -357,7 +358,7 @@ async def test_propose_fix_pushes_a_branch_and_opens_a_pull_request(
 
     # The default branch is untouched; the fix is on its own branch.
     assert git("rev-parse", "main", cwd=remote) == main_before
-    branch = "monaitoring/beast/incident-7"
+    branch = "monaitoring/myhost/incident-7"
     content = git("show", f"{branch}:modules/web.nix", cwd=remote)
     assert "pkgs.nginxStable" in content and "nginxMainline" not in content
     log = git("log", "-1", "--format=%an%n%B", branch, cwd=remote)
@@ -424,17 +425,17 @@ async def test_new_files_and_passwordfile_options_are_fine(tmp_path: Path, remot
     ]
     assert (await repo.propose_fix(4, "add extra", "", edits)).endswith("/pull/9")
     assert "passwordFile" in git(
-        "show", "monaitoring/beast/incident-4:modules/extra.nix", cwd=remote
+        "show", "monaitoring/myhost/incident-4:modules/extra.nix", cwd=remote
     )
 
 
 async def test_existing_branch_is_never_overwritten(tmp_path: Path, remote: Path) -> None:
     repo = make_repo(tmp_path, remote, pr=True, handler=github([]))
-    git("branch", "monaitoring/beast/incident-5", "main", cwd=remote)
-    before = git("rev-parse", "monaitoring/beast/incident-5", cwd=remote)
+    git("branch", "monaitoring/myhost/incident-5", "main", cwd=remote)
+    before = git("rev-parse", "monaitoring/myhost/incident-5", cwd=remote)
     with pytest.raises(RepoError, match="already exists"):
         await repo.propose_fix(5, "fix", "", [EDIT])
-    assert git("rev-parse", "monaitoring/beast/incident-5", cwd=remote) == before
+    assert git("rev-parse", "monaitoring/myhost/incident-5", cwd=remote) == before
 
 
 async def test_daily_limit(tmp_path: Path, remote: Path) -> None:
@@ -537,7 +538,7 @@ async def test_tier2_diagnosis_reads_the_repo_and_records_the_pull_request(
     d = Diagnoser(cfg, store, provider, provider, toolbox=toolbox(repo))  # type: ignore[arg-type]
     result = await d.diagnose(_incident(store), {"signals": "nginx failed"}, 2, utcnow())
     assert result is not None and result.confidence == 0.8
-    assert "nixos_* tools" in provider.systems[0] and "hosts/beast" in provider.systems[0]
+    assert "nixos_* tools" in provider.systems[0] and "hosts/myhost" in provider.systems[0]
     assert "nixos_propose_fix ONCE" in provider.systems[0]
     rec = store.latest_diagnosis(1)
     assert rec is not None and rec.result is not None
@@ -751,7 +752,7 @@ async def test_settings_and_evidence_through_the_app(tmp_path: Path, remote: Pat
             "nixos": {
                 "enabled": True,
                 "repo": f"file://{remote}",
-                "path": "hosts/beast",
+                "path": "hosts/myhost",
                 "token_file": str(token_file),
             },
         }
@@ -919,7 +920,7 @@ async def test_each_forge_opens_its_request(
     assert str(request.url) == endpoint
     assert request.headers[auth[0]] == auth[1]
     body = json.loads(request.content)
-    branch = "monaitoring/beast/incident-8"
+    branch = "monaitoring/myhost/incident-8"
     assert repo.forge is not None
     if repo.forge.kind == "gitlab":
         assert body["source_branch"] == branch and body["target_branch"] == "main"

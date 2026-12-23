@@ -1,6 +1,6 @@
-# monaitoring: AI monitoring for Linux hosts — design doc
+# monaitoring: design doc
 
-Dec 22, 2026 · @tklas
+This is the plan behind monaitoring and the reasons for it, written in December 2026. For how monaitoring works today, read the [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/).
 
 ## Summary
 
@@ -30,13 +30,13 @@ The missing piece is the explanation, and that is where a language model is usef
 
 ### Example: one day on a real host
 
-The author’s server (see the reference deployment in the appendix) had these incidents on 2026-12-22:
+Three problems on one home server show what is missing:
 
-| Time | What the user saw | Actual cause | What monaitoring should have said |
-| --- | --- | --- | --- |
-| 11:42 | A finance app’s bank sync failed: `Name or service not known` | The home router’s DNS forwarder mangles every EDNS0 reply; glibc rejects it | DNS fails for all names via the router; public resolvers work; the finance app, Nix and curl are affected |
-| Morning | Some websites “not working” | Same router DNS bug | Same incident, not a new one |
-| Dec 13 | The PC suspended on its own | A wireless keyboard’s dongle sends KEY\_POWER when the keyboard sleeps | `Power key pressed short` from the keyboard’s input device, right before suspend |
+| What the user saw | Actual cause | What monaitoring should have said |
+| --- | --- | --- |
+| A finance app’s bank sync failed: `Name or service not known` | The home router’s DNS forwarder mangles every EDNS0 reply; glibc rejects it | DNS fails for all names via the router; public resolvers work; the finance app, Nix and curl are affected |
+| Some websites “not working” | Same router DNS bug | Same incident, not a new one |
+| The PC suspended on its own | A wireless keyboard’s dongle sends KEY\_POWER when the keyboard sleeps | `Power key pressed short` from the keyboard’s input device, right before suspend |
 
 The first two are one root cause showing up in several places. Correlating symptoms like that is the main job an AI does better than a plain alert.
 
@@ -185,7 +185,7 @@ One tool writes, and never to the host: with `nixos.pr_enabled`, every tier in `
 ```json
 {
   "summary": "Bank sync fails because DNS lookups fail",
-  "probable_cause": "Router 10.0.0.138 returns malformed EDNS0 replies; glibc rejects them",
+  "probable_cause": "Router 192.0.2.1 returns malformed EDNS0 replies; glibc rejects them",
   "confidence": 0.85,
   "severity": "major",
   "evidence": [{"source": "dns_check", "quote": "malformed message packet"}],
@@ -260,24 +260,15 @@ The dashboard answers one question at a glance: is anything wrong right now, and
 + SERVICES
 + home
 + jellyfin
-+ seerr
-+ radarr
-+ sonarr
-+ bazarr
-+ prowlarr
-+ qbittorrent
-+ cleanuparr
-+ beszel
-+ llama
++ immich
++ nextcloud
++ paperless
++ vaultwarden
++ gitea
++ grafana
++ postgres
 + ollama
-+ comfyui
-+ image-gen
-+ hermes
-+ hermes-api
 + finance
-+ coach
-+ argb
-+ myspeed
 + Each tile: status dot, response time, 24 h uptime bar.
 + OPEN INCIDENTS
 + finance · major · DNS lookups fail via router · since 11:42 · confidence 0.85
@@ -428,6 +419,8 @@ Optional sections: `server` (listen address, port, state directory, extra allowe
 
 ## Milestones
 
+All five are done.
+
 *Diagram: Useful after the first phase; each later phase adds a layer (rollout · 5 phases, 2 gates, not to scale)*
 
 + M0
@@ -462,7 +455,7 @@ Optional sections: `server` (listen address, port, state directory, extra allowe
   + outside heartbeat
 + gate: passes replayed incidents · gate: redaction tests pass
 
-M0 alone already ends the “found out by accident” problem, so it ships first and runs silently on the reference host for two weeks to tune defaults. M1’s gate is a test set of real incidents replayed from saved evidence, starting with the router DNS case from the Context section. M2 can start once M1’s API exists. Tier 2 goes live only once redaction is tested against real secret files. The repository is developed in the open from M0; the first tagged release with images and packages comes at M4. No dates are set yet.
+M0 alone already ends the “found out by accident” problem, so it ships first and runs silently on a real host for two weeks to tune defaults. M1’s gate is a test set of real incidents replayed from saved evidence, starting with the router DNS case from the Context section. M2 can start once M1’s API exists. Tier 2 goes live only once redaction is tested against real secret files. The repository is developed in the open from M0; the first tagged release with images and packages comes at M4. No dates are set yet.
 
 ## Alternatives, risks and open questions
 
@@ -480,7 +473,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 
 | Risk | Mitigation |
 | --- | --- |
-| Too many notifications, so they get ignored | One incident per watched thing, correlation by cause, the "last word to the user" rule and adaptive recovery hold-down (see N4), flapping folded after the second reopen, mutes; defaults tuned on the reference host before release |
+| Too many notifications, so they get ignored | One incident per watched thing, correlation by cause, the "last word to the user" rule and adaptive recovery hold-down (see N4), flapping folded after the second reopen, mutes; defaults tuned on a real host before release |
 | AI states a wrong cause with confidence | Quote check against the evidence, confidence shown, evidence one tap away; tier 2 for a second opinion |
 | Small local models give weak diagnoses | A published list of tested models with scores on the replay test set; single-pass mode for models without tool calling |
 | Model spend on noise | Tier 2 off by default, daily budget, escalation only on low confidence or critical severity |
@@ -500,7 +493,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | NixOS repository (#6) | Off by default. Read access for every tier; proposing a fix as a pull/merge request on a new branch for review, on GitHub, GitLab or Gitea/Forgejo. Never applied to the host (decided 2026-12-22) |
 | Pull requests from every tier (#15) | With `pr_enabled`, tiers 1 and 2 may both propose (`nixos.pr_tiers`, default `[1, 2]`; `[2]` restores tier-2-only), one request per incident across tiers. Tier 1 on `tools: auto` gets only the `nixos_*` tools then, rather than requiring `tools: true` (decided 2026-12-22) |
 | git for the NixOS repository (#23) | Shipped with the Nix package (`makeWrapperArgs --suffix PATH`) and the image instead of added by the module when it sees `nixos:` in `settings` or `nixosRepo`, which missed `configFile`. A missing git is reported at startup and by `check-config` (decided 2026-12-22) |
-| Container stderr in the journal | Podman's and Docker's journald drivers log all of a container's stderr at priority err, so health-check access logs opened incidents. Container lines count by the level in their text (`detectors.journal.container_stderr: level`, default; `count` and `ignore` too); lines without a level count only if they start a traceback or panic. Measured on beast: 32,726 container "errors" in 7 days became 224 (decided 2026-12-22) |
+| Container stderr in the journal | Podman's and Docker's journald drivers log all of a container's stderr at priority err, so health-check access logs opened incidents. Container lines count by the level in their text (`detectors.journal.container_stderr: level`, default; `count` and `ignore` too); lines without a level count only if they start a traceback or panic. Measured on a host with about 20 services: 32,726 container "errors" in 7 days became 224 (decided 2026-12-22) |
 | Container images | An Images page instead of a package inventory: on NixOS there is no package database and "up to date" means a `flake.lock` bump, while container images have one clear answer per tag. Local data (images, containers, recreate needed) comes over the existing GET-only container API; the registry check is a separate opt-in (`images.registry_check`), a HEAD request for the manifest (plus the tag list for version tags, below), each tag at most every 12 h, compared with *any* local repo digest of the repository so multi-arch indexes match. No incidents: an outdated image is not an outage. Private registries are `unknown` for now (decided 2026-12-22) |
 | Newer versions of pinned images | Most people pin a version tag, which never moves, so the digest check alone says "up to date" forever. With the registry check, a version tag also gets the repository's tag list and the newest version in the same major and in a higher major, shown apart (a new major usually needs a migration; `images.majors: false` hides it). Only tags of the same kind compare (prefix, number of parts, variant with digits masked); pre-releases and non-version tags are skipped. A tag-and-digest pin is checked through its tag (decided 2026-12-22) |
 | Settle after boot and rebuild (#22) | After a host boot (`settle.boot_s`, 900 s) or a NixOS activation (`settle.rebuild_s`, 300 s) incidents open as usual but nothing is sent, nothing is paged and no model runs; at the end one summary (the start-up baseline summary, with the host event as cause) lists only what is still failing, on-call tools get a page per still-failing incident, and their diagnoses start. A boot is the kernel's boot id and `btime`, so a restart of monaitoring alone never starts a quiet period. A rebuild is a change of the `/run/current-system` link (`switch` and `test`; not `boot`, and not a re-activation of the same system), with the `system` profile link as a fallback in containers. Rebuilds get 5 minutes, not 15: a switch restarts only changed units, and a failure that outlasts it is most likely caused by the change, which the user wants to hear about while still at the keyboard. Critical incidents wait too (`notify_critical: false`): right after a boot the main site is usually down for a minute, the page the issue wants gone. Recovery pushes of incidents announced before the event still go out. Boots and rebuilds are stored (`host_events`); incidents opened within `attribute_s` (30 min) are tagged and the tag reaches the evidence and the prompt (decided 2026-12-22) |
@@ -511,29 +504,29 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 
 - [ ] Register `monaitoring.dev` or `.com` (both unregistered on 2026-12-22)? Deferred.
 
-## Appendix: reference deployment (beast)
+## Appendix: an example host
 
-The author’s server is the first deployment and the test bed for defaults. It is configured from a separate NixOS flake, which pulls monaitoring in as a flake input; nothing below is part of the monaitoring code.
+This host is invented. It shows how the parts above fit together.
 
-| Aspect | beast |
+| Aspect | myhost |
 | --- | --- |
-| Host | NixOS desktop, NVIDIA GPU, one 937 GB disk, reachable over Tailscale only |
-| Services | About 20 web services: media stack in Podman (Jellyfin, \*arr apps, qBittorrent), Ollama, llama-server, ComfyUI, an AI agent (Hermes), own apps (finance, coach, lighting) |
-| Discovery | Routes from the Caddy reverse proxy serving `*.home.tkops.cloud` |
-| Tier 1 model | llama-server on `127.0.0.1:8081` (OpenAI-compatible) |
-| Tier 2 model | `claude-code` provider on the owner’s subscription (a `claude setup-token` token, or a login of its own in `claudeConfigDir`) |
-| Notifications | ntfy self-hosted at `ntfy.home.tkops.cloud`; webhook into Hermes’ task board for critical incidents |
-| Dashboard | `https://monaitoring.home.tkops.cloud` through Caddy, Tailscale identity for actions |
-| Install | NixOS module `services.monaitoring` |
+| Host | Debian home server with 20 services, one NVIDIA graphics card and 1 TB of disk |
+| Services | Media, photos, documents and passwords in Docker; Ollama; a finance app |
+| Discovery | Routes from the Traefik reverse proxy that serves `*.home.example.org` |
+| Tier 1 model | Ollama on `127.0.0.1:11434` (OpenAI-compatible) |
+| Tier 2 model | `anthropic` provider with an API key in a file |
+| Notifications | ntfy, self-hosted at `ntfy.home.example.org`; a webhook to Home Assistant for critical incidents |
+| Dashboard | `https://monaitoring.home.example.org` through Traefik, with a login in front for actions |
+| Install | Python package with the systemd unit |
 
 Example site notes for this host:
 
 ```markdown
-- Everything runs on one machine; the LAN is not trusted, only Tailscale.
-- The home router (10.0.0.138) has a DNS forwarder that mangles EDNS0 replies.
-  The host uses 1.1.1.1 / 9.9.9.9 instead. If DNS breaks, check this first.
-- ComfyUI and llama-server share 16 GB of VRAM; llama-server unloads when idle,
-  so a slow first answer after a ComfyUI job is normal.
-- The finance app syncs with Fio bank; its API allows one call per token
-  every 30 s, so "409 Conflict" right after a manual sync is expected.
+- Everything runs on one machine.
+- The home router (192.0.2.1) has a DNS forwarder that breaks EDNS0 replies.
+  The host uses public resolvers instead. If DNS breaks, check this first.
+- The photo app and Ollama share the memory of one graphics card, and Ollama
+  unloads its model when idle, so a slow first answer is normal.
+- The bank of the finance app allows one call every 30 s, so "409 Conflict"
+  right after a manual sync is expected.
 ```
