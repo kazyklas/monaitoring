@@ -211,6 +211,12 @@ async def open_store(
                     log.warning("the database could be opened; starting")
                     store.recovered_at = utcnow()
                 return store, alarm.told if alarm else {}
+            if not handled:
+                # First of all: a stop must work as soon as the log says that we wait, also as
+                # process 1 in a container, where a signal without a handler is ignored.
+                for sig in (signal.SIGTERM, signal.SIGINT):
+                    loop.add_signal_handler(sig, task.cancel)
+                    handled.append(sig)
             if reason != state.write_error:
                 log.error(
                     "cannot open %s: %s; trying again every %.0f s", path, reason, OPEN_RETRY_S
@@ -218,11 +224,6 @@ async def open_store(
             state.write_error, state.write_error_busy = reason, busy
             state.write_error_since = state.write_error_since or utcnow()
             if alarm is None:
-                # A stop must work now, also as process 1 in a container, where a signal
-                # without a handler is ignored.
-                for sig in (signal.SIGTERM, signal.SIGINT):
-                    loop.add_signal_handler(sig, task.cancel)
-                    handled.append(sig)
                 if client is None:
                     client = own = httpx.AsyncClient(timeout=SEND_TIMEOUT_S)
                 alarm = StorageAlarm(

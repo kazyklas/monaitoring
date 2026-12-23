@@ -157,3 +157,35 @@ def test_a_waiting_start_can_be_stopped(tmp_path: Path, sig: signal.Signals) -> 
         finally:
             process.kill()
     assert "Traceback" not in log.read_text()
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_stop_right_after_the_first_line_about_waiting(
+    tmp_path: Path, sig: signal.Signals
+) -> None:
+    (tmp_path / "monaitoring.db").mkdir()
+    config = tmp_path / "config.yaml"
+    config.write_text(f"server:\n  state_dir: {tmp_path}\n")
+    # The stop comes at the very moment the line is written, not some time after it.
+    program = f"""
+import os, sys
+from monaitoring import cli, storage_alarm
+
+write = storage_alarm.log.error
+
+def write_and_stop(*args):
+    write(*args)
+    os.kill(os.getpid(), {int(sig)})
+
+storage_alarm.log.error = write_and_stop
+cli.main(sys.argv[1:])
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", program, "run", "--config", str(config)],
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=60,
+    )
+    assert "trying again" in done.stderr
+    assert done.returncode == 0, done.stderr
+    assert "Traceback" not in done.stderr
