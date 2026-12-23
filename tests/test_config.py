@@ -511,3 +511,11 @@ def test_state_dir_defaults_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
     assert explicit.server.state_dir == Path("/srv/explicit")  # existing databases stay found
     monkeypatch.setenv("MONAITORING_STATE_DIR", "")
     assert Config().server.state_dir == Path("/srv/systemd")
+
+
+def test_the_compose_proxy_socket_is_tried_first_by_default() -> None:
+    assert Config().detectors.containers.sockets == [
+        "/run/proxy/api.sock",
+        "/run/podman/podman.sock",
+        "/var/run/docker.sock",
+    ]

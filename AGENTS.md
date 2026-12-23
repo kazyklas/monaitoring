@@ -92,7 +92,8 @@ uv sync
 ## Build, run and test
 
 Run all of these before you push. CI (`.github/workflows/ci.yml`) runs the same checks on
-Python 3.12 and 3.13, builds the dashboard, and builds the Nix package.
+Python 3.12 and 3.13, builds the dashboard, builds the Nix package, and starts the compose
+file's socket proxy to check it opens no port (`.github/scripts/compose-ports.sh`).
 
 ### Backend
 
@@ -240,6 +241,8 @@ Observed in the code; follow them.
 - Database changes: append a new step to `MIGRATIONS` in `store.py`. Do not edit a step
   that has been released.
 - Optional heavy dependencies (`anthropic`, `apprise`) are extras, imported lazily.
+- A new container API call (`containers.py`) also goes into
+  `packaging/container/socket-proxy.cfg`, or the compose file's proxy refuses it.
 
 ### Tests
 

@@ -24,7 +24,7 @@ from . import __version__, dashboard
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .config import AppConfig, Config, ProbeConfig
-from .containers import ContainerClient
+from .containers import ContainerClient, check_container_api
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
 from .detectors.containers import ContainerDetector
@@ -783,6 +783,9 @@ def create_app(
                 tasks.append(asyncio.create_task(monitor.nixos.refresh_forever()))
             if monitor.images is not None:
                 tasks.append(asyncio.create_task(monitor.images.run_forever()))
+            if config.detectors.containers.enabled or config.images.enabled:
+                sockets = config.detectors.containers.sockets
+                tasks.append(asyncio.create_task(check_container_api(sockets)))
         if db.interrupted_diagnoses():
             log.info("marked diagnoses interrupted by the last restart as failed")
         try:

@@ -41,6 +41,13 @@ jobs:
           name: dashboard
           path: src/monaitoring/web
 
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The compose file must open no port, and its proxy must let only reads through.
+      - run: .github/scripts/compose-ports.sh
+
   nix:
     runs-on: ubuntu-latest
     steps:

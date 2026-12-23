@@ -320,6 +320,19 @@ services.monaitoring = {
           </div>
 
           <h3 id="install-container">Container</h3>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p>
+              <b>Used an earlier <code>compose.yaml</code>? Change it now.</b> It opened port 2375 to the whole network:
+              anybody there could read the settings, passwords and files of your containers. Take the new
+              <code>compose.yaml</code> <em>and</em> <code>socket-proxy.cfg</code>, and run
+              <code>podman compose up -d --force-recreate</code> (with Podman, set <code>CONTAINER_SOCKET</code> first, see below). Then <code>ss -ltn</code> must show no port 2375.
+              If others could reach your machine, also change the passwords your containers get as environment variables.
+              Also edit <code>config.yaml</code>: the old address <code>http://127.0.0.1:2375</code> no longer exists.
+              The current <code>compose.yaml</code> uses a socket file: remove <code>detectors.containers.sockets</code>
+              from <code>config.yaml</code>, or set it to <code>["/run/proxy/api.sock"]</code>.
+            </p>
+          </div>
           <p>
             <code>packaging/container/compose.yaml</code> runs the image with <b>host networking</b> (required: DNS checks
             must use the host's resolver, and probes must reach loopback services), the journal,
@@ -333,6 +346,7 @@ cd monaitoring/packaging/container
 mkdir -p config
 cp ../../examples/monaitoring.yaml config/config.yaml
 export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
+export CONTAINER_SOCKET=/run/podman/podman.sock         # only with Podman
 
 # 1. Edit first: the three blocks at the top. A random ntfy topic:
 podman compose run --rm --no-deps monaitoring gen-token --topic
@@ -353,7 +367,9 @@ curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat 
           <ul>
             <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>.</li>
             <li>Set <code>JOURNAL_GID</code> to the host's <code>systemd-journal</code> group id.</li>
-            <li>The Podman/Docker socket is <b>never</b> mounted into monaitoring: the compose file runs a read-only socket proxy. Point the detector at it with <code>detectors.containers.sockets: ["http://127.0.0.1:2375"]</code>.</li>
+            <li>The Podman/Docker socket is <b>never</b> mounted into monaitoring: the compose file runs a small proxy in front of it. monaitoring finds it without any setting.</li>
+            <li>The proxy opens no port and has no network. It answers on a socket file that only the two containers see. It lets through four reads: the container list, one container's details, its log, and the image list. Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>, next to <code>compose.yaml</code>.</li>
+            <li><code>CONTAINER_SOCKET</code> is the socket the proxy reads. The default is Docker's. Rootful Podman: <code>/run/podman/podman.sock</code>. Rootless Podman: <code>$XDG_RUNTIME_DIR/podman/podman.sock</code>. Podman creates its socket only after <code>systemctl enable --now podman.socket</code> (rootless: add <code>--user</code>). monaitoring does not wait for the proxy: it starts at once and finds the socket within about a minute.</li>
             <li>Recorded changes: also mount <code>/nix/var/nix/profiles</code> or <code>/var/log/apt</code> read-only, whichever your distribution has.</li>
             <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
             <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
@@ -563,7 +579,7 @@ links:
               <tr><td><code>container_stderr</code></td><td><code>level</code></td><td>Podman's and Docker's journald log drivers log a container's whole stderr at priority err. <code>level</code>: count a container line only if its own level is error or worse (<code>ERROR</code>, <code>FATAL:</code>, <code>level=error</code>, <code>"level":"error"</code>, ...) or it starts a traceback or panic; <code>count</code>: every line; <code>ignore</code>: none. <code>patterns</code> apply in every mode.</td></tr>
               <tr><td><code>quiet_s</code></td><td><code>900</code></td><td>The incident clears after this long without errors.</td></tr>
               <tr><td colspan="3"><b>detectors.containers</b></td></tr>
-              <tr><td><code>sockets</code></td><td><code>/run/podman/podman.sock</code>, <code>/var/run/docker.sock</code></td><td>Docker-compatible APIs. The first usable one is used; an <code>http(s)</code> URL is used as-is (a read-only proxy). While there is none, monaitoring looks again at each check (at most every 30 s), so an engine that starts later is found. A socket that answered once is kept. One that never answered is given up after 3 failed checks, if another one in the list is usable. See <a href="#detectors">Detectors</a>.</td></tr>
+              <tr><td><code>sockets</code></td><td><code>/run/proxy/api.sock</code>, <code>/run/podman/podman.sock</code>, <code>/var/run/docker.sock</code></td><td>Docker-compatible APIs (the first is the proxy of the compose file). The first usable one is used; an <code>http(s)</code> URL is used as-is (a read-only proxy). While there is none, monaitoring looks again at each check (at most every 30 s), so an engine that starts later is found. A socket that answered once is kept. One that never answered is given up after 3 failed checks, if another one in the list is usable. See <a href="#detectors">Detectors</a>.</td></tr>
               <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> (<code>600</code>) that count as a crash loop.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Container names to skip (fnmatch patterns).</td></tr>
               <tr><td colspan="3"><b>detectors.resources</b></td></tr>
@@ -585,7 +601,7 @@ links:
   journal:    { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
   resources:  { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
   network:    { vpn_interfaces: [tailscale0] }
-  containers: { sockets: ["http://127.0.0.1:2375"], ignore: ["*-backup"] }
+  containers: { sockets: ["/run/podman/podman.sock"], ignore: ["*-backup"] }
   tls:        { warn_days: 14 }
   probes:     { enabled: true, interval_s: 60 }</pre></div>
 
@@ -837,8 +853,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             Neither status opens an incident: an outdated image is not an outage. They show on the Images page (with filters for newer images, newer versions, recreate needed and in use), in a card on
             the overview, through <code>GET /api/images</code> (<code>newer</code> and <code>newer_major</code> per image) and as the
             metrics <code>monaitoring_images</code>, <code>monaitoring_images_newer_version</code> and
-            <code>monaitoring_containers_recreate_needed</code>. With a socket proxy, set <code>IMAGES=1</code> next to
-            <code>CONTAINERS=1</code>. Private registries show as <code>unknown</code> for now.
+            <code>monaitoring_containers_recreate_needed</code>. A socket proxy must allow the image list
+            (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>; the compose file's proxy allows it). Private registries show as <code>unknown</code> for now.
           </p>
 
           <h2 id="alerts">How alerts behave</h2>
@@ -1542,6 +1558,7 @@ auth:
             <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. Host headers are checked to defeat DNS rebinding.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
+            <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
             <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
             <li><b>Secrets stay secret.</b> Redaction before storage, display and prompts; notifier and heartbeat URLs are never logged; config warnings if the file is world-readable.</li>
           </ul>
@@ -1558,10 +1575,14 @@ auth:
           <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
           <h4>Containers are not watched</h4>
           <p>Look at <b>Containers</b> on the Settings page. "no socket found": the engine is not running, or its socket is elsewhere; set <code>detectors.containers.sockets</code>. "no permission": the service may not use the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy. "does not answer": something is there, but the list of containers cannot be read; the reason is in brackets (HTTP 403: a socket proxy needs <code>CONTAINERS=1</code>). With the default settings a new socket is found within about a minute; no restart is needed. A new group membership does need a restart.</p>
+          <p>With the compose file no setting is needed. Check that the proxy runs (<code>podman compose ps</code>); with Podman, set <code>CONTAINER_SOCKET</code> (see <a href="#install-container">Container</a>). Once the proxy runs, monaitoring finds it within about a minute.</p>
+          <p>The log says "containers are not watched: no container API answers": your <code>config.yaml</code> still has an address such as <code>http://127.0.0.1:2375</code> where nothing answers. The current <code>compose.yaml</code> uses a socket file: remove <code>detectors.containers.sockets</code> from <code>config.yaml</code>, or set it to <code>["/run/proxy/api.sock"]</code>.</p>
           <h4>Docker starts again after you stopped it</h4>
           <p>With socket activation, any request to <code>docker.socket</code> starts Docker, also a read by monaitoring. Stop both: <code>systemctl stop docker.socket docker.service</code>. Podman works the same way with <code>podman.socket</code>.</p>
+          <h4>The log says "the container API on port ... also answers on ..."</h4>
+          <p>Others on your network can probably read the settings and passwords of your containers. If it is the proxy of an earlier <code>compose.yaml</code>, see <a href="#install-container">Container</a>. For your own proxy, let it listen on <code>127.0.0.1</code> only, or better on a socket file. <code>docker-socket-proxy</code> ignores <code>LISTEN_IP</code>; its setting is <code>BIND_CONFIG: "127.0.0.1:2375"</code>.</p>
           <h4>The Images page says "refused the image list (HTTP 403)"</h4>
-          <p>A socket proxy in front of the container API needs <code>IMAGES=1</code> next to <code>CONTAINERS=1</code> (see <code>packaging/container/compose.yaml</code>).</p>
+          <p>Your socket proxy must allow <code>GET /images/json</code>. With <code>docker-socket-proxy</code> set <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>. The compose file's proxy allows it already.</p>
           <h4>Every image shows "unchecked" or "unknown"</h4>
           <p><code>unchecked</code>: set <code>images.registry_check: true</code>; checks then run 20 per pass every <code>interval_s</code>. <code>unknown</code>: the reason is under the status; a private image needs credentials, which are not supported yet.</p>
           <h4>A service has no link, or the wrong scheme</h4>

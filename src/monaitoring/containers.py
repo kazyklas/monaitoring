@@ -1,16 +1,20 @@
 """Podman and Docker, read-only, through their Docker-compatible HTTP API.
 
 monaitoring only ever sends GET requests. Mount the socket read-only, or better, put a
-read-only socket proxy (e.g. tecnativa/docker-socket-proxy with only CONTAINERS=1, and
-IMAGES=1 for the Images page) in front and point `detectors.containers.sockets` at its
-http:// URL: a writable Docker socket is root on the host.
+read-only socket proxy in front and point `detectors.containers.sockets` at it: a writable
+Docker socket is root on the host. The compose file's proxy (packaging/container/
+socket-proxy.cfg) answers on a socket file and lets through only the four GETs used here.
+A proxy on a TCP port must not be reachable from the network; `check_container_api` checks.
 """
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 import os
 import re
+import socket
 import stat
 import struct
 import time
@@ -75,6 +79,125 @@ def _without_userinfo(url: str) -> str:
     """A proxy URL as it may be shown and logged: a user and password in it are secrets."""
     parts = urlsplit(url)
     return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[-1]))
+
+
+def own_addresses(proc: Path = Path("/proc")) -> list[str]:
+    """This machine's addresses without loopback and link-local ones. With host networking,
+    as in the compose file, a container sees the host's. A line it cannot read is skipped."""
+
+    def lines(name: str) -> list[str]:
+        try:
+            return (proc / "net" / name).read_text(errors="replace").splitlines()
+        except OSError:
+            return []
+
+    found: list[str] = []
+    last = ""
+    for line in lines("fib_trie"):
+        words = line.split()
+        if words[:1] == ["|--"]:
+            try:
+                last = str(ipaddress.IPv4Address(words[1]))
+            except (IndexError, ValueError):
+                last = ""
+        elif words == ["/32", "host", "LOCAL"] and last and not last.startswith("127."):
+            found.append(last)
+    for line in lines("if_inet6"):
+        words = line.split()
+        try:
+            if words[3] == "00":  # global scope (unique local addresses too)
+                found.append(str(ipaddress.IPv6Address(int(words[0], 16))))
+        except (IndexError, ValueError):
+            continue
+    return list(dict.fromkeys(found))
+
+
+async def _resolve(host: str) -> list[str]:
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return []
+    return [str(info[4][0]) for info in infos]
+
+
+def _is_loopback(ip: str) -> bool:
+    address = ipaddress.ip_address(ip)
+    return address.is_loopback or address.is_unspecified  # 0.0.0.0 connects to this machine
+
+
+async def check_container_api(
+    sockets: list[str],
+    addresses: list[str] | None = None,
+    attempts: int = 6,
+    wait_s: float = 10,
+) -> None:
+    """The start check of the `http://` entries. It only warns, and it never raises: the app
+    awaits its tasks at shutdown."""
+    try:
+        await _check_container_api(sockets, addresses, attempts, wait_s)
+    except Exception:
+        log.warning("the start check of the container API failed", exc_info=True)
+
+
+async def _check_container_api(
+    sockets: list[str], addresses: list[str] | None, attempts: int, wait_s: float
+) -> None:
+    """Two warnings. A container API on this machine that also answers on a network address:
+    the details of a container hold its environment variables, so passwords. And only
+    loopback addresses that do not answer: nothing is watched then, silently. https:// is
+    left out (such an API asks for a client certificate)."""
+    addresses = own_addresses() if addresses is None else addresses
+    silent: list[str] = []
+    # trust_env=False: an HTTP_PROXY must not answer in place of the address.
+    async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
+
+        async def status(url: httpx.URL) -> int:
+            async with client.stream("GET", url) as resp:  # the status is all we need
+                return resp.status_code
+
+        for configured in sockets:
+            if not configured.startswith("http://"):
+                continue
+            try:
+                url = httpx.URL(configured.rstrip("/") + "/containers/json")
+            except httpx.InvalidURL:
+                continue
+            ips = await _resolve(url.host)
+            loopback = bool(ips) and all(_is_loopback(ip) for ip in ips)
+            if not loopback and not any(ip in addresses for ip in ips):
+                continue  # another machine
+            # The proxy may start after monaitoring: wait until it answers where configured.
+            answered = False
+            for attempt in range(attempts):
+                try:
+                    await status(url)
+                    answered = True
+                    break
+                except httpx.HTTPError:
+                    if attempt + 1 < attempts:
+                        await asyncio.sleep(wait_s)
+            if loopback and not answered:
+                silent.append(f"{url.host}:{url.port or 80}")  # no URL: it may hold a password
+            results = await asyncio.gather(
+                *(status(url.copy_with(host=a)) for a in addresses), return_exceptions=True
+            )
+            open_on = [a for a, code in zip(addresses, results, strict=True) if code == 200]
+            if open_on:
+                log.warning(
+                    "the container API on port %s also answers on %s: others on the network "
+                    "can read the settings and passwords of your containers, unless a firewall "
+                    "stops them. Let it listen on 127.0.0.1 only, or on a socket file (see "
+                    "packaging/container/compose.yaml)",
+                    url.port or 80,
+                    ", ".join(open_on),
+                )
+    if sockets and len(silent) == len(sockets):
+        log.warning(
+            "containers are not watched: no container API answers on %s. The current "
+            "compose.yaml uses a socket file: remove detectors.containers.sockets from "
+            'config.yaml, or set it to ["/run/proxy/api.sock"]',
+            ", ".join(silent),
+        )
 
 
 class ContainerClient:

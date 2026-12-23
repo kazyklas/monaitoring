@@ -12,13 +12,17 @@ services:
     restart: unless-stopped
     # Read the journal and talk to systemd over D-Bus as the host's systemd-journal group.
     # Find its id with: getent group systemd-journal
-    group_add: ["${JOURNAL_GID:-190}"]
+    # 9130 is the group of the socket proxy's socket file.
+    group_add: ["${JOURNAL_GID:-190}", "9130"]
+    # No depends_on: monaitoring finds the proxy's socket when it appears, and it must also
+    # start when the proxy fails. No containers beats no monitoring.
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     volumes:
       - ./config:/config:ro                      # config.yaml, site-notes.md, themes/
       - monaitoring-data:/data                   # state: one SQLite file
+      - proxy:/run/proxy:ro                      # the socket proxy's socket file
       - /var/log/journal:/var/log/journal:ro
       - /run/log/journal:/run/log/journal:ro
       - /etc/machine-id:/etc/machine-id:ro
@@ -53,22 +57,31 @@ services:
     # and a read-only bind mount of ~/.claude/.credentials.json as the seed (README).
     # tmpfs: [/tmp]          # Docker: the CLI needs a writable /tmp on a read-only root
 
-  # Read-only container API for the containers detector and the Images page. In config.yaml:
-  #   detectors: { containers: { sockets: ["http://127.0.0.1:2375"] } }
+  # Read-only container API for the containers detector and the Images page. It opens no
+  # port: it answers on a socket file that only these two containers see. monaitoring finds
+  # it without any setting. What it lets through is in socket-proxy.cfg.
+  # With Podman: export CONTAINER_SOCKET=/run/podman/podman.sock
   socket-proxy:
-    image: ghcr.io/tecnativa/docker-socket-proxy:latest
-    network_mode: host
+    image: docker.io/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
     restart: unless-stopped
-    environment:
-      CONTAINERS: 1
-      IMAGES: 1            # the Images page (images.enabled)
-      POST: 0
-      LISTEN_IP: 127.0.0.1
+    network_mode: none
+    user: "0:0"            # the container socket belongs to root
+    group_add: ["9130"]    # lets the proxy give its socket file to this group
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro   # Podman: /run/podman/podman.sock
+      - ./socket-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+      - proxy:/run/proxy
+      - ${CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+    healthcheck:           # so that `compose ps` shows whether the proxy works
+      test: ["CMD", "test", "-S", "/run/proxy/api.sock"]
+      interval: 2s
+      retries: 15
 
 volumes:
   monaitoring-data:
+  proxy:
 
 # secrets:                 # the Claude login, see above
 #   claude-credentials:

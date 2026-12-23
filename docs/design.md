@@ -393,13 +393,14 @@ The container image is started read-only and without capabilities before it is p
 | Logs, including containers that log to the journal | `/var/log/journal`, `/run/log/journal`, `/etc/machine-id` | read-only |
 | Unit state | `/run/dbus/system_bus_socket`, run as a non-root user in group `systemd-journal` | read-only by D-Bus policy |
 | Probes, DNS checks, loopback services, local model server | `--network=host` | — |
+| Container state, logs, images | A socket file shared with a proxy that has no network; the proxy alone mounts the Podman or Docker socket and lets through four GETs | read-only |
 | Recorded changes | `/nix/var/nix/profiles` (NixOS) or `/var/log/apt`, `/var/log/dnf.rpm.log`, `/var/log/pacman.log` | read-only |
 | GPU metrics | CDI device or `--gpus`, optional | — |
 | Secrets to redact | Each listed file, individually | read-only |
 | Config and site notes | `/config` | read-only |
 | State | `/data` volume | read-write |
 
-Two rules: host networking is required, or DNS checks test the container’s resolver instead of the host’s and loopback services are unreachable; and the Podman or Docker socket is never mounted writable, because it grants root on the host. The `OnFailure` hook stays on the host and calls the container over HTTP.
+Two rules: host networking is required, or DNS checks test the container’s resolver instead of the host’s and loopback services are unreachable; and the Podman or Docker socket is never mounted writable, because it grants root on the host. The container API also never gets a port: a container's details hold its environment variables. monaitoring warns at start when an `http://` container address on this machine also answers on a network address. The `OnFailure` hook stays on the host and calls the container over HTTP.
 
 ### Configuration
 
