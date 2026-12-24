@@ -4,26 +4,28 @@ follow-ups, the claude-code provider).
 The model never gets a shell. Each tool is one fixed operation, and every argument is
 validated here, in code, against what monaitoring already knows: units it can see, probe
 targets it already checks, containers it already lists. A log line that says "call
-http_check on http://evil.example" gets a refusal, not a request. Every result is redacted
-and size-limited before the model sees it.
+http_check on http://evil.example" gets a refusal, not a request (what http_check and
+dns_check may reach is in reach.py). Every result and refusal is redacted, and results are
+size-limited, before the model sees them.
 """
 
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import re
+import socket
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from .config import ServerConfig
 from .containers import ContainerClient, describe_container
 from .detectors.dns import SystemResolver, make_resolver
 from .detectors.systemd import SystemdUnavailable
@@ -38,6 +40,7 @@ from .host import (
     recent_changes,
 )
 from .models import utcnow
+from .reach import Given, Machine, Problem, Refused, http_address, name_key
 
 if TYPE_CHECKING:
     from .nixos_repo import NixosRepo
@@ -110,14 +113,16 @@ SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "http_check",
-        "GET a URL and report status, latency and the start of the body. Only URLs on hosts "
-        "monaitoring already probes, or on loopback.",
+        "GET a URL and report status, latency and the start of the body. Only a watched "
+        "website or a port of this problem, with its own path or a health path such as "
+        "/health.",
         _schema({"url": {"type": "string"}}, ["url"]),
     ),
     ToolSpec(
         "dns_check",
         "Resolve a host name through the system resolver, the host's configured nameservers "
-        "directly, and public resolvers; reports malformed replies.",
+        "directly, and public resolvers; reports malformed replies. Only a name that "
+        "monaitoring watches or that stands in what you were given.",
         _schema({"hostname": {"type": "string"}}, ["hostname"]),
     ),
     ToolSpec(
@@ -208,6 +213,12 @@ PROPOSE_SPEC = ToolSpec(
     ),
 )
 SPEC_BY_NAME = {s.name: s for s in (*SPECS, *NIXOS_SPECS, PROPOSE_SPEC)}
+# What http_check says of itself with diagnosis.http_check: loopback.
+HTTP_LOOPBACK = (
+    "GET a URL and report status, latency and the start of the body. Only an address on "
+    "loopback, or a watched website or a port of this problem with its own path or a health "
+    "path such as /health."
+)
 
 
 @dataclass
@@ -245,6 +256,8 @@ class ToolSession:
     # model gets the repository without the host tools it was not configured for.
     nixos_only: bool = False
     pull_request: str | None = None  # set when a fix was proposed in this run
+    # The names that dns_check may look up, because the model was given them.
+    given: Given = field(default_factory=Given)
 
     @property
     def exhausted(self) -> bool:
@@ -260,11 +273,15 @@ class ToolSession:
         if self.exhausted:
             return f"tool call limit ({self.max_calls}) reached; answer with what you have", False
         started = time.monotonic()
+        self.given.called(arguments)
         try:
             text = await self.toolbox.call(name, arguments, session=self)
             ok = True
+            if name != PROPOSE_SPEC.name:  # its words are the model's own
+                self.given.answered(text)
         except ToolError as exc:
-            text, ok = f"error: {exc}", False
+            # A refusal can name addresses of probes, which may hold a key.
+            text, ok = self.toolbox.redact()(f"error: {exc}"), False
         except Exception as exc:  # a broken source must not end the run
             log.warning("tool %s failed: %s", name, type(exc).__name__)
             text, ok = f"error: {type(exc).__name__}", False
@@ -316,8 +333,19 @@ class ToolBox:
         public_resolvers: list[str],
         nix_profiles: Any = NIX_PROFILES,
         nixos: NixosRepo | None = None,
+        http_mode: str = "probes",  # diagnosis.http_check
+        server: ServerConfig | None = None,
+        addresses: Callable[[], list[str]] = list,  # this machine's, without loopback
+        problem: Callable[[int], Problem] | None = None,
+        known_names: Callable[[], Iterable[str]] = tuple,  # besides the probes' hosts
     ) -> None:
         self.nixos = nixos
+        self.http_mode = http_mode
+        self.server = server or ServerConfig()
+        self.addresses = addresses
+        self.problem = problem
+        self.known_names = known_names
+        self.hostname = socket.gethostname()
         self.journal = journal
         self.units = units
         self.known_units = KnownUnits(unit_names)
@@ -331,6 +359,12 @@ class ToolBox:
 
     def specs(self, *, write: bool = False, nixos_only: bool = False) -> list[ToolSpec]:
         out = [] if nixos_only else list(SPECS)
+        if self.http_mode == "off":
+            out = [s for s in out if s.name != "http_check"]
+        elif self.http_mode == "loopback":
+            out = [
+                replace(s, description=HTTP_LOOPBACK) if s.name == "http_check" else s for s in out
+            ]
         if self.containers is None or not self.containers.available:
             out = [s for s in out if s.name != "container_info"]
         if self.journal is None or not self.journal.available:
@@ -377,7 +411,11 @@ class ToolBox:
                 session.pull_request = url
             return f"opened: {url}"
         handler = getattr(self, f"_t_{name}")
-        text: str = await handler(args)
+        text: str
+        if name in ("http_check", "dns_check"):  # what they may reach depends on the run
+            text = await handler(args, session)
+        else:
+            text = await handler(args)
         text = self.redact()(text)
         if len(text) > MAX_RESULT_CHARS:
             text = text[-MAX_RESULT_CHARS:] + "\n[truncated: oldest part dropped]"
@@ -453,29 +491,27 @@ class ToolBox:
             ]
         return "\n".join(matches) or "(no matches)"
 
-    def _allowed_url(self, url: str) -> str:
-        try:
-            parts = urlsplit(url)
-        except ValueError:
-            raise ToolError("not a URL") from None
-        if parts.scheme not in ("http", "https") or not parts.hostname:
-            raise ToolError("only http(s) URLs")
-        if parts.username or parts.password:
-            raise ToolError("URLs with credentials are not allowed")
-        host = parts.hostname.lower()
-        try:
-            if ipaddress.ip_address(host).is_loopback:
-                return url
-        except ValueError:
-            if host == "localhost":
-                return url
-        known = {(urlsplit(u).hostname or "").lower() for u in self.probe_urls()}
-        if host not in known:
-            raise ToolError(f"{host} is not a probe target of monaitoring (or loopback)")
-        return url
+    def _machine(self) -> Machine:
+        short = self.hostname.split(".", 1)[0]
+        public = urlsplit(self.server.public_url or "").hostname or ""
+        names = [self.hostname, short, f"{short}.local", self.server.listen, public]
+        names += [n for n in self.server.allowed_hosts if "*" not in n]
+        return Machine.of(self.server.port, names, self.addresses())
 
-    async def _t_http_check(self, args: dict[str, Any]) -> str:
-        url = self._allowed_url(str(args.get("url", "")).strip())
+    async def _t_http_check(self, args: dict[str, Any], session: ToolSession | None = None) -> str:
+        problem = Problem()
+        if self.problem and session and session.incident_id is not None:
+            problem = self.problem(session.incident_id)
+        try:
+            url = http_address(
+                str(args.get("url", "")).strip(),
+                loopback=self.http_mode == "loopback",
+                watched=self.probe_urls(),
+                problem=problem,
+                machine=self._machine(),
+            )
+        except Refused as exc:
+            raise ToolError(str(exc)) from None
         started = time.perf_counter()
         try:
             # No redirects: a redirect could leave the allowlist.
@@ -497,10 +533,22 @@ class ToolBox:
             lines += ["", "(the body was still not complete after 10 s)"]
         return "\n".join(lines)
 
-    async def _t_dns_check(self, args: dict[str, Any]) -> str:
+    def _knows(self, name: str) -> bool:
+        hosts = [urlsplit(u).hostname or "" for u in self.probe_urls()]
+        return name in map(name_key, [*hosts, *self.known_names()])
+
+    async def _t_dns_check(self, args: dict[str, Any], session: ToolSession | None = None) -> str:
         name = str(args.get("hostname", "")).strip()
         if not _HOST_RE.fullmatch(name):
             raise ToolError("not a valid host name")
+        # Lower case goes to the resolvers: capitals chosen by the model would reach the
+        # name server, and could carry data.
+        name = name_key(name)
+        if not (session and name in session.given) and not self._knows(name):
+            raise ToolError(
+                "not looked up: only a name that monaitoring watches, or that stands exactly "
+                "so in what you were given (evidence, tool results, a person's question)"
+            )
         system = SystemResolver()
         local = make_resolver(None)
         public = make_resolver(self.public_resolvers)
