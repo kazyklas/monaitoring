@@ -95,6 +95,14 @@ assert check "a hanging monaitoring is restarted, without a core file" (
   # Type=notify would make a boot and a switch wait for READY=1.
   && (svc.serviceConfig.Type or "simple") == "simple"
 );
+assert check "may ask the kernel which service listens where" (
+  svc.serviceConfig.RestrictAddressFamilies == [
+    "AF_INET"
+    "AF_INET6"
+    "AF_UNIX"
+    "AF_NETLINK"
+  ]
+);
 assert check "claude-code on PATH" (builtins.elem "claude-code" (map lib.getName svc.path));
 assert check "a crash loop's last report is not dropped" (
   c.systemd.services."monaitoring-report@".unitConfig.StartLimitBurst == 10

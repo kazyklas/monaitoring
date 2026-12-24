@@ -376,7 +376,8 @@ class Journal:
             f"--lines={max(1, min(lines, 2000))}",
         ]
         if until is not None:
-            argv.append(f"--until=@{int(until.timestamp())}")
+            # The second that has begun too: "until now" is often just after the failure.
+            argv.append(f"--until=@{int(until.timestamp()) + 1}")
         if unit is not None:
             if not _UNIT_RE.fullmatch(unit):
                 raise ValueError("invalid unit name")

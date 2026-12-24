@@ -8,6 +8,7 @@ import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urlsplit
 
 import certifi
@@ -21,9 +22,47 @@ class CertStatus:
     target: str  # host:port
     expires: datetime | None
     error: str | None
+    issuer: str = ""
+    names: tuple[str, ...] = ()  # that the certificate is for, at most MAX_NAMES
 
     def days_left(self, now: datetime) -> float | None:
         return (self.expires - now).total_seconds() / 86400 if self.expires else None
+
+
+MAX_NAMES = 5
+NAME_CHARS = 100
+_NO_CHECK_TIME = 0x200000  # X509_V_FLAG_NO_CHECK_TIME, which `ssl` has no name for
+
+
+def _who(cert: Any) -> tuple[str, tuple[str, ...]]:
+    """(issuer, names) of what `getpeercert()` returns."""
+    issuer = {key: value for rdn in cert.get("issuer", ()) for key, value in rdn}
+    shown = ", ".join(
+        v for k in ("organizationName", "commonName") if (v := issuer.get(k)) is not None
+    )
+    names = [str(v)[:NAME_CHARS] for k, v in cert.get("subjectAltName", ()) if k == "DNS"]
+    return shown[:NAME_CHARS], tuple(names[:MAX_NAMES])
+
+
+async def _rejected(host: str, port: int, timeout_s: float) -> tuple[str, tuple[str, ...]]:
+    """Issuer and names of a certificate that is expired or for another name: the chain is
+    still checked, the date and the name are not. Nothing is sent over the connection.
+    One that no known authority signed says nothing."""
+    ctx = ssl.create_default_context()
+    _load_trust(ctx)
+    ctx.check_hostname = False
+    # Python 3.13 and newer also refuse an authority for a missing optional field.
+    ctx.verify_flags = (ctx.verify_flags & ~ssl.VERIFY_X509_STRICT) | _NO_CHECK_TIME
+    try:
+        _reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=ctx, server_hostname=host), timeout_s
+        )
+    except (OSError, TimeoutError, ssl.SSLError):
+        return "", ()
+    try:
+        return _who(writer.get_extra_info("peercert") or {})
+    finally:
+        writer.close()
 
 
 SYSTEM_BUNDLES = (
@@ -39,6 +78,11 @@ def trust_context() -> ssl.SSLContext:
     find nothing on some systems (NixOS keeps a bundle but no hashed directory), which
     would reject every certificate."""
     ctx = ssl.create_default_context()
+    _load_trust(ctx)
+    return ctx
+
+
+def _load_trust(ctx: ssl.SSLContext) -> None:
     for bundle in SYSTEM_BUNDLES:
         try:
             ctx.load_verify_locations(cafile=bundle)
@@ -46,7 +90,6 @@ def trust_context() -> ssl.SSLContext:
         except OSError:  # missing or unreadable; try the next one
             continue
     ctx.load_verify_locations(cafile=certifi.where())
-    return ctx
 
 
 async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
@@ -57,7 +100,8 @@ async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
             asyncio.open_connection(host, port, ssl=ctx, server_hostname=host), timeout_s
         )
     except ssl.SSLCertVerificationError as exc:
-        return CertStatus(target, None, f"certificate rejected: {exc.verify_message}")
+        error = f"certificate rejected: {exc.verify_message}"
+        return CertStatus(target, None, error, *await _rejected(host, port, timeout_s))
     except (OSError, TimeoutError, ssl.SSLError) as exc:
         return CertStatus(target, None, f"{type(exc).__name__}: {exc}"[:200])
     try:
@@ -66,7 +110,7 @@ async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
         expires = (
             datetime.fromtimestamp(ssl.cert_time_to_seconds(not_after), UTC) if not_after else None
         )
-        return CertStatus(target, expires, None)
+        return CertStatus(target, expires, None, *_who(cert))
     finally:
         writer.close()
         try:
@@ -126,7 +170,11 @@ class TlsDetector:
                     message=msg,
                     severity=sev,
                     ts=now,
-                    details={"expires": r.expires.isoformat() if r.expires else None},
+                    details={
+                        "expires": r.expires.isoformat() if r.expires else None,
+                        **({"issuer": r.issuer} if r.issuer else {}),
+                        **({"names": list(r.names)} if r.names else {}),
+                    },
                 )
             )
         return out
