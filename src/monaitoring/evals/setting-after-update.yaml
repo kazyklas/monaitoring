@@ -1,0 +1,60 @@
+title: An update brought a PostgreSQL that does not know an old setting
+incident:
+  source: systemd
+  subject: postgresql.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-10T06:00:41+01:00'
+evidence:
+  signals: |
+    incident: postgresql.service: unit entered failed state
+    severity: major
+    affected: postgresql.service
+    2026-11-10T05:00:41+00:00 systemd:postgresql.service failing unit entered failed state
+  unit_state: |
+    ## postgresql.service
+    Id=postgresql.service
+    Description=PostgreSQL database server
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/postgresql.service
+    ActiveEnterTimestamp=2026-11-10T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-10T06:00:41+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/lib/postgresql/16/bin/postgres']
+  unit_logs: |
+    ## postgresql.service
+    2026-11-10T05:58:00+0100 myhost postgres[870]: [870] LOG:  received fast shutdown request
+    2026-11-10T05:58:02+0100 myhost postgres[870]: [870] LOG:  database system is shut down
+    2026-11-10T06:00:41+0100 myhost postgres[6612]: [6612] LOG:  unrecognized configuration parameter "vacuum_defer_cleanup_age" in file "/etc/postgresql/16/main/postgresql.conf" line 617
+    2026-11-10T06:00:41+0100 myhost postgres[6612]: [6612] FATAL:  configuration file "/etc/postgresql/16/main/postgresql.conf" contains errors
+    2026-11-10T06:00:41+0100 myhost systemd[1]: postgresql.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-10T06:00:41+0100 myhost systemd[1]: postgresql.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## postgresql.service
+  host_errors: |
+    2026-11-10T05:40:10+0100 myhost kernel: ACPI Warning: SystemIO range conflicts with OpRegion (20230628/utaddress-204)
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    2026-11-10T05:57:30+01:00 apt: installed postgresql-16 (16.4-1); upgraded postgresql (15+248 -> 16+257); upgraded libpq5 (15.8-1 -> 16.4-1)
+expected:
+  cause_any: [vacuum_defer_cleanup_age, unrecognized, unrecognised, removed parameter, obsolete, no longer, removed, parameter, setting, option]
+  cause_not: [disk, memory, certificate]
+  affected: [postgresql.service]

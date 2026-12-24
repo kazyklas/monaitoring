@@ -1,0 +1,40 @@
+title: Certificate expired because the renewal job failed
+incident:
+  source: tls
+  subject: www.example.org:443
+  severity: major
+  message: 'certificate rejected: certificate has expired'
+  since: '2026-11-09T12:00:10+01:00'
+evidence:
+  signals: |
+    incident: www.example.org:443: certificate rejected: certificate has expired
+    severity: major
+    affected: www.example.org:443
+    2026-11-09T11:00:10+00:00 tls:www.example.org:443 failing certificate rejected: certificate has expired
+  host_errors: |
+    2026-11-09T06:00:01+0100 myhost nginx[988]: 2026/11/09 06:00:01 [warn] 988#988: protocol options redefined for 0.0.0.0:443 in /etc/nginx/sites-enabled/default:12
+    2026-11-09T11:58:31+0100 myhost certbot[7781]: Attempting to renew cert (www.example.org) from /etc/letsencrypt/renewal/www.example.org.conf produced an unexpected error: Some challenges have failed. Skipping.
+    2026-11-09T11:58:31+0100 myhost certbot[7781]: All renewals failed. The following certificates could not be renewed:
+    2026-11-09T11:58:31+0100 myhost certbot[7781]:   /etc/letsencrypt/live/www.example.org/fullchain.pem (failure)
+    2026-11-09T11:58:31+0100 myhost certbot[7781]: 1 renew failure(s), 0 parse failure(s)
+    2026-11-09T11:58:31+0100 myhost systemd[1]: certbot.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-09T11:58:31+0100 myhost systemd[1]: certbot.service: Failed with result 'exit-code'.
+    2026-11-09T11:59:58+0100 myhost nginx[988]: 2026/11/09 11:59:58 [error] 988#988: *5521 open() "/var/www/html/favicon.ico" failed (2: No such file or directory), client: 198.51.100.24, server: www.example.org
+    2026-11-09T12:00:04+0100 myhost nginx[988]: 2026/11/09 12:00:04 [info] 988#988: *5530 SSL_do_handshake() failed (SSL: error:0A000415:SSL routines::sslv3 alert certificate expired) while SSL handshaking, client: 198.51.100.24, server: 0.0.0.0:443
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 52.0% used of 80 GiB
+  recent_changes: |
+    2026-11-08T17:30:12+01:00 apt: upgraded libssl3 (3.0.13-0ubuntu3.3 -> 3.0.13-0ubuntu3.4)
+expected:
+  cause_any: [renew, certbot, acme, letsencrypt, 'Let''s Encrypt']
+  cause_not: [disk, memory]
+  affected: [nginx.service]

@@ -148,6 +148,15 @@ class Provider(Protocol):
     ) -> Completion: ...
 
 
+async def ask_for_a_word(provider: Provider) -> None:
+    """The smallest question there is, to see that a model answers. Raises ProviderError."""
+    await provider.complete(
+        "This is a test of the connection.",
+        [{"role": "user", "content": "Answer with one word: ok"}],
+        json_output=False,
+    )
+
+
 def _read_key(cfg: ProviderConfig) -> str | None:
     if cfg.api_key_file is None:
         if cfg.api_key_env is None:

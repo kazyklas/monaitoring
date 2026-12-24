@@ -1,0 +1,58 @@
+title: A power cut broke a Redis file, and the app that needs Redis stays down
+incident:
+  source: systemd
+  subject: paperless.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-24T11:20:02+01:00'
+evidence:
+  signals: |
+    incident: paperless.service: unit entered failed state
+    severity: major
+    affected: paperless.service
+    2026-11-24T10:20:02+00:00 systemd:paperless.service failing unit entered failed state
+  unit_state: |
+    ## paperless.service
+    Id=paperless.service
+    Description=Paperless web server
+    LoadState=loaded
+    ActiveState=inactive
+    SubState=dead
+    FragmentPath=/usr/lib/systemd/system/paperless.service
+    ActiveEnterTimestamp=2026-11-24T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=success
+    ExecMainStatus=0
+    ExecMainCode=0
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/bin/paperless']
+  unit_logs: |
+    ## paperless.service
+    2026-11-24T11:20:02+0100 myhost systemd[1]: Dependency failed for paperless.service - Paperless web server.
+    2026-11-24T11:20:02+0100 myhost systemd[1]: paperless.service: Job paperless.service/start failed with result 'dependency'.
+  dependencies: |
+    ## paperless.service
+    Requires redis-server.service: failed/failed
+  host_errors: |
+    2026-11-24T11:19:41+0100 myhost kernel: EXT4-fs (sda2): recovery complete
+    2026-11-24T11:20:01+0100 myhost redis-server[733]: # Bad file format reading the append only file appendonly.aof.3.incr.aof: make a backup of the AOF file, then use ./redis-check-aof --fix <filename>
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [AOF, append only, append-only, appendonly, corrupt, damaged, truncated, bad file format, broken file]
+  cause_not: [certificate, disk full]
+  affected: [paperless.service, redis-server.service]

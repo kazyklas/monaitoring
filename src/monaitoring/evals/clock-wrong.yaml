@@ -1,0 +1,61 @@
+title: The clock is years behind after a power cut, so certificates look invalid
+incident:
+  source: systemd
+  subject: mail-fetch.service
+  severity: major
+  message: unit entered failed state
+  since: '2019-01-01T07:01:00+01:00'
+evidence:
+  signals: |
+    incident: mail-fetch.service: unit entered failed state
+    severity: major
+    affected: mail-fetch.service
+    2019-01-01T06:01:00+00:00 systemd:mail-fetch.service failing unit entered failed state
+    2019-01-01T06:00:50+00:00 tls:imap.example.org:993 failing certificate rejected: certificate is not yet valid
+  unit_state: |
+    ## mail-fetch.service
+    Id=mail-fetch.service
+    Description=Fetch mail
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/mail-fetch.service
+    ActiveEnterTimestamp=2019-01-01T06:00:00+01:00
+    InactiveEnterTimestamp=2019-01-01T07:01:00+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/bin/mail-fetch']
+  unit_logs: |
+    ## mail-fetch.service
+    2019-01-01T07:00:45+0100 myhost mail-fetch[910]: ssl.SSLCertVerificationError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate is not yet valid (_ssl.c:1000)
+    2019-01-01T07:01:00+0100 myhost mail-fetch[910]: could not fetch mail from imap.example.org, giving up
+    2019-01-01T07:01:00+0100 myhost systemd[1]: mail-fetch.service: Main process exited, code=exited, status=1/FAILURE
+    2019-01-01T07:01:00+0100 myhost systemd[1]: mail-fetch.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## mail-fetch.service
+  host_errors: |
+    2019-01-01T07:00:02+0100 myhost kernel: rtc_cmos 00:02: setting system clock to 2019-01-01T06:00:01 UTC (1546322401)
+    2019-01-01T07:00:09+0100 myhost systemd-timesyncd[488]: Failed to resolve time server address: Temporary failure in name resolution
+    2019-01-01T07:00:39+0100 myhost systemd-timesyncd[488]: Timed out waiting for reply from 192.0.2.123:123 (ntp.example.org).  [repeated 2x]
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [clock, system time, system date, hardware time, date is wrong, wrong date, time server, NTP, time sync, time-sync, timesync, time is wrong, wrong time, time is not, time was not, RTC, in the past]
+  cause_not: [disk]
+  affected: [mail-fetch.service]

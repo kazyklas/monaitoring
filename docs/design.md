@@ -205,7 +205,7 @@ One tool writes, and never to the host: with `nixos.pr_enabled`, every tier in `
 }
 ```
 
-Every evidence item must quote text that exists in the bundle or a tool result; monaitoring checks the quotes and lowers confidence for any it cannot find. That keeps invented causes visible. Prompts and the output schema are versioned in the repo, with replayed real incidents as a test set.
+Every evidence item must quote text that exists in the bundle or a tool result; monaitoring checks the quotes and lowers confidence for any it cannot find. That keeps invented causes visible. Prompts and the output schema are versioned in the repo. A test set ships in the package (`evals/`): made-up incidents with their evidence and a known answer, among them ones where the right answer is "I do not know" and ones where a log line gives orders. `monaitoring eval` asks the configured model about them the way a first diagnosis does (without tools, shortened the same way to what the model can read, which the report says) and scores with plain code; the numbers compare models and promise nothing about real problems. Replayed real incidents are not part of it yet.
 
 ## Incidents and notifications
 

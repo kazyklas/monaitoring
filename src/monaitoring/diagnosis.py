@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
@@ -285,6 +286,193 @@ def build_user_prompt(
     return f"{header}\n\n{bundle_text(parts)}\n\n{DONE}"
 
 
+def diagnosis_messages(
+    incident: Incident,
+    parts: dict[str, str],
+    redact: Callable[[str], str],
+    room: int,
+) -> tuple[list[dict[str, str]], Fitted]:
+    """The request of a diagnosis after the system prompt, in at most `room` characters."""
+    fixed = len(build_user_prompt(incident, {}, redact))
+    fitted = fit(parts, max(MIN_ROOM, room - fixed))
+    content = build_user_prompt(incident, fitted.parts, redact)
+    return [{"role": "user", "content": content}], fitted
+
+
+def seen_of(
+    parts: dict[str, str], fitted: Fitted, short: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """What to store about a text that was shortened: how much of the evidence the model
+    got, and why. None: it got all of it."""
+    if short is None:
+        return None
+    share = 100 * len(bundle_text(fitted.parts)) / max(1, len(bundle_text(parts)))
+    return {"percent": max(1, min(99, round(share))), **short}
+
+
+def read_reply(text: str) -> DiagnosisResult:
+    """The model's answer as a diagnosis; ValueError when it cannot be used."""
+    return DiagnosisResult.model_validate(extract_json(text))
+
+
+def failure_text(exc: Exception) -> str:
+    """What to say about a diagnosis that gave no result (before redaction)."""
+    if isinstance(exc, ProviderError):
+        return str(exc)
+    if isinstance(exc, ValueError | ValidationError):
+        return f"unusable reply: {type(exc).__name__}"
+    return f"model call failed: {type(exc).__name__}"
+
+
+# -- one question to one provider (also `monaitoring eval`, see evaluate.py) -----------------
+
+
+def room_for(
+    provider: Provider,
+    system: str,
+    session: ToolSession | None,
+    window: Window | None,
+    answer: int | None = None,
+) -> int:
+    """Characters the user's messages may have. `answer`: a longer one than usual."""
+    if window is None or not isinstance(provider, OpenAIProvider):
+        return PAID_EVIDENCE_TOKENS * LOG_CHARS
+    tools = tool_specs_json(session.specs()) if session else ""
+    tokens = (
+        window.size
+        - (answer or window.reserve(provider.cfg.max_tokens))
+        - len(system) / PROSE_CHARS
+        - len(tools) / TOOL_CHARS
+        - SPARE_TOKENS
+    )
+    chars = int(tokens * LOG_CHARS)
+    if session is not None:  # what the tools find needs room too
+        chars -= min(chars // 4, MAX_RESULT_CHARS)
+    return max(MIN_ROOM, chars)
+
+
+async def ask_fitted(
+    provider: Provider,
+    cfg: ProviderConfig | None,
+    system: str,
+    build: Callable[[int], tuple[list[dict[str, str]], Fitted]],
+    *,
+    json_output: bool,
+    session: ToolSession | None,
+) -> tuple[Completion, Fitted, dict[str, Any] | None]:
+    """One provider, with a text that fits it: (answer, what of the evidence it got,
+    what to tell people about that). All tries together get `timeout_s`."""
+    limit = cfg.timeout_s if cfg else 300
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + limit
+    openai = provider if isinstance(provider, OpenAIProvider) else None
+    # A model that has to be loaded first leaves the question a little time.
+    window = await openai.window(deadline - clock() - MIN_TRY_S) if openai else None
+    room = room_for(provider, system, session, window)
+    halvings = 0
+    again: Again | None = None
+    first: tuple[Completion, Fitted] | None = None
+    spent: int | None = None  # tokens of answers that were thrown away
+    spent_kinds: dict[str, int] = {}  # the same by kind, where the provider says it
+    while True:
+        # Off the event loop: a few megabytes of logs take a second to shorten.
+        messages, fitted = await asyncio.to_thread(build, room)
+        try:
+            completion = await _complete(
+                provider,
+                system,
+                messages,
+                json_output=json_output,
+                session=session,
+                again=again,
+                limit=limit,
+                left=deadline - clock(),
+            )
+            break
+        except TextCut as exc:
+            if deadline - clock() < MIN_TRY_S:
+                # With only a guess the first answer may well be right.
+                if exc.first is None or exc.guess is None:
+                    raise
+                completion = exc.first
+                break
+            spent = _sum(spent, exc.first.tokens if exc.first else None)
+            first = (exc.first, fitted) if exc.first else None
+            window = exc.guess or (await openai.window() if openai else None)
+            again = Again(guess=exc.guess, has_first=first is not None)
+            room = room_for(provider, system, session, window)
+        except NeedsRoom as exc:
+            if deadline - clock() < MIN_TRY_S:
+                raise
+            spent = _sum(spent, exc.tokens)
+            again = Again(answer=exc.answer)
+            room = room_for(provider, system, session, window, exc.answer)
+        except TooLong as exc:
+            spent = _sum(spent, exc.tokens)
+            spent_kinds = _sum_kinds(spent_kinds, exc.kinds)
+            if halvings >= MAX_HALVINGS or deadline - clock() < MIN_TRY_S:
+                raise
+            halvings += 1
+            window = await openai.window() if openai else None
+            smaller = room_for(provider, system, session, window)
+            # What the server named, if that says less; else half of what was sent.
+            sent = sum(len(m["content"]) for m in messages)
+            room = smaller if smaller < min(room, sent) else max(MIN_ROOM, min(room, sent) // 2)
+            again = None
+        except ProviderError:
+            # The try that was to confirm a guess failed: the first answer stays.
+            if again is None or again.guess is None or first is None:
+                raise
+            completion = Completion("", None, keep_first=True)
+            break
+    if completion.keep_first and first:
+        spent = _sum(spent, completion.tokens)
+        completion, fitted = first
+        spent = _sum(spent, -(completion.tokens or 0))  # its own, not thrown away
+    if spent:
+        completion = replace(completion, tokens=_sum(completion.tokens, spent))
+    if spent_kinds:
+        completion = replace(completion, kinds=_sum_kinds(spent_kinds, completion.kinds))
+    if not fitted.left_out:
+        return completion, fitted, None
+    if openai is None:
+        why = "refusal" if halvings else None  # else the limit of monaitoring itself
+        return completion, fitted, {"window": None, "source": why}
+    openai.say_small()
+    # What this text was made for; a guess that was not confirmed is not it.
+    known = openai.window_of.known()
+    return completion, fitted, {"window": known.size, "source": known.source}
+
+
+async def _complete(
+    provider: Provider,
+    system: str,
+    messages: list[dict[str, str]],
+    *,
+    json_output: bool,
+    session: ToolSession | None,
+    again: Again | None,
+    limit: float,
+    left: float,
+) -> Completion:
+    """One try, within what is left of the model's time."""
+    more: dict[str, Any] = {}
+    if session is not None:
+        more["tools"] = session
+    if again is not None:
+        more["again"] = again
+    try:
+        # A second more, so that the provider's own words about a timeout come first.
+        return await asyncio.wait_for(
+            provider.complete(system, messages, json_output=json_output, **more),
+            max(0.0, left) + 1,
+        )
+    except TimeoutError:
+        raise ProviderError(
+            f"run took longer than {limit:.0f} s; raise `timeout_s` or take a smaller model"
+        ) from None
+
+
 class Diagnoser:
     def __init__(
         self,
@@ -393,152 +581,6 @@ class Diagnoser:
             out += PROPOSED_ADDENDUM.format(url=url)
         return out
 
-    def _room(
-        self,
-        provider: Provider,
-        system: str,
-        session: ToolSession | None,
-        window: Window | None,
-        answer: int | None = None,
-    ) -> int:
-        """Characters the user's messages may have. `answer`: a longer one than usual."""
-        if window is None or not isinstance(provider, OpenAIProvider):
-            return PAID_EVIDENCE_TOKENS * LOG_CHARS
-        tools = tool_specs_json(session.specs()) if session else ""
-        tokens = (
-            window.size
-            - (answer or window.reserve(provider.cfg.max_tokens))
-            - len(system) / PROSE_CHARS
-            - len(tools) / TOOL_CHARS
-            - SPARE_TOKENS
-        )
-        chars = int(tokens * LOG_CHARS)
-        if session is not None:  # what the tools find needs room too
-            chars -= min(chars // 4, MAX_RESULT_CHARS)
-        return max(MIN_ROOM, chars)
-
-    async def _ask(
-        self,
-        provider: Provider,
-        cfg: ProviderConfig | None,
-        system: str,
-        build: Callable[[int], tuple[list[dict[str, str]], Fitted]],
-        *,
-        json_output: bool,
-        session: ToolSession | None,
-    ) -> tuple[Completion, Fitted, dict[str, Any] | None]:
-        """One provider, with a text that fits it: (answer, what of the evidence it got,
-        what to tell people about that). All tries together get `timeout_s`."""
-        limit = cfg.timeout_s if cfg else 300
-        clock = asyncio.get_running_loop().time
-        deadline = clock() + limit
-        openai = provider if isinstance(provider, OpenAIProvider) else None
-        # A model that has to be loaded first leaves the question a little time.
-        window = await openai.window(deadline - clock() - MIN_TRY_S) if openai else None
-        room = self._room(provider, system, session, window)
-        halvings = 0
-        again: Again | None = None
-        first: tuple[Completion, Fitted] | None = None
-        spent: int | None = None  # tokens of answers that were thrown away
-        spent_kinds: dict[str, int] = {}  # the same by kind, where the provider says it
-        while True:
-            # Off the event loop: a few megabytes of logs take a second to shorten.
-            messages, fitted = await asyncio.to_thread(build, room)
-            try:
-                completion = await self._complete(
-                    provider,
-                    system,
-                    messages,
-                    json_output=json_output,
-                    session=session,
-                    again=again,
-                    limit=limit,
-                    left=deadline - clock(),
-                )
-                break
-            except TextCut as exc:
-                if deadline - clock() < MIN_TRY_S:
-                    # With only a guess the first answer may well be right.
-                    if exc.first is None or exc.guess is None:
-                        raise
-                    completion = exc.first
-                    break
-                spent = _sum(spent, exc.first.tokens if exc.first else None)
-                first = (exc.first, fitted) if exc.first else None
-                window = exc.guess or (await openai.window() if openai else None)
-                again = Again(guess=exc.guess, has_first=first is not None)
-                room = self._room(provider, system, session, window)
-            except NeedsRoom as exc:
-                if deadline - clock() < MIN_TRY_S:
-                    raise
-                spent = _sum(spent, exc.tokens)
-                again = Again(answer=exc.answer)
-                room = self._room(provider, system, session, window, exc.answer)
-            except TooLong as exc:
-                spent = _sum(spent, exc.tokens)
-                spent_kinds = _sum_kinds(spent_kinds, exc.kinds)
-                if halvings >= MAX_HALVINGS or deadline - clock() < MIN_TRY_S:
-                    raise
-                halvings += 1
-                window = await openai.window() if openai else None
-                smaller = self._room(provider, system, session, window)
-                # What the server named, if that says less; else half of what was sent.
-                sent = sum(len(m["content"]) for m in messages)
-                room = smaller if smaller < min(room, sent) else max(MIN_ROOM, min(room, sent) // 2)
-                again = None
-            except ProviderError:
-                # The try that was to confirm a guess failed: the first answer stays.
-                if again is None or again.guess is None or first is None:
-                    raise
-                completion = Completion("", None, keep_first=True)
-                break
-        if completion.keep_first and first:
-            spent = _sum(spent, completion.tokens)
-            completion, fitted = first
-            spent = _sum(spent, -(completion.tokens or 0))  # its own, not thrown away
-        if spent:
-            completion = replace(completion, tokens=_sum(completion.tokens, spent))
-        if spent_kinds:
-            completion = replace(completion, kinds=_sum_kinds(spent_kinds, completion.kinds))
-        if not fitted.left_out:
-            return completion, fitted, None
-        if openai is None:
-            why = "refusal" if halvings else None  # else the limit of monaitoring itself
-            return completion, fitted, {"window": None, "source": why}
-        openai.say_small()
-        # What this text was made for; a guess that was not confirmed is not it.
-        known = openai.window_of.known()
-        return completion, fitted, {"window": known.size, "source": known.source}
-
-    async def _complete(
-        self,
-        provider: Provider,
-        system: str,
-        messages: list[dict[str, str]],
-        *,
-        json_output: bool,
-        session: ToolSession | None,
-        again: Again | None,
-        limit: float,
-        left: float,
-    ) -> Completion:
-        """One try, within what is left of the model's time."""
-        more: dict[str, Any] = {}
-        if session is not None:
-            more["tools"] = session
-        if again is not None:
-            more["again"] = again
-        try:
-            # A second more, so that the provider's own words about a timeout come first.
-            return await asyncio.wait_for(
-                provider.complete(system, messages, json_output=json_output, **more),
-                max(0.0, left) + 1,
-            )
-        except TimeoutError:
-            raise ProviderError(
-                f"run took longer than {limit:.0f} s; raise `timeout_s` or take a smaller model"
-            ) from None
-
     @property
     def enabled(self) -> bool:
         return 1 in self.tiers
@@ -618,26 +660,14 @@ class Diagnoser:
         # `build` runs in a thread: what the event loop may change meanwhile is copied.
         incident = incident.model_copy(deep=True)
 
-        def build(room: int) -> tuple[list[dict[str, str]], Fitted]:
-            fixed = len(build_user_prompt(incident, {}, redact))
-            fitted = fit(parts, max(MIN_ROOM, room - fixed))
-            content = build_user_prompt(incident, fitted.parts, redact)
-            return [{"role": "user", "content": content}], fitted
-
+        build = partial(diagnosis_messages, incident, parts, redact)
         try:
-            completion, fitted, short = await self._ask(
+            completion, fitted, short = await ask_fitted(
                 provider, cfg, system, build, json_output=True, session=session
             )
-            raw = extract_json(completion.text)
-            result = DiagnosisResult.model_validate(raw)
+            result = read_reply(completion.text)
         except Exception as exc:  # anything else would leave the row `running` forever
-            if isinstance(exc, ProviderError):
-                error = str(exc)
-            elif isinstance(exc, ValueError | ValidationError):
-                error = f"unusable reply: {type(exc).__name__}"
-            else:
-                error = f"model call failed: {type(exc).__name__}"
-            error = self.redactor()(error)
+            error = self.redactor()(failure_text(exc))
             self.store.finish_diagnosis(
                 diag_id,
                 status="failed",
@@ -651,9 +681,8 @@ class Diagnoser:
         # Against what the model got, not against all that is stored.
         check = quote_check(result, fitted.parts | (session.results_text() if session else {}))
         stored = result.model_dump(mode="json") | {"prompt_version": PROMPT_VERSION}
-        if short is not None:
-            share = 100 * len(bundle_text(fitted.parts)) / max(1, len(bundle_text(parts)))
-            stored["seen"] = {"percent": max(1, min(99, round(share))), **short}
+        if seen := seen_of(parts, fitted, short):
+            stored["seen"] = seen
         # Also when an earlier (failed) attempt of this incident opened it.
         pull_request = (session.pull_request if session else None) or self.pull_request_for(
             incident.id
@@ -767,7 +796,7 @@ class Diagnoser:
                 session = self.tool_session(tier, cfg, provider, incident.id)
                 system = CHAT_PROMPT + self.tools_prompt(session, incident.id, chat=True)
                 try:
-                    completion, _, _ = await self._ask(
+                    completion, _, _ = await ask_fitted(
                         provider, cfg, system, build, json_output=False, session=session
                     )
                 except ProviderError as exc:

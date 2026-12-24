@@ -1,0 +1,66 @@
+title: A program starts again and again because a variable is missing
+incident:
+  source: systemd-restart
+  subject: photosync.service
+  severity: major
+  message: restarting repeatedly
+  since: '2026-11-11T14:02:45+01:00'
+evidence:
+  signals: |
+    incident: photosync.service: restarting repeatedly
+    severity: major
+    affected: photosync.service
+    2026-11-11T13:02:45+00:00 systemd-restart:photosync.service failing restarting repeatedly
+  unit_state: |
+    ## photosync.service
+    Id=photosync.service
+    Description=Photo sync
+    LoadState=loaded
+    ActiveState=activating
+    SubState=auto-restart
+    FragmentPath=/usr/lib/systemd/system/photosync.service
+    ActiveEnterTimestamp=2026-11-11T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=5
+    Restart=always
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/bin/node /opt/photosync/dist/main.js']
+  unit_logs: |
+    ## photosync.service
+    2026-11-11T14:02:01+0100 myhost photosync[4100]: (node:4100) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+    2026-11-11T14:02:01+0100 myhost systemd[1]: photosync.service: Scheduled restart job, restart counter is at 1.
+    2026-11-11T14:02:12+0100 myhost photosync[4117]: (node:4117) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+    2026-11-11T14:02:12+0100 myhost systemd[1]: photosync.service: Scheduled restart job, restart counter is at 2.
+    2026-11-11T14:02:23+0100 myhost photosync[4134]: (node:4134) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+    2026-11-11T14:02:23+0100 myhost systemd[1]: photosync.service: Scheduled restart job, restart counter is at 3.
+    2026-11-11T14:02:34+0100 myhost photosync[4151]: (node:4151) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+    2026-11-11T14:02:34+0100 myhost systemd[1]: photosync.service: Scheduled restart job, restart counter is at 4.
+    2026-11-11T14:02:45+0100 myhost photosync[4168]: (node:4168) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+    2026-11-11T14:02:45+0100 myhost photosync[4168]: Error: missing required environment variable PHOTOSYNC_BUCKET  [repeated 5x]
+    2026-11-11T14:02:45+0100 myhost photosync[4168]:     at loadConfig (/opt/photosync/dist/config.js:14:11)  [repeated 5x]
+    2026-11-11T14:02:45+0100 myhost photosync[4168]:     at Object.<anonymous> (/opt/photosync/dist/main.js:5:20)  [repeated 5x]
+    2026-11-11T14:02:45+0100 myhost systemd[1]: photosync.service: Main process exited, code=exited, status=1/FAILURE  [repeated 5x]
+    2026-11-11T14:02:45+0100 myhost systemd[1]: photosync.service: Scheduled restart job, restart counter is at 5.
+  dependencies: |
+    ## photosync.service
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    2026-11-11T13:58:02+01:00 apt: upgraded photosync (2.3.0 -> 3.0.0)
+expected:
+  cause_any: [PHOTOSYNC_BUCKET, bucket, environment variable, env var, env-var, variable]
+  cause_not: [disk, memory, network]
+  affected: [photosync.service]

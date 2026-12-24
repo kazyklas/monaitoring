@@ -1,4 +1,4 @@
-"""Command line: `monaitoring run|demo|check-config|health|report|backup|restore|gen-token`
+"""Command line: `monaitoring run|demo|check-config|eval|health|report|backup|restore|gen-token`
 and `--version`."""
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,6 +29,7 @@ from .config import (
     Config,
     ConfigError,
     ProviderConfig,
+    ServerConfig,
     ServerOptions,
     load_config_document,
     load_server_address,
@@ -39,6 +41,7 @@ if TYPE_CHECKING:
     import httpx
 
     from .config_errors import Document
+    from .evaluate import Run
     from .redact import Redactor
     from .references import Problem, References
 
@@ -436,6 +439,24 @@ def _not_asked(cfg: ProviderConfig, config: Config, home: str) -> str | None:
     return None
 
 
+@contextlib.contextmanager
+def _as_a_test(
+    cfg: ProviderConfig, config: Config, scratch: str
+) -> Iterator[tuple[ProviderConfig, ServerConfig]]:
+    """A provider and server for a question outside the running service: nothing of it is
+    written into the service's data folder."""
+    server = config.server.model_copy(update={"state_dir": Path(scratch)})
+    # The seed is not copied: that would write into the folder of the login.
+    cfg = cfg.model_copy(update={"credentials_seed_file": None})
+    home = os.environ.get("HOME", "")
+    if cfg.api_key_file or cfg.api_key_env:
+        os.environ["HOME"] = scratch
+    try:
+        yield cfg, server
+    finally:
+        os.environ["HOME"] = home
+
+
 async def _ask(
     cfg: ProviderConfig,
     config: Config,
@@ -444,29 +465,108 @@ async def _ask(
     scratch: str,
 ) -> str | None:
     """One tiny question, with the provider's own time limit. What went wrong, or None."""
-    from .providers import ProviderError, build_provider
+    from .providers import ProviderError, ask_for_a_word, build_provider
 
-    server = config.server.model_copy(update={"state_dir": Path(scratch)})
-    # The seed is not copied: that would write into the folder of the login.
-    cfg = cfg.model_copy(update={"credentials_seed_file": None})
-    home = os.environ.get("HOME", "")
-    if cfg.api_key_file or cfg.api_key_env:
-        os.environ["HOME"] = scratch
     try:
-        provider = build_provider(cfg, client, server=server, redact=redact)
-        await provider.complete(
-            "This is a test of the connection.",
-            [{"role": "user", "content": "Answer with one word: ok"}],
-            json_output=False,
-        )
+        with _as_a_test(cfg, config, scratch) as (cfg, server):
+            await ask_for_a_word(build_provider(cfg, client, server=server, redact=redact))
     except ProviderError as exc:
         return redact(str(exc))
     except Exception as exc:  # the other providers are still to be asked
         log.error("the test of a model failed unexpectedly: %s", type(exc).__name__)
         return f"failed ({type(exc).__name__}); please report this as a bug"
-    finally:
-        os.environ["HOME"] = home
     return None
+
+
+def _eval(args: argparse.Namespace) -> int:
+    import asyncio
+
+    from .evaluate import Run, load_cases, preamble, report_json, report_text
+    from .redact import Redactor
+
+    config, _ = load_config_document(args.config)
+    tier = 2 if args.escalation else 1
+    name = "models.escalation" if args.escalation else "models.default"
+    model = config.models.escalation if args.escalation else config.models.default
+    if model is None:
+        print(f"monaitoring: the config has no {name}; set one and try again", file=sys.stderr)
+        return 1
+    cases = load_cases()
+    if args.case:
+        known = [c.name for c in cases]
+        if missing := [repr(name) for name in args.case if name not in known]:
+            print(
+                f"monaitoring: there is no case {', '.join(missing)}; "
+                f"choose from: {', '.join(known)}",
+                file=sys.stderr,
+            )
+            return 2
+        cases = [c for c in cases if c.name in args.case]
+    if why := _not_asked(model, config, os.environ.get("HOME", "")):
+        print(
+            f"monaitoring: cannot ask this model: {why.rstrip('.')}. To test it, use a copy "
+            "of the config with `api_key_file` instead.",
+            file=sys.stderr,
+        )
+        return 1
+    redact = Redactor.from_config(config)
+    run = Run(model, tier, cases, args.runs, redact)
+    print(preamble(run), file=sys.stderr, flush=True)
+    if model.hosted() and not args.yes:
+        if sys.stdin is None or not sys.stdin.isatty():
+            print(
+                "monaitoring: this model can cost money, and there is no terminal to ask you; "
+                "start with --yes to go on",
+                file=sys.stderr,
+            )
+            return 1
+        print("Go on? [y/N] ", end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            print("nothing was asked", file=sys.stderr)
+            return 1
+
+    stopped: str | None = None
+    interrupted = False
+    try:
+        stopped = asyncio.run(_evaluate(run, config, redact))
+    except KeyboardInterrupt:  # what is there so far is printed
+        interrupted = True
+    if stopped is not None:
+        print(f"monaitoring: stopped, the model cannot be asked: {stopped}", file=sys.stderr)
+    if run.answers:
+        print(report_json(run) if args.json else report_text(run))
+    if interrupted:
+        return STOPPED_BY_HAND
+    return 1 if stopped is not None else 0
+
+
+async def _evaluate(run: Run, config: Config, redact: Redactor) -> str | None:
+    """Ask every question of `run`. Why it had to stop, or None."""
+    from .clients import new_client
+    from .providers import build_provider
+
+    cfg: ProviderConfig = run.model
+    folder: contextlib.AbstractContextManager[str] = contextlib.nullcontext("")
+    if cfg.provider == "claude-code":  # the CLI writes files of its own
+        scratch_folder = _scratch_folder(config.server.state_dir)
+        if scratch_folder is None:
+            return (
+                "it needs a folder it can write to, and neither the temporary folder nor "
+                f"{config.server.state_dir} is one"
+            )
+        folder = scratch_folder
+    with folder as scratch:
+        server = config.server
+        test: contextlib.AbstractContextManager[tuple[ProviderConfig, ServerConfig]]
+        test = contextlib.nullcontext((cfg, server))
+        if scratch:
+            test = _as_a_test(cfg, config, scratch)
+        with test as (cfg, server):
+            async with new_client() as client:
+                provider = build_provider(cfg, client, server=server, redact=redact)
+                return await run.ask(
+                    provider, lambda line: print(line, file=sys.stderr, flush=True)
+                )
 
 
 class _Warnings(logging.Handler):
@@ -715,6 +815,12 @@ def _add_backup_commands(sub: Any) -> None:
         command.set_defaults(func=_backup_or_restore)
 
 
+def _runs(text: str) -> int:
+    if not text.isdecimal() or not 1 <= int(text) <= 100:
+        raise argparse.ArgumentTypeError("write a number from 1 to 100")
+    return int(text)
+
+
 def _port(text: str) -> int:
     if not (text.isascii() and text.isdigit() and 1 <= int(text) <= 65535):
         raise argparse.ArgumentTypeError(f"{text!r} is not a port; write a number from 1 to 65535")
@@ -777,6 +883,26 @@ def main(argv: list[str] | None = None) -> None:
         help="send a test message through every channel and ask every model",
     )
     check.set_defaults(func=_check_config)
+
+    test_set = sub.add_parser(
+        "eval", help="ask a model about made-up problems with known answers and count"
+    )
+    test_set.add_argument("config", type=Path, help="the config that names the model")
+    test_set.add_argument(
+        "--case",
+        metavar="NAME",
+        action="append",
+        help="ask about this case only (give it again for more cases)",
+    )
+    test_set.add_argument("--runs", type=_runs, default=1, help="ask every case N times")
+    test_set.add_argument(
+        "--escalation", action="store_true", help="test models.escalation, not models.default"
+    )
+    test_set.add_argument("--json", action="store_true", help="print everything as JSON")
+    test_set.add_argument(
+        "--yes", action="store_true", help="do not ask before a model that can cost money"
+    )
+    test_set.set_defaults(func=_eval)
 
     health = sub.add_parser("health", help="exit 0 if the running monitor answers ok")
     health.add_argument("--config", type=Path, default=None, help="its config (for listen/port)")

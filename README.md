@@ -20,7 +20,8 @@ once per problem.
   settles, then sends one summary of what is still broken.
 - **Diagnoses** every incident with a model you choose (local OpenAI-compatible server,
   Anthropic API, or a Claude subscription through Claude Code), from a redacted evidence
-  bundle. Every quoted log line is checked against the evidence.
+  bundle. Every quoted log line is checked against the evidence. `monaitoring eval` shows how
+  often a model is right on 26 made-up problems.
 - **Escalates** to a stronger model with read-only tools when the first answer is unsure.
   The model never gets a shell and never acts on the host.
 - **Notifies** PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack,
@@ -112,7 +113,7 @@ Every key has a default. The annotated example is
 | Configuration reference | [#configuration](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#configuration) |
 | Detectors | [#detectors](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#detectors) |
 | How alerts behave | [#alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#alerts) |
-| AI diagnosis, tools and providers | [#ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#ai), [#providers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#providers) |
+| AI diagnosis, tools and providers | [#ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#ai), [#providers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#providers), [#eval](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#eval) |
 | Claude subscription (`claude-code`) | [#claude-subscription](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#claude-subscription) |
 | Notifiers | [#notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#notifiers) |
 | NixOS repository and pull requests | [#nixos-repo](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#nixos-repo) |

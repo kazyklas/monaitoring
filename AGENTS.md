@@ -46,7 +46,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/short_forms.py` | Turns short ways of writing a value into the long way before pydantic checks it: empty sections, one value for a list, `90%`, `5m`, `14d`. |
 | `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
-| `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `health`, `report`, `backup`, `restore`, `gen-token`. |
+| `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `eval`, `health`, `report`, `backup`, `restore`, `gen-token`. |
 | `src/monaitoring/demo.py` | `monaitoring demo`: the API and dashboard on made-up data, without detectors, clients, notifiers or models. **A new field or route that a page shows also gets a value here** (`tests/test_demo.py` opens every route). |
 | `src/monaitoring/references.py` | What the config names outside itself (files, folders, programs, extras): `check_references()` for `check-config`, `run` and Settings, and giving up root for `check-config`. A problem's `text` never holds a config value. |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. It keeps cookies only for the redirects of one call. |
@@ -62,6 +62,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. `channel.py`: the rest of a failing channel and the limit around a send. `thread.py`: the one thread of a blocking sender. |
 | `src/monaitoring/notifier_ids.py` | Notifier names, the keyed fingerprint of an entry, and matching the entries of the last run to the config, so that stored messages follow their notifier (`Store.sync_notifiers`). |
 | `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `context_window.py`, `model_errors.py`, `tools.py` | AI diagnosis: evidence bundle and what of it fits a model, quote check, model providers and their context window, read-only tools. |
+| `src/monaitoring/evaluate.py`, `evals/` | `monaitoring eval`: one YAML file per made-up incident with its evidence and the known answer, and the plain-code scoring. It asks through `diagnosis.ask_fitted()`, like a real first diagnosis. Cases hold only made-up names and documentation addresses. Tests in `tests/test_eval.py`. |
 | `src/monaitoring/metrics.py` | Prometheus / OpenMetrics metrics on `GET /metrics` (`metrics.enabled`). A new metric goes here and into the docs catalogue (`#metrics`); labels only take config- or code-bounded values. |
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens), cached in the `image_checks` table. Tests in `tests/test_images.py`. |
@@ -554,6 +555,14 @@ why anything that looks relevant was skipped. The PR template
       example config.
 - [ ] A new Python dependency as an extra: `pyproject.toml` (then `uv lock`),
       `nix/package.nix` `optional-dependencies`, and the `Containerfile` `--extra` flags.
+
+### A change to the prompt or the evidence
+
+- [ ] Whoever changes the prompt (`diagnosis.py`) or what the evidence holds or looks like
+      (`evidence.py` and what it calls) runs `monaitoring eval` with at least one model before
+      and after, and puts both results into the pull request.
+- [ ] The cases in `evals/` still have the form of the real evidence (a new or renamed part,
+      a new line format); a change of the prompt raises `PROMPT_VERSION`.
 
 ### A new model provider or read-only tool
 
