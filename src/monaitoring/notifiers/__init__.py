@@ -26,6 +26,7 @@ from ..models import CHECKS_MARKER, Incident, Severity, UserState, one_line, utc
 from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
 from ..store import OPEN_PROBLEMS, OutboxRow, Store, is_storage_error
+from ..trust import refusal
 from .base import (
     ADDRESS_STATUSES,
     FIX_PREFIX,
@@ -444,7 +445,7 @@ def describe_error(exc: BaseException) -> str:
         return str(exc)
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
-    return type(exc).__name__
+    return refusal(exc) or type(exc).__name__
 
 
 def retry_after(exc: BaseException) -> float | None:

@@ -53,6 +53,9 @@ services:
       # Disks of the host: the container sees only the disk its own files are on. Mount the
       # other one and name it in config.yaml (detectors: resources: disks).
       # - /mnt/data:/mnt/data:ro
+      # Certificates of your own (a home authority): the list of the computer. On RHEL 9 and its
+      # relatives it is /etc/pki/tls/certs/ca-bundle.crt, on openSUSE /etc/ssl/ca-bundle.pem.
+      # - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
       # Claude subscription (claude-code provider): the image does not bundle the proprietary
       # `claude` CLI. Mount the native installer's binary and set `command` (see below).
       # - /home/me/.local/bin/claude:/usr/local/bin/claude:ro

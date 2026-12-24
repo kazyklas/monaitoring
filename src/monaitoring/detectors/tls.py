@@ -11,10 +11,9 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-import certifi
-
 from ..config import TlsDetector as TlsSettings
 from ..models import Severity, Signal, SignalStatus, utcnow
+from ..trust import trust_context
 
 
 @dataclass(frozen=True)
@@ -48,11 +47,9 @@ async def _rejected(host: str, port: int, timeout_s: float) -> tuple[str, tuple[
     """Issuer and names of a certificate that is expired or for another name: the chain is
     still checked, the date and the name are not. Nothing is sent over the connection.
     One that no known authority signed says nothing."""
-    ctx = ssl.create_default_context()
-    _load_trust(ctx)
+    ctx = trust_context()
     ctx.check_hostname = False
-    # Python 3.13 and newer also refuse an authority for a missing optional field.
-    ctx.verify_flags = (ctx.verify_flags & ~ssl.VERIFY_X509_STRICT) | _NO_CHECK_TIME
+    ctx.verify_flags |= _NO_CHECK_TIME
     try:
         _reader, writer = await asyncio.wait_for(
             asyncio.open_connection(host, port, ssl=ctx, server_hostname=host), timeout_s
@@ -65,36 +62,14 @@ async def _rejected(host: str, port: int, timeout_s: float) -> tuple[str, tuple[
         writer.close()
 
 
-SYSTEM_BUNDLES = (
-    "/etc/ssl/certs/ca-certificates.crt",  # Debian, Arch, NixOS
-    "/etc/pki/tls/certs/ca-bundle.crt",  # Fedora
-    "/etc/ssl/cert.pem",
-)
-
-
 @functools.cache
-def trust_context() -> ssl.SSLContext:
-    """The system's trust store as a bundle file, plus certifi's. OpenSSL's default paths
-    find nothing on some systems (NixOS keeps a bundle but no hashed directory), which
-    would reject every certificate."""
-    ctx = ssl.create_default_context()
-    _load_trust(ctx)
-    return ctx
-
-
-def _load_trust(ctx: ssl.SSLContext) -> None:
-    for bundle in SYSTEM_BUNDLES:
-        try:
-            ctx.load_verify_locations(cafile=bundle)
-            break
-        except OSError:  # missing or unreadable; try the next one
-            continue
-    ctx.load_verify_locations(cafile=certifi.where())
+def _context() -> ssl.SSLContext:
+    return trust_context()
 
 
 async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
     target = f"{host}:{port}"
-    ctx = trust_context()
+    ctx = _context()
     try:
         _reader, writer = await asyncio.wait_for(
             asyncio.open_connection(host, port, ssl=ctx, server_hostname=host), timeout_s
