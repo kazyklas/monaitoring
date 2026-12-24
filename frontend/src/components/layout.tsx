@@ -98,7 +98,8 @@ export function Layout() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1400px] px-3 pt-4 pb-28 sm:px-5 lg:px-6 lg:py-6">
+        {/* wrap-anywhere: a path or error without spaces breaks, instead of pushing the page wider. */}
+        <main className="mx-auto w-full max-w-[1400px] px-3 pt-4 pb-28 wrap-anywhere sm:px-5 lg:px-6 lg:py-6">
           <Part resetKey={location.key}>
             <SettleBanner />
           </Part>

@@ -208,7 +208,7 @@ export function IncidentPage() {
         )}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_380px]">
         <div className="flex min-w-0 flex-col gap-4">
           <Part>
             <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />

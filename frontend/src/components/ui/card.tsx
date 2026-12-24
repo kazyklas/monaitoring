@@ -8,7 +8,8 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
 export function CardHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("flex items-center justify-between gap-2 px-5 pt-4 pb-3", className)}
+      // On a phone a longer note next to the title goes below it, instead of being squeezed.
+      className={cn("flex items-center justify-between gap-x-2 gap-y-1 px-5 pt-4 pb-3 max-sm:flex-wrap", className)}
       {...props}
     />
   );
@@ -17,7 +18,7 @@ export function CardHeader({ className, ...props }: HTMLAttributes<HTMLDivElemen
 export function CardTitle({ className, ...props }: HTMLAttributes<HTMLHeadingElement>) {
   return (
     <h2
-      className={cn("text-[15px] font-semibold tracking-tight text-fg", className)}
+      className={cn("shrink-0 text-[15px] font-semibold tracking-tight text-fg", className)}
       {...props}
     />
   );

@@ -1,5 +1,5 @@
 import { BellOff, ExternalLink } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useLocation } from "react-router";
 import { LatencyChart, UptimeBar } from "@/components/charts";
 import { NotFound, Part } from "@/components/errors";
@@ -8,6 +8,7 @@ import { linkLabel, linkSource, safeHref } from "@/components/links";
 import { StatusMark } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table } from "@/components/ui/table";
 import { api } from "@/lib/api";
 import { clock, full, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
@@ -52,7 +53,7 @@ export function ServicePage() {
         <span className="text-xs text-fg-2">
           {s.kind} · <span className="num">{s.key}</span>
         </span>
-        {s.url && <span className="num truncate text-xs text-fg-2">{s.url}</span>}
+        {s.url && <span className="num min-w-0 text-xs text-fg-2 sm:truncate">{s.url}</span>}
         <Button size="sm" className="ml-auto" onClick={() => void mute()} disabled={s.status === "muted"}>
           <BellOff /> Mute 24 h
         </Button>
@@ -109,38 +110,49 @@ export function ServicePage() {
         </Part>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {s.kind === "probe" && (
           <Card>
             <CardHeader>
               <CardTitle>Recent checks</CardTitle>
             </CardHeader>
             <CardContent>
-              <table className="w-full text-xs">
+              <Table className="text-xs">
                 <thead className="text-left text-fg-2">
                   <tr>
                     <th className="py-1 font-normal">Time</th>
                     <th className="font-normal">Result</th>
-                    <th className="font-normal">Status</th>
+                    <th className="px-2 font-normal">Status</th>
                     <th className="text-right font-normal">Latency</th>
                   </tr>
                 </thead>
                 <tbody className="num">
                   {data.probes.slice(0, 30).map((p) => (
-                    <tr key={p.ts} className="border-t border-border">
-                      <td className="py-1" title={full(p.ts)}>
-                        {clock(p.ts)}
-                      </td>
-                      <td>
-                        <StatusMark status={p.ok ? "ok" : "down"} />
-                        {p.error && <span className="ml-1 text-fg-2">{p.error}</span>}
-                      </td>
-                      <td>{p.status_code ?? "-"}</td>
-                      <td className="text-right">{ms(p.latency_ms)}</td>
-                    </tr>
+                    <Fragment key={p.ts}>
+                      <tr className="border-t border-border">
+                        <td className="py-1 pr-2 max-sm:w-18 sm:whitespace-nowrap" title={full(p.ts)}>
+                          {clock(p.ts)}
+                        </td>
+                        <td>
+                          <StatusMark status={p.ok ? "ok" : "down"} />
+                          {p.error && (
+                            <span className="ml-1 text-fg-2 wrap-anywhere max-sm:hidden">{p.error}</span>
+                          )}
+                        </td>
+                        <td className="px-2 whitespace-nowrap">{p.status_code ?? "-"}</td>
+                        <td className="text-right whitespace-nowrap">{ms(p.latency_ms)}</td>
+                      </tr>
+                      {p.error && ( // on a phone the columns leave no room for it
+                        <tr className="sm:hidden">
+                          <td colSpan={4} className="pb-1 text-fg-2 wrap-anywhere">
+                            {p.error}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   ))}
                 </tbody>
-              </table>
+              </Table>
             </CardContent>
           </Card>
         )}
