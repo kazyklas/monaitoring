@@ -45,8 +45,9 @@ python3Packages.buildPythonApplication {
   };
 
   postPatch = ''
-    # nixpkgs' uv-build may trail the pinned range; any 0.x with the same layout works.
-    substituteInPlace pyproject.toml --replace-fail 'uv_build>=0.13.10,<0.14.0' 'uv_build'
+    # nixpkgs' uv-build may trail the range in pyproject.toml; any 0.x with the same layout works.
+    sed -i 's/"uv_build[^"]*"/"uv_build"/' pyproject.toml
+    grep -qxF 'requires = ["uv_build"]' pyproject.toml
     rm -rf src/monaitoring/web
     cp -r ${dashboard} src/monaitoring/web
     chmod -R u+w src/monaitoring/web

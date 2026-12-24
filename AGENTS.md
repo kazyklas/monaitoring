@@ -348,8 +348,7 @@ CI must be green. Then, by kind:
 
 - **Python** (`uv`): `nix/package.nix` changes only when the list of dependencies changes.
   The `nix` job can still fail: nixpkgs may be older than a new lowest version in
-  `pyproject.toml`. The range of `uv_build` there is also written in `nix/package.nix`
-  (`--replace-fail`): change both together.
+  `pyproject.toml`. A new range of `uv_build` needs nothing: `nix/package.nix` leaves it out.
 - **npm**: put the new `npmDepsHash` into `nix/package.nix`
   (`nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`) and push it to
   Dependabot's branch.
