@@ -1,3 +1,4 @@
 # Default config inside the image: mount your own over /config/config.yaml.
 server:
   listen: 127.0.0.1   # host networking: loopback of the host
+  # public_url: https://monaitoring.example.org   # where you open the dashboard; messages link to it

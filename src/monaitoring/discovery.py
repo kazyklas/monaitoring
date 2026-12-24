@@ -13,20 +13,35 @@ it as a link on the services of that upstream.
 from __future__ import annotations
 
 import fnmatch
+import ipaddress
 import logging
 import re
+import socket
+from collections.abc import Callable
 from typing import Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import HttpUrl, ValidationError
 
-from .config import ProbeConfig, ProxyDiscovery
+from .config import ProbeConfig, ProxyDiscovery, ServerConfig, dashboard_url, is_loopback
 from .fetch import fetch
+from .hosts import HostNames
 from .models import ServiceLink, clean_link
 
 log = logging.getLogger(__name__)
 
+# A Traefik rule that is about nothing but the host: Host(`a`), or several of them with ||.
+_ONE_HOST = r"Host\(\s*`[^`]+`(?:\s*,\s*`[^`]+`)*\s*\)"
+_ONLY_HOSTS = re.compile(rf"\s*{_ONE_HOST}(?:\s*\|\|\s*{_ONE_HOST})*\s*")
+# Middlewares and handlers that leave the address of a request as it is, and let it through
+# from anywhere. All others, and all that are not known, may lead a link somewhere else.
+_PLAIN_MIDDLEWARES = frozenset(
+    {"basicauth", "digestauth", "forwardauth", "headers", "compress", "ratelimit"}
+)
+_PLAIN_HANDLERS = frozenset(
+    {"authentication", "encode", "headers", "request_body", "tracing", "vars"}
+)
 _HOST_RULE = re.compile(r"\bHost\(([^)]*)\)")
 _PATH_RULE = re.compile(r"\bPathPrefix\(\s*`([^`]+)`")
 _BACKTICKED = re.compile(r"`([^`]+)`")
@@ -215,6 +230,127 @@ def traefik_routes(routers: Any, services: Any, entrypoints: Any = None) -> list
     return out
 
 
+def _caddy_match(route: dict[str, Any], host: str) -> tuple[bool | None, bool]:
+    """Whether a route takes `GET /` for `host` (None: cannot tell), and whether it does so
+    for no other reason than the host."""
+    sets = route.get("match") or []
+    if not sets:
+        return True, True
+    takes: bool | None = False
+    for match in sets:
+        if not isinstance(match, dict):
+            takes = None
+            continue
+        names = match.get("host")
+        if names and not any(fnmatch.fnmatchcase(host, str(n).lower()) for n in names):
+            continue
+        paths = match.get("path")
+        if paths and not any(fnmatch.fnmatchcase("/", str(p)) for p in paths):
+            continue
+        if set(match) <= {"host"}:
+            return True, True
+        takes = True if set(match) <= {"host", "path"} else takes or None
+    return takes, False
+
+
+def _forward_auth(handler: dict[str, Any]) -> bool:
+    """Caddy's `forward_auth`: asks another server, then goes on with the request."""
+    return (
+        handler.get("handler") == "reverse_proxy"
+        and bool(handler.get("handle_response"))
+        and bool(handler.get("rewrite"))
+    )
+
+
+def _changes_nothing(handlers: Any) -> bool:
+    return all(
+        isinstance(h, dict) and (h.get("handler") in _PLAIN_HANDLERS or _forward_auth(h))
+        for h in handlers or []
+    )
+
+
+def _caddy_front(routes: Any, host: str) -> str | None:
+    """The upstream that gets `GET /` for `host` from these routes, when nothing but the
+    host decides that. "" when something else happens or it cannot be told, None when the
+    routes do nothing with it."""
+    groups: set[str] = set()  # of one group only the first route that matches runs
+    for route in routes if isinstance(routes, list) else []:
+        if not isinstance(route, dict) or route.get("group") in groups:
+            continue
+        takes, plain = _caddy_match(route, host)
+        if takes is False:
+            continue
+        handlers = route.get("handle") or []
+        if not plain:
+            if _changes_nothing(handlers):
+                continue
+            return ""
+        if route.get("group"):
+            groups.add(route["group"])
+        for handler in handlers:
+            if _changes_nothing([handler]):
+                continue
+            kind = handler.get("handler") if isinstance(handler, dict) else None
+            if kind == "subroute":
+                found = _caddy_front(handler.get("routes"), host)
+                if found is not None:
+                    return found
+                continue
+            if kind != "reverse_proxy" or handler.get("rewrite"):
+                return ""
+            dials = {
+                str(u["dial"]) if isinstance(u, dict) and u.get("dial") else ""
+                for u in handler.get("upstreams") or []
+            }
+            return dials.pop() if len(dials) == 1 else ""
+        if route.get("terminal"):
+            return ""
+    return None
+
+
+def caddy_front_routes(config: Any, leads_here: Callable[[str], bool]) -> list[Route]:
+    """Of the routes to an upstream that `leads_here`, those where the start page of the host
+    gets there with no condition but the host."""
+    out: list[Route] = []
+    http = ((config or {}).get("apps") or {}).get("http") or {}
+    servers = http.get("servers") or {}
+    for name, server in servers.items() if isinstance(servers, dict) else []:
+        if not isinstance(server, dict):
+            continue
+        one = {"apps": {"http": {**http, "servers": {name: server}}}}
+        here = [r for r in caddy_routes(one) if leads_here(r.upstream)]
+        # Each name is followed through all routes: not for a proxy with very many of them
+        # to this port, where there is no single address to find.
+        if len({r.host for r in here}) > MAX_LINKS:
+            continue
+        out += [r for r in here if _caddy_front(server.get("routes"), r.host.lower()) == r.upstream]
+    return out
+
+
+def traefik_front_routes(
+    routers: Any, services: Any, entrypoints: Any, middlewares: Any
+) -> list[Route]:
+    """`traefik_routes` of the routers whose rule is about nothing but the host, and whose
+    middlewares all leave the address as it is."""
+    kinds = {
+        str(m.get("name")): str(m.get("type", "")).lower()
+        for m in (middlewares if isinstance(middlewares, list) else [])
+        if isinstance(m, dict)
+    }
+
+    def plain(router: Any) -> bool:
+        if not isinstance(router, dict) or router.get("status") == "disabled":
+            return False
+        provider = router.get("provider", "")
+        return bool(_ONLY_HOSTS.fullmatch(str(router.get("rule", "")))) and all(
+            (kinds.get(str(m)) or kinds.get(f"{m}@{provider}")) in _PLAIN_MIDDLEWARES
+            for m in router.get("middlewares") or []
+        )
+
+    shown = [r for r in (routers if isinstance(routers, list) else []) if plain(r)]
+    return traefik_routes(shown, services, entrypoints)
+
+
 def _ignored(host: str, cfg: ProxyDiscovery) -> bool:
     return "*" in host or any(fnmatch.fnmatchcase(host, p) for p in cfg.ignore)
 
@@ -287,6 +423,25 @@ def route_links(
     return out
 
 
+def _leads_here(upstream: str, port: int, mine: set[str], local_proxy: bool) -> bool:
+    """Whether this upstream is `port` of this computer. A loopback address in the config of
+    a proxy that runs elsewhere means that other computer."""
+    try:
+        parts = urlsplit(upstream if "://" in upstream else f"http://{upstream}")
+        if parts.scheme != "http" or parts.port != port:
+            return False
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    if host in ("", "0.0.0.0", "::") or is_loopback(host):
+        return local_proxy
+    try:
+        host = str(ipaddress.ip_address(host))
+    except ValueError:
+        pass  # a name
+    return host in mine
+
+
 class Discovery:
     def __init__(self, cfg: Any, client: httpx.AsyncClient) -> None:
         self.cfg = cfg  # DiscoveryConfig
@@ -295,6 +450,49 @@ class Discovery:
         self.hosts: list[str] = []  # public host names, for the TLS expiry check
         self.links: dict[str, list[ServiceLink]] = {}  # upstream host:port -> public URLs
         self.errors: dict[str, str] = {}
+        # Of each proxy that could be read, as it was the last time: Caddy's config, and the
+        # routes of Traefik that can give the address of the dashboard.
+        self._caddy: Any = None
+        self._traefik: list[Route] = []
+        self.found_in: dict[str, str] = {}  # an address of `dashboard_urls` -> "caddy", ...
+        # `dashboard_urls` is asked at every send, and a proxy can have very many routes.
+        self._found: tuple[tuple[int, frozenset[str], frozenset[str]], list[str]] | None = None
+
+    def dashboard_urls(self, port: int, mine: set[str], reaches: set[str]) -> list[str]:
+        """The public addresses whose route leads to `port` of this computer. `mine` are its
+        addresses and names, `reaches` those of them that monaitoring listens on (a loopback
+        address always does)."""
+        key = (port, frozenset(mine), frozenset(reaches))
+        if self._found is not None and self._found[0] == key:
+            return self._found[1]
+        found: dict[str, str] = {}
+        for source, cfg, api_url in (
+            ("traefik", self.cfg.traefik, self.cfg.traefik.api_url),
+            ("caddy", self.cfg.caddy, self.cfg.caddy.admin_url),
+        ):
+            api = urlsplit(str(api_url)).hostname or ""
+            local = is_loopback(api) or api in mine
+
+            def leads_here(upstream: str, local: bool = local) -> bool:
+                return _leads_here(upstream, port, reaches, local)
+
+            if source == "caddy":
+                routes = caddy_front_routes(self._caddy, leads_here)
+            else:
+                routes = [r for r in self._traefik if leads_here(r.upstream)]
+            # One key for all of them, so that http and https of one name are one address.
+            here = [r._replace(upstream="here:1") for r in routes if not _ignored(r.host, cfg)]
+            for link in route_links(here, ProxyDiscovery(), "caddy").get("here:1", []):
+                parts = urlsplit(link.url)
+                if parts.path not in ("", "/") or is_loopback(parts.hostname or ""):
+                    continue
+                try:
+                    found[dashboard_url(link.url)] = source
+                except ValueError:
+                    continue  # a placeholder in place of a name, say
+        self.found_in = found
+        self._found = (key, sorted(found))
+        return self._found[1]
 
     @property
     def enabled(self) -> bool:
@@ -309,13 +507,14 @@ class Discovery:
         """Public URLs of the routes whose upstream this probe checks."""
         return list(self.links.get(_netloc(probe_url), []))
 
-    async def _entrypoints(self, base: str) -> Any:
-        """Entry points tell which serve TLS. Without them the scheme is judged from the
-        router alone, so a failure here does not fail the discovery."""
+    async def _optional(self, url: str) -> Any:
+        """What helps but is not needed: entry points (which serve TLS; without them the
+        router alone is asked) and middlewares (without them a router that has one gives no
+        address for the dashboard). A failure here does not fail the discovery."""
         try:
-            return await self._json(f"{base}/api/entrypoints")
+            return await self._json(url)
         except (httpx.HTTPError, ValueError) as exc:
-            log.debug("traefik entry points unavailable: %s", type(exc).__name__)
+            log.debug("traefik %s unavailable: %s", url.rpartition("/")[2], type(exc).__name__)
             return None
 
     async def refresh(self, configured: list[ProbeConfig]) -> list[ProbeConfig]:
@@ -338,7 +537,9 @@ class Discovery:
         if self.cfg.caddy.enabled:
             try:
                 base = str(self.cfg.caddy.admin_url).rstrip("/")
-                pairs = caddy_routes(await self._json(f"{base}/config/"))
+                config = await self._json(f"{base}/config/")
+                pairs = caddy_routes(config)
+                self._caddy, self._found = config, None
                 found += to_probes(pairs, self.cfg.caddy, taken)
                 hosts += _public_hosts(pairs, self.cfg.caddy)
                 add_links(route_links(pairs, self.cfg.caddy, "caddy"))
@@ -352,7 +553,11 @@ class Discovery:
                 base = str(self.cfg.traefik.api_url).rstrip("/")
                 routers = await self._json(f"{base}/api/http/routers")
                 services = await self._json(f"{base}/api/http/services")
-                pairs = traefik_routes(routers, services, await self._entrypoints(base))
+                entrypoints = await self._optional(f"{base}/api/entrypoints")
+                pairs = traefik_routes(routers, services, entrypoints)
+                middlewares = await self._optional(f"{base}/api/http/middlewares")
+                self._traefik = traefik_front_routes(routers, services, entrypoints, middlewares)
+                self._found = None
                 found += to_probes(pairs, self.cfg.traefik, taken | {p.name for p in found})
                 hosts += _public_hosts(pairs, self.cfg.traefik)
                 add_links(route_links(pairs, self.cfg.traefik, "traefik"))
@@ -367,3 +572,31 @@ class Discovery:
             self.hosts = sorted(set(hosts))
             self.links = links
         return self.probes
+
+
+# Where the address in messages comes from: the config, or the settings of a proxy.
+AddressSource = Literal["config", "caddy", "traefik"]
+
+
+def dashboard_address(
+    server: ServerConfig, discovery: Discovery, addresses: Callable[[], list[str]]
+) -> tuple[str | None, AddressSource | None]:
+    """The address for the links in messages, and where it comes from. Without
+    `server.public_url` only a certain guess counts: one address of the reverse proxy leads
+    here, and the dashboard answers to its name. A dead link is worse than none."""
+    if server.public_url:
+        return server.public_url, "config"
+    mine = {socket.gethostname().lower(), *addresses()}
+    if is_loopback(server.listen):
+        reaches = set()
+    elif server.listen in ("", "0.0.0.0", "::"):
+        reaches = mine
+    else:
+        reaches = {server.listen.lower()}
+    found = discovery.dashboard_urls(server.port, mine, reaches)
+    if len(found) == 1:
+        names = HostNames(server)
+        if names.any_name or names.answers(urlsplit(found[0]).netloc)[0]:
+            proxy = discovery.found_in[found[0]]
+            return found[0], "traefik" if proxy == "traefik" else "caddy"
+    return None, None

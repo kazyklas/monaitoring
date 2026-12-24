@@ -171,6 +171,9 @@ async def test_every_route_and_page_answers() -> None:
         assert images["counts"]["update_available"] == 1 and images["recreate_count"] == 1
         settings = (await call("GET", "/api/settings")).json()
         assert settings["notifiers"] and settings["models"]["escalation"]
+        # Made up, and never the address of this computer.
+        links = settings["links"]
+        assert links["url"] == "https://monaitoring.example.org" and links["source"] == "config"
         assert settings["pressure_available"] and not settings["failing"]
         assert (await call("GET", "/api/settle")).json()["demo"] is True
         await call("GET", "/api/host-events")

@@ -273,6 +273,8 @@ def _check_config(args: argparse.Namespace) -> int:
         for text in texts:
             print(f"monaitoring: {level}: {text}", file=sys.stderr)
     sys.stderr.flush()
+    _report_links(config)
+    sys.stdout.flush()
     failed = _send_tests(config) if args.send_test else 0
 
     wrong, warnings = len(found["error"]), len(found["warning"])
@@ -354,6 +356,8 @@ def _send_tests(config: Config) -> int:
 
 async def _tests(config: Config) -> int:
     from .clients import new_client
+    from .containers import own_addresses
+    from .discovery import Discovery, dashboard_address
     from .notifiers import build_notifiers, send_test
     from .redact import Redactor
 
@@ -372,7 +376,15 @@ async def _tests(config: Config) -> int:
             os.environ["HOME"] = scratch
             try:
                 notifiers = build_notifiers(config.notify, send)
-                results = await send_test(notifiers, "by check-config --send-test", redact)
+                # The same address as the running monitor puts into its messages.
+                discovery = Discovery(config.discovery, send)
+                if config.server.public_url is None and discovery.enabled and notifiers:
+                    try:
+                        await discovery.refresh(config.probes)
+                    except Exception as exc:  # an answer we do not understand: no link then
+                        log.warning("the reverse proxy could not be read: %s", type(exc).__name__)
+                url, _ = dashboard_address(config.server, discovery, own_addresses)
+                results = await send_test(notifiers, "by check-config --send-test", redact, url)
             finally:
                 os.environ["HOME"] = home
             for notifier, error in results:
@@ -467,6 +479,36 @@ class _Warnings(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         level = "error" if record.levelno >= logging.ERROR else "warning"
         self.lines.append((level, record.getMessage()))
+
+
+def _report_links(config: Config) -> None:
+    """Where the links in messages lead. What is wrong with an address is said by
+    references.py."""
+    from .notifier_ids import notifier_names  # lazy: `report` must stay light
+
+    if not config.notify:
+        return
+    names = notifier_names(config.notify)
+    own = [name for n, name in zip(config.notify, names, strict=True) if n.base_url]
+    but = f" (except {', '.join(own)}: own base_url)" if own else ""
+    if url := config.server.public_url:
+        print(f"messages link to {url}{but}")
+    elif len(own) == len(names):
+        print("messages link to the base_url of each channel")
+    else:
+        found = config.discovery
+        proxies = [
+            name
+            for name, on in (("Caddy", found.caddy.enabled), ("Traefik", found.traefik.enabled))
+            if on
+        ]
+        unless = (
+            f", unless the settings of {' or '.join(proxies)} have exactly one address for "
+            "monaitoring"
+            if proxies
+            else ""
+        )
+        print(f"messages have no link{but}{unless}: set server.public_url")
 
 
 def _report_redact_files(config: Config) -> None:

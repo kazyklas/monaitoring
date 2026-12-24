@@ -145,6 +145,10 @@ async def monaitoring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     (ui / "assets" / "app.js").write_text("// app\n")
     monkeypatch.setattr(app_module, "UI_DIR", ui)
     raw = yaml.safe_load(block("proxy-config"))
+    # The example name counts as not set, so that nobody gets a dead link. A reader writes
+    # their own name there, and it is then answered; here the name of the examples is.
+    assert raw["server"]["public_url"] == f"https://{SITE}"
+    raw["server"]["allowed_hosts"] = [SITE]
     raw["server"]["state_dir"] = str(tmp_path / "state")
     config: Config = parse_config(raw)
     async with live_server(config) as live:

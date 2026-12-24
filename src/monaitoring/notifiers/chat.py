@@ -20,9 +20,11 @@ from .base import (
     NotifierError,
     check_response,
     click_url,
+    cut_body,
     escape_markup,
     host_name,
     json_or_empty,
+    pull_request_of,
     safe_detail,
     severity_of,
     truncate,
@@ -92,7 +94,10 @@ class SlackNotifier(_Chat):
                 "type": "section",
                 # Cut the plain text before it is escaped: a cut inside `&lt;` would show
                 # up as a broken entity in the message.
-                "text": {"type": "mrkdwn", "text": truncate_escaped(message.body, 3000)},
+                "text": {
+                    "type": "mrkdwn",
+                    "text": cut_body(message.body, 3000, truncate_escaped, escape_markup),
+                },
             },
             {
                 "type": "context",
@@ -184,10 +189,14 @@ class TeamsNotifier(_Chat):
             ],
         }
         click = click_url(self.cfg.base_url, message)
+        actions = []
         if click:
-            card["actions"] = [
-                {"type": "Action.OpenUrl", "title": "Open in monaitoring", "url": click}
-            ]
+            actions.append({"type": "Action.OpenUrl", "title": "Open in monaitoring", "url": click})
+        # A card does not turn an address in its text into a link.
+        if fix := pull_request_of(message.payload.get("diagnosis")):
+            actions.append({"type": "Action.OpenUrl", "title": "Proposed fix", "url": fix})
+        if actions:
+            card["actions"] = actions
         body = {
             "type": "message",
             "attachments": [
@@ -259,7 +268,7 @@ class PushoverNotifier(_Chat):
             "token": self.token(),
             "user": user,
             "title": truncate(message.title, 250),
-            "message": truncate(message.body, 1024),
+            "message": cut_body(message.body, 1024),
             "priority": str(PUSHOVER_PRIORITY.get(message.priority, 0)),
         }
         if self.cfg.device:

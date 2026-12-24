@@ -16,6 +16,7 @@ import shutil
 import signal
 import sqlite3
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -93,6 +94,9 @@ class StorageAlarm:
         self.consequence = consequence
         self._lock = asyncio.Lock()
         self._refused_until: dict[str, datetime] = {}
+        # The running monitor sets this. While the start waits nothing serves the dashboard,
+        # so no link to it is made up then.
+        self.public_url: Callable[[], str | None] = lambda: None
 
     async def update(self, now: datetime | None = None) -> None:
         """Send what is due, given whether writes work. Safe to call at any time; a send that
@@ -161,6 +165,7 @@ class StorageAlarm:
             body=body,
             priority=priority,
             incident_id=0,
+            public_url=self.public_url(),
             payload={
                 "title": title,
                 "severity": Severity.CRITICAL.value,

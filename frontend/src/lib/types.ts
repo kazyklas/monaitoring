@@ -358,6 +358,13 @@ export interface Coverage {
   hidden: Suggestion[];
 }
 
+/** The address the links in messages use; `own` are the channels with a `base_url`. */
+export interface DashboardLinks {
+  url: string | null;
+  source: "config" | "caddy" | "traefik" | null;
+  own: string[];
+}
+
 export interface Settings {
   problems: ConfigProblem[];
   version: string;
@@ -366,6 +373,7 @@ export interface Settings {
   retention: Record<string, number | "forever">;
   probes: { name: string; severity: Severity; expect_status: number | null }[];
   notifiers: { name: string; type: string; min_severity: Severity }[];
+  links: DashboardLinks;
   failing: FailingNotifier[];
   checks?: BrokenCheck[];
   apps: { name: string; max_severity: Severity; rate_limit_per_min: number }[];

@@ -777,7 +777,7 @@ async def test_the_test_line_says_that_apprise_is_missing(
     config = parse_config({"notify": [{"type": "apprise", "urls": ["json://ntfy.test"]}]})
     async with httpx.AsyncClient() as client:
         notifiers = build_notifiers(config.notify, client)
-        [(_, error)] = await send_test(notifiers, "by a test", str)
+        [(_, error)] = await send_test(notifiers, "by a test", str, None)
     assert error == "the package apprise is not installed; install monaitoring[apprise]"
 
 

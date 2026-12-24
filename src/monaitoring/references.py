@@ -37,6 +37,8 @@ from .config import (
     NotifierConfig,
     ProviderConfig,
     chosen_by_environment,
+    dashboard_url,
+    is_loopback,
     is_placeholder,
     short_topic,
 )
@@ -652,6 +654,36 @@ class _Check:
                 "they are made; make it longer, or shorten `probe_days`.",
             )
 
+    def links(self) -> None:
+        """The addresses of the dashboard for the links in messages."""
+        server = self.config.server
+        loc: tuple[str | int, ...] = ("server", "public_url")
+        if server.example_public_url:
+            self.add(
+                "warning",
+                loc,
+                "this is still the address from the example, so it counts as not set; write "
+                "your own.",
+            )
+        elif server.public_url and self.config.notify:
+            if is_loopback(urlsplit(server.public_url).hostname or ""):
+                self.add(
+                    "hint",
+                    loc,
+                    "such a link opens only on this computer; write the address that you "
+                    "type on your phone.",
+                )
+        for i, entry in enumerate(self.config.notify):
+            if entry.base_url:
+                try:
+                    dashboard_url(entry.base_url)
+                except ValueError as exc:
+                    self.add(
+                        "warning",
+                        ("notify", i, "base_url"),
+                        f"used as it is written, but check it: {exc}.",
+                    )
+
     def hints(self) -> None:
         config = self.config
         if not config.notify:
@@ -699,7 +731,7 @@ def check_references(
     `service`: called by the running monaitoring, whose PATH is the one that counts.
     `document` gives the lines in the config file. `skip`: keys not to report."""
     check = _Check(config, service)
-    parts = [check.hints, check.topics, check.windows]  # these need no file
+    parts = [check.hints, check.topics, check.links, check.windows]  # these need no file
     if files:
         parts += [
             check.server,

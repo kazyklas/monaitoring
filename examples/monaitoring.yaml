@@ -14,7 +14,7 @@
 #  - type: ntfy
 #    #name: phone                       # shown in Settings and logs; default: the type (ntfy)
 #    url: https://ntfy.sh/your-topic   # your own topic; the example one is refused
-#    #base_url: https://monaitoring.example.org   # makes pushes open the incident page
+#    #base_url: https://other.example.org         # this channel only; see server.public_url below
 #    #token: tk_...                                # ntfy access token, for servers with deny-all access
 ##   More channels (secrets in *_file keys, read at send time). On-call tools get one alert per
 ##   incident, triggered and resolved; never the digest.
@@ -122,7 +122,9 @@
 #server:
 #  listen: 127.0.0.1      # one address, no port; 127.0.0.1 then also answers (own calls)
 #  port: 9130
-#  allowed_hosts: [monaitoring.example.org]   # names to answer, e.g. a proxy's (IPs always work)
+##    Where you open the dashboard. Every message then links to it; its name is answered too.
+#  public_url: https://monaitoring.example.org
+#  allowed_hosts: [other-name.lan]            # more names to answer (IPs always work)
 ##    The database and tokens. Leave it out: installs set the right folder by themselves.
 #  #state_dir: /var/lib/monaitoring
 
