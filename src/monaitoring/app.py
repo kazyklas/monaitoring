@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, coverage, dashboard
+from . import __version__, coverage, dashboard, listeners
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .clients import Clients, app_clients
@@ -111,6 +111,7 @@ MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
+LISTENERS_EVERY_S = 300  # which service listens on which port
 SELFCHECK_INTERVAL_S = 15
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
 # For a message that is on its way at the stop. Part of STOP_WAIT_S, not on top of it: the
@@ -207,7 +208,15 @@ class Monitor:
         self.settle = Settle(config.settle, store)
         # Which container, unit and probe are one service: they share an incident.
         self.addresses = _cached_addresses()
-        self.topology = Topology(self.all_probes, self.addresses, socket.gethostname())
+        self.topology = Topology(
+            self.all_probes,
+            self.addresses,
+            socket.gethostname(),
+            lambda: self.discovery.links,
+        )
+        # Which service listens on which port; remembered, for one that is down.
+        self.listeners = listeners.Watcher(listeners.Memory(store))
+        self.topology.saw_listeners(self.listeners.memory.entries())
         self.engine = Engine(
             store,
             config.notify_rules,
@@ -291,6 +300,9 @@ class Monitor:
             containers=self.containers,
             nixos=self.nixos,
             redactor=self.redaction,
+            topology=self.topology,
+            http=client,
+            listeners=self.refresh_listeners,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -457,6 +469,24 @@ class Monitor:
         if after != before:
             log.info("discovery: %d probe targets from the proxy", len(after))
             self.bus.publish("services", {})
+
+    async def refresh_listeners(self) -> None:
+        await self.listeners.refresh()
+        entries = self.listeners.memory.entries()
+        # systemd drops a stopped unit from its list when nothing needs it: ask before one
+        # is taken for gone.
+        loadable = []
+        for unit in self.topology.missing_units({e.unit for e in entries})[:50]:
+            get = getattr(self.units, "unit_properties", None)
+            props = await get(unit) if get is not None else None
+            if props is None or props.get("LoadState") != "not-found":
+                loadable.append(unit)
+        self.topology.saw_listeners(entries, loadable)
+
+    async def listeners_forever(self) -> None:
+        while True:
+            await self.refresh_listeners()
+            await asyncio.sleep(LISTENERS_EVERY_S)
 
     async def discovery_forever(self) -> None:
         while True:
@@ -788,6 +818,7 @@ class Monitor:
         passing("vitals", self.vitals_forever, 15)
         passing("selfcheck", self.selfcheck_forever, SELFCHECK_INTERVAL_S)
         running("prune", self.prune_forever)
+        running("listeners", self.listeners_forever)
         config = self.config
         if self.discovery.enabled:
             running("discovery", self.discovery_forever)

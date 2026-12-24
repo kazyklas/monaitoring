@@ -1,5 +1,6 @@
 """Which service a watched thing belongs to (topology.py)."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -7,6 +8,8 @@ from pydantic import ValidationError
 
 from monaitoring.config import ProbeConfig
 from monaitoring.containers import ContainerInfo, parse_container
+from monaitoring.listeners import Listener
+from monaitoring.models import ServiceLink
 from monaitoring.topology import GONE_LIMIT, Topology
 
 
@@ -323,3 +326,155 @@ def test_the_values_that_are_kept() -> None:
     assert info.ports == (("0.0.0.0", 8080),)
     assert info.addresses == ("10.88.0.5",)
     assert "x" * 20 not in repr(info)
+
+
+# -- listening units and the proxy --------------------------------------------------------
+
+
+def listening(
+    port: int, unit: str, address: str = "127.0.0.1", *, days: int = 0, v6only: bool = False
+) -> Listener:
+    seen = datetime(2026, 1, 10, tzinfo=UTC) - timedelta(days=days)
+    return Listener(address, port, unit, v6only, seen)
+
+
+def site(url: str, *found: Listener, units: list[str] | None = None, **links: str) -> Topology:
+    """A topology with the probe "site" and, as `up_PORT="https://..."`, proxy routes."""
+    routes = {
+        f"127.0.0.1:{key.removeprefix('up_')}": [ServiceLink(url=public, source="caddy")]
+        for key, public in links.items()
+    }
+    t = Topology(lambda: [probe("site", url)], lambda: ["192.0.2.10"], "myhost", lambda: routes)
+    t.saw_units(units or [e.unit for e in found])
+    t.saw_listeners(found)
+    return t
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "myhost", "192.0.2.10"])
+def test_the_port_of_a_unit(host: str) -> None:
+    address = "0.0.0.0" if host.startswith("192") else "127.0.0.1"
+    t = site(f"http://{host}:8080/", listening(8080, "wiki.service", address))
+    assert probe_of(t, "site") == "unit:wiki.service"
+    # ... which is the service of the unit's own failures: one incident.
+    assert t.service_of("systemd", "wiki.service") == "unit:wiki.service"
+
+
+def test_another_computer_is_not_matched_by_a_unit() -> None:
+    t = site("http://192.0.2.99:8080/", listening(8080, "wiki.service", "0.0.0.0"))
+    assert probe_of(t, "site") is None
+
+
+def test_two_units_on_two_addresses_with_the_same_port() -> None:
+    both = (listening(8080, "a.service"), listening(8080, "b.service", "192.0.2.10"))
+    assert probe_of(site("http://127.0.0.1:8080/", *both), "site") == "unit:a.service"
+    assert probe_of(site("http://192.0.2.10:8080/", *both), "site") == "unit:b.service"
+    assert probe_of(site("http://myhost:8080/", *both), "site") is None
+
+
+def test_v6only_does_not_take_ipv4() -> None:
+    t = site("http://127.0.0.1:8080/", listening(8080, "a.service", "::", v6only=True))
+    assert probe_of(t, "site") is None
+
+
+def test_a_container_wins_over_a_listener() -> None:
+    t = site("http://127.0.0.1:8080/", listening(8080, "other.service"))
+    t.saw_containers([box("wiki", ports=(("0.0.0.0", 8080),))])
+    assert probe_of(t, "site") == "container:wiki"
+
+
+def test_a_unit_that_is_gone() -> None:
+    found = listening(8080, "wiki.service")
+    t = site("http://127.0.0.1:8080/", found, units=["other.service"])
+    assert probe_of(t, "site") is None
+    t.saw_listeners([found], loadable=["wiki.service"])  # stopped and dropped from the list
+    assert probe_of(t, "site") == "unit:wiki.service"
+
+
+def test_the_one_seen_last_has_the_port() -> None:
+    old = listening(8080, "old.service", days=3)
+    new = listening(8080, "new.service", "0.0.0.0")
+    assert probe_of(site("http://127.0.0.1:8080/", old, new), "site") == "unit:new.service"
+
+
+def test_a_users_unit() -> None:
+    t = site(
+        "http://127.0.0.1:8080/", listening(8080, "s.service (user 1000)"), units=["x.service"]
+    )
+    assert probe_of(t, "site") == "unit:s.service (user 1000)"
+    assert t.parts_of("unit:s.service (user 1000)") == (["s.service (user 1000)"], [])
+    assert t.service_of("journal", "s.service (user 1000)") is None
+
+
+def test_a_public_address_leads_to_the_upstream_in_the_evidence_only() -> None:
+    url = "https://wiki.example.org/"
+    t = site(url, listening(8080, "wiki.service"), up_8080=url)
+    served = t.served_by(url, "site")
+    assert served.service == "unit:wiki.service"
+    assert served.via == (url, "127.0.0.1:8080")
+    assert probe_of(t, "site") is None  # not one incident
+
+
+def test_the_path_of_a_route_is_a_prefix() -> None:
+    t = site("https://h.example.org/", up_1="https://h.example.org/app/")
+    assert [u for _, u in t.behind("https://h.example.org/app/x")] == ["127.0.0.1:1"]
+    assert t.behind("https://h.example.org/apple") == []
+    assert t.behind("http://h.example.org/app/") == []
+    assert t.behind("https://h.example.org:8443/app/") == []
+
+
+def test_two_public_hosts_on_one_upstream() -> None:
+    routes = {
+        "127.0.0.1:8080": [
+            ServiceLink(url=f"https://{name}.example.org/", source="caddy") for name in "ab"
+        ]
+    }
+    t = Topology(lambda: [], lambda: [], "myhost", lambda: routes)
+    for name in "ab":
+        assert t.behind(f"https://{name}.example.org/") == [
+            (f"https://{name}.example.org/", "127.0.0.1:8080")
+        ]
+
+
+def test_port_443_of_this_computer_is_the_proxy() -> None:
+    proxy = listening(443, "caddy.service", "0.0.0.0")
+    wiki = listening(8080, "wiki.service")
+    url = "https://myhost/"
+    routed = site(url, proxy, wiki, up_8080=url)
+    assert routed.served_by(url).service == "unit:wiki.service"
+    assert probe_of(routed, "site") is None
+    assert routed.proxies() == ["unit:caddy.service"]
+    unrouted = site(url, proxy)
+    assert unrouted.served_by(url).service == "unit:caddy.service"
+    assert probe_of(unrouted, "site") == "unit:caddy.service"
+
+
+@pytest.mark.parametrize("name", ["host.docker.internal", "host.containers.internal"])
+@pytest.mark.parametrize("address", ["0.0.0.0", "172.17.0.1"])
+def test_a_proxy_in_a_container_dials_this_computer(name: str, address: str) -> None:
+    url = "https://wiki.example.org/"
+    routes = {f"{name}:8080": [ServiceLink(url=url, source="traefik")]}
+    t = Topology(lambda: [], lambda: [], "myhost", lambda: routes)
+    t.saw_units(["wiki.service"])
+    t.saw_listeners([listening(8080, "wiki.service", address)])
+    assert t.served_by(url).service == "unit:wiki.service"
+    t.saw_containers([box("wiki", ports=(("0.0.0.0", 8080),))])
+    assert t.served_by(url).service == "container:wiki"
+
+
+def test_an_upstream_that_is_a_container_name() -> None:
+    routes = {"wiki:3000": [ServiceLink(url="https://w.example.org/", source="caddy")]}
+    t = Topology(lambda: [], lambda: [], "myhost", lambda: routes)
+    t.saw_containers([box("wiki")])
+    assert t.served_by("https://w.example.org/").service == "container:wiki"
+
+
+def test_the_parts_of_a_service_and_the_neighbours() -> None:
+    t = topo(
+        [
+            box("p-web-1", compose="p/web", unit="web.service"),
+            box("p-db-1", compose="p/db", state="exited"),
+            box("other", compose="q/x"),
+        ]
+    )
+    assert t.parts_of("compose:p/web") == (["web.service"], ["p-web-1"])
+    assert t.neighbours(["p-web-1"]) == [("p", "p-db-1", "exited", "")]

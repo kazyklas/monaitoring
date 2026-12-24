@@ -19,6 +19,7 @@ import stat
 import struct
 import time
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -508,15 +509,17 @@ class ContainerClient:
         data = (await self._get(f"/containers/{quote(name, safe='')}/json")).json()
         return data if isinstance(data, dict) else {}
 
-    async def logs(self, name: str, tail: int = 100) -> list[str]:
+    async def logs(self, name: str, tail: int = 100, since: datetime | None = None) -> list[str]:
         if not valid_name(name):
             raise ValueError("invalid container name")
+        window = {} if since is None else {"since": str(int(since.timestamp()))}
         resp = await self._get(
             f"/containers/{quote(name, safe='')}/logs",
             stdout="true",
             stderr="true",
             timestamps="true",
-            tail=str(max(1, min(tail, 500))),
+            tail=str(max(1, min(tail, 500 if since is None else 2000))),
+            **window,
         )
         return demux(resp.content).splitlines()
 

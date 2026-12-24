@@ -573,10 +573,13 @@ in
           StateDirectory = "monaitoring";
           StateDirectoryMode = "0700";
           ProtectHome = "read-only";
+          # AF_NETLINK: read-only questions about which service listens on which port;
+          # changing anything through netlink needs a capability the service does not have.
           RestrictAddressFamilies = [
             "AF_INET"
             "AF_INET6"
             "AF_UNIX"
+            "AF_NETLINK"
           ];
         }
         // lib.optionalAttrs (repo.enable && repo.tokenFile != null) {

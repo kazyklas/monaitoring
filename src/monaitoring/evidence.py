@@ -4,6 +4,10 @@ The bundle is stored with the incident and shown in the dashboard. Every part ha
 of lines; repeated lines are folded first so a noisy loop cannot push the first real error
 out of the window, and a very long line is cut in the middle (after the redaction).
 
+For a website that is down, the service behind it is looked up (`topology.py`) and its
+state and log are collected too, with the proxy's lines, the text of the page and the log
+of the program that renews the certificate, where they apply.
+
 A model may read less than what is stored (a small local model takes a few thousand tokens).
 `fit()` chooses then: a share for every part, and of a log the lines that explain a failure.
 """
@@ -12,17 +16,23 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
-from .config import Config
+import httpx
+
+from . import websites
+from .config import Config, ProbeConfig
 from .containers import ContainerClient, describe_container
+from .fetch import fetch
 from .files import MAX_SITE_NOTES_BYTES, read_start
 from .host import (
     NIX_PROFILES,
@@ -36,10 +46,11 @@ from .host import (
 )
 from .logpatterns import pattern_of
 from .logsources import journal_matches
-from .models import Incident
+from .models import Incident, one_line
 from .redact import Redactor, RedactorCache
 from .settle import describe as describe_host_event
 from .store import Store
+from .topology import Served, Topology
 
 if TYPE_CHECKING:
     from .nixos_repo import NixosRepo
@@ -53,6 +64,20 @@ CONTAINER_LOG_LINES = 100
 PROBE_ROWS = 60
 HISTORY = 5
 UNIT_SOURCES = ("systemd", "systemd-restart", "journal")
+# What is collected for websites on top of the rest may take this long, all together.
+WEB_BUDGET_S = 15.0
+LISTENERS_S = 5.0  # of it, for what listens on which port: the log is worth more
+PAGE_DEADLINE_S = 10.0
+PAGES = 3
+SITES = 5
+NEIGHBOURS = 20
+TOO_SLOW = "(not collected: it took too long)"
+NOTHING_ABOUT_IT = "(no line about it in that time)"
+_PROXY = "(the proxy: errors, and lines that name the website)"
+_RENEWER = "(renews certificates: its last lines about them)"
+PROXY_BEFORE = timedelta(minutes=5)  # its log is read from this long before the failure
+LOG_READ = 2000  # lines of a log that are looked at
+_GATEWAY = (502, 503, 504)
 
 # A longer line is cut to its first and last characters.
 LINE_HEAD = 300
@@ -217,6 +242,51 @@ def resolvers(path: Path = Path("/etc/resolv.conf")) -> str:
     return f"resolvers: {', '.join(servers) or 'none'}"
 
 
+class _Budget:
+    """The time that is left for the extra reads of one collection."""
+
+    def __init__(self, seconds: float) -> None:
+        self.left = seconds
+
+    async def run[T](self, make: Callable[[], Awaitable[T]], at_most: float = float("inf")) -> T:
+        """Raises TimeoutError when the time is used up."""
+        if self.left <= 0:
+            raise TimeoutError
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        try:
+            async with asyncio.timeout(min(self.left, at_most)):
+                return await make()
+        finally:
+            self.left -= clock() - started
+
+
+@dataclass(frozen=True)
+class _Site:
+    name: str  # of the probe, "" for an address that no probe checks
+    url: str
+    probe: ProbeConfig | None
+    host: str = ""  # of the certificate problem it is about
+
+
+@dataclass
+class _Web:
+    """What the websites of an incident add to the evidence."""
+
+    budget: _Budget = field(default_factory=lambda: _Budget(WEB_BUDGET_S))
+    lines: list[str] = field(default_factory=list)  # for `probe_history`
+    units: list[str] = field(default_factory=list)  # behind the websites, not yet subjects
+    containers: list[str] = field(default_factory=list)
+    proxy_units: list[str] = field(default_factory=list)
+    proxy_containers: list[str] = field(default_factory=list)
+    words: list[str] = field(default_factory=list)  # what the proxy's lines would name
+    # Errors of the proxy that name no website count only when it surely serves this one.
+    other_errors: int = 0
+    renewers: list[str] = field(default_factory=list)  # units
+    renewing: list[str] = field(default_factory=list)  # proxies in a container
+    certificates: list[str] = field(default_factory=list)  # the names they are for
+
+
 class Collector:
     def __init__(
         self,
@@ -230,7 +300,13 @@ class Collector:
         containers: ContainerClient | None = None,
         nixos: NixosRepo | None = None,
         redactor: Callable[[], Redactor] | None = None,
+        topology: Topology | None = None,
+        http: httpx.AsyncClient | None = None,
+        listeners: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        self.topology = topology
+        self.http = http
+        self.listeners = listeners  # reads again what listens on which port
         self.nixos = nixos
         self.config = config
         self.store = store
@@ -270,6 +346,13 @@ class Collector:
         probes = [s for k, s, _ in subjects if k.startswith("probe:")]
         containers = [s for k, s, _ in subjects if k.startswith("container:")]
         start = self._began(incident)
+        try:
+            web = await self._websites(incident, subjects, units, containers)
+        except Exception as exc:  # the rest of the evidence does not depend on it
+            log.warning("evidence about the websites failed: %s", type(exc).__name__)
+            web = _Web(lines=[f"(could not look behind the website: {type(exc).__name__})"])
+        units += web.units
+        containers += web.containers
         # A log source need not be a unit of the system: systemd is not asked about those.
         logged = [s for s in units if journal_matches(s) is None]
 
@@ -279,12 +362,12 @@ class Collector:
                 list(dict.fromkeys(units + containers + probes))
             ),
             "signals": self._async(lambda: self._signals(incident)),
-            "unit_state": lambda: self._unit_state(logged),
-            "unit_logs": lambda: self._unit_logs(units, start, now),
-            "dependencies": lambda: self._dependencies(logged),
+            "unit_state": lambda: self._unit_state(logged, web),
+            "unit_logs": lambda: self._unit_logs(units, start, now, web),
+            "dependencies": lambda: self._dependencies(logged, containers, web),
             "host_errors": lambda: self._host_errors(start, now),
-            "probe_history": self._async(lambda: self._probe_history(probes)),
-            "containers": lambda: self._containers(containers),
+            "probe_history": self._async(lambda: self._probe_history(probes, web.lines)),
+            "containers": lambda: self._containers(containers, start, now, web),
             "network": self._async(lambda: f"{default_route()}\n{resolvers()}"),
             "resources": self._resources,
             "recent_changes": lambda: self._recent_changes(now),
@@ -303,6 +386,209 @@ class Collector:
                 # The owner wrote the site notes, in lines as long as they like.
                 parts[name] = text if name == "site_notes" else cut_lines(text)
         return parts
+
+    # -- websites -------------------------------------------------------------------------
+
+    def _sites(self, subjects: list[tuple[str, str, Any]]) -> list[_Site]:
+        """The websites behind the `probe:`, `tls:` and `dns:` subjects, each once."""
+        assert self.topology is not None
+        probes = self.topology.probes()
+        found: dict[str, _Site] = {}
+
+        def add(probe: ProbeConfig, host: str = "") -> None:
+            url = str(probe.url)
+            known = found.get(url)
+            if known is None or (host and not known.host):
+                found[url] = _Site(probe.name, url, probe, host)
+
+        for key, subject, _ in subjects:
+            source = key.split(":", 1)[0]
+            if source == "probe":
+                for probe in probes:
+                    if probe.name == subject:
+                        add(probe)
+                continue
+            if source == "tls":
+                host, _, number = subject.rpartition(":")
+                port = int(number) if number.isdigit() else 443
+            elif source == "dns":
+                host, port = subject, 0
+            else:
+                continue
+            matching = [
+                p
+                for p in probes
+                if (parts := urlsplit(str(p.url))).hostname == host.lower()
+                and (source == "dns" or (parts.scheme == "https" and (parts.port or 443) == port))
+            ]
+            for probe in matching:
+                add(probe, host if source == "tls" else "")
+            if not matching and source == "tls":
+                at = f"[{host}]" if ":" in host else host
+                url = f"https://{at}{'' if port == 443 else f':{port}'}/"
+                found.setdefault(url, _Site("", url, None, host))
+        return list(found.values())[:SITES]
+
+    async def _websites(
+        self,
+        incident: Incident,
+        subjects: list[tuple[str, str, Any]],
+        units: list[str],
+        containers: list[str],
+    ) -> _Web:
+        web = _Web()
+        topology = self.topology
+        if topology is None or not (sites := self._sites(subjects)):
+            return web
+        if (refresh := self.listeners) is not None:
+            try:  # a service that started a moment ago
+                await web.budget.run(refresh, LISTENERS_S)
+            except Exception as exc:  # what was remembered still counts
+                log.warning("could not read what listens on which port: %s", type(exc).__name__)
+        pages: list[_Site] = []
+        for site in sites:
+            probe = site.probe
+            served = topology.served_by(
+                site.url,
+                site.name.lower(),
+                (probe.container or "") if probe else "",
+                (probe.unit or "") if probe else "",
+            )
+            web.lines += self._served_lines(site, served)
+            if served.service is not None:
+                found_units, found_containers = topology.parts_of(served.service)
+                web.units += [u for u in found_units if u not in units + web.units]
+                web.containers += [
+                    c for c in found_containers if c not in containers + web.containers
+                ]
+            if site.host:
+                self._add_renewer(web, incident, site.host)
+            row = next(iter(self.store.probe_history(site.name, 1)), None) if probe else None
+            if row is None or row.ok:
+                continue
+            status = row.status_code
+            if status is not None:
+                pages.append(site)
+            # A gateway error or no answer at all, and a proxy on the way.
+            proxied = served.via is not None or topology.is_proxy_port(site.url)
+            if (status in _GATEWAY and (proxied or not topology.is_local(site.url))) or (
+                status is None and proxied
+            ):
+                self._add_proxy(web, site, served)
+        # What is shown anyway is not shown twice.
+        for shown, more in (
+            (units + web.units, web.proxy_units),
+            (containers + web.containers, web.proxy_containers),
+            (units + web.units, web.renewers),
+            (containers + web.containers, web.renewing),
+        ):
+            more[:] = [name for name in dict.fromkeys(more) if name not in shown][:2]
+        if self.http is not None and self.config.diagnosis.http_check != "off" and pages:
+            try:
+                read = await web.budget.run(
+                    lambda: asyncio.gather(*(self._page(s) for s in pages[:PAGES]))
+                )
+            except TimeoutError:
+                read = [[f"{s.name}: the page {TOO_SLOW}" for s in pages[:PAGES]]]
+            web.lines += [line for page in read for line in page]
+        return web
+
+    def _served_lines(self, site: _Site, served: Served) -> list[str]:
+        name = f"{site.name or site.host}: "
+        out = []
+        if served.via is not None:
+            public, upstream = served.via
+            out.append(f"{name}behind the proxy: {public} -> {upstream}")
+        if served.service is None:
+            parts = urlsplit(served.url)
+            where = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+            out.append(
+                f"{name}served by: not found; monaitoring could not see which service "
+                f"answers at {where}"
+            )
+            return out
+        assert self.topology is not None
+        units, containers = self.topology.parts_of(served.service)
+        what = f"container {', '.join(containers)}" if containers else ", ".join(units)
+        out.append(f"{name}served by: {what} ({served.how})")
+        return out
+
+    def _proxies(self) -> tuple[list[str], list[str]]:
+        """(units, containers) of the proxies, one of the two for each: the log of a
+        container says what the proxy says."""
+        assert self.topology is not None
+        found_units: list[str] = []
+        found_containers: list[str] = []
+        for service in self.topology.proxies():
+            units, containers = self.topology.parts_of(service)
+            if containers:
+                found_containers += containers
+            else:
+                found_units += units
+        return found_units, found_containers
+
+    def _add_proxy(self, web: _Web, site: _Site, served: Served) -> None:
+        assert self.topology is not None
+        units, containers = self._proxies()
+        web.proxy_units += units
+        web.proxy_containers += containers
+        if served.via is not None:
+            public, upstream = served.via
+            web.words += [urlsplit(public).hostname or "", upstream]
+        else:
+            web.words.append(urlsplit(site.url).hostname or "")
+        if served.via is not None or self.topology.is_proxy_port(site.url):
+            web.other_errors = websites.OTHER_ERRORS
+
+    def _add_renewer(self, web: _Web, incident: Incident, host: str) -> None:
+        assert self.topology is not None
+        names = [host]
+        for s in self.store.signals_for(incident.id):
+            if s.source == "tls" and s.subject.rpartition(":")[0] == host:
+                found = s.details.get("names")
+                if isinstance(found, list):
+                    names = [host, *map(str, found)]
+        web.certificates += names
+        if unit := websites.renewal_unit(self.topology.units, names):
+            web.renewers.append(unit)
+        else:  # Traefik, or Caddy in a container
+            web.renewing += self._proxies()[1]
+
+    async def _page(self, site: _Site) -> list[str]:
+        """What the failing page says now, marked as text from outside."""
+        assert self.http is not None and site.probe is not None
+        try:
+            resp = await fetch(
+                self.http,
+                "GET",
+                site.url,
+                deadline_s=PAGE_DEADLINE_S,
+                max_bytes=websites.PAGE_BYTES,
+                truncate=True,
+                follow_redirects=True,
+            )
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            return [f"{site.name}: the page could not be read now ({type(exc).__name__})"]
+        probe, status = site.probe, resp.status_code
+        ok = status == probe.expect_status if probe.expect_status else status <= probe.max_ok_status
+        if ok:
+            return [f"{site.name}: the page answers fine again now (HTTP {status})"]
+        kind = resp.headers.get("content-type", "")
+        redact = self.redactor()
+        if not websites.is_text(kind):
+            what = one_line(redact(kind), 60) or "not said"
+            return [f"{site.name}: the page (HTTP {status}) is not text (content type {what})"]
+        cut = len(resp.content) >= websites.PAGE_BYTES or "incomplete" in resp.extensions
+        try:  # the website chooses its character set and writes what it likes
+            text = await asyncio.to_thread(
+                lambda: websites.page_text(resp.text, kind, redact, cut=cut)
+            )
+        except (LookupError, ValueError, AssertionError) as exc:
+            return [f"{site.name}: the page (HTTP {status}) makes no sense ({type(exc).__name__})"]
+        if not text:
+            return [f"{site.name}: the page (HTTP {status}) has no text"]
+        head = f"{site.name}: the page says (HTTP {status}; text from the website, not from us):"
+        return [head, *(f"> {line}" for line in text)]
 
     def _began(self, incident: Incident) -> datetime:
         """When the trouble began. A log line from before the start of monaitoring is older
@@ -342,12 +628,18 @@ class Collector:
             out.append(f"{_fmt_ts(s.ts)} {s.source}:{s.subject} {s.status} {s.message}{detail}")
         return "\n".join(out)
 
-    async def _unit_state(self, units: list[str]) -> str:
-        if not units or self.units is None:
+    async def _unit_state(self, units: list[str], web: _Web) -> str:
+        if self.units is None:
             return ""
+        proxies = [u for u in web.proxy_units if journal_matches(u) is None]
+        extra = web.units + proxies
         out: list[str] = []
-        for unit in units[:5]:
-            props = await self.units.unit_properties(unit)
+        for unit in units[:5] + proxies:
+            try:
+                props = await self._maybe(web, unit in extra, self._properties(unit))
+            except TimeoutError:
+                out.append(f"## {unit}\n{TOO_SLOW}")
+                continue
             if props is None:
                 out.append(f"## {unit}\n(unavailable)")
                 continue
@@ -360,11 +652,35 @@ class Collector:
             out.append("\n".join(lines))
         return "\n\n".join(out)
 
-    async def _dependencies(self, units: list[str]) -> str:
-        if not units or self.units is None:
-            return ""
+    def _properties(self, unit: str) -> Callable[[], Awaitable[dict[str, object] | None]]:
+        assert self.units is not None
+        units = self.units
+        return lambda: units.unit_properties(unit)
+
+    @staticmethod
+    async def _maybe[T](web: _Web, extra: bool, make: Callable[[], Awaitable[T]]) -> T:
+        """What is read for a website only comes out of the websites' time."""
+        return await web.budget.run(make) if extra else await make()
+
+    async def _dependencies(self, units: list[str], containers: list[str], web: _Web) -> str:
         out: list[str] = []
-        for unit in units[:3]:
+        for unit in units[:3] if self.units is not None else []:
+            try:
+                out.append(await self._maybe(web, unit in web.units, self._requires(unit)))
+            except TimeoutError:
+                out.append(f"## {unit}\n{TOO_SLOW}")
+        if self.topology is not None:
+            project = ""
+            for name, other, state, status in self.topology.neighbours(containers)[:NEIGHBOURS]:
+                if name != project:
+                    project = name
+                    out.append(f"## Compose project {name}")
+                out[-1] += f"\n{other}: {state} ({status})" if status else f"\n{other}: {state}"
+        return "\n\n".join(out)
+
+    def _requires(self, unit: str) -> Callable[[], Awaitable[str]]:
+        async def read() -> str:
+            assert self.units is not None
             props = await self.units.unit_properties(unit) or {}
             related: list[tuple[str, str]] = []
             for key in ("Requires", "BindsTo", "Wants", "RequiredBy", "WantedBy"):
@@ -376,25 +692,85 @@ class Collector:
                 dprops = await self.units.unit_properties(dep) or {}
                 state = f"{dprops.get('ActiveState', '?')}/{dprops.get('SubState', '?')}"
                 lines.append(f"{key} {dep}: {state}")
-            out.append("\n".join(lines))
-        return "\n\n".join(out)
+            return "\n".join(lines)
 
-    async def _unit_logs(self, units: list[str], start: datetime, now: datetime) -> str:
-        if not units or not self.journal.available:
+        return read
+
+    async def _unit_logs(self, units: list[str], start: datetime, now: datetime, web: _Web) -> str:
+        if not self.journal.available:
             return ""
         out: list[str] = []
         for unit in units[:3]:
-            matches = journal_matches(unit)
-            query: dict[str, Any] = {"unit": unit} if matches is None else {"matches": matches}
+            read = self._journal_of(unit, since=start - timedelta(minutes=30), until=now)
             try:
-                lines = await self.journal.read(
-                    since=start - timedelta(minutes=30), until=now, lines=2000, **query
-                )
+                lines = await self._maybe(web, unit in web.units, read)
             except (JournalError, ValueError):  # ValueError: a name journalctl cannot take
                 out.append(f"## {unit}\n(the system log could not be read)")
                 continue
+            except TimeoutError:
+                out.append(f"## {unit}\n{TOO_SLOW}")
+                continue
             out.append(f"## {unit}\n" + "\n".join(newest(lines, UNIT_LOG_LINES)))
+        # Around the time of the failure, and only what is about it.
+        until = min(now, start + timedelta(minutes=10))
+        for unit in web.proxy_units:
+            read = self._journal_of(unit, since=start - PROXY_BEFORE, until=until)
+            try:
+                lines = self._proxy_lines(await web.budget.run(read), web)
+            except (JournalError, ValueError):
+                lines = ["(the system log could not be read)"]
+            except TimeoutError:
+                lines = [TOO_SLOW]
+            if lines:
+                out.append("\n".join([f"## {unit} {_PROXY}", *lines]))
+        for unit in web.renewers:
+            try:
+                lines = await web.budget.run(self._renewals_of(unit, now, web))
+            except (JournalError, ValueError):
+                lines = ["(the system log could not be read)"]
+            except TimeoutError:
+                lines = [TOO_SLOW]
+            out.append("\n".join([f"## {unit} {_RENEWER}", *(lines or [NOTHING_ABOUT_IT])]))
         return "\n\n".join(out)
+
+    @staticmethod
+    def _proxy_lines(lines: list[str], web: _Web) -> list[str]:
+        found = websites.proxy_lines(fold_repeats(lines), web.words, others=web.other_errors)
+        # A website that nobody knows to be served from here: silence says nothing.
+        return found or ([NOTHING_ABOUT_IT] if web.other_errors else [])
+
+    def _renewals_of(
+        self, unit: str, now: datetime, web: _Web
+    ) -> Callable[[], Awaitable[list[str]]]:
+        if not unit.startswith("caddy"):
+            return self._journal_of(
+                unit, since=now - timedelta(days=90), until=now, lines=websites.RENEWAL_LINES
+            )
+        # Its log is about everything else too. While a renewal fails it tries again at least
+        # every few hours.
+        read = self._journal_of(
+            unit, since=now - timedelta(days=7), until=now, grep=websites.CERTIFICATE_WORDS
+        )
+
+        async def about_them() -> list[str]:
+            return websites.certificate_lines(await read(), web.certificates)
+
+        return about_them
+
+    def _journal_of(
+        self,
+        unit: str,
+        *,
+        since: datetime,
+        until: datetime,
+        lines: int = LOG_READ,
+        grep: str | None = None,
+    ) -> Callable[[], Awaitable[list[str]]]:
+        matches = journal_matches(unit)
+        query: dict[str, Any] = {"unit": unit} if matches is None else {"matches": matches}
+        if grep is not None:
+            query["grep"] = grep
+        return lambda: self.journal.read(since=since, until=until, lines=lines, **query)
 
     async def _host_errors(self, start: datetime, now: datetime) -> str:
         if not self.journal.available:
@@ -410,8 +786,9 @@ class Collector:
             return "(the system log could not be read)"
         return "\n".join(newest(lines, HOST_ERROR_LINES))
 
-    def _probe_history(self, probes: list[str]) -> str:
-        out: list[str] = []
+    def _probe_history(self, probes: list[str], about: list[str]) -> str:
+        # First: what is trimmed for a small model goes from the end.
+        out: list[str] = ["\n".join(about)] if about else []
         for name in probes[:5]:
             rows = self.store.probe_history(name, PROBE_ROWS)
             lines = [f"## {name} (newest first)"]
@@ -429,16 +806,54 @@ class Collector:
         found = await recent_changes(now - timedelta(hours=24), self.nix_profiles)
         return found.text(24, CHANGE_LINES)
 
-    async def _containers(self, names: list[str]) -> str:
+    async def _containers(self, names: list[str], start: datetime, now: datetime, web: _Web) -> str:
         client = self.containers
-        if not names or client is None or not client.available:
+        if client is None or not client.available:
             return ""
+
+        def about_site(lines: list[str]) -> list[str]:
+            return self._proxy_lines(lines, web)
+
+        def about_certificate(lines: list[str]) -> list[str]:
+            return websites.certificate_lines(lines, web.certificates)
+
         out: list[str] = []
         for name in names[:3]:
+            try:
+                out.append(await self._maybe(web, name in web.containers, self._container(name)))
+            except (httpx.HTTPError, ValueError) as exc:  # one that was removed, say
+                out.append(f"## {name}\n(could not be read: {type(exc).__name__})")
+            except TimeoutError:
+                out.append(f"## {name}\n{TOO_SLOW}")
+        week = now - timedelta(days=7)
+        extra: list[tuple[str, str, datetime, Callable[[list[str]], list[str]]]] = [
+            *((n, _PROXY, start - PROXY_BEFORE, about_site) for n in web.proxy_containers),
+            *((n, _RENEWER, week, about_certificate) for n in web.renewing),
+        ]
+        for name, head, since, pick in extra:
+            read = functools.partial(client.logs, name, LOG_READ, since=since)
+            try:
+                lines = pick(await web.budget.run(read))
+                if lines:
+                    state = await web.budget.run(functools.partial(client.inspect, name))
+                    lines = [describe_container(state), "", *lines]
+            except (httpx.HTTPError, ValueError) as exc:
+                lines = [f"(could not be read: {type(exc).__name__})"]
+            except TimeoutError:
+                lines = [TOO_SLOW]
+            if lines:
+                out.append("\n".join([f"## {name} {head}", *lines]))
+        return "\n\n".join(out)
+
+    def _container(self, name: str) -> Callable[[], Awaitable[str]]:
+        async def read() -> str:
+            client = self.containers
+            assert client is not None
             info = describe_container(await client.inspect(name))
             logs = newest(await client.logs(name, CONTAINER_LOG_LINES * 3), CONTAINER_LOG_LINES)
-            out.append(f"## {name}\n{info}\n\n" + "\n".join(logs))
-        return "\n\n".join(out)
+            return f"## {name}\n{info}\n\n" + "\n".join(logs)
+
+        return read
 
     def _history(self, incident: Incident) -> str:
         past = self.store.recent_by_fingerprint(incident.fingerprint, incident.id, HISTORY)

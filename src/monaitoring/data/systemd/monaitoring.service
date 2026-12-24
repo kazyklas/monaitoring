@@ -34,7 +34,9 @@ ProtectClock=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
 LockPersonality=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# AF_NETLINK: read-only questions about which service listens on which port; changing
+# anything through netlink needs a capability that the service does not have.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 CapabilityBoundingSet=
 SystemCallFilter=@system-service
 SystemCallArchitectures=native

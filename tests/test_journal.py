@@ -34,7 +34,7 @@ from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.journalwatch import JournalWatchDetector, LogRead
 from monaitoring.detectors.resources import ResourcesDetector
 from monaitoring.engine import Engine, EventKind
-from monaitoring.evidence import Collector
+from monaitoring.evidence import Collector, _Web
 from monaitoring.host import Journal, JournalError, Vitals
 from monaitoring.models import Signal, SignalStatus, earlier_note, without_earlier_note
 from monaitoring.store import Store
@@ -54,6 +54,13 @@ def script(tmp_path: Path, body: str, name: str = "journalctl") -> str:
     )
     exe.chmod(0o755)
     return str(exe)
+
+
+async def test_the_second_that_has_begun_is_read_too(tmp_path: Path) -> None:
+    journal = Journal(script(tmp_path, "print(' '.join(args))"))
+    until = SINCE + timedelta(seconds=5.9)
+    [argv] = await journal.read(since=SINCE, until=until)
+    assert f"--until=@{int(SINCE.timestamp()) + 6}" in argv
 
 
 # Entries as `journalctl -o json` prints them: without --all a field over 4096 bytes is null.
@@ -619,7 +626,7 @@ async def test_the_ai_and_the_pages_are_told_that_the_log_could_not_be_read(
 ) -> None:
     journal = Journal(script(tmp_path, "sys.exit(2)"))
     collector = Collector(Config(), Store(":memory:"), journal=journal)
-    assert "could not be read" in await collector._unit_logs(["a.service"], SINCE, SINCE)
+    assert "could not be read" in await collector._unit_logs(["a.service"], SINCE, SINCE, _Web())
     assert "could not be read" in await collector._host_errors(SINCE, SINCE)
 
     class Names:

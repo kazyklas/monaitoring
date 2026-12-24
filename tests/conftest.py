@@ -10,7 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from monaitoring import settle
+from monaitoring import listeners, settle
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -29,6 +29,12 @@ def _no_real_host_events(
     monkeypatch.setattr(settle, "PROC_DIR", empty)
     monkeypatch.setattr(settle, "CURRENT_SYSTEM", empty / "current-system")
     monkeypatch.setattr(settle, "NIX_PROFILES", empty)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe on 127.0.0.1 must not be matched with whatever listens on this machine."""
+    monkeypatch.setattr(listeners, "read_listeners", lambda: [])
 
 
 @dataclass
