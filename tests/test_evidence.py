@@ -135,6 +135,21 @@ def test_order_of_time_and_the_gaps_are_marked() -> None:
     assert any(ln.startswith("[") and ln.endswith("lines left out]") for ln in lines)
 
 
+@pytest.mark.parametrize("limit", [2000, 6000, 12_000])
+def test_a_quiet_service_keeps_all_its_lines_next_to_a_noisy_one(limit: int) -> None:
+    few = [line(i, text) for i, text in enumerate(["reading the config", "opening the database"])]
+    logs = {
+        "wiki.service": few,
+        "proxy.service": [noise(i) for i in range(500)],
+        "db.service": [line(5, "ready")],
+    }
+    text = "\n\n".join(f"## {unit}\n" + "\n".join(lines) for unit, lines in logs.items())
+    shown = fit({"unit_logs": text}, limit).parts["unit_logs"].split("\n\n")
+    assert shown[0] == "\n".join(["## wiki.service", *few])
+    assert "lines left out]" in shown[1]
+    assert shown[2] == "\n".join(["## db.service", *logs["db.service"]])
+
+
 def logs_shown(lines: list[str], limit: int = 200_000) -> list[str]:
     shown = fit({"unit_logs": "## app.service\n" + "\n".join(lines)}, limit)
     return shown.parts["unit_logs"].split("\n")[1:]
