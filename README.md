@@ -27,7 +27,7 @@ once per problem.
   Discord, Teams, Telegram, Pushover, Matrix, email, ntfy, Gotify, Apprise or a webhook,
   through an outbox that retries for 24 h.
 - **Shows** a live dashboard on port 9130: services, incidents with their diagnosis and
-  evidence, container images, and a follow-up chat.
+  evidence, container images, a follow-up chat, and a list of what is watched and what is not.
 - **Links** your NixOS configuration repository as context, and can open a pull request
   with a proposed fix for you to review (opt-in).
 - **Exports** Prometheus / OpenTelemetry metrics on `/metrics` (opt-in).

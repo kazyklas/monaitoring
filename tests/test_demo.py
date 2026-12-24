@@ -160,6 +160,13 @@ async def test_every_route_and_page_answers() -> None:
         await call("GET", "/api/services")
         health = (await call("GET", "/api/health")).json()
         assert health["status"] == "ok"
+        coverage = (await call("GET", "/api/coverage")).json()
+        assert {a["state"] for a in coverage["areas"]} == {"watching", "unset"}
+        hide = "/api/coverage/suggestions/{ident}/hide"
+        first_hint = f"/api/coverage/suggestions/{coverage['suggestions'][0]['id']}/hide"
+        await call("POST", hide, first_hint, ok=204, headers=AUTH)
+        assert (await c.get("/api/coverage")).json()["suggestions"] == []
+        await call("DELETE", hide, first_hint, ok=204, headers=AUTH)
         images = (await call("GET", "/api/images")).json()
         assert images["counts"]["update_available"] == 1 and images["recreate_count"] == 1
         settings = (await call("GET", "/api/settings")).json()

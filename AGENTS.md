@@ -66,6 +66,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens), cached in the `image_checks` table. Tests in `tests/test_images.py`. |
 | `src/monaitoring/selfwatch.py` | monaitoring watches its own checks and loops: time limits, when one counts as broken, restarting a loop. A new detector or loop needs a name in `CANNOT`. Tests in `tests/test_selfwatch.py`. |
+| `src/monaitoring/coverage.py` | What is watched and what is not (`GET /api/coverage`, the card in Settings and the line on the overview). Only reads what the checks know: no request, process or file. Tests in `tests/test_coverage.py`. |
 | `src/monaitoring/watchdog.py` | The systemd watchdog thread (`WatchdogSec=` in the unit and the Nix module). Tests in `tests/test_watchdog.py`. |
 | `src/monaitoring/storage_alarm.py` | The alert sent without the database when it cannot be written (full disk, read-only, moved, damaged). Tests in `tests/test_store_unwritable.py`. |
 | `src/monaitoring/store.py` | SQLite store; schema versioned with `PRAGMA user_version` and the `MIGRATIONS` list. |
@@ -518,6 +519,8 @@ why anything that looks relevant was skipped. The PR template
 - [ ] A config class in `config.py`, added to `DetectorsConfig`.
 - [ ] Wired into `Monitor` in `app.py`; switches itself off when its source is missing.
 - [ ] A name people understand in `CANNOT` in `selfwatch.py` (a test checks this).
+- [ ] An area in `coverage.py` (`AREAS`, `DETECTOR_AREAS`; a test checks this) that says when
+      it is watched and why not, and a value for it in `demo.py`.
 - [ ] Tests in `tests/test_detectors.py` (opens, clears, source missing).
 - [ ] Docs `#detectors` table and `#cfg-detectors`; landing page "Detects failures out of
       the box" card; example config line; the README **What it does** bullet if the list

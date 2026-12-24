@@ -288,6 +288,7 @@ class ContainerClient:
         self.timeout_s = timeout_s
         self.endpoint: str | None = None
         self.answered = False  # the container list was read from this endpoint at least once
+        self.denied = False  # no socket is in use, and one of them may not be used
         self.problem: str | None = None  # why the last read of the container list failed
         self.engine = "Container engine"  # "Docker" or "Podman", once it has said so
         self._clients: dict[str, httpx.AsyncClient] = {}
@@ -340,10 +341,13 @@ class ContainerClient:
         if self._looked_at is not None and now - self._looked_at < LOOK_AGAIN_S:
             return
         self._looked_at = now
+        denied = False
         for candidate in self.sockets:
             if _is_url(candidate) or usable_socket(candidate):
                 self._use(candidate)
                 return
+            denied = denied or socket_state(candidate) == "denied"
+        self.denied = denied
 
     def _use(self, candidate: str) -> None:
         self.endpoint = candidate

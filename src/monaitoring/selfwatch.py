@@ -204,6 +204,11 @@ class Selfwatch:
             for e in entries
         )
 
+    def failing(self, name: str) -> bool:
+        """Whether the check fails at the moment: its last run, or too long without one."""
+        entries = [e for (n, _), e in list(self._entries.items()) if n == name]
+        return any(e.failures or self._is_broken(e) for e in entries)
+
     def broken(self) -> list[BrokenCheck]:
         found: dict[str, BrokenCheck] = {}
         for (name, _), entry in list(self._entries.items()):

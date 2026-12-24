@@ -53,11 +53,13 @@ class NetworkDetector:
         self.interval_s = cfg.interval_s
         self.proc = proc
         self.sys_net = sys_net
+        self.route_readable: bool | None = None  # None: not looked yet
 
     async def check(self) -> list[Signal]:
         now = utcnow()
         out: list[Signal] = []
         route = has_default_route(self.proc)
+        self.route_readable = route is not None
         if route is not None:
             out.append(
                 Signal(

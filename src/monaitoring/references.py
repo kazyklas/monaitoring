@@ -75,6 +75,7 @@ class Problem:
     path: str = ""  # the file, folder or program; for the terminal and the log only
     line: int | None = None  # in the config file
     loc: tuple[str | int, ...] = ()
+    covered: bool = False  # Settings says it in "What is watched" (coverage.py)
 
     def shown(self, config_file: Path | None) -> str:
         """For the terminal and the log: with the place in the file and the path."""
@@ -171,11 +172,18 @@ class _Check:
         self.service = service  # run by the service itself, with its PATH
         self.found: list[Problem] = []
 
-    def add(self, level: Level, loc: tuple[str | int, ...], text: str, path: object = "") -> None:
+    def add(
+        self,
+        level: Level,
+        loc: tuple[str | int, ...],
+        text: str,
+        path: object = "",
+        covered: bool = False,
+    ) -> None:
         key = ""
         for part in loc:
             key += f"[{part}]" if isinstance(part, int) else f".{part}" if key else part
-        self.found.append(Problem(level, key, text, str(path), loc=loc))
+        self.found.append(Problem(level, key, text, str(path), loc=loc, covered=covered))
 
     # -- the kinds of things ----------------------------------------------------------------
 
@@ -588,6 +596,7 @@ class _Check:
                 ("notify",),
                 "no `notify`: problems are only shown on the dashboard; add a channel to get "
                 "messages.",
+                covered=True,
             )
         elif all(n.min_severity.rank >= Severity.MAJOR.rank for n in config.notify):
             self.add(
@@ -601,12 +610,14 @@ class _Check:
                 "hint",
                 ("models", "default"),
                 "no `models.default`: no explanations by AI; add a model to get them.",
+                covered=True,
             )
         if config.heartbeat.url is None and config.heartbeat.url_file is None:
             self.add(
                 "hint",
                 ("heartbeat",),
                 "no `heartbeat`: nobody notices when this computer is off; add one to be told.",
+                covered=True,
             )
 
 

@@ -31,6 +31,7 @@ from .app import Monitor, build_app
 from .auth import bearer
 from .config import Config, ServerConfig
 from .containers import ContainerInfo
+from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
 from .detectors.tls import CertStatus
 from .diagnosis import DiagnosisResult, quote_check
@@ -81,6 +82,7 @@ SERVICES = [
     ("nas", "https://nas.example.org/", "https://nas.example.org", 64),
 ]
 DNS_NAMES = ["example.org"]
+GPU = "NVIDIA GeForce RTX 3060"
 MUTED = "probe:syncthing"
 CERT = "nas.example.org:443"
 # Which container and website are one service, as topology.py finds out on a real computer.
@@ -301,7 +303,7 @@ OLD = [
     ),
     Story(
         "gpu",
-        "NVIDIA GeForce RTX 3060",
+        GPU,
         "GPU at 89 °C",
         ago=6 * DAY + 200,
         lasted=22,
@@ -658,6 +660,34 @@ class DemoMonitor(Monitor):
     def hints(self) -> list[str]:
         return []  # everything is set up
 
+    def coverage(self) -> Coverage:
+        watched = {
+            "services": "46 services",
+            "log": "errors and known problems",
+            "containers": f"{len(IMAGES)} containers",
+            "images": f"{len(IMAGES)} images, newer ones looked for",
+            "websites": f"{len(SERVICES)} websites",
+            "certificates": "2 certificates",
+            "dns": f"1 name: {DNS_NAMES[0]}",
+            "network": "the default route",
+            "disks": "/, /srv/backup",
+            "memory": "memory use and out-of-memory kills",
+            "pressure": "memory, drive and processor pressure, swap",
+            "gpu": f"temperature of {GPU}",
+            "ai": "a model and a second model",
+            "messages": "2 channels: phone, mail",
+        }
+        # What is not set up says the same words as on a real computer.
+        other = {
+            "vpn": AREAS["vpn"][3](self),
+            "heartbeat": AREAS["heartbeat"][3](self),
+        }
+        areas = [
+            area(i, state="watching", detail=watched[i]) if i in watched else area(i, **other[i])
+            for i in AREAS
+        ]
+        return assemble(areas, ["discovery-caddy"], hidden_ids(self))
+
     # -- what the buttons do ---------------------------------------------------------------
 
     def start_investigation(self, incident_id: int, *, tier: int | None = None) -> bool:
@@ -900,7 +930,7 @@ class DemoMonitor(Monitor):
             disks=[disk("/", 480, 58.0), disk("/srv/backup", 3700, 97.1)],
             gpus=[
                 GpuInfo(
-                    name="NVIDIA GeForce RTX 3060",
+                    name=GPU,
                     temperature_c=52,
                     memory_used_mb=4120,
                     memory_total_mb=12288,

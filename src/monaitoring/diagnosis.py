@@ -288,6 +288,7 @@ class Diagnoser:
         if tier2 is not None:
             self.tiers[2] = tier2
         self.fallbacks: dict[int, list[Provider]] = fallbacks or {}
+        self.failed: set[int] = set()  # tiers whose last diagnosis no provider could give
 
     def model_config(self, tier: int) -> ModelConfig | None:
         return self.config.models.default if tier == 1 else self.config.models.escalation
@@ -441,6 +442,7 @@ class Diagnoser:
                     provider, cfg, incident, parts, tier, now if i == 0 else utcnow(), i > 0
                 )
                 if result is not None:
+                    self.failed.discard(tier)
                     return result
                 if i + 1 < len(chain):
                     nxt = chain[i + 1][1]
@@ -451,6 +453,8 @@ class Diagnoser:
                         nxt.name,
                         nxt.model,
                     )
+        if chain:
+            self.failed.add(tier)
         return None
 
     async def _diagnose(
