@@ -19,11 +19,13 @@ import html, pathlib, re, sys
 
 docs, work, wheel = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2]), sys.argv[3]
 checkout = "/home/tester/monaitoring"
+guides = pathlib.Path(sys.argv[1]).parent.joinpath("guides/index.html").read_text()
 for block in ("uv", "monaitoring", "setup", "service", "test", "hook", "update", "remove",
-              "remove-data"):
-    found = re.search(rf'<pre id="install-{block}"[^>]*>(.*?)</pre>', docs, re.DOTALL)
+              "remove-data", "backup", "restore"):
+    page, name = (guides, f"systemd-{block}") if block in ("backup", "restore") else (docs, f"install-{block}")
+    found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.DOTALL)
     if not found:
-        sys.exit(f'the docs have no <pre id="install-{block}"> block')
+        sys.exit(f'the docs have no <pre id="{name}"> block')
     text = html.unescape(found[1])
     if block == "monaitoring":
         said = re.search(r"(uv tool install --managed-python --python (\S+)) monaitoring\b", text)
@@ -225,6 +227,39 @@ for _ in $(seq 60); do
 done
 [ "${reported:-}" = yes ] || die "the failed unit was not reported: no request or no incident"
 echo "the hook reported $failing"
+
+# The backup while the service runs, then a restore over an emptied data folder (#114): the
+# open incident is back and the old admin token works again. As the user would, with sudo.
+# Nothing in the data folder may belong to root afterwards, or the service is locked out.
+incident() {
+  inside curl -fs --max-time 5 http://127.0.0.1:9130/api/incidents | python3 -I -c '
+import json, sys
+print(*(f"{i['"'"'id'"'"']} {i['"'"'opened_at'"'"']}" for i in json.load(sys.stdin) if sys.argv[1] in i["title"]))
+' "$failing"
+}
+not_of_root() {
+  local found
+  found=$(inside find /var/lib/monaitoring ! -user monaitoring)
+  [ -z "$found" ] || die "not owned by monaitoring: $found"
+}
+step="the incident before the backup"
+before_incident=$(incident)
+[ -n "$before_incident" ] || die "no incident to back up"
+old_token=$(inside cat /var/lib/monaitoring/admin-token)
+run backup
+step="after the backup"
+not_of_root
+healthy
+inside systemctl stop monaitoring
+inside sh -c 'rm -f /var/lib/monaitoring/monaitoring.db* /var/lib/monaitoring/admin-token'
+run restore
+step="after the restore"
+healthy
+not_of_root
+[ "$(incident)" = "$before_incident" ] || die "the incident is not back: $(incident)"
+inside curl -fs --max-time 10 -X POST -H "Authorization: Bearer $old_token" \
+  http://127.0.0.1:9130/api/notify/test >/dev/null || die "the old admin token does not work"
+
 inside rm "/etc/systemd/system/$failing"
 inside systemctl daemon-reload
 

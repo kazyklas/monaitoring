@@ -160,7 +160,8 @@
         const q = search.value.trim().toLowerCase();
         items.forEach((li) => {
           const a = li.querySelector("a");
-          const target = a && document.querySelector(a.getAttribute("href"));
+          const href = a && a.getAttribute("href");
+          const target = href && href.startsWith("#") && document.querySelector(href);
           const hay = (li.textContent + " " + (target ? target.parentElement.textContent : "")).toLowerCase();
           li.hidden = q !== "" && !hay.includes(q);
         });

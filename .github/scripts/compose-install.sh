@@ -3,7 +3,9 @@
 # blocks) as they are, then checks what a user expects from it: a failed unit, a stopped
 # container and a line in the log each open an incident. After that the mistakes that used to
 # end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID, a user that
-# the host does not know. Only the address of the repository is replaced by this checkout.
+# the host does not know. Then backup, restore, update and remove of the guides (#114). Only
+# the address of the repository is replaced by this checkout, and `compose pull` in the update
+# is left out: the image is only here, not in a registry.
 #
 # Usage: compose-install.sh docker|podman, from anywhere. Needs passwordless sudo, python3,
 # curl, and the image already in root's storage under the name in compose.yaml. It changes
@@ -29,11 +31,18 @@ engine = sys.argv[4]
 names = ["get", f"{engine}-setup", f"{engine}-start", "health", f"{engine}-test"]
 if engine == "docker":
     names.append("docker-configure")
+guides = pathlib.Path(sys.argv[1]).parent.joinpath("guides/index.html").read_text()
+names += [f"{engine}-{n}" for n in ("backup", "restore", "update", "remove", "remove-data")]
 for name in names:
-    found = re.search(rf'<pre id="container-{name}"[^>]*>(.*?)</pre>', docs, re.DOTALL)
+    found = re.search(rf'<pre id="container-{name}"[^>]*>(.*?)</pre>', docs + guides, re.DOTALL)
     if not found:
         sys.exit(f'the docs have no <pre id="container-{name}"> block')
     text = html.unescape(found[1])
+    if name == f"{engine}-update":
+        pull = f"sudo {engine} compose pull\n"
+        if pull not in text:
+            sys.exit("the update block no longer pulls the image")
+        text = text.replace(pull, "")
     if name == "get":
         address = "https://github.com/kazyklas/monaitoring.git"
         if address not in text:
@@ -220,6 +229,37 @@ wait_for "the log of the unit on its page" says "/api/services/$unit" monaitorin
 
 log_line monaitoring-ci-log-kept
 
+# The backup while it runs, then a restore into a new, empty volume, as after a move (#114):
+# the open incident is back and the old admin token works again.
+incident() {
+  get /api/incidents | python3 -I -c '
+import json, sys
+print(*(f"{i['"'"'id'"'"']} {i['"'"'opened_at'"'"']}" for i in json.load(sys.stdin) if sys.argv[1] in i["title"]))
+' "$unit"
+}
+echo "=== $engine: backup and restore"
+step="the incident before the backup"
+before_incident=$(incident)
+[ -n "$before_incident" ] || die "no incident to back up"
+old_token=$(sudo "$engine" exec monaitoring cat /data/admin-token)
+run "$engine-backup"
+step="removing the data"
+compose down -v
+run "$engine-restore"
+wait_for "monaitoring answers after the restore" get /api/health
+[ "$(incident)" = "$before_incident" ] || die "the incident is not back: $(incident)"
+curl -fsS --max-time 10 -X POST -H "Authorization: Bearer $old_token" "$url/api/notify/test" >/dev/null ||
+  die "the old admin token does not work"
+
+echo "=== $engine: update"
+# The clone of a pull request's checkout has no branch to pull; give it one.
+git -C "$work/monaitoring" switch -q -C ci-update
+git -C "$work/monaitoring" config branch.ci-update.remote origin
+git -C "$work/monaitoring" config branch.ci-update.merge HEAD
+run "$engine-update"
+wait_for "monaitoring answers after the update" get /api/health
+[ "$(incident)" = "$before_incident" ] || die "the incident did not survive the update"
+
 echo "=== $engine: no config"
 step="no config"
 sudo rm -f "$dir/config/config.yaml" "$dir/config/.gitignore"
@@ -271,5 +311,15 @@ step="creating the user"
 eval "$make_user"
 wait_for "D-Bus answers without a restart" logged 'systemd D-Bus is back'
 if says /api/overview "$make_user"; then die "the overview still asks for the user"; fi
+
+echo "=== $engine: remove"
+run "$engine-remove"
+step="nothing answers any more"
+if get /api/health >/dev/null 2>&1; then die "something still answers on port 9130"; fi
+run "$engine-remove-data"
+step="nothing is left"
+if id monaitoring-container >/dev/null 2>&1; then die "the user is still there"; fi
+volumes=$(sudo "$engine" volume ls -q)
+if grep -q monaitoring-data <<<"$volumes"; then die "the data volume is still there"; fi
 
 echo "$engine: ok"

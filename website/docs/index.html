@@ -56,6 +56,9 @@
     <div class="wrap docs">
       <aside class="docs-side glass" aria-label="Documentation">
         <input class="docs-search" type="search" placeholder="Filter the docs…" aria-label="Filter the docs" />
+        <ul>
+          <li><a href="/docs/guides/"><b>Guides</b>: everyday questions</a></li>
+        </ul>
         <h5>Getting started</h5>
         <ul>
           <li><a href="#overview">Overview</a></li>
@@ -140,6 +143,7 @@
             <a href="https://github.com/kazyklas/monaitoring#readme">README</a> is a short overview that links here.
           </p>
           <div class="kv">
+            <a class="glass" href="/docs/guides/"><b>Guides →</b><span>First alert, update, back up, remove: step by step.</span></a>
             <a class="glass" href="#quickstart"><b>Quick start →</b><span>Running in five minutes, with an example config.</span></a>
             <a class="glass" href="#install"><b>Install →</b><span>NixOS, container, systemd service or from source.</span></a>
             <a class="glass" href="#configuration"><b>Configuration →</b><span>Every key, its default, and what it does.</span></a>
@@ -184,7 +188,7 @@
 
         <section>
           <h2 id="quickstart">Quick start</h2>
-          <h3>Look at it first</h3>
+          <h3 id="demo">Look at it first</h3>
           <p>
             The demo is the real dashboard with made-up data about a computer called <code>homeserver</code>. It needs no
             config. It watches nothing, sends nothing, asks no AI, writes no file and connects to nobody. From a checkout:
@@ -505,7 +509,7 @@ sudo docker compose restart monaitoring</pre>
           <p>Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
           <h4 id="container-more">More</h4>
           <ul>
-            <li>Update: <code>git pull</code>, then <code>sudo docker compose pull</code> and <code>sudo docker compose up -d</code>. If your <code>compose.yaml</code> is from before the file <code>.env</code> existed, do step 3 once first; <code>export JOURNAL_GID=...</code> is no longer needed. The last line of step 3 is new for everybody: without it, Debian and Ubuntu do not let the container see failed services.</li>
+            <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up and restore</a>, <a href="/docs/guides/#remove">remove</a>: see the guides.</li>
             <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, to see rebuilds.</li>
             <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
             <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. It fails while monaitoring is <code>degraded</code>, also when <a href="#self-checks">one of its checks stopped working</a>. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
@@ -632,6 +636,10 @@ sudo systemctl restart monaitoring</pre>
           </div>
 
           <h4 id="systemd-update">Update</h4>
+          <p>
+            <a href="/docs/guides/#backup-systemd">Back up</a> first: an older version cannot open the database of a newer
+            one (<a href="/docs/guides/#go-back">how to go back</a>).
+          </p>
           <p>
             This updates Python 3.14 and then monaitoring. Use the same variables. Without them <code>uv</code>
             answers that monaitoring is not installed. The last line shows the version that is installed now. Extras
@@ -2372,11 +2380,13 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring check-config PATH [--strict] [--as-user NAME] [--no-files | --send-test]</code></td><td>Check a config file and what it names, then exit: <code>0</code> fine, <code>1</code> something cannot work, <code>2</code> it cannot be loaded. Errors, warnings and hints go to standard error. It also warns about unknown keys, keys written twice, a config with secrets that other users can read and a <code>server.listen</code> address that this computer does not have. See <a href="#check">checking the config</a> and <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
+              <tr><td><code>monaitoring backup FILE [--config PATH] [--state-dir PATH]</code></td><td>Save the database and the key files of the data folder (<code>admin-token</code>, <code>hook-token</code>, <code>proxy-secret</code>, <code>notifier-key</code>) into one <code>.tar.gz</code>, while monaitoring runs or not. The file gets the rights 0600 and an existing file is never overwritten. <code>-</code> writes it to standard output. The config file, key files you put elsewhere and a Claude login kept in the data folder are not in it. As root, it works as the owner of the database. See <a href="/docs/guides/#backup">Back up</a>.</td></tr>
+              <tr><td><code>monaitoring restore FILE [--config PATH] [--state-dir PATH]</code></td><td>Put a backup back (<code>-</code> reads standard input). Stop monaitoring first, or it refuses. It checks the whole file before it changes anything, and refuses a database of a newer version. What was there is kept as <code>*.before-restore</code>. If it is interrupted, the data is the old one or the new one: the next start finishes a restore that had begun to replace files. See <a href="/docs/guides/#restore">Restore</a>.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>
           <p>Exit codes: <code>0</code> all went well, or <code>run</code> or <code>demo</code> was stopped by <code>SIGTERM</code> (<code>systemctl stop</code>).
-          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, <code>health</code> or <code>report</code> failed, or <code>check-config</code> found something that cannot work.
+          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, <code>health</code>, <code>report</code>, <code>backup</code> or <code>restore</code> failed, or <code>check-config</code> found something that cannot work.
           <code>2</code> a mistake in the config or in the command line. <code>130</code> you pressed Ctrl+C.
           A problem with the data folder or the database does not end <code>run</code>: it says what is wrong,
           <a href="#cannot-start">waits and tries again</a>.</p>
