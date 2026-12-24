@@ -66,7 +66,7 @@ failed() {
 }
 cleanup() {
   [ -d "$dir" ] && compose down -v >/dev/null 2>&1
-  sudo "$engine" rm -f "$victim" >/dev/null 2>&1
+  sudo "$engine" rm -f "$victim" "$victim-port" >/dev/null 2>&1
   sudo rm -f "/etc/systemd/system/$unit"
   sudo systemctl daemon-reload
   sudo systemctl reset-failed "$unit" 2>/dev/null
@@ -181,6 +181,31 @@ seen=$(checks)
 wait_for "two more checks of the containers" checks_done $((seen + 1))
 sudo "$engine" stop -t 1 "$victim" >/dev/null
 wait_for "an incident for the stopped container" says /api/incidents "$victim"
+
+# Docker lists no ports for a stopped container, so monaitoring reads them from the details
+# (containers.py). If the list ever has them, that code is not needed: fail and tell us.
+if [ "$engine" = docker ]; then
+  step="the ports of a stopped container"
+  sudo docker run -d --name "$victim-port" -p 127.0.0.1:18089:80 --entrypoint sleep "$image" 3600 >/dev/null
+  sudo docker stop -t 1 "$victim-port" >/dev/null
+  api() { sudo curl -fsS --max-time 10 --unix-socket /var/run/docker.sock "http://docker$1"; }
+  api '/containers/json?all=true' >"$work/list.json"
+  api "/containers/$victim-port/json" >"$work/details.json"
+  python3 -I - "$work" "$victim-port" <<'PY'
+import json, pathlib, sys
+
+work, name = pathlib.Path(sys.argv[1]), "/" + sys.argv[2]
+listed = json.loads((work / "list.json").read_text())
+ports = next(c.get("Ports") for c in listed if name in c["Names"])
+bound = json.loads((work / "details.json").read_text())["HostConfig"]["PortBindings"]
+print(f"stopped container, Ports in the list: {ports}; PortBindings in the details: {bound}")
+if ports:
+    sys.exit("Docker lists the ports of a stopped container: reading the details is not needed")
+if bound != {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18089"}]}:
+    sys.exit("the details do not have the published port as monaitoring reads it")
+PY
+  sudo docker rm "$victim-port" >/dev/null
+fi
 
 step="a failed unit"
 sudo tee "/etc/systemd/system/$unit" >/dev/null <<'EOF_UNIT'

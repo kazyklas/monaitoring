@@ -233,6 +233,23 @@ def test_the_one_that_ran_last_has_the_port() -> None:
     assert probe_of(t, "host") is None
 
 
+def test_an_old_stopped_container_does_not_win_over_the_name() -> None:
+    """After a restart of monaitoring nobody knows when a stopped container last ran."""
+    url = "http://localhost:8080/"
+    probes = [probe("cloud", url), probe("site", url)]
+    old, older = (box(n, state="exited", ports=(("", 8080),)) for n in ("old", "older"))
+    t = topo([old], ["cloud.service"], probes)
+    assert probe_of(t, "cloud") == t.service_of("systemd", "cloud.service")
+    assert probe_of(t, "site") == t.service_of("container", "old")
+    t = topo([old, older], ["cloud.service"], probes)
+    assert probe_of(t, "cloud") == t.service_of("systemd", "cloud.service")
+    assert probe_of(t, "site") is None
+    # Seen running: the port is certain.
+    t.saw_containers([box("old", ports=(("", 8080),)), older])
+    t.saw_containers([old, older])
+    assert probe_of(t, "cloud") == t.service_of("container", "old")
+
+
 @pytest.mark.parametrize("suffix", ["socket", "slice", "device", "swap", "automount", "timer"])
 def test_probe_unit_must_be_a_service(suffix: str) -> None:
     with pytest.raises(ValidationError):
