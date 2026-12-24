@@ -52,14 +52,17 @@ failed() {
     cat "$dir/.env" >&2 || true
     echo "--- containers" >&2
     compose ps -a >&2 || true
-    echo "--- log of monaitoring" >&2
-    sudo "$engine" logs --tail 100 monaitoring >&2 || true
+    echo "--- log of monaitoring, without the requests of this script" >&2
+    sudo "$engine" logs monaitoring 2>&1 | grep -v '"GET /' | tail -n 60 >&2 || true
     echo "--- log of the socket proxy" >&2
     compose logs socket-proxy >&2 || true
     echo "--- overview" >&2
     curl -sS --max-time 5 "$url/api/overview" >&2 || true
     echo >&2
   fi
+  echo "--- D-Bus and AppArmor on this machine" >&2
+  sudo journalctl -b --no-pager -n 15 -u dbus -u dbus-broker >&2 || true
+  sudo journalctl -b --no-pager -k -g 'apparmor="DENIED"' -n 10 >&2 || true
 }
 cleanup() {
   [ -d "$dir" ] && compose down -v >/dev/null 2>&1
