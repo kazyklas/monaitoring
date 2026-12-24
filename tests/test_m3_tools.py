@@ -1,10 +1,13 @@
 """M3: read-only tools, tool-calling loops, the claude-code provider and its MCP endpoint."""
 
+import asyncio
+import errno
 import json
 import logging
 import os
 import stat
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -328,11 +331,6 @@ async def test_claude_code_runs_headless_with_only_mcp_tools(tmp_path: Path) -> 
     args = (tmp_path / "args").read_text().split("\n")
     assert args[args.index("--tools") + 1] == ""  # no Bash, no file tools
     assert "--strict-mcp-config" in args
-    config = json.loads(args[args.index("--mcp-config") + 1])
-    server = config["mcpServers"]["monaitoring"]
-    assert server["url"] == "http://127.0.0.1:9130/internal/mcp"
-    token = server["headers"]["Authorization"].removeprefix("Bearer ")
-    assert mcp.get(token) is None  # closed after the run
     assert (tmp_path / "prompt").read_text() == "the evidence"
     # Only the login comes from the CLI's config folder: no settings files (hooks,
     # plugins, apiKeyHelper), no CLAUDE.md or memory, no slash commands. Never --bare
@@ -707,6 +705,246 @@ async def test_mcp_endpoint_serves_tools_to_a_session_token(tmp_path: Path) -> N
                 await c.post(url, headers=h, json={"jsonrpc": "2.0", "id": 4, "method": "ping"})
             ).status_code == 401
             assert (await c.get(url)).status_code == 405
+
+
+# -- the files of one run (issue #75) ---------------------------------------------------
+
+# Writes down what a run sees, then does what the prompt says: ok, error, hang or wait.
+_SPY = """
+import json, os, stat, subprocess, sys, time
+from pathlib import Path
+
+here = Path(__file__).parent
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+seen = {"cmdline": Path("/proc/self/cmdline").read_bytes().decode(), "pid": os.getpid()}
+for option in ("--mcp-config", "--system-prompt-file"):
+    if option in args:
+        path = Path(args[args.index(option) + 1])
+        seen[option] = {
+            "path": str(path),
+            "text": path.read_text(),
+            "mode": stat.S_IMODE(path.stat().st_mode),
+            "folder_mode": stat.S_IMODE(path.parent.stat().st_mode),
+        }
+if prompt == "hang":  # like a wrapper script: a child of its own holds the pipes
+    seen["child"] = subprocess.Popen(["sleep", "60"]).pid
+part = here / f"part-{os.getpid()}"  # of its own: two runs can be here at the same time
+part.write_text(json.dumps(seen))
+part.rename(here / f"seen-{prompt}")
+if prompt == "error":
+    sys.exit(3)
+if prompt == "hang":
+    time.sleep(60)
+if prompt.startswith("wait"):
+    while not (here / f"go-{prompt}").exists():
+        time.sleep(0.01)
+print(json.dumps({"type": "result", "result": "{}", "is_error": False}))
+"""
+
+
+def _spy(tmp_path: Path, state_dir: Path, **cfg: Any) -> ClaudeCodeProvider:
+    (tmp_path / "spy.py").write_text(_SPY)
+    script = tmp_path / "claude"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tmp_path}/spy.py" "$@"\n')
+    script.chmod(0o700)
+    return ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(script), **cfg),
+        ServerConfig(state_dir=state_dir),
+        McpSessions(),
+    )
+
+
+def _run_with_tools(p: ClaudeCodeProvider, prompt: str) -> "asyncio.Task[Completion]":
+    return asyncio.create_task(
+        p.complete(
+            f"SYSTEM PROMPT for {prompt}",
+            [{"role": "user", "content": prompt}],
+            json_output=True,
+            tools=toolbox().session(3),
+        )
+    )
+
+
+async def _seen(tmp_path: Path, prompt: str) -> dict[str, Any]:
+    path = tmp_path / f"seen-{prompt}"
+    async with asyncio.timeout(60):
+        while not path.exists():  # noqa: ASYNC110 (another process writes it)
+            await asyncio.sleep(0.01)
+    return json.loads(path.read_text())
+
+
+def _has_ended(pid: int) -> bool:
+    try:  # a zombie has ended; only its new parent has not collected it yet
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+async def _is_gone(pid: int) -> None:
+    async with asyncio.timeout(30):
+        while not _has_ended(pid):  # noqa: ASYNC110 (another process)
+            await asyncio.sleep(0.01)
+
+
+def _text_of(path: str) -> str:
+    return Path(path).read_text()
+
+
+def _token_of(seen: dict[str, Any]) -> str:
+    server = json.loads(seen["--mcp-config"]["text"])["mcpServers"]["monaitoring"]
+    assert server["url"] == "http://127.0.0.1:9130/internal/mcp"
+    return server["headers"]["Authorization"].removeprefix("Bearer ")
+
+
+def _run_folders(state_dir: Path) -> list[Path]:
+    return list((state_dir / "claude-run").iterdir())
+
+
+async def test_claude_code_gets_the_key_and_the_system_prompt_in_private_files(
+    tmp_path: Path,
+) -> None:
+    p = _spy(tmp_path, tmp_path)
+    task = _run_with_tools(p, "wait")
+    seen = await _seen(tmp_path, "wait")
+    token = _token_of(seen)
+    assert p.mcp.get(token) is not None
+    assert token not in seen["cmdline"] and "Bearer" not in seen["cmdline"]
+    assert "SYSTEM PROMPT" not in seen["cmdline"]
+    assert seen["--system-prompt-file"]["text"] == "SYSTEM PROMPT for wait"
+    for option in ("--mcp-config", "--system-prompt-file"):
+        file = seen[option]
+        assert (file["mode"], file["folder_mode"]) == (0o600, 0o700)
+        assert Path(file["path"]).parent.parent == tmp_path / "claude-run"
+    assert stat.S_IMODE((tmp_path / "claude-run").stat().st_mode) == 0o700
+    assert list((tmp_path / "claude-cwd").iterdir()) == []
+    (tmp_path / "go-wait").touch()
+    await task
+    assert _run_folders(tmp_path) == []
+    assert p.mcp.get(token) is None
+
+
+@pytest.mark.parametrize("prompt", ["error", "hang"])
+async def test_claude_code_removes_the_files_after_a_failed_run(
+    tmp_path: Path, prompt: str
+) -> None:
+    p = _spy(tmp_path, tmp_path, timeout_s=10)  # "hang" runs into it
+    task = _run_with_tools(p, prompt)
+    seen = await _seen(tmp_path, prompt)
+    async with asyncio.timeout(30):  # not for as long as the child holds the pipes
+        with pytest.raises(ProviderError, match="exit status 3|timed out"):
+            await task
+    assert _run_folders(tmp_path) == []
+    assert p.mcp.get(_token_of(seen)) is None
+    await _is_gone(seen["pid"])
+    if "child" in seen:
+        await _is_gone(seen["child"])
+
+
+async def test_a_cancelled_claude_code_run_ends_the_program(tmp_path: Path) -> None:
+    p = _spy(tmp_path, tmp_path)
+    task = _run_with_tools(p, "hang")
+    seen = await _seen(tmp_path, "hang")
+    task.cancel()
+    async with asyncio.timeout(30):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await _is_gone(seen["pid"])
+    await _is_gone(seen["child"])
+    assert _run_folders(tmp_path) == []
+    assert p.mcp.get(_token_of(seen)) is None
+
+
+async def test_two_claude_code_runs_do_not_disturb_each_other(tmp_path: Path) -> None:
+    p = _spy(tmp_path, tmp_path)
+    one, two = _run_with_tools(p, "wait1"), _run_with_tools(p, "wait2")
+    first, second = await _seen(tmp_path, "wait1"), await _seen(tmp_path, "wait2")
+    assert first["--mcp-config"]["path"] != second["--mcp-config"]["path"]
+    (tmp_path / "go-wait1").touch()
+    await one
+    assert _text_of(second["--system-prompt-file"]["path"]) == "SYSTEM PROMPT for wait2"
+    assert p.mcp.get(_token_of(second)) is not None
+    (tmp_path / "go-wait2").touch()
+    await two
+    assert _run_folders(tmp_path) == []
+
+
+async def test_claude_code_files_work_with_a_relative_state_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "state").mkdir()
+    monkeypatch.chdir(tmp_path)  # the CLI runs in another folder than monaitoring
+    await _run_with_tools(_spy(tmp_path, Path("state")), "ok")
+    assert _run_folders(tmp_path / "state") == []
+
+
+async def test_claude_code_files_go_to_the_temporary_folder_without_a_state_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    p = _spy(tmp_path, tmp_path / "missing")
+    await _run_with_tools(p, "ok")
+    seen = await _seen(tmp_path, "ok")
+    folder = Path(seen["--mcp-config"]["path"]).parent
+    assert folder.parent == tmp_path / "tmp"
+    assert seen["--mcp-config"]["folder_mode"] == 0o700
+    assert not folder.exists() and not (tmp_path / "missing").exists()
+
+
+async def test_claude_code_says_when_it_cannot_write_the_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*args: Any, **kwargs: Any) -> str:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    p = _spy(tmp_path, tmp_path)
+    monkeypatch.setattr(tempfile, "mkdtemp", full)
+    task = _run_with_tools(p, "ok")
+    with pytest.raises(ProviderError, match="cannot write the files.*No space left") as failed:
+        await task
+    assert "SYSTEM PROMPT" not in str(failed.value) and "Bearer" not in str(failed.value)
+    assert not (tmp_path / "seen-ok").exists()  # the program was not started
+    assert p.mcp._by_token == {}
+
+
+async def test_leftover_files_of_a_killed_monitor_are_removed_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tmp").mkdir()
+    state = tmp_path / "state"
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    # A run that could not use the state dir (not there yet), and was never cleaned up.
+    mine = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code"), ServerConfig(state_dir=state), McpSessions()
+    )._run_files("s", None)
+    state.mkdir()
+    other = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code"),
+        ServerConfig(state_dir=tmp_path / "elsewhere"),
+        McpSessions(),
+    )._run_files("s", None)
+    old = state / "claude-run" / "old"
+    old.mkdir(parents=True)
+    (old / "mcp.json").write_text("{}")
+    assert mine.parent == tmp_path / "tmp"
+    async with live_server(Config(server=ServerConfig(state_dir=state))):
+        assert not (state / "claude-run").exists()
+        assert not mine.exists()
+        assert other.exists()  # another monaitoring's run may be going on
+
+
+def test_no_temporary_folder_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Our container with Docker has none: that is no reason for a warning at every start."""
+
+    def none() -> str:
+        raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found")
+
+    monkeypatch.setattr(tempfile, "gettempdir", none)
+    ClaudeCodeProvider.remove_leftovers(tmp_path)
+    assert caplog.records == []
 
 
 @pytest.mark.skipif(not os.environ.get("MONAITORING_LIVE_CLAUDE"), reason="spends model budget")

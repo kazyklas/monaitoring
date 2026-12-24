@@ -1250,6 +1250,8 @@ def create_app(
         scrub_live(db, monitor.redaction())
         with _storage_may_fail("give stored messages the names of the notifiers"):
             monitor.outbox.sync()  # else before the next message is queued or sent
+        # Before the first diagnosis: what a killed monitor left of a claude-code run.
+        ClaudeCodeProvider.remove_leftovers(config.server.state_dir)
         tasks: list[asyncio.Task[None]] = []
         if start_background:
             await monitor.check_claude_code()

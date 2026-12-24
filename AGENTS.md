@@ -404,7 +404,8 @@ Observed in the code; follow them.
   operations with every argument checked in code. Never add anything that acts on the host.
   The `claude` CLI runs with `ISOLATION_FLAGS` (`providers.py`: no settings files, hooks,
   plugins, slash commands, CLAUDE.md or memory) in an empty working directory; keep them,
-  and re-check them with a hostile config folder when the CLI changes.
+  and re-check them with a hostile config folder when the CLI changes. No secret is ever a
+  program argument (every user of the machine can read those): a file or the environment.
   The one write, `nixos_propose_fix`, is opt-in (`nixos.pr_enabled`, for the tiers in
   `nixos.pr_tiers`), and only pushes a new branch and opens a pull/merge request for
   review; keep it that way (never the base branch, never a force push, one per incident

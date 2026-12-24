@@ -142,20 +142,20 @@ def kill(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
 
 
-async def _reap(proc: asyncio.subprocess.Process) -> None:
+async def reap_killed(proc: asyncio.subprocess.Process, name: str = "journalctl") -> None:
     """Wait for a child that has ended or been killed, but not for ever: a process stuck on a
     dead disk cannot be killed."""
 
-    async def reap() -> None:
+    async def drain() -> None:
         assert proc.stdout is not None and proc.stderr is not None
         # wait() also waits for the pipes to close, which they only do once they are empty.
         await asyncio.gather(_head(proc.stdout, 0), _head(proc.stderr, 0))
         await proc.wait()
 
     try:
-        await asyncio.wait_for(reap(), KILL_WAIT_S)
+        await asyncio.wait_for(drain(), KILL_WAIT_S)
     except TimeoutError:
-        log.warning("a killed journalctl (pid %s) did not end", proc.pid)
+        log.warning("a killed %s (pid %s) did not end", name, proc.pid)
 
 
 async def run_bounded(
@@ -183,5 +183,5 @@ async def run_bounded(
         kill(proc)  # before anything is awaited: a second cancel must not leave it running
         errors.cancel()
         await asyncio.wait([errors])
-        await _reap(proc)
+        await reap_killed(proc)
     return out

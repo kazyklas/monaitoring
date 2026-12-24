@@ -32,10 +32,12 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import stat
 import tempfile
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -46,6 +48,7 @@ from . import model_errors
 from .config import ProviderConfig, ServerConfig
 from .fetch import INCOMPLETE, fetch
 from .files import read_secret_file
+from .journaloutput import reap_killed
 from .notifiers.base import parse_retry_after
 from .redact import Redactor
 from .tools import ToolSession
@@ -572,6 +575,30 @@ ISOLATION_FLAGS = (
 
 SEED_HASH_FILE = ".monaitoring-seed.sha256"
 
+# Below the state dir: one private folder per run, for what must not be a program argument
+# (every user of the machine can read those).
+_RUNS_DIR = "claude-run"
+
+
+def _tmp_run_prefix(state_dir: Path) -> str:
+    """The name of a run's folder below the temporary folder. It holds a hash of the state
+    dir, so that a start removes its own leftovers and never another monitor's files."""
+    digest = hashlib.sha256(os.fsencode(state_dir.absolute())).hexdigest()[:12]
+    return f"monaitoring-run-{digest}-"
+
+
+def _remove_folder(folder: Path) -> None:
+    try:
+        shutil.rmtree(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        pass  # nothing there
+    except OSError as exc:
+        log.warning(
+            "claude-code: cannot remove %s (%s); if it is there, delete it by hand",
+            folder,
+            type(exc).__name__,
+        )
+
 
 def _file_state(path: Path) -> str:
     """ "readable", "unreadable" or "missing", from metadata and access() only."""
@@ -753,7 +780,8 @@ def credential_source(cfg: ProviderConfig) -> str:
 
 class ClaudeCodeProvider:
     """Runs `claude -p` with no built-in tools (no shell, no file access, no web) and only
-    monaitoring's read-only tools, over MCP on the local API. The prompt goes on stdin.
+    monaitoring's read-only tools, over MCP on the local API. The prompt goes on stdin; the
+    system prompt and the MCP configuration, with the run's key, go in private files.
 
     Credentials, in this order: `config_dir` (a Claude Code config folder with a
     subscription login, passed as CLAUDE_CONFIG_DIR); `api_key_file` / `api_key_env` holding
@@ -909,24 +937,9 @@ class ClaudeCodeProvider:
         if not exe:
             raise ProviderError("claude-code: the `claude` CLI is not installed or not on PATH")
         token = self.mcp.open(tools) if tools is not None else None
+        folder: Path | None = None
         try:
-            argv = [
-                exe,
-                "-p",
-                "--output-format",
-                "json",
-                "--no-session-persistence",
-                "--tools",
-                "",  # no built-in tools: no Bash, no file edits, no web
-                "--strict-mcp-config",
-                *ISOLATION_FLAGS,
-                "--system-prompt",
-                system,
-                "--max-turns",
-                str((tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA),
-            ]
-            if self.cfg.model:
-                argv += ["--model", self.cfg.model]
+            config = None
             if token is not None:
                 config = {
                     "mcpServers": {
@@ -937,11 +950,33 @@ class ClaudeCodeProvider:
                         }
                     }
                 }
-                argv += ["--mcp-config", json.dumps(config), "--allowedTools", "mcp__monaitoring"]
+            folder = self._run_files(system, config)
+            argv = [
+                exe,
+                "-p",
+                "--output-format",
+                "json",
+                "--no-session-persistence",
+                "--tools",
+                "",  # no built-in tools: no Bash, no file edits, no web
+                "--strict-mcp-config",
+                *ISOLATION_FLAGS,
+                "--system-prompt-file",
+                str(folder / "system.txt"),
+                "--max-turns",
+                str((tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA),
+            ]
+            if self.cfg.model:
+                argv += ["--model", self.cfg.model]
+            if config is not None:
+                argv += ["--mcp-config", str(folder / "mcp.json")]
+                argv += ["--allowedTools", "mcp__monaitoring"]
             out = await self._run(argv, _transcript(messages))
         finally:
             if token is not None:
                 self.mcp.close(token)
+            if folder is not None:
+                _remove_folder(folder)
         try:
             data = json.loads(out)
         except ValueError:
@@ -960,6 +995,60 @@ class ClaudeCodeProvider:
             for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
         )
         return Completion(text=str(data.get("result") or ""), tokens=tokens or None)
+
+    def _run_files(self, system: str, mcp_config: dict[str, Any] | None) -> Path:
+        """A new folder (0700) with `system.txt` and `mcp.json` (0600 from the start), below
+        the state dir, else below the temporary folder. Not in `claude-cwd`: the CLI looks
+        for project files there. The caller removes it."""
+        files = {"system.txt": system}
+        if mcp_config is not None:
+            files["mcp.json"] = json.dumps(mcp_config)
+        # Absolute: the CLI runs in another working directory.
+        state_dir = self.server.state_dir.absolute()
+        why = ""
+        for in_state_dir in (True, False):
+            folder: Path | None = None
+            try:
+                if in_state_dir:
+                    (state_dir / _RUNS_DIR).mkdir(mode=0o700, exist_ok=True)
+                    folder = Path(tempfile.mkdtemp(dir=state_dir / _RUNS_DIR))
+                else:
+                    folder = Path(tempfile.mkdtemp(prefix=_tmp_run_prefix(state_dir)))
+                for name, text in files.items():
+                    fd = os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(text.encode(errors="replace"))
+                return folder
+            except OSError as exc:
+                why = exc.strerror or type(exc).__name__
+                if folder is not None:
+                    _remove_folder(folder)
+        raise ProviderError(
+            f"claude-code: cannot write the files for the run ({why}); check the free space "
+            "and the rights of server.state_dir and of the temporary folder"
+        )
+
+    @staticmethod
+    def remove_leftovers(state_dir: Path) -> None:
+        """Remove the files of runs that a killed monitor left behind. Only at the start of
+        the program: later they may belong to a run of the other tier."""
+        _remove_folder(state_dir.absolute() / _RUNS_DIR)
+        prefix = _tmp_run_prefix(state_dir)
+        try:
+            tmp = tempfile.gettempdir()
+        except FileNotFoundError:  # our container with Docker has none, so nothing is in it
+            return
+        try:
+            with os.scandir(tmp) as entries:
+                for entry in entries:
+                    if (
+                        entry.name.startswith(prefix)
+                        and entry.is_dir(follow_symlinks=False)
+                        and entry.stat(follow_symlinks=False).st_uid == os.geteuid()
+                    ):
+                        _remove_folder(Path(entry.path))
+        except OSError as exc:
+            log.warning("claude-code: cannot look for old files (%s)", type(exc).__name__)
 
     def _cwd(self) -> str:
         """An empty working directory of its own, so the CLI finds no project `.claude/`
@@ -984,15 +1073,20 @@ class ClaudeCodeProvider:
                 stderr=asyncio.subprocess.PIPE,
                 env=self._env(),
                 cwd=cwd,
+                # A process group of its own: a wrapper script's children end with it.
+                start_new_session=True,
             )
         except OSError as exc:
             raise ProviderError(f"claude-code: cannot start ({type(exc).__name__})") from None
         try:
             out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), self.cfg.timeout_s)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise ProviderError("claude-code: timed out") from None
+        except BaseException as exc:  # also a cancelled run: it must not go on by itself
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)  # before anything is awaited
+            await reap_killed(proc, "claude")
+            if isinstance(exc, TimeoutError):
+                raise ProviderError("claude-code: timed out") from None
+            raise
         if proc.returncode != 0 and not out.strip():
             log.warning("claude-code exited %s: %s", proc.returncode, err.decode()[-300:])
             raise ProviderError(f"claude-code: exit status {proc.returncode}")
