@@ -183,6 +183,34 @@
 
         <section>
           <h2 id="quickstart">Quick start</h2>
+          <h3>Look at it first</h3>
+          <p>
+            The demo is the real dashboard with made-up data about a computer called <code>homeserver</code>. It needs no
+            config. It watches nothing, sends nothing, asks no AI, writes no file and connects to nobody. From a checkout:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+(cd frontend && npm ci && npm run build)        # the dashboard
+uv run monaitoring demo                         # http://127.0.0.1:9131, Ctrl+C stops it</pre>
+          </div>
+          <p>From the first tagged release, without a checkout:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">uvx monaitoring demo
+docker run --rm --no-healthcheck -p 127.0.0.1:9131:9131 ghcr.io/kazyklas/monaitoring demo --listen 0.0.0.0</pre>
+          </div>
+          <p>
+            The buttons (resolve, mute, ask, send test) work on the made-up data. They ask for the admin key, which in the
+            demo is the word <code>demo</code>: enter it under <b>Settings</b>. No model reads your questions; you get a
+            fixed answer. About 30 seconds after the start a new problem appears, 10 seconds later its explanation, and 2
+            minutes after that it is over. Start the demo again to see that once more. <code>--no-healthcheck</code> is
+            there because the image's health check asks a monitor on port 9130, and the demo is not one. To open the demo
+            from another computer in your network, write <code>-p 9131:9131</code>, or without a container
+            <code>monaitoring demo --listen 0.0.0.0</code>.
+          </p>
+
+          <h3>Run it on your computer</h3>
           <p>The shortest path to a running instance, from a checkout. Packaged installs are in <a href="#install">Install</a>.</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -244,6 +272,7 @@ models:                       # 3. which AI should explain problems?
                 <tr><td><a href="#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
                 <tr><td><a href="#install-container">Container</a></td><td><code>sudo docker compose up -d</code> (or <code>sudo podman compose up -d</code>)</td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
                 <tr><td><a href="#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then the systemd units</td><td>from the first tagged release</td></tr>
+                <tr><td><a href="#quickstart">Only the demo</a></td><td><code>uvx monaitoring demo</code></td><td>from the first tagged release; before that, <code>uv run monaitoring demo</code> in a checkout</td></tr>
                 <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
               </tbody>
             </table>
@@ -1979,6 +2008,13 @@ scrape_configs:
             it leaves out your admin token and the address of your server, but read it before you post it, because it can
             hold names of your services.
           </p>
+          <figure class="shot">
+            <picture>
+              <source data-light media="(prefers-color-scheme: light)" srcset="/assets/incident-light.webp" />
+              <img src="/assets/incident-dark.webp" width="2560" height="1720" loading="lazy" alt="An incident page: what is broken and why, the commands to fix it and to check it, the log lines that prove it, and the timeline" />
+            </picture>
+            <figcaption>An incident in <a href="#quickstart">the demo</a>, with made-up data.</figcaption>
+          </figure>
           <h3 id="themes">Themes</h3>
           <p>Set <code>server.themes_dir</code> and drop a <code>theme.css</code> there that overrides the CSS variables:</p>
 <div class="code"><pre>:root {
@@ -2009,7 +2045,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
               <tr><td><code>GET /api/mutes</code></td><td>open</td><td>Active mutes.</td></tr>
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days), or <code>{"key": "...", "forever": true}</code>. Mutes carry <code>forever: true</code> when they have no end.</td></tr>
-              <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical}</code>.</td></tr>
+              <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
               <tr><td><code>GET /api/host-events</code></td><td>open</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
               <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed.</td></tr>
@@ -2206,14 +2242,15 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring --version</code></td><td>Print the version and exit.</td></tr>
               <tr><td><code>monaitoring</code></td><td>Print the help and exit with 2.</td></tr>
               <tr><td><code>monaitoring run [--config PATH] [--state-dir PATH] [--port N]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults. <code>--state-dir</code> (the folder for the data) and <code>--port</code> win over the config and the environment. <code>health</code> and <code>report</code> do not know about <code>--port</code>: give them the same config, or <code>report --url</code>. If nobody chose a folder (no option, no <code>server.state_dir</code>, no <code>$MONAITORING_STATE_DIR</code> or <code>$STATE_DIRECTORY</code>) and this user cannot use <code>/var/lib/monaitoring</code>, the data goes to <code>$XDG_STATE_HOME/monaitoring</code> (<code>~/.local/state/monaitoring</code>). Not for root, and not with a config in <code>/etc/monaitoring</code>: there you see why the folder cannot be used.</td></tr>
+              <tr><td><code>monaitoring demo [--listen ADDRESS] [--port N]</code></td><td>Show the dashboard with made-up data on <code>127.0.0.1:9131</code>. It reads no config, keeps everything in memory, watches and sends nothing and opens no connection. The buttons ask for the key <code>demo</code>. See <a href="#quickstart">look at it first</a>.</td></tr>
               <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warnings go to standard error and do not change the exit code; the last line is then <code>config ok, but 3 warnings (see above)</code>. It warns about unknown keys, keys written twice, a config with secrets that other users can read, a <code>redact.files</code> file it cannot use, <code>nixos.enabled</code> without <code>git</code> on the PATH, and a <code>server.listen</code> address that this computer does not have. <code>run</code> writes the same texts about the config into its log. See <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>
-          <p>Exit codes: <code>0</code> all went well, or <code>run</code> was stopped by <code>SIGTERM</code> (<code>systemctl stop</code>).
-          <code>1</code> <code>run</code> cannot use its port, or <code>health</code> or <code>report</code> failed.
+          <p>Exit codes: <code>0</code> all went well, or <code>run</code> or <code>demo</code> was stopped by <code>SIGTERM</code> (<code>systemctl stop</code>).
+          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, or <code>health</code> or <code>report</code> failed.
           <code>2</code> a mistake in the config or in the command line. <code>130</code> you pressed Ctrl+C.
           A problem with the data folder or the database does not end <code>run</code>: it says what is wrong,
           <a href="#cannot-start">waits and tries again</a>.</p>

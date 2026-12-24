@@ -1,4 +1,5 @@
-import { Hourglass, RotateCw } from "lucide-react";
+import { FlaskConical, Hourglass, RotateCw } from "lucide-react";
+import { Link } from "react-router";
 import { Badge } from "@/components/ui/badge";
 import { clock, full } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
@@ -28,9 +29,30 @@ export function HostEventBadge({ ev, openedAt }: { ev: HostEvent; openedAt: stri
   );
 }
 
+/** On every page of `monaitoring demo`. */
+function DemoBanner() {
+  return (
+    <div
+      role="status"
+      className="mb-4 flex items-start gap-3 rounded-2xl border border-accent/40 bg-accent-soft px-4 py-2.5 text-sm"
+    >
+      <FlaskConical className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />
+      <span className="min-w-0">
+        <span className="font-medium">Demo: nothing here is real.</span> The buttons ask for a key:{" "}
+        <code className="num font-semibold">demo</code> (enter it under{" "}
+        <Link to="/settings" className="font-medium text-accent hover:underline">
+          Settings
+        </Link>
+        ).
+      </span>
+    </div>
+  );
+}
+
 /** Shown on every page while notifications are held after a boot or rebuild. */
 export function SettleBanner() {
   const { data } = useLiveQuery<SettleStatus>("/api/settle", ["settle"]);
+  if (data?.demo) return <DemoBanner />;
   if (!data?.active || !data.cause || !data.until) return null;
   const what = data.cause.kind === "boot" ? "after boot" : "after a NixOS rebuild";
   return (

@@ -322,6 +322,8 @@ def overview(
     checks: list[BrokenCheck] | None = None,
     log_learning_until: datetime | None = None,
     hints: list[str] | None = None,
+    *,
+    host: str | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100, info=False)]
     muted = store.muted_keys(now)
@@ -337,7 +339,7 @@ def overview(
         first = rows[0]
         headline = first.summary or first.title
     return Overview(
-        host=socket.gethostname(),
+        host=host or socket.gethostname(),
         version=__version__,
         status="incidents" if rows else "ok",
         open_count=len(rows),

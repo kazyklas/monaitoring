@@ -76,6 +76,7 @@
                 >Quick install <svg class="icon"><use href="/assets/icons.svg#arrow-right" /></svg
               ></a>
               <a class="btn" href="/docs/"><svg class="icon"><use href="/assets/icons.svg#book" /></svg>Read the docs</a>
+              <a class="btn" href="/docs/#quickstart">Try the demo</a>
             </div>
             <div class="hero-install glass" data-copy="git clone https://github.com/kazyklas/monaitoring.git">
               <span class="prompt">$</span><code>git clone https://github.com/kazyklas/monaitoring.git</code>
@@ -87,50 +88,17 @@
             </div>
           </div>
 
-          <!-- Dashboard mockup (illustration, not a screenshot) -->
-          <div class="mock glass" role="img" aria-label="The monaitoring dashboard: one incident open, vitals and service uptime">
-            <div class="mock-chrome" aria-hidden="true">
-              <i></i><i></i><i></i><span class="url">127.0.0.1:9130</span>
-            </div>
-            <div class="mock-body" aria-hidden="true">
-              <div class="mock-side glass">
-                <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
-                <span class="mock-nav on"><svg class="icon"><use href="/assets/icons.svg#grid" /></svg>Overview</span>
-                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#siren" /></svg>Incidents</span>
-                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#file" /></svg>Digest</span>
-                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#sliders" /></svg>Settings</span>
-              </div>
-              <div class="mock-main">
-                <div class="mock-banner glass">
-                  <span class="ic"><svg class="icon"><use href="/assets/icons.svg#alert" /></svg></span>
-                  <div>
-                    <b>1 problem: nextcloud is down</b>
-                    <small>postgresql.service was OOM-killed · diagnosed, 82 % confidence</small>
-                  </div>
-                </div>
-                <div class="mock-row">
-                  <div class="mock-gauge glass">
-                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round" stroke-dasharray="46 113" transform="rotate(-90 22 22)" /></svg>
-                    <div><b>41%</b><small>CPU</small></div>
-                  </div>
-                  <div class="mock-gauge glass">
-                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--warn)" stroke-width="5" stroke-linecap="round" stroke-dasharray="99 113" transform="rotate(-90 22 22)" /></svg>
-                    <div><b>88%</b><small>Memory</small></div>
-                  </div>
-                  <div class="mock-gauge glass">
-                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--accent-2)" stroke-width="5" stroke-linecap="round" stroke-dasharray="72 113" transform="rotate(-90 22 22)" /></svg>
-                    <div><b>64%</b><small>Disk /</small></div>
-                  </div>
-                </div>
-                <div class="mock-services glass">
-                  <div class="mock-svc"><span class="dot" style="color: var(--bad)"></span><span>nextcloud</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="w"></i><i class="b"></i><i class="b"></i><i class="b"></i></span><span class="num">97.1%</span></div>
-                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>jellyfin</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">100%</span></div>
-                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>llama</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i class="w"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">99.8%</span></div>
-                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>DNS</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">100%</span></div>
-                </div>
-              </div>
-            </div>
-          </div>
+          <!-- Made by scripts/screenshots.mjs from `monaitoring demo`. site.js makes the
+               "light" sources follow the theme button. -->
+          <figure class="shot">
+            <picture>
+              <source data-light data-width="(max-width: 600px)" media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="/assets/phone-light.webp" width="780" height="1688" />
+              <source media="(max-width: 600px)" srcset="/assets/phone-dark.webp" width="780" height="1688" />
+              <source data-light media="(prefers-color-scheme: light)" srcset="/assets/overview-light.webp" width="2560" height="1720" />
+              <img src="/assets/overview-dark.webp" width="2560" height="1720" alt="The monaitoring dashboard: three open incidents, the first says that a database does not start since its image was updated; below, every service with its uptime of the last 24 hours" />
+            </picture>
+            <figcaption>The dashboard of <a href="/docs/#quickstart">the demo</a>, with made-up data.</figcaption>
+          </figure>
         </div>
       </section>
 

@@ -3,6 +3,8 @@
 AI monitoring for a single Linux host: it detects failures, explains them, and notifies you
 once per problem.
 
+![The monaitoring dashboard with made-up data: three open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
+
 **Documentation:** <https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/>
 
 ## What it does
@@ -34,6 +36,9 @@ once per problem.
 
 Packages and the container image are published from the first tagged release; until then,
 use NixOS or [run from source](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-source).
+
+**Look first**, with made-up data and no setup: `uv run monaitoring demo` in a checkout with a
+built dashboard ([how](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#quickstart)), or `uvx monaitoring demo` from the first tagged release.
 
 **NixOS** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-nixos))
 

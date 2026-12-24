@@ -42,6 +42,8 @@ export interface SettleStatus {
   until: string | null;
   cause: HostEvent | null;
   notify_critical: boolean;
+  /** Only `monaitoring demo`: everything on the page is made up. */
+  demo?: boolean;
 }
 
 export interface IncidentRow extends Incident {
