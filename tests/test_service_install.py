@@ -199,11 +199,12 @@ def test_a_first_run_writes_every_file_with_its_rights(
     ]
     out = capsys.readouterr().out
     assert "write /etc/systemd/system/monaitoring.service" in out
-    last = out.rstrip().splitlines()[-4:]
+    last = out.rstrip().splitlines()[-5:]
     assert "http://127.0.0.1:9130" in last[0] and "#home-network" in last[0]
     assert "sudo cat /var/lib/monaitoring/admin-token" in last[1]
     assert f"sudo {PROGRAM} check-config --send-test /etc/monaitoring/config.yaml" in last[2]
     assert "systemctl restart monaitoring" in last[3] and "/etc/monaitoring/config.yaml" in last[3]
+    assert last[4] == f"Check it at any time: sudo {PROGRAM} doctor"
 
 
 def test_a_second_run_changes_nothing(fake: FakeHost, capsys: pytest.CaptureFixture[str]) -> None:
@@ -547,14 +548,15 @@ def test_no_root(fake: FakeHost, capsys: pytest.CaptureFixture[str]) -> None:
     assert fake.calls == []
 
 
+@pytest.mark.parametrize("sign", ["etc/NIXOS", "etc/os-release"])
 @pytest.mark.parametrize("uninstall", [False, True])
 def test_no_systemd_and_nixos(
-    fake: FakeHost, uninstall: bool, capsys: pytest.CaptureFixture[str]
+    fake: FakeHost, uninstall: bool, sign: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (fake.root / "run/systemd/system").rmdir()
     assert fake.install(uninstall=uninstall) == 1
     assert "container" in capsys.readouterr().err
-    fake.write("etc/NIXOS", "")
+    fake.write(sign, "NAME=NixOS\nID=nixos\n")
     assert fake.install(uninstall=uninstall) == 1
     assert "#install-nixos" in capsys.readouterr().err
     assert fake.calls == []
@@ -734,11 +736,11 @@ def test_nothing_of_the_service_reaches_the_installer() -> None:
                 names.append(getattr(node, "module", None) or "")
                 if any("service_install" in n for n in names):
                     importers.append(path.name)
-    assert importers == ["cli.py"]
+    assert sorted(importers) == ["cli.py", "doctor.py"]  # doctor only reads with it
     # ... and there not at the top, so `run` does not load it either.
     loads = (
         "import sys, monaitoring.cli, monaitoring.app, monaitoring.listener, monaitoring.demo;"
-        "sys.exit('monaitoring.service_install' in sys.modules)"
+        "sys.exit(any(f'monaitoring.{n}' in sys.modules for n in ('service_install', 'doctor')))"
     )
     assert subprocess.run([sys.executable, "-c", loads], timeout=60).returncode == 0
 

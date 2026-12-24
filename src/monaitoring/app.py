@@ -625,8 +625,8 @@ class Monitor:
             hints.append(f"monaitoring cannot ask systemd, so it sees no failed services. {advice}")
         return hints
 
-    def coverage(self) -> coverage.Coverage:
-        return coverage.collect(self)
+    def coverage(self, names: bool = True) -> coverage.Coverage:
+        return coverage.collect(self, names=names)
 
     def log_learning_until(self) -> datetime | None:
         """While the journal detector learns what is usual here, when that ends."""
@@ -1880,9 +1880,10 @@ def build_app(
         )
 
     @app.get("/api/coverage")
-    async def get_coverage(monitor: MonitorDep) -> coverage.Coverage:
-        """What is watched and what is not, from what the checks know already."""
-        return monitor.coverage()
+    async def get_coverage(monitor: MonitorDep, names: bool = True) -> coverage.Coverage:
+        """What is watched and what is not, from what the checks know already. `names=0`: no
+        name and no error text in it (`monaitoring doctor`)."""
+        return monitor.coverage(names)
 
     def _hide(monitor: Monitor, ident: str, hidden: bool) -> None:
         if ident not in coverage.SUGGESTIONS:

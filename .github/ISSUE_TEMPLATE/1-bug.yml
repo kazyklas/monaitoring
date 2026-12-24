@@ -27,26 +27,17 @@ body:
         - It is not installed, or in another way
     validations:
       required: true
-  - type: input
-    id: version
-    attributes:
-      label: Version of monaitoring
-      description: "`monaitoring --version` prints it. Container: `sudo docker exec monaitoring monaitoring --version` (or `sudo podman`). From source: `uv run monaitoring --version`."
-  - type: input
-    id: system
-    attributes:
-      label: Your system
-      placeholder: Debian 13, a Raspberry Pi
   - type: textarea
-    id: check
+    id: doctor
     attributes:
-      label: Output of check-config
+      label: Output of monaitoring doctor
       description: |
-        It checks your config file. Look through the output for private names before you send it.
-        - Python package and systemd: `sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml`
-        - NixOS: `systemctl cat monaitoring` shows the path of your config after `--config`. Then `sudo monaitoring check-config` and that path.
-        - Container: `sudo docker exec monaitoring monaitoring check-config /config/config.yaml` (or `sudo podman`)
-        - From source: `uv run monaitoring check-config` and the path of your file
+        It names no service, address or secret (do not use `--details` here).
+        - Python package and systemd: `sudo /usr/local/bin/monaitoring doctor`
+        - NixOS: `sudo monaitoring doctor`
+        - Container: `sudo docker exec monaitoring monaitoring doctor` (or `sudo podman`). When it does not stay up, next to compose.yaml: `sudo docker compose run --rm monaitoring doctor`
+        - From source: `uv run monaitoring doctor --config` and the path of your file
+        - It does not install or start: paste what you saw in "What happened?".
       render: shell
   - type: textarea
     id: log

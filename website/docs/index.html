@@ -378,6 +378,8 @@ services.monaitoring = {
             </p>
           </div>
 
+          <p>To check the installation: <code>sudo /run/current-system/sw/bin/monaitoring <a href="#doctor">doctor</a></code>.</p>
+
           <h3 id="install-container">Container</h3>
           <p>
             <b>You need <code>sudo</code>.</b> Only a container that root started can read the log of the system.
@@ -546,6 +548,8 @@ gh attestation verify oci://ghcr.io/kazyklas/monaitoring:0.2.0 --repo kazyklas/m
 gh attestation verify monaitoring-0.2.0-py3-none-any.whl --repo kazyklas/monaitoring \
   --signer-workflow kazyklas/monaitoring/.github/workflows/release.yml</pre>
           </div>
+
+          <p>To check the installation: <code>sudo docker exec monaitoring monaitoring <a href="#doctor">doctor</a></code> (or <code>sudo podman</code>).</p>
 
           <h3 id="install-systemd">systemd service (Python package)</h3>
           <p>
@@ -783,6 +787,8 @@ sudo userdel monaitoring</pre>
           <p>The service page shows the automatic restarts of the last 24 hours (counted by the full hour, and only while monaitoring runs), and the <a href="#digest">daily summary</a> names them. This is only done with <code>detectors.systemd.enabled</code> and D-Bus; without them every report is an incident.</p>
           <p>If monaitoring stops while it waits, that report is forgotten. A unit that stays failed is found at the next start. A unit that is still waiting for its restart is reported at its next crash. The count for "3 restarts in 10 minutes" also starts again. A unit that <code>systemd-run --collect</code> removed cannot be found again.</p>
 
+          <p>To check the installation at any time: <code>sudo /usr/local/bin/monaitoring <a href="#doctor">doctor</a></code>.</p>
+
           <h3 id="install-source">From source</h3>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -800,6 +806,7 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
             says "pre-release version", delete the state directory (<code>./state</code> in the commands above): until the
             first release its format can change.
           </p>
+          <p>To check what you run: <code>uv run monaitoring <a href="#doctor">doctor</a> --config PATH</code>.</p>
         </section>
 
         <!-- ============ Configuration ============ -->
@@ -857,7 +864,7 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
           <p>
             <code>monaitoring run</code> makes the same check once at the start and writes errors and warnings into its
             log. It starts in every case. The dashboard shows them under <b>Settings</b>, without paths. There they go
-            away when you fix the file: it is looked at again at most every 10 s. The three hints about <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are shown in <a href="#watching">What is watched</a> instead.
+            away when you fix the file: it is looked at again at most every 10 s. Settings also says when the config file was changed after the start, so the change is not used yet, or cannot be read any more, so the next start will fail. A file in the Nix store never changes and is not compared. The three hints about <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are shown in <a href="#watching">What is watched</a> instead.
           </p>
 
           <h3 id="cfg-server">server</h3>
@@ -2517,8 +2524,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/settle</code></td><td>read</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
               <tr><td><code>GET /api/host-events</code></td><td>read</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
-              <tr><td><code>GET /api/settings</code></td><td>read</td><td>Effective settings, secrets removed. Without a login, also while reading is open: <code>limited</code> is <code>true</code>, addresses, paths and error texts read <code>log in to see this</code>, and <code>ai</code> (what the AI used) is <code>null</code>. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
-              <tr><td><code>GET /api/coverage</code></td><td>read</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already.</td></tr>
+              <tr><td><code>GET /api/settings</code></td><td>read</td><td>Effective settings, secrets removed. Without a login, also while reading is open: <code>limited</code> is <code>true</code>, addresses, paths and error texts read <code>log in to see this</code>, and <code>ai</code> (what the AI used) is <code>null</code>. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. It also says when the config file was <a href="#check">changed after the start</a>. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
+              <tr><td><code>GET /api/coverage</code></td><td>read</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already. With <code>?names=0</code> no name (disk, channel, interface, host) and no error text is in the areas, and <code>names_left_out</code> is <code>true</code>; <a href="#doctor"><code>doctor</code></a> uses it.</td></tr>
               <tr><td><code>POST /api/coverage/suggestions/{id}/hide</code>, <code>DELETE</code> the same</td><td>admin</td><td>Hide a suggestion, or show it again.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
               <tr><td><code>GET /api/digests</code></td><td>read</td><td>Past digests.</td></tr>
@@ -2725,6 +2732,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring eval CONFIG [--case NAME]... [--runs N] [--escalation] [--json] [--yes]</code></td><td>Ask the model of the config about 26 made-up problems with known answers and count how often it is right. Exit 0 after the questions, also when the model did badly; 1 when nothing or only a part could be asked; 2 for a mistake in the config or the command; 130 after Ctrl+C. See <a href="#eval">which model is good enough?</a></td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error (with <a href="#login"><code>auth.read: login</code></a> the reason is only on the dashboard). It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
+              <tr><td><code>monaitoring doctor [--config PATH] [--send-test] [--details] [--json]</code></td><td><a href="#doctor">Look at this installation</a>: how it is installed, the service, the dashboard, the config and what is watched. Without <code>--config</code>, the file that the service starts with, else <code>/etc/monaitoring/config.yaml</code>. Exit <code>0</code>: nothing failed (warnings are fine), <code>1</code>: at least one <code>FAIL</code>, <code>2</code>: a mistake in the command line, <code>130</code>: Ctrl+C.</td></tr>
               <tr><td><code>monaitoring install-service [--with-hook] [--dry-run] [--yes] [--uninstall]</code></td><td>Set monaitoring up as a systemd service (<a href="#install-systemd">install</a>), update it, or remove it. Needs root (not with <code>--dry-run</code>). Shows the list of steps and asks once; <code>--yes</code> does not ask, and without a terminal it is required. A second run that finds nothing to do says "nothing to do". Exit 0 fine, 1 refused, failed or no answer within 60 s. Never run by the service.</td></tr>
               <tr><td><code>monaitoring backup FILE [--config PATH] [--state-dir PATH]</code></td><td>Save the database and the key files of the data folder (<code>admin-token</code>, <code>hook-token</code>, <code>proxy-secret</code>, <code>notifier-key</code>) into one <code>.tar.gz</code>, while monaitoring runs or not. The file gets the rights 0600 and an existing file is never overwritten. <code>-</code> writes it to standard output. The config file, key files you put elsewhere and a Claude login kept in the data folder are not in it. As root, it works as the owner of the database. See <a href="/docs/guides/#backup">Back up</a>.</td></tr>
               <tr><td><code>monaitoring restore FILE [--config PATH] [--state-dir PATH]</code></td><td>Put a backup back (<code>-</code> reads standard input). Stop monaitoring first, or it refuses. It checks the whole file before it changes anything, and refuses a database of a newer version. What was there is kept as <code>*.before-restore</code>. If it is interrupted, the data is the old one or the new one: the next start finishes a restore that had begun to replace files. See <a href="/docs/guides/#restore">Restore</a>.</td></tr>
@@ -2732,7 +2740,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             </tbody>
           </table></div>
           <p>Exit codes: <code>0</code> all went well, or <code>run</code> or <code>demo</code> was stopped by <code>SIGTERM</code> (<code>systemctl stop</code>).
-          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, <code>health</code>, <code>report</code>, <code>backup</code> or <code>restore</code> failed, or <code>check-config</code> found something that cannot work.
+          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, <code>health</code>, <code>report</code>, <code>backup</code> or <code>restore</code> failed, or <code>check-config</code> or <code>doctor</code> found something that cannot work.
           <code>2</code> a mistake in the config or in the command line. <code>130</code> you pressed Ctrl+C.
           A problem with the data folder or the database does not end <code>run</code>: it says what is wrong,
           <a href="#cannot-start">waits and tries again</a>.</p>
@@ -2783,6 +2791,47 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>Found a vulnerability? Please report it privately through <a href="https://github.com/kazyklas/monaitoring/security/advisories/new">GitHub security advisories</a> rather than a public issue. A report is seen only by you, the maintainer and people the maintainer adds. One person looks after monaitoring in their free time, so there is no fixed answer time. <a href="https://github.com/kazyklas/monaitoring/blob/main/SECURITY.md">SECURITY.md</a> says what to write, and what to do if nobody answers.</p>
 
           <h2 id="troubleshooting">Troubleshooting</h2>
+          <h4 id="doctor">Start here: <code>monaitoring doctor</code></h4>
+          <p>It looks at your installation and says in plain words what is wrong and what to do.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Installed as</th><th>Command</th></tr></thead>
+            <tbody>
+              <tr><td>Python package and systemd</td><td><code>sudo /usr/local/bin/monaitoring doctor</code></td></tr>
+              <tr><td>NixOS</td><td><code>sudo /run/current-system/sw/bin/monaitoring doctor</code></td></tr>
+              <tr><td>Container</td><td><code>sudo docker exec monaitoring monaitoring doctor</code> (or <code>sudo podman</code>). When the container does not stay up, in the folder of <code>compose.yaml</code>: <code>sudo docker compose run --rm monaitoring doctor</code></td></tr>
+              <tr><td>From source</td><td><code>uv run monaitoring doctor --config PATH</code></td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="text">$ sudo /usr/local/bin/monaitoring doctor
+monaitoring 0.1.0 as a systemd service on Debian GNU/Linux 13 (trixie), x86_64, Linux 6.12, Python 3.14
+
+ok    service: runs, and starts with the computer
+ok    dashboard: answers; only this computer can open it
+warn  config: changed after the start, so the change is not used yet
+      -> sudo systemctl restart monaitoring
+ok    services (systemd): 143 services
+ok    system log: errors and known problems
+FAIL  containers: monaitoring may not use the container socket.
+      -> Give the user of monaitoring the group that may use the socket.
+ok    messages: 2 channels (not tried now; --send-test sends a test message)
+warn  heartbeat: Nobody notices when this computer is off.
+      -> Add heartbeat.url or heartbeat.url_file.
+-     not set up, fine if you do not need it: DNS, VPN, certificates
+
+1 problem, 2 warnings.
+This text names no service, address or secret, so you can post it. With --details it
+also shows names and error texts: that is for your own eyes.</pre></div>
+          <p>Under each <code>-&gt;</code> line it also gives the address of the part of this page that helps.</p>
+          <ul>
+            <li><b><code>ok</code></b>: fine. <b><code>warn</code></b>: it works, but you should know. <b><code>FAIL</code></b>: something that you want does not work. <b><code>skip</code></b>: it could not look, and why. A line that starts with <code>-</code> lists what is not set up.</li>
+            <li><b>Nothing private.</b> Without <code>--details</code> the output holds no name of a service, container, website, channel, disk, network interface, user or computer, no address, no line of a log and nothing out of your config file. A place in the config is shown as its line and key; a name that you chose shows as <code>...</code>. You can post it in a public bug report.</li>
+            <li><b><code>--details</code></b> also shows names, paths and error texts, with secrets removed. Read it yourself; do not publish it.</li>
+            <li><b><code>--send-test</code></b> sends a real test message through every channel, by the running service, and asks every AI model one tiny question. That can cost a little money with a paid model.</li>
+            <li><b><code>--json</code></b> prints the same as one object: <code>version</code>, <code>install</code> (<code>systemd</code>, <code>nixos</code>, <code>container</code> or <code>manual</code>), <code>system</code> and <code>findings</code>, each with <code>id</code>, <code>level</code> (<code>ok</code>, <code>warn</code>, <code>FAIL</code>, <code>skip</code> or <code>off</code> for "not set up"), <code>title</code>, <code>text</code>, <code>fix</code> and <code>docs</code>. The ids: <code>service</code>, <code>dashboard</code>, <code>health</code>, <code>config</code>, <code>running</code> (what only the running service knows was not looked at), the areas of <a href="#watching">What is watched</a> (<code>services</code>, <code>log</code>, <code>containers</code>, <code>images</code>, <code>websites</code>, <code>certificates</code>, <code>dns</code>, <code>network</code>, <code>vpn</code>, <code>disks</code>, <code>memory</code>, <code>pressure</code>, <code>gpu</code>, <code>ai</code>, <code>messages</code>, <code>heartbeat</code>), <code>not-set-up</code>, <code>send-message</code>, <code>send-model</code> and <code>doctor</code> (a bug in the command itself). <code>config</code> and the two <code>send-</code> ids can appear more than once.</li>
+            <li>It only looks. It writes nothing and changes nothing; only <code>--send-test</code> sends something. It ends after 30 s at the latest, also when something hangs.</li>
+            <li><b>Root.</b> Without <code>sudo</code> it does what it can and says what it skipped. With <code>sudo</code> it reads the config, the admin key and the state of the service, then becomes the user <code>monaitoring</code> and looks at the rest with its rights.</li>
+            <li><b>The admin key</b> (needed with <a href="#login"><code>auth.read: login</code></a> and for <code>--send-test</code>) is sent only to this computer, and only to a program that can read the key file itself. Else any user could open a program on the port while monaitoring is down and get the key.</li>
+          </ul>
           <h4 id="config-mistakes">monaitoring says something about a line of the config file</h4>
           <p>Open the file, go to that line, do what the message says and run <code>monaitoring check-config</code> again. After a mistake in how the file is written (YAML), only the first one is shown. A tab where spaces belong:</p>
 <div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3: this line starts with a tab. YAML only allows spaces. Put spaces there.

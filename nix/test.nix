@@ -91,6 +91,7 @@ self: {
         timeout=60,
     )
     machine.succeed("curl -sf http://127.0.0.1:9130/api/health | jq -e '.status == \"ok\"'")
+    machine.succeed("(monaitoring doctor || true) | grep -c '^ok    service: runs, and starts'")
     # `grep -c` and not `-q`, which stops reading at the first match: curl then fails.
     machine.succeed("curl -sf http://127.0.0.1:9130/ | grep -c '<div id=\"root\">'")
 

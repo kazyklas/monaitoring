@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import os
 import re
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1424,11 +1425,11 @@ def _not_sections(data: Any, document: config_errors.Document | None) -> ConfigE
     if document is not None and document.node is not None:
         where = f"{document.path}, line {document.node.start_mark.line + 1}"
     held = "a list" if isinstance(data, list) else "a single value"
-    return ConfigError(
-        f"{where}: the file must be a YAML mapping, with sections such as `notify:` at the "
-        f"start of a line, but it holds {held}. Write a section name first, and a space "
-        "after each colon."
+    text = (
+        "the file must be a YAML mapping, with sections such as `notify:` at the start of a "
+        f"line, but it holds {held}. Write a section name first, and a space after each colon."
     )
+    return ConfigError(f"{where}: {text}", public=[text])
 
 
 def load_server_address(path: Path) -> ServerAddress:
@@ -1459,12 +1460,15 @@ def load_config_document(
     comes from a pipe cannot be read a second time."""
     if path is None:
         return Config(), None
-    document = config_errors.load_document(path, Config, config_errors.read_text(path))
+    text = config_errors.read_text(path)
+    document = config_errors.load_document(path, Config, text)
     data = document.data
     try:
         mode = path.stat().st_mode
     except OSError:  # gone since it was read
         mode = 0
+    if stat.S_ISREG(mode):  # a pipe cannot be read a second time to compare
+        document.digest = config_errors.checksum(text)
     secrets = ("apps", "notify", "heartbeat")
     holds = isinstance(data, dict) and any(data.get(k) for k in secrets)
     if check_rights and holds and mode & 0o007:

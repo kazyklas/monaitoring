@@ -402,6 +402,8 @@ export interface Coverage {
   areas: Area[];
   suggestions: Suggestion[];
   hidden: Suggestion[];
+  /** Asked with `names=0` (`monaitoring doctor`). */
+  names_left_out?: boolean;
 }
 
 /** The address the links in messages use; `own` are the channels with a `base_url`. */

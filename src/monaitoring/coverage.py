@@ -5,6 +5,9 @@ green while half of the computer is not looked at. One function for each area sa
 It only collects what the checks already know: no request, no process and no file, so it
 answers at once. A detector that is left out could not answer for itself, which is why the
 areas are listed here; a test fails when a detector has none.
+
+`monaitoring doctor` asks with `names=0`: then no name of a disk, channel, interface or host
+and no error text is put into any sentence, where the sentence is made.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -33,6 +37,9 @@ HIDDEN = "coverage_hidden"  # in `meta`: the ids of the suggestions that are not
 MAX_SUGGESTIONS = 3
 _NAMES = 3  # names shown in a detail; a computer can have 60 disks
 _NAME_CHARS = 40
+
+# False while an answer without names is put together (`collect`).
+_WITH_NAMES: ContextVar[bool] = ContextVar("coverage_with_names", default=True)
 
 CHECK_FAILED = "The last check failed."
 CHECK_FAILED_FIX = "Look at the log of monaitoring; if it stays, report it as a bug."
@@ -60,6 +67,7 @@ class Coverage(BaseModel):
     areas: list[Area]
     suggestions: list[Suggestion] = []
     hidden: list[Suggestion] = []  # hidden with "I do not need this"; can be shown again
+    names_left_out: bool = False  # asked with names=0, and no name is in any text
 
 
 SUGGESTIONS = {
@@ -97,7 +105,10 @@ def _count(number: int, one: str, many: str = "") -> str:
     return f"{number} {one if number == 1 else many or one + 's'}"
 
 
-def _names(names: list[str]) -> str:
+def _names(names: list[str], one: str) -> str:
+    """The names, or only how many of `one` there are when names are left out."""
+    if not _WITH_NAMES.get():
+        return _count(len(names), one)
     shown = [n if len(n) <= _NAME_CHARS else n[: _NAME_CHARS - 3] + "..." for n in names[:_NAMES]]
     more = f" and {len(names) - _NAMES} more" if len(names) > _NAMES else ""
     return ", ".join(shown) + more
@@ -249,7 +260,9 @@ def _images(m: Monitor) -> dict[str, Any]:
     if images.error:
         return _is(
             "failing",
-            reason=_sentence(f"The image list could not be read: {images.error}"),
+            reason=_sentence(f"The image list could not be read: {images.error}")
+            if _WITH_NAMES.get()
+            else "The image list could not be read.",
             fix="Check that Podman or Docker answers.",
         )
     if _failed(m, "images"):
@@ -328,7 +341,10 @@ def _dns(m: Monitor) -> dict[str, Any]:
     found = _detector(m, "dns")
     if found is None or not found.checked:
         return _is("starting")
-    return _is("watching", f"{_count(len(cfg.names), 'name')}: {_names(cfg.names)}")
+    count = _count(len(cfg.names), "name")
+    if _WITH_NAMES.get():
+        return _is("watching", f"{count}: {_names(cfg.names, 'name')}")
+    return _is("watching", count)
 
 
 def _network(m: Monitor) -> dict[str, Any]:
@@ -359,7 +375,7 @@ def _vpn(m: Monitor) -> dict[str, Any]:
     found = _detector(m, "network")
     if found is None or found.route_readable is None:
         return _is("starting")
-    return _is("watching", _names(cfg.vpn_interfaces))
+    return _is("watching", _names(cfg.vpn_interfaces, "interface"))
 
 
 def _resources(m: Monitor) -> tuple[dict[str, Any] | None, Any]:
@@ -381,15 +397,19 @@ def _disks(m: Monitor) -> dict[str, Any]:
     last = found.last
     if problems := [p for p in last.disk_problems if p.kind != "waiting"]:
         first = problems[0]
+        which, said = f"Disk {_names([first.path], 'disk')}", first.reason.rstrip(".")
+        if not _WITH_NAMES.get():
+            which = "A disk"
+            said = "does not answer" if first.kind == "no-answer" else "cannot be read"
         return _is(
             "no_access" if "Permission denied" in first.reason else "failing",
-            _names([p.path for p in problems]),
-            reason=f"Disk {_names([first.path])} {first.reason.rstrip('.')}.",
+            _names([p.path for p in problems], "disk"),
+            reason=f"{which} {said}.",
             fix="Check that the disk is mounted and that monaitoring may read it.",
         )
     if not last.disks:
         return _is("starting")
-    return _is("watching", _names([d.path for d in last.disks]))
+    return _is("watching", _names([d.path for d in last.disks], "disk"))
 
 
 def _memory(m: Monitor) -> dict[str, Any]:
@@ -431,7 +451,7 @@ def _gpu(m: Monitor) -> dict[str, Any]:
         )
     if not (hot := [g.name for g in gpus if g.temperature_c is not None]):
         return _is("missing", reason="The graphics card reports no temperature.")
-    return _is("watching", f"temperature of {_names(hot)}")
+    return _is("watching", f"temperature of {_names(hot, 'graphics card')}")
 
 
 def _pressure(m: Monitor) -> dict[str, Any]:
@@ -468,7 +488,10 @@ def _ai(m: Monitor) -> dict[str, Any]:
             fix="Open the incident to read why, then press Investigate again.",
         )
     if m.claude_problem:
-        return _is("failing", reason="Claude Code is not ready.", fix=_sentence(m.claude_problem))
+        fix = "Open Settings on the dashboard, it says what is missing."
+        if _WITH_NAMES.get():
+            fix = _sentence(m.claude_problem)
+        return _is("failing", reason="Claude Code is not ready.", fix=fix)
     second = " and a second model" if models.escalation else ""
     watching = _is("watching", "a model" + second)
     now = m.now()
@@ -497,7 +520,8 @@ def _messages(m: Monitor) -> dict[str, Any]:
     if failing := m.failing_notifiers():
         return _is(
             "failing",
-            reason=f"Messages to {_names([f.notifier for f in failing])} are not arriving.",
+            reason="Messages to "
+            f"{_names([f.notifier for f in failing], 'channel')} are not arriving.",
             fix="Check that the service is running and that its address and key are right, "
             "then use Send test.",
         )
@@ -510,13 +534,16 @@ def _messages(m: Monitor) -> dict[str, Any]:
     if given_up:
         return _is(
             "failing",
-            reason=f"Some messages via {_names(list(given_up))} were given up on.",
+            reason=f"Some messages via {_names(list(given_up), 'channel')} were given up on.",
             fix="Fix the channel, then use Send test.",
         )
     if _failed(m, "outbox"):
         return _broken()
     names = list(m.outbox.notifiers)
-    return _is("watching", f"{_count(len(names), 'channel')}: {_names(names)}")
+    count = _count(len(names), "channel")
+    if _WITH_NAMES.get():
+        return _is("watching", f"{count}: {_names(names, 'channel')}")
+    return _is("watching", count)
 
 
 def _heartbeat(m: Monitor) -> dict[str, Any]:
@@ -623,6 +650,12 @@ def assemble(areas: list[Area], suggested: list[str], hidden: list[str]) -> Cove
     )
 
 
-def collect(m: Monitor) -> Coverage:
-    areas = [area(ident, **how(m)) for ident, (_, _, _, how) in AREAS.items()]
-    return assemble(areas, _suggested(m), hidden_ids(m))
+def collect(m: Monitor, *, names: bool = True) -> Coverage:
+    before = _WITH_NAMES.set(names)
+    try:
+        areas = [area(ident, **how(m)) for ident, (_, _, _, how) in AREAS.items()]
+    finally:
+        _WITH_NAMES.reset(before)
+    found = assemble(areas, _suggested(m), hidden_ids(m))
+    found.names_left_out = not names
+    return found

@@ -739,7 +739,7 @@ class DemoMonitor(Monitor):
     def hints(self) -> list[str]:
         return []  # everything is set up
 
-    def coverage(self) -> Coverage:
+    def coverage(self, names: bool = True) -> Coverage:
         watched = {
             "services": "46 services",
             "log": "errors and known problems",

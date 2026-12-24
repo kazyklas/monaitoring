@@ -87,6 +87,9 @@ Then open <http://127.0.0.1:9130>. To get alerts, fill in `/etc/monaitoring/conf
 with `sudo systemctl restart monaitoring`, and send a test message with
 `sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml`.
 
+Something not working? `monaitoring doctor` says what is wrong and what to do
+([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#doctor)).
+
 ## Minimal config
 
 ```yaml

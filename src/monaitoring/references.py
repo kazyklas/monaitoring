@@ -4,9 +4,11 @@ A config can be well written and still not able to send a single message. `check
 finds that: `check-config` prints it, `run` logs it once and Settings shows it until it is
 fixed. It only looks: it writes nothing, sends nothing and asks no server.
 
-A problem's `text` never holds a value of the config, so the dashboard can show it (the one
-exception is `server.listen`, an address that whoever reads it has just used). The path is
-kept apart, for the terminal and the log. The content of a file is never printed.
+A problem's `text` never holds a value of the config or the name of a person, so the dashboard
+can show it and `doctor` can print it for a bug report. The path is kept apart, for the
+terminal and the log. The content of a file is never printed.
+
+`References` also says when the config file is not the one that was read at the start.
 """
 
 from __future__ import annotations
@@ -43,7 +45,8 @@ from .config import (
     is_placeholder,
     short_topic,
 )
-from .config_errors import Document, _user
+from .config_errors import Document, _user, read_text
+from .config_errors import checksum as checksum_of
 from .files import MAX_SECRET_BYTES, MAX_SITE_NOTES_BYTES
 from .models import Severity
 from .providers import SEED_MAX_BYTES, SYSTEMD_CREDENTIALS
@@ -62,6 +65,17 @@ NO_TOPIC = (
     "the ntfy address has no topic; put the name of your topic at its end "
     "(`monaitoring gen-token --topic` makes a safe one)."
 )
+
+# "Changed after the start" (`References`): `key` is CONFIG_FILE, and `doctor` knows the texts.
+CONFIG_FILE = "the config file"
+CHANGED = (
+    "this file was changed after the start, so the change is not used yet; restart monaitoring."
+)
+GONE = (
+    "this file cannot be read any more, so the next start will fail; check that it is there and "
+    "that monaitoring may read it."
+)
+MAX_CONFIG_BYTES = 16 * 1024 * 1024  # a larger one has certainly changed
 
 _NOTIFIER_KEYS_UNUSED = {
     "url_file": {"apprise", "email", "pushover"},
@@ -201,11 +215,14 @@ class _Check:
             )
 
     def _denied(self, loc: tuple[str | int, ...], path: object, what: str = "read") -> None:
+        # No name of a person: this text goes into bug reports.
+        user = _user()
+        who = f"the user {user}" if user in (SERVICE_USER, "root") else "the user of this check"
         self.add(
             "warning",
             loc,
-            f"the user {_user()} may not {what} it; if monaitoring runs as this user, change "
-            "the owner or the rights of it and of the folders above it.",
+            f"{who} may not {what} it; if monaitoring runs as this user, change the owner or "
+            "the rights of it and of the folders above it.",
             path,
         )
 
@@ -706,9 +723,9 @@ class _Check:
             self.add(
                 "warning",
                 ("server", "listen"),
-                f"`server.listen` is {config.server.listen}, so everybody in your network can "
-                "read the dashboard (names, addresses and log lines). Set `auth.read: login`, "
-                "or `auth.read: open` if you want that.",
+                "`server.listen` is not an address of this computer alone, so everybody in your "
+                "network can read the dashboard (names, addresses and log lines). Set "
+                "`auth.read: login`, or `auth.read: open` if you want that.",
             )
         metrics = config.metrics
         if config.read_mode == "login" and metrics.enabled and metrics.token_file is None:
@@ -826,7 +843,11 @@ class References:
         config_file: Path | None = None,
         document: Document | None = None,
         skip: Collection[str] = (),
+        missing: Path | None = None,
     ) -> None:
+        self.missing = missing  # the image started without this config file
+        self.changed: list[Problem] = []
+        self._comparing: Future[None] | None = None
         self.config = config
         self.config_file = config_file
         self.document = document
@@ -853,6 +874,42 @@ class References:
 
         threading.Thread(target=look, name="check-config", daemon=True).start()
 
+    def _compare(self) -> list[Problem]:
+        """Whether the config file is still what was read at the start."""
+
+        def problem(text: str, path: Path) -> list[Problem]:
+            return [Problem("warning", CONFIG_FILE, text, str(path))]
+
+        if self.missing is not None:
+            return problem(CHANGED, self.missing) if os.path.exists(self.missing) else []
+        path, document = self.config_file, self.document
+        if path is None or document is None or document.digest is None:
+            return []
+        if str(path).startswith("/nix/store/"):  # never changes
+            return []
+        try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode):
+                return problem(GONE, path)
+            if info.st_size > MAX_CONFIG_BYTES:
+                return problem(CHANGED, path)
+            text = read_text(path)
+        except (OSError, ConfigError):
+            return problem(GONE, path)
+        return [] if checksum_of(text) == document.digest else problem(CHANGED, path)
+
+    def _start_compare(self) -> None:
+        running: Future[None] = Future()
+        self._comparing = running
+
+        def look() -> None:
+            try:
+                self.changed = self._compare()
+            finally:
+                running.set_result(None)
+
+        threading.Thread(target=look, name="compare-config", daemon=True).start()
+
     def _log(self) -> None:
         for problem in self.problems:
             if problem.level == "error":
@@ -861,16 +918,22 @@ class References:
                 log.warning("config: %s", problem.shown(self.config_file))
 
     async def current(self, wait_s: float = WAIT_S) -> list[Problem]:
-        """The newest answer: looked for again after AGAIN_S, never twice at once."""
+        """The newest answer: looked for again after AGAIN_S, never twice at once. Whether the
+        config file changed is compared each time: that is one small file."""
+        if self._comparing is None or self._comparing.done():
+            self._start_compare()
         busy = self._running is not None and not self._running.done()
         if not busy and (self._looked is None or time.monotonic() - self._looked >= AGAIN_S):
             self.start()
         end = time.monotonic() + wait_s
         # Asked from the outside, not awaited: a thread that never ends must leave nothing
         # behind that the end of the event loop would trip over.
-        while self._running is not None and not self._running.done() and time.monotonic() < end:  # noqa: ASYNC110
+        while (  # noqa: ASYNC110
+            any(f is not None and not f.done() for f in (self._running, self._comparing))
+            and time.monotonic() < end
+        ):
             await asyncio.sleep(0.01)
-        return self.problems
+        return sorted(self.changed + self.problems, key=lambda p: _ORDER[p.level])
 
 
 # -- the user whose rights count ------------------------------------------------------------

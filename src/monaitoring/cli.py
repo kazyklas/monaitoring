@@ -1,5 +1,5 @@
 """Command line: `monaitoring run|demo|check-config|eval|health|report|backup|restore|gen-token|
-install-service` and `--version`."""
+install-service|doctor` and `--version`."""
 
 from __future__ import annotations
 
@@ -228,7 +228,7 @@ def _run(args: argparse.Namespace) -> int:
                 told=told,
                 watchdog=watchdog,
                 missing_config=missing,
-                references=_references(args, config, document),
+                references=_references(args, config, document, missing),
             )
             return _serve(uvicorn.Server(server_config(app, config)), app, sockets)
         finally:
@@ -246,12 +246,14 @@ def _demo(args: argparse.Namespace) -> int:
     return run(args.listen, args.port, args.at)
 
 
-def _references(args: argparse.Namespace, config: Config, document: Document | None) -> References:
+def _references(
+    args: argparse.Namespace, config: Config, document: Document | None, missing: Path | None
+) -> References:
     from .references import References
 
     # A relative folder from the command line is meant relative to where it was typed.
     skip = ("server.state_dir",) if args.state_dir else ()
-    return References(config, args.config, document, skip)
+    return References(config, args.config, document, skip, missing)
 
 
 def _check_config(args: argparse.Namespace) -> int:
@@ -395,20 +397,26 @@ async def _tests(config: Config) -> int:
                 failed += error is not None
             if not results:
                 print("no channel to test: notify is empty")
-            for tier, model in (
-                ("default", config.models.default),
-                ("escalation", config.models.escalation),
-            ):
-                for i, cfg in enumerate(model.chain() if model else []):
-                    name = f"AI {tier}" + (f" fallback {i}" if i else "")
-                    name += f" ({cfg.provider}, {cfg.model or 'default model'})"
-                    if why := _not_asked(cfg, config, home):
-                        print(f"{name}: not asked: {why}", flush=True)
-                        continue
-                    error = await _ask(cfg, config, ai, redact, scratch)
-                    print(f"{name}: {error or 'ok'}", flush=True)
-                    failed += error is not None
+            for tier, i, cfg in _models(config):
+                name = f"AI {tier}" + (f" fallback {i}" if i else "")
+                name += f" ({cfg.provider}, {cfg.model or 'default model'})"
+                if why := _not_asked(cfg, config, home):
+                    print(f"{name}: not asked: {why}", flush=True)
+                    continue
+                error = await _ask(cfg, config, ai, redact, scratch)
+                print(f"{name}: {error or 'ok'}", flush=True)
+                failed += error is not None
     return failed
+
+
+def _models(config: Config) -> Iterator[tuple[str, int, ProviderConfig]]:
+    """Every model of the config: the tier, 0 or the number of the fallback, the provider."""
+    for tier, model in (
+        ("default", config.models.default),
+        ("escalation", config.models.escalation),
+    ):
+        for i, cfg in enumerate(model.chain() if model else []):
+            yield tier, i, cfg
 
 
 def _scratch_folder(state_dir: Path) -> tempfile.TemporaryDirectory[str] | None:
@@ -836,6 +844,33 @@ def _install_service(args: argparse.Namespace) -> int:
     )
 
 
+def _doctor(args: argparse.Namespace) -> int:
+    from . import doctor  # lazy, and only here: the service must never load it
+
+    return doctor.command(
+        config=args.config, send_test=args.send_test, details=args.details, json_out=args.json
+    )
+
+
+def _add_doctor_command(sub: Any) -> None:
+    command = sub.add_parser("doctor", help="look at this installation and say what is wrong")
+    command.add_argument(
+        "--config", type=Path, default=None, help="its config (default: that of the service)"
+    )
+    command.add_argument(
+        "--send-test",
+        action="store_true",
+        help="send a test message through every channel and ask every model",
+    )
+    command.add_argument(
+        "--details",
+        action="store_true",
+        help="also show names, paths and error texts (not for publishing)",
+    )
+    command.add_argument("--json", action="store_true", help="print the findings as JSON")
+    command.set_defaults(func=_doctor)
+
+
 def _add_install_command(sub: Any) -> None:
     command = sub.add_parser(
         "install-service", help="set monaitoring up as a systemd service (needs root)"
@@ -962,6 +997,7 @@ def main(argv: list[str] | None = None) -> None:
 
     _add_backup_commands(sub)
     _add_install_command(sub)
+    _add_doctor_command(sub)
 
     args = parser.parse_args(argv)
     if args.cmd is None:
