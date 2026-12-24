@@ -469,6 +469,8 @@ class Monitor:
         advice = next((r.advice for r in self.log_reads if r.advice), "")
         if advice:
             hints.append(f"monaitoring cannot read the system log. {advice}")
+        if advice := getattr(self.units, "advice", ""):
+            hints.append(f"monaitoring cannot ask systemd, so it sees no failed services. {advice}")
         return hints
 
     def log_learning_until(self) -> datetime | None:

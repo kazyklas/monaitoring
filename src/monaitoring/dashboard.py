@@ -150,7 +150,7 @@ class Overview(BaseModel):
     # Log sources with an open `info` incident; `info` is in none of the numbers above.
     quiet_log_sources: int = 0
     log_learning_until: datetime | None = None  # until then no log burst sends a message
-    hints: list[str] = []  # what is left to set up (no config, a log that may not be read)
+    hints: list[str] = []  # what is left to set up (no config, no access to the log or D-Bus)
 
 
 class ServiceDetail(BaseModel):

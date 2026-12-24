@@ -52,6 +52,8 @@ JOURNAL_DIRS = (Path("/var/log/journal"), Path("/run/log/journal"))
 MACHINE_ID = Path("/etc/machine-id")
 DENIED = "insufficient permissions"  # in journalctl's "No journal files were opened due to ..."
 OVERFLOW_GID = 65534  # a group of the host that a container without root cannot see
+UID_MAP = Path("/proc/self/uid_map")
+START_WITH_ROOT = "The container seems to run without root: start it with sudo."
 
 
 class GpuInfo(BaseModel):
@@ -280,6 +282,20 @@ class JournalError(Exception):
         self.advice = advice
 
 
+def in_image() -> bool:
+    """Whether this runs in the container image, which sets the variable."""
+    return bool(os.environ.get("MONAITORING_IMAGE_CONFIG"))
+
+
+def without_root() -> bool:
+    """Whether the container has user numbers of its own, as when a normal user started it."""
+    try:
+        inside, outside = UID_MAP.read_text().split()[:2]
+    except (OSError, ValueError):
+        return False
+    return inside != outside
+
+
 def journal_advice() -> str:
     """What to do when journalctl may not open the files: which group is missing, taken from
     the folder that holds them. Empty when that cannot be told."""
@@ -295,12 +311,11 @@ def journal_advice() -> str:
         break
     else:
         return ""
-    in_image = bool(os.environ.get("MONAITORING_IMAGE_CONFIG"))
-    if in_image and gid == OVERFLOW_GID:
-        return "The container seems to run without root: start it with sudo."
+    if in_image() and gid == OVERFLOW_GID:
+        return START_WITH_ROOT
     if gid in (0, os.getegid(), *os.getgroups()):
         return ""  # not a missing group: nothing that we could name
-    if in_image:
+    if in_image():
         return (
             f"Give the container the group {gid}: with compose.yaml, write JOURNAL_GID={gid} "
             "into the file .env next to it, then run sudo docker compose up -d --force-recreate "

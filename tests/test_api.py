@@ -3,6 +3,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -908,8 +909,10 @@ async def test_the_overview_says_what_is_left_to_set_up(tmp_path: Path) -> None:
             read = LogRead("errors", 30)
             read.advice = "Do the thing."
             live.app.state.monitor.log_reads.append(read)
+            live.app.state.monitor.units = SimpleNamespace(advice="Do another thing.")
             hints = (await client.get("/api/overview")).json()["hints"]
             assert "cannot read the system log. Do the thing." in hints[1]
+            assert "sees no failed services. Do another thing." in hints[2]
     async with live_server(config) as live:
         async with httpx.AsyncClient(base_url=live.url) as client:
             assert (await client.get("/api/overview")).json()["hints"] == []

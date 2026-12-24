@@ -42,7 +42,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - /run/dbus:/run/dbus:ro                   # also survives a restart of D-Bus
+      # The folder also survives a restart of D-Bus. Debian and Ubuntu answer only a user that
+      # they know: the setup in the docs creates it (monaitoring-container, 9130).
+      - /run/dbus:/run/dbus:ro
       # Recorded changes: whichever your distribution has. On NixOS the profiles also let
       # the settle period notice rebuilds (boots are seen through /proc without a mount);
       # /run/current-system cannot be mounted as a link, so the `system` profile stands in.

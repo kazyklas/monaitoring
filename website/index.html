@@ -470,6 +470,7 @@ services.monaitoring = {
 cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
 echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'
 sudo docker compose up -d
 # Podman, and everything step by step: see the docs</pre>
               </div>

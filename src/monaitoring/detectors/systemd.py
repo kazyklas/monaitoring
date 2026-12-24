@@ -27,6 +27,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from ..config import SystemdDetector as SystemdSettings
+from ..host import START_WITH_ROOT, in_image, without_root
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..store import Store, is_storage_error
 
@@ -39,6 +40,9 @@ CALL_TIMEOUT_S = 10  # connecting and every call: a bus that never answers must 
 MAX_BACKOFF_S = 60
 BLIND_AFTER_S = 300  # this long without an answer from systemd opens an incident
 SYSTEMD_RUNTIME = "/run/systemd/system"  # exists when systemd runs this host (sd_booted)
+HOST_USER = "monaitoring-container"  # the name that the documented setup gives the image's user
+# The other side took the connection and closed it at once.
+TURNED_AWAY = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, EOFError)
 
 # D-Bus error replies that mean the question never got an answer from systemd.
 NO_SYSTEMD_ERRORS = {
@@ -65,6 +69,31 @@ class SystemdUnavailable(Exception):
 
 class SystemdError(RuntimeError):
     """systemd answered with an error, for example for a unit it does not know."""
+
+
+def closed_advice() -> str:
+    """What to do when D-Bus closes every connection of the container. The D-Bus daemon of
+    Debian and Ubuntu does that to a user the host does not know (dbus-broker does not)."""
+    if not in_image() or os.getuid() == 0:
+        return ""
+    if without_root():
+        return START_WITH_ROOT
+    return (
+        "The D-Bus of this computer closes the connection. On Debian and Ubuntu that means that "
+        f"the computer does not know the user number of the container, {os.getuid()}. Create this "
+        f"user once: sudo systemd-sysusers --inline 'u {HOST_USER} {os.getuid()}'. monaitoring "
+        "then connects within a minute, without a restart."
+    )
+
+
+def denied_advice() -> str:
+    """What to do when D-Bus answers a question of the container with "access denied"."""
+    if not in_image():
+        return ""
+    return (
+        "The computer forbids the container to use D-Bus, usually with AppArmor: take the "
+        "current compose.yaml, or add --security-opt apparmor=unconfined to docker run."
+    )
 
 
 # Never reported, whatever `ignore_units` says: monaitoring's own hook. A failed report
@@ -165,6 +194,8 @@ class DbusUnits:
         self._delay = 0.0
         self._retry_at = 0.0
         self._error = ""  # why the last attempt failed; empty while it works
+        self._turned_away = 0  # connections in a row that D-Bus closed at once
+        self.advice = ""  # what to do about it, if we know
         self._had_socket = False
         self._no_systemd = False  # the bus says nobody is systemd
         self.seen = False  # systemd has answered at least once since the start
@@ -209,23 +240,27 @@ class DbusUnits:
                     self._bus = await self._new_bus()
             except (OSError, EOFError, DBusFastError) as exc:  # TimeoutError is an OSError
                 self._back_off()
-                raise self._failed(f"{type(exc).__name__}: {exc}") from exc
+                self._turned_away = self._turned_away + 1 if isinstance(exc, TURNED_AWAY) else 0
+                # Once can also be a D-Bus that is just being restarted.
+                advice = closed_advice() if self._turned_away >= 2 else ""
+                raise self._failed(f"{type(exc).__name__}: {exc}", advice) from exc
+            self._turned_away = 0
             return self._bus
 
     def _back_off(self) -> None:
         self._delay = min(MAX_BACKOFF_S, max(1.0, self._delay * 2))
         self._retry_at = self._clock() + self._delay
 
-    def _failed(self, why: str) -> SystemdUnavailable:
-        if not self._error:
-            log.warning("systemd D-Bus unavailable (%s)", why)
-        self._error = why
+    def _failed(self, why: str, advice: str = "") -> SystemdUnavailable:
+        if not self._error or (advice and not self.advice):
+            log.warning("systemd D-Bus unavailable (%s)%s", why, f". {advice}" if advice else "")
+        self._error, self.advice = why, advice
         return SystemdUnavailable(why)
 
     def _answered(self) -> None:
         if self._error:
             log.info("systemd D-Bus is back")
-        self._error, self._delay, self._retry_at = "", 0.0, 0.0
+        self._error, self.advice, self._delay, self._retry_at = "", "", 0.0, 0.0
         self.seen, self._no_systemd = True, False
 
     def _drop(self, bus: Any) -> bool:
@@ -285,7 +320,8 @@ class DbusUnits:
             name = str(reply.error_name)
             if name in UNANSWERED_ERRORS or name.startswith("org.freedesktop.DBus.Error.Spawn."):
                 self._no_systemd = name in NO_SYSTEMD_ERRORS
-                raise self._failed(f"{member}: {name}")
+                advice = denied_advice() if name.endswith(".AccessDenied") else ""
+                raise self._failed(f"{member}: {name}", advice)
             self._answered()
             raise SystemdError(f"{member}: {name}")
         raise AssertionError("unreachable")
@@ -572,6 +608,7 @@ class UnitScanDetector:
 class WatchedSource(UnitSource, Protocol):
     seen: bool
     expected: bool
+    advice: str
 
     async def ping(self) -> None: ...
 
@@ -620,6 +657,7 @@ class SystemdWatchDetector:
             if now - self._blind_since < BLIND_AFTER_S:
                 return []
             status, message = SignalStatus.FAILING, "monaitoring cannot see systemd"
+        details = {"error": error, "advice": self.source.advice}
         return [
             Signal(
                 source=self.SOURCE,
@@ -627,6 +665,6 @@ class SystemdWatchDetector:
                 status=status,
                 message=message,
                 severity=Severity.MAJOR,
-                details={"error": error} if error else {},
+                details={k: v for k, v in details.items() if v},
             )
         ]

@@ -361,7 +361,8 @@ cd monaitoring/packaging/container</pre>
             <div class="code-head"><span>shell</span></div>
 <pre id="container-docker-setup" data-lang="sh">mkdir -p config
 test -e config/config.yaml || cp ../../examples/monaitoring.yaml config/config.yaml
-echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env</pre>
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
           </div>
           <p>With Podman, which also has to switch on its socket and the start after a reboot:</p>
           <div class="code">
@@ -371,9 +372,14 @@ sudo systemctl enable podman-restart.service
 mkdir -p config
 test -e config/config.yaml || cp ../../examples/monaitoring.yaml config/config.yaml
 echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
-echo "CONTAINER_SOCKET=/run/podman/podman.sock" &gt;&gt; .env</pre>
+echo "CONTAINER_SOCKET=/run/podman/podman.sock" &gt;&gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
           </div>
-          <p>You should now see <code>JOURNAL_GID=</code> with a number when you run <code>cat .env</code>.</p>
+          <p>
+            The last line makes the user that the container runs as known to your computer. Debian and Ubuntu let only
+            known users ask for failed services. The user has no password and cannot log in. You should now see
+            <code>JOURNAL_GID=</code> with a number when you run <code>cat .env</code>.
+          </p>
           <p><b>4. Start.</b> With Docker:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -435,7 +441,7 @@ sudo docker compose restart monaitoring</pre>
           <ul>
             <li>monaitoring runs with <b>host networking</b>, so that DNS checks use the host's resolver and probes reach services on <code>127.0.0.1</code>. Its file system is read-only, it runs as a normal user and has no capabilities. The database is in the <code>/data</code> volume, so you set no state folder.</li>
             <li>It reads the log from <code>/var/log</code> and <code>/run/log</code>, mounted read-only. These folders exist on every system, also where the log is kept only in memory (RHEL and its clones, Raspberry Pi OS), and no folder is made on the host. Files in <code>/var/log</code> that only root may read stay closed. The history of <code>apt</code> and <code>dnf</code> in there is used to say what changed.</li>
-            <li>It talks to systemd through <code>/run/dbus</code>.</li>
+            <li>It talks to systemd through <code>/run/dbus</code>. The D-Bus of Debian, Ubuntu and Raspberry Pi OS refuses a user number that the computer does not know, so step 3 creates the user <code>monaitoring-container</code> with the number of the image's user, 9130. Other systems do not need it, and it does no harm there. To remove it: <code>sudo userdel monaitoring-container</code>.</li>
             <li>Two protections of the system are switched off for it, because it could not do its work with them: <code>label=disable</code> (SELinux on Fedora and RHEL; also for the socket proxy) and <code>apparmor=unconfined</code> (AppArmor on Ubuntu and Debian, which forbids D-Bus in Docker containers). Nothing on the host is relabelled.</li>
             <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>. With no <code>config.yaml</code> in it, monaitoring runs with its defaults (it sends nothing) and the overview page says so. A file with a mistake is an error. If Docker made the folder, it belongs to root: use <code>sudo</code> to put the file there. After a change run <code>sudo docker compose restart monaitoring</code>.</li>
             <li>The container socket is <b>never</b> mounted into monaitoring: a small proxy stands in front of it. It opens no port and has no network. It answers on a socket file that only the two containers see, and lets through four reads: the container list, one container's details, its log, and the image list. Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>. monaitoring finds it without any setting.</li>
@@ -451,7 +457,7 @@ sudo docker compose restart monaitoring</pre>
           <p>Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
           <h4 id="container-more">More</h4>
           <ul>
-            <li>Update: <code>git pull</code>, then <code>sudo docker compose pull</code> and <code>sudo docker compose up -d</code>. If your <code>compose.yaml</code> is from before the file <code>.env</code> existed, do step 3 once first; <code>export JOURNAL_GID=...</code> is no longer needed.</li>
+            <li>Update: <code>git pull</code>, then <code>sudo docker compose pull</code> and <code>sudo docker compose up -d</code>. If your <code>compose.yaml</code> is from before the file <code>.env</code> existed, do step 3 once first; <code>export JOURNAL_GID=...</code> is no longer needed. The last line of step 3 is new for everybody: without it, Debian and Ubuntu do not let the container see failed services.</li>
             <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, to see rebuilds.</li>
             <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
             <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. It fails while monaitoring is <code>degraded</code>, also when <a href="#self-checks">one of its checks stopped working</a>. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
@@ -2339,7 +2345,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <h4>Resolve returns 409</h4>
           <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
           <h4>"monaitoring cannot see systemd" (systemd is not watched)</h4>
-          <p>monaitoring asks systemd over D-Bus. It has had no answer for 5 minutes, so it may not notice failed units (the <code>OnFailure=</code> hook, where installed, still reports them). It keeps trying, at most 60 s apart, and needs no restart: the incident closes by itself. If systemd had answered before, open unit incidents stay open until it answers again. The incident and <code>journalctl -u monaitoring | grep "systemd D-Bus"</code> name the error. Check that D-Bus runs (<code>systemctl status dbus</code>). In a container, check that <code>/run/dbus</code> is mounted. If the error is <code>AccessDenied</code> there, the host forbids it: Docker's AppArmor profile (Ubuntu, for example) does not let containers use D-Bus. The current <code>compose.yaml</code> switches it off with <code>apparmor=unconfined</code>; with <code>docker run</code>, add <code>--security-opt apparmor=unconfined</code>. If you do not want systemd watched, set <code>detectors.systemd.enabled: false</code>; the incident then closes within an hour. A host without systemd does not get this incident.</p>
+          <p>monaitoring asks systemd over D-Bus. It has had no answer for 5 minutes, so it may not notice failed units (the <code>OnFailure=</code> hook, where installed, still reports them). It keeps trying, at most 60 s apart, and needs no restart: the incident closes by itself. If systemd had answered before, open unit incidents stay open until it answers again. The incident and <code>journalctl -u monaitoring | grep "systemd D-Bus"</code> name the error. Check that D-Bus runs (<code>systemctl status dbus</code>). In a container, check that <code>/run/dbus</code> is mounted. If the error is <code>ConnectionResetError</code> there, the computer does not know the user number of the container: run <code>sudo systemd-sysusers --inline 'u monaitoring-container 9130'</code> once (step 3 of <a href="#install-container">Container</a>). If the error is <code>AccessDenied</code> there, the host forbids it: Docker's AppArmor profile (Ubuntu, for example) does not let containers use D-Bus. The current <code>compose.yaml</code> switches it off with <code>apparmor=unconfined</code>; with <code>docker run</code>, add <code>--security-opt apparmor=unconfined</code>. If you do not want systemd watched, set <code>detectors.systemd.enabled: false</code>; the incident then closes within an hour. A host without systemd does not get this incident.</p>
           <h4 id="compose-errors">Compose stops before it starts the containers</h4>
           <ul>
             <li><b>"required variable JOURNAL_GID is missing a value"</b>: the file <code>.env</code> is not there, or you are in another folder. Do step 3 of <a href="#install-container">Container</a>. <code>podman-compose</code> says it as a <code>RuntimeError</code> with the same advice.</li>

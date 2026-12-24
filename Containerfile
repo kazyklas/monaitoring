@@ -24,7 +24,8 @@ RUN uv sync --frozen --no-dev --no-editable --extra anthropic --extra apprise
 
 FROM docker.io/library/python:3.12-slim-bookworm
 # journalctl reads the host's journal from the mounted /var/log and /run/log; git checks out a
-# linked NixOS configuration repository (nixos: in the config).
+# linked NixOS configuration repository (nixos: in the config). Keep the number 9130: the volumes
+# of existing installs belong to it, and the documented setup creates it on the host for D-Bus.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \

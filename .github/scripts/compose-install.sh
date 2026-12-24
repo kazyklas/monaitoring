@@ -2,8 +2,8 @@
 # Runs the documented container install (website/docs/index.html, the <pre id="container-...">
 # blocks) as they are, then checks what a user expects from it: a failed unit, a stopped
 # container and a line in the log each open an incident. After that the mistakes that used to
-# end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID. Only the
-# address of the repository is replaced by this checkout.
+# end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID, a user that
+# the host does not know. Only the address of the repository is replaced by this checkout.
 #
 # Usage: compose-install.sh docker|podman, from anywhere. Needs passwordless sudo, python3,
 # curl, and the image already in root's storage under the name in compose.yaml. It changes
@@ -70,6 +70,7 @@ cleanup() {
   sudo rm -f "/etc/systemd/system/$unit"
   sudo systemctl daemon-reload
   sudo systemctl reset-failed "$unit" 2>/dev/null
+  sudo userdel monaitoring-container 2>/dev/null
   restore_journal
   sudo rm -rf "$work"
 }
@@ -231,5 +232,18 @@ start
 wait_for "the log of monaitoring names the right group" logged "JOURNAL_GID=$group"
 wait_for "the overview names the right group" says /api/overview "JOURNAL_GID=$group"
 wait_for "an incident that the log cannot be read" says /api/incidents 'cannot read the system log'
+
+echo "=== $engine: a user that the host does not know"
+step="removing the user"
+make_user=$(grep 'systemd-sysusers' "$work/$engine-setup.sh")
+sudo userdel monaitoring-container
+sudo systemctl reload dbus # it remembers the users it has seen
+start
+# The dbus-daemon of Ubuntu closes the connection of a number that is not in /etc/passwd.
+wait_for "the overview says how to create the user" says /api/overview "$make_user"
+step="creating the user"
+eval "$make_user"
+wait_for "D-Bus answers without a restart" logged 'systemd D-Bus is back'
+if says /api/overview "$make_user"; then die "the overview still asks for the user"; fi
 
 echo "$engine: ok"

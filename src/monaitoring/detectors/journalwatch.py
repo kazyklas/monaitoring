@@ -124,8 +124,8 @@ class LogRead:
         self.error, self.advice = str(exc), exc.advice
         if self.failures >= FAILS_TO_REPORT and not self._said_failing:
             self._said_failing = True
-            todo = f". {exc.advice}" if exc.advice else ""
-            log.warning("cannot read the system log (%s): %s%s", self.what, exc, todo)
+            said = f"{str(exc).rstrip('.')}. {exc.advice}" if exc.advice else str(exc)
+            log.warning("cannot read the system log (%s): %s", self.what, said)
         # One failure is not yet a reason to read less. While catching up in pieces it is.
         if self.failures < 2 and self.piece is None:
             return
@@ -289,6 +289,7 @@ class JournalWatchDetector:
             self._reported = False
         if not self._reported and not recovered:
             return []
+        details = {"error": worst.error, "advice": worst.advice}
         return [
             Signal(
                 source=SOURCE,
@@ -298,6 +299,6 @@ class JournalWatchDetector:
                 if self._reported
                 else "the system log can be read again",
                 severity=Severity.MAJOR,
-                details={"error": worst.error} if worst.error else {},
+                details={k: v for k, v in details.items() if v},
             )
         ]

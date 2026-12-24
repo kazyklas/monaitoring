@@ -50,6 +50,7 @@ services.monaitoring.enable = true;                                 # sends noth
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
 echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" > .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'
 sudo docker compose up -d    # Podman needs two more settings: see the docs
 ```
 
