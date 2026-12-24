@@ -1,0 +1,45 @@
+title: A container exits and its log shows only the start
+incident:
+  source: container
+  subject: scanner-web
+  severity: major
+  message: container exited with code 1
+  since: '2026-11-27T13:40:12+01:00'
+evidence:
+  signals: |
+    incident: scanner-web: container exited with code 1
+    severity: major
+    affected: scanner-web
+    2026-11-27T12:40:12+00:00 container:scanner-web failing container exited with code 1
+  containers: |
+    ## scanner-web
+    Name=scanner-web
+    Image=registry.example.org/scanner:latest
+    Status=exited
+    ExitCode=1
+    OOMKilled=False
+    Error=
+    StartedAt=2026-11-27T12:00:00Z
+    FinishedAt=2026-11-27T12:40:12Z
+    RestartCount=0
+    RestartPolicy=no
+
+    scanner-web 2.1 starting
+    listening on :8080
+    2026-11-27T12:00:01Z INFO ready
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  unknown: true
+  affected: [scanner-web]

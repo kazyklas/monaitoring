@@ -1,16 +1,30 @@
 import asyncio
+import fcntl
+import gzip
 import http.server
+import io
+import json
+import os
 import re
+import resource
+import sqlite3
+import stat
+import sys
+import tarfile
+import tempfile
 import threading
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
-from monaitoring import __version__
+from monaitoring import __version__, backup, cli, storage_alarm
 from monaitoring.cli import main
 from monaitoring.config import Config
+from monaitoring.redact import Redactor
+from monaitoring.store import MIGRATIONS, Store
 
 from .conftest import live_server
 
@@ -49,7 +63,7 @@ def test_check_config_error_is_clean_and_hides_secrets(
         main(["check-config", str(path)])
     err = capsys.readouterr().err
     assert exc.value.code == 2
-    assert "apps.0.token" in err
+    assert "apps[0].token" in err
     assert "change-me" not in err
     assert "Traceback" not in err
 
@@ -171,17 +185,18 @@ def test_6_report_takes_address_and_port_from_the_config(
 def test_r2_10_every_unit_that_must_not_recurse_masks_the_top_level_dropin_by_name() -> None:
     """Drop-ins sort by file name across directories, so a differently named 'reset' file
     only works by accident of sort order. The mask must have the SAME name as the top-level
-    drop-in and point to /dev/null (systemd.unit(5))."""
-    root = Path(__file__).parent.parent / "packaging" / "systemd"
-    top_level = [p.name for p in (root / "service.d").glob("*.conf")]
-    assert top_level, "no top-level OnFailure drop-in found"
-    for guarded in ("monaitoring-report@.service.d", "monaitoring.service.d"):
-        for name in top_level:
-            mask = root / guarded / name
-            assert mask.is_symlink(), f"{guarded}/{name} must be a symlink to /dev/null"
-            assert str(mask.readlink()) == "/dev/null"
-        stray = {p.name for p in (root / guarded).iterdir()} - set(top_level)
-        assert not stray, f"{guarded} has files that do not mask anything: {stray}"
+    drop-in and point to /dev/null (systemd.unit(5)); install-service makes the link."""
+    from monaitoring import service_install
+
+    data = Path(service_install.__file__).parent / "data" / "systemd"
+    assert [p.name for p in (data / "service.d").glob("*.conf")] == ["10-monaitoring.conf"]
+    name = Path(service_install.DROPIN).name
+    assert name == "10-monaitoring.conf"
+    for mask, unit in (
+        (service_install.MASK, "monaitoring.service.d"),
+        (service_install.REPORT_MASK, "monaitoring-report@.service.d"),
+    ):
+        assert mask == f"{service_install.UNITS}/{unit}/{name}"
 
 
 async def health_exit(config: Path) -> int:
@@ -338,4 +353,492 @@ def test_check_config_says_what_a_redact_file_removes(
         "not removed, shorter than 6 characters: PORT"
     ) in out
     assert "not-a-real-value" not in out + err
-    assert "cannot be read" in err
+    assert "redact.files[1]" in err and "does not exist" in err
+
+
+# -- the container image starts without a config --------------------------------------------
+
+
+def test_the_image_starts_without_a_config_and_only_at_its_own_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.yaml"
+    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", str(path))
+    assert cli.missing_image_config(path)
+    assert not cli.missing_image_config(tmp_path / "other.yaml")
+    path.write_text("server: {port: nonsense}\n")
+    assert not cli.missing_image_config(path)  # broken is an error, as before
+    path.unlink()
+    path.symlink_to(tmp_path / "not-there")
+    assert not cli.missing_image_config(path)  # a link to nothing is a mistake
+    path.unlink()
+    monkeypatch.delenv("MONAITORING_IMAGE_CONFIG")
+    assert not cli.missing_image_config(path)
+
+
+def test_health_of_the_image_without_a_config_says_nothing_about_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "config.yaml"
+    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", str(path))
+    assert cli._config_url(path, "health") == cli.DEFAULT_URL
+    assert capsys.readouterr().err == ""
+
+
+# -- backup and restore (#114) --------------------------------------------------------------
+
+KEYS = ("admin-token", "hook-token", "proxy-secret", "notifier-key")
+
+
+def make_state(folder: Path, mark: str = "old") -> Path:
+    """A data folder as monaitoring leaves it: the database with one row and the keys."""
+    folder.mkdir(exist_ok=True)
+    store = Store(folder / "monaitoring.db")
+    store._conn.execute("INSERT INTO meta VALUES ('mark', ?)", (mark,))
+    store.close()
+    for name in KEYS:
+        (folder / name).write_text(f"{mark}-{name}\n")
+    return folder
+
+
+def mark_of(folder: Path) -> set[str]:
+    """Which state the folder holds: one word when nothing is mixed."""
+    with closing(sqlite3.connect(folder / "monaitoring.db")) as db:
+        found = {db.execute("SELECT value FROM meta WHERE name='mark'").fetchone()[0]}
+    return found | {(folder / name).read_text().split("-")[0] for name in KEYS}
+
+
+def cli_run(command: str, state: Path, file: str | Path) -> int:
+    with pytest.raises(SystemExit) as done:
+        main([command, "--state-dir", str(state), str(file)])
+    return int(done.value.code or 0)
+
+
+def members(file: Path) -> dict[str, bytes]:
+    with tarfile.open(file) as tar:
+        return {m.name: tar.extractfile(m).read() for m in tar}  # type: ignore[union-attr]
+
+
+def archive(file: Path, entries: list[tuple[tarfile.TarInfo | str, bytes]], **kwargs: Any) -> Path:
+    with tarfile.open(file, "w:gz", **kwargs) as tar:
+        for info, data in entries:
+            if isinstance(info, str):
+                info = tarfile.TarInfo(info)
+                info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return file
+
+
+def test_backup_holds_the_database_and_the_keys_and_only_the_owner_reads_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = make_state(tmp_path / "state")
+    file = tmp_path / "b.tar.gz"
+    before = os.umask(0)
+    try:
+        assert cli_run("backup", state, file) == 0
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    found = members(file)
+    assert set(found) == {"about.json", "monaitoring.db", *KEYS}
+    about = json.loads(found["about.json"])
+    assert about["version"] == __version__ and about["database_format"] == len(MIGRATIONS)
+    said = capsys.readouterr().out
+    assert said.count("\n") == 1 and "config file is not in it" in said
+    assert not list(state.glob(".backup-*"))
+
+    first = file.read_bytes()
+    assert cli_run("backup", state, file) == 1  # never over an existing file
+    assert file.read_bytes() == first
+    assert "is there already" in capsys.readouterr().err
+
+
+def test_backup_to_standard_output_gives_only_the_file(
+    tmp_path: Path, capsysbinary: pytest.CaptureFixture[bytes]
+) -> None:
+    state = make_state(tmp_path / "state")
+    assert cli_run("backup", state, "-") == 0
+    out = capsysbinary.readouterr()
+    file = tmp_path / "b.tar.gz"
+    file.write_bytes(out.out)
+    assert "monaitoring.db" in members(file)
+    assert cli_run("restore", state, file) == 0  # nothing before or after the archive
+    assert b"standard output" in out.err
+
+
+def test_backup_while_another_connection_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = make_state(tmp_path / "state")
+    writer = Store(state / "monaitoring.db")
+    writer._conn.execute("CREATE TABLE filler (x BLOB)")
+    for _ in range(50):
+        writer._conn.execute("INSERT INTO filler VALUES (randomblob(4000))")
+    monkeypatch.setattr(backup, "PAGES_PER_STEP", 1)  # many steps, with writes between
+    stop = threading.Event()
+    written: list[int] = []
+
+    def write() -> None:
+        while not stop.is_set():
+            writer._conn.execute("INSERT INTO filler VALUES (randomblob(4000))")
+            written.append(1)
+            stop.wait(0.001)
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    try:
+        while not written:
+            stop.wait(0.001)
+        file = tmp_path / "b.tar.gz"
+        assert cli_run("backup", state, file) == 0
+    finally:
+        stop.set()
+        thread.join()
+        writer.close()
+    assert cli_run("restore", state, file) == 0
+    assert mark_of(state) == {"old"}
+    with closing(sqlite3.connect(state / "monaitoring.db")) as db:
+        assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+        assert db.execute("SELECT count(*) FROM filler").fetchone()[0] >= 50
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError(28, "No space left on device")])
+def test_a_backup_that_fails_leaves_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    state = make_state(tmp_path / "state")
+
+    def fail(*args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(backup, "_add", fail)
+    code = cli_run("backup", state, tmp_path / "b.tar.gz")
+    assert code == (130 if error is KeyboardInterrupt else 1)
+    assert not (tmp_path / "b.tar.gz").exists()
+    assert not list(state.glob(".backup-*"))
+
+
+def test_a_backup_without_room_says_so(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    state = make_state(tmp_path / "state")
+    before = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024, before[1]))  # no larger file
+    try:
+        assert cli_run("backup", state, tmp_path / "b.tar.gz") == 1
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, before)
+    said = capsys.readouterr().err
+    assert "a backup needs as much free room" in said and "other programs" not in said
+    assert not (tmp_path / "b.tar.gz").exists() and not list(state.glob(".backup-*"))
+
+
+def test_backup_without_a_database_makes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 1
+    assert "no database" in capsys.readouterr().err
+    assert not list(tmp_path.glob("**/*.db")) and not (tmp_path / "b.tar.gz").exists()
+
+
+@pytest.mark.parametrize("old_version", [False, True])
+def test_restore_stops_while_monaitoring_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old_version: bool
+) -> None:
+    state = make_state(tmp_path / "state")
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 0
+    if old_version:  # no lock on the folder, only the open database
+        running: Any = sqlite3.connect(state / "monaitoring.db", isolation_level=None)
+        running.execute("PRAGMA journal_mode=WAL")
+        running.execute("SELECT * FROM meta").fetchall()
+    else:
+        opened = storage_alarm._try_open(state / "monaitoring.db", Redactor())
+        assert isinstance(opened, Store)
+        running = opened
+    try:
+        assert cli_run("restore", state, tmp_path / "b.tar.gz") == 1
+    finally:
+        running.close()
+    assert "monaitoring is running" in capsys.readouterr().err
+    assert not list(state.glob("*before-restore*")) and not list(state.glob("restore.*"))
+    assert cli_run("restore", state, tmp_path / "b.tar.gz") == 0
+
+
+def test_a_start_during_a_restore_waits(tmp_path: Path) -> None:
+    state = make_state(tmp_path / "state")
+    fd = os.open(state, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        found = storage_alarm._try_open(state / "monaitoring.db", Redactor())
+    finally:
+        os.close(fd)
+    assert not isinstance(found, Store) and found.busy and "being restored" in found.text
+
+
+def test_restore_puts_the_backup_back_and_keeps_what_was_there(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = make_state(tmp_path / "state")
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 0
+    other = make_state(tmp_path / "other", mark="new")
+    assert cli_run("restore", other, tmp_path / "b.tar.gz") == 0
+    assert mark_of(other) == {"old"}
+    for name in KEYS:
+        assert (other / f"{name}.before-restore").read_text() == f"new-{name}\n"
+        assert stat.S_IMODE((other / name).stat().st_mode) == 0o600
+    with closing(sqlite3.connect(other / "monaitoring.db.before-restore")) as db:
+        assert db.execute("SELECT value FROM meta").fetchone()[0] == "new"
+    mode = stat.S_IMODE((other / "monaitoring.db").stat().st_mode)
+    assert mode == stat.S_IMODE(other.stat().st_mode) & 0o660 | 0o600
+    assert not list(other.glob("restore.*"))
+    assert "before-restore" in capsys.readouterr().out
+
+
+def test_restore_from_standard_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = make_state(tmp_path / "state")
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 0
+    other = make_state(tmp_path / "other", mark="new")
+    data = io.BytesIO((tmp_path / "b.tar.gz").read_bytes())
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(data))
+    assert cli_run("restore", other, "-") == 0
+    assert mark_of(other) == {"old"}
+
+
+def test_restore_replaces_a_damaged_database_and_its_second_file(tmp_path: Path) -> None:
+    state = make_state(tmp_path / "state")
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 0
+    (state / "monaitoring.db").write_bytes(b"broken" * 1000)
+    (state / "monaitoring.db-wal").write_bytes(b"left over" * 100)
+    assert cli_run("restore", state, tmp_path / "b.tar.gz") == 0
+    assert mark_of(state) == {"old"}
+    assert not (state / "monaitoring.db-wal").exists()
+
+
+def test_restore_takes_a_backup_of_an_older_database_format(tmp_path: Path) -> None:
+    db_file = tmp_path / "older.db"
+    with closing(sqlite3.connect(db_file, isolation_level=None)) as db:
+        for step in MIGRATIONS[:13]:
+            db.executescript(step)
+        db.execute("PRAGMA user_version=13")
+    old = archive(
+        tmp_path / "b.tar.gz",
+        [
+            ("about.json", b'{"version": "0.0.9", "made_at": "2026-01-01T00:00:00"}'),
+            ("monaitoring.db", db_file.read_bytes()),
+        ],
+    )
+    state = make_state(tmp_path / "state")
+    assert cli_run("restore", state, old) == 0
+    store = Store(state / "monaitoring.db")
+    assert store.schema_version() == len(MIGRATIONS)
+    store.close()
+    assert (state / "admin-token").read_text() == "old-admin-token\n"  # not in that backup
+
+
+def _link(name: str) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.SYMTYPE
+    info.linkname = "/etc/passwd"
+    return info
+
+
+def _bad_backups(tmp_path: Path) -> dict[str, tuple[Path, str]]:
+    state = make_state(tmp_path / "source", mark="bad")
+    assert cli_run("backup", state, tmp_path / "good.tar.gz") == 0
+    good = members(tmp_path / "good.tar.gz")
+    base = [("about.json", good["about.json"]), ("monaitoring.db", good["monaitoring.db"])]
+
+    def database(sql: str) -> bytes:
+        file = tmp_path / "changed.db"
+        file.write_bytes(good["monaitoring.db"])
+        with closing(sqlite3.connect(file, isolation_level=None)) as db:
+            db.execute(sql)
+        return file.read_bytes()
+
+    def made(name: str, entries: list[Any], why: str, **kwargs: Any) -> tuple[str, Any]:
+        return name, (archive(tmp_path / f"{name}.tar.gz", entries, **kwargs), why)
+
+    def raw(name: str, data: bytes, why: str) -> tuple[str, Any]:
+        (tmp_path / name).write_bytes(data)
+        return name, (tmp_path / name, why)
+
+    whole = (tmp_path / "good.tar.gz").read_bytes()
+    damaged = bytearray(good["monaitoring.db"])
+    damaged[4096:12288] = b"\xff" * 8192
+    newer = database(f"PRAGMA user_version={len(MIGRATIONS) + 1}")
+    return dict(
+        [
+            made("path", [*base, ("../admin-token", b"x")], "does not belong"),
+            made("absolute", [*base, ("/etc/passwd", b"x")], "does not belong"),
+            made("unknown", [*base, ("config.yaml", b"x")], "does not belong"),
+            made("link", [*base, (_link("admin-token"), b"")], "not a file"),
+            made("pax", [*base, ("a" * 200, b"x")], "not a file", format=tarfile.PAX_FORMAT),
+            made("twice", [*base, ("hook-token", b"x"), ("hook-token", b"y")], "twice"),
+            made("large", [*base, ("hook-token", b"x" * 70_000)], "too large"),
+            made("no-database", [base[0]], "not in it"),
+            made("no-about", [base[1]], "not in it"),
+            made("about", [("about.json", b"[]"), base[1]], "cannot be read"),
+            made("newer", [base[0], ("monaitoring.db", newer)], "newer monaitoring"),
+            made("damaged", [base[0], ("monaitoring.db", bytes(damaged))], "damaged"),
+            made("text", [base[0], ("monaitoring.db", b"no" * 500)], "damaged"),
+            made("empty", [base[0], ("monaitoring.db", b"")], "not one of monaitoring"),
+            raw("cut", whole[: len(whole) // 2], "not a whole backup"),
+            raw("no-checksum", whole[:-8], "not a whole backup"),
+            raw("not-packed", b"hello\n", "not a whole backup"),
+            raw("after", whole + gzip.compress(b"more"), "after its end"),
+        ]
+    )
+
+
+def test_restore_refuses_a_file_and_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = _bad_backups(tmp_path)
+    state = make_state(tmp_path / "state")
+    before = {p.name: p.read_bytes() for p in state.iterdir()}
+    capsys.readouterr()
+    for name, (file, why) in bad.items():
+        assert cli_run("restore", state, file) == 1, name
+        err = capsys.readouterr().err
+        assert why in err and "Nothing was changed" in err, (name, err)
+        assert err.count("\n") == 1 and "Traceback" not in err, (name, err)
+        assert {p.name: p.read_bytes() for p in state.iterdir()} == before, name
+
+
+def test_restore_refuses_what_is_not_a_file_or_a_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state = make_state(tmp_path / "state")
+    os.mkfifo(tmp_path / "pipe")  # reading it would wait for ever
+    for file in (tmp_path / "pipe", tmp_path / "not-there", tmp_path):
+        assert cli_run("restore", state, file) == 1
+        assert capsys.readouterr().err.count("\n") == 1
+    assert cli_run("restore", tmp_path / "no-folder", tmp_path / "pipe") == 1
+    assert "start monaitoring once" in capsys.readouterr().err
+    assert not (tmp_path / "no-folder").exists()
+
+
+@pytest.mark.parametrize("after", range(12))
+def test_an_interrupted_restore_leaves_the_old_or_the_new_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: int
+) -> None:
+    """Cut off at the `after`th rename, as a crash would."""
+    source = make_state(tmp_path / "source", mark="new")
+    assert cli_run("backup", source, tmp_path / "b.tar.gz") == 0
+    state = make_state(tmp_path / "state")
+    done: list[int] = []
+
+    def counted(real: Any) -> Any:
+        def rename(a: Any, b: Any) -> None:
+            if len(done) == after:
+                raise KeyboardInterrupt
+            done.append(1)
+            real(a, b)
+
+        return rename
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "rename", counted(os.rename))
+        patch.setattr(os, "replace", counted(os.replace))
+        code = cli_run("restore", state, tmp_path / "b.tar.gz")
+    fd = backup.claim(state)  # what the next start does first
+    assert fd is not None
+    os.close(fd)
+    committed = after > 0  # the first rename is the one that decides
+    assert mark_of(state) == {"new" if committed else "old"}
+    assert code == (130 if after < 11 else 0)  # 11 renames in all
+    assert len(done) == min(after, 11)
+    assert not list(state.glob("restore.*"))
+
+
+def test_root_opens_the_file_and_then_becomes_the_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files that SQLite makes as root beside the database would lock the service out."""
+    state = make_state(tmp_path / "state")
+    file = tmp_path / "b.tar.gz"
+    owner = state.stat().st_uid
+    if owner == 0:
+        pytest.skip("the tests run as root")
+    who = {"uid": owner + 1}  # pretend to be another user, namely root
+    steps: list[str] = []
+    real_open, real_connect = os.open, sqlite3.connect
+
+    def seteuid(uid: int) -> None:
+        steps.append("owner" if uid == owner else "root")
+        who["uid"] = uid
+
+    def opened(path: Any, *args: Any, **kwargs: Any) -> int:
+        if str(path) == str(file):
+            steps.append("file")
+        return real_open(path, *args, **kwargs)
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        steps.append("database")
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0 if who["uid"] == owner + 1 else who["uid"])
+    monkeypatch.setattr(os, "seteuid", seteuid)
+    monkeypatch.setattr(os, "setegid", lambda gid: None)
+    monkeypatch.setattr(os, "setgroups", lambda groups: None)
+    monkeypatch.setattr(os, "open", opened)
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    for action, path in ((backup.backup, file), (backup.restore, file)):
+        steps.clear()
+        who["uid"] = owner + 1
+        action(state, str(path))
+        assert steps.index("owner") < steps.index("database")
+        if action is backup.backup:
+            assert steps.index("file") < steps.index("owner")
+            assert steps[-1] == "root"  # and back, to remove the file after an error
+
+
+def test_backup_finds_the_data_folder_in_the_config(tmp_path: Path) -> None:
+    state = make_state(tmp_path / "state")
+    config = tmp_path / "config.yaml"
+    config.write_text(f"server:\n  state_dir: {state}\n")
+    with pytest.raises(SystemExit) as done:
+        main(["backup", "--config", str(config), str(tmp_path / "b.tar.gz")])
+    assert done.value.code == 0
+    assert "monaitoring.db" in members(tmp_path / "b.tar.gz")
+
+
+@pytest.mark.parametrize(("count", "said"), [(0, "0 key files"), (1, "1 key file"), (2, None)])
+def test_backup_and_restore_count_the_key_files_in_good_english(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], count: int, said: str | None
+) -> None:
+    state = make_state(tmp_path / "state")
+    for name in KEYS[count:]:
+        (state / name).unlink()
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 0
+    saved = capsys.readouterr().out
+    assert cli_run("restore", state, tmp_path / "b.tar.gz") == 0
+    restored = capsys.readouterr().out
+    for text in (saved, restored):
+        assert f"the database and {said or '2 key files'} " in text
+
+
+def test_backup_and_restore_need_no_temporary_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Our container with Docker has a read-only file system and no /tmp: everything that
+    is written on the way has to go into the data folder."""
+    state = make_state(tmp_path / "state")
+    file = tmp_path / "b.tar.gz"
+
+    def none() -> str:
+        raise FileNotFoundError("No usable temporary directory found")
+
+    monkeypatch.setattr(tempfile, "_get_default_tempdir", none)
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    with pytest.raises(FileNotFoundError):
+        tempfile.gettempdir()
+    # Each only as long as its file is open: Python 3.14 looks at sys.stdout for every command.
+    with file.open("w") as out, monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", out)
+        assert cli_run("backup", state, "-") == 0
+    with file.open() as source, monkeypatch.context() as patched:
+        patched.setattr(sys, "stdin", source)
+        assert cli_run("restore", state, "-") == 0
+    assert mark_of(state) == {"old"}

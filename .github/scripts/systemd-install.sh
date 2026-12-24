@@ -18,12 +18,13 @@ python3 -I - "$root/website/docs/index.html" "$work" "/tmp/$(basename "$wheel")"
 import html, pathlib, re, sys
 
 docs, work, wheel = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2]), sys.argv[3]
-checkout = "/home/tester/monaitoring"
-for block in ("uv", "monaitoring", "setup", "service", "test", "hook", "update", "remove",
-              "remove-data"):
-    found = re.search(rf'<pre id="install-{block}"[^>]*>(.*?)</pre>', docs, re.DOTALL)
+guides = pathlib.Path(sys.argv[1]).parent.joinpath("guides/index.html").read_text()
+for block in ("uv", "monaitoring", "service", "test", "hook", "update", "remove",
+              "remove-program", "remove-data", "backup", "restore"):
+    page, name = (guides, f"systemd-{block}") if block in ("backup", "restore") else (docs, f"install-{block}")
+    found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.DOTALL)
     if not found:
-        sys.exit(f'the docs have no <pre id="install-{block}"> block')
+        sys.exit(f'the docs have no <pre id="{name}"> block')
     text = html.unescape(found[1])
     if block == "monaitoring":
         said = re.search(r"(uv tool install --managed-python --python (\S+)) monaitoring\b", text)
@@ -31,10 +32,10 @@ for block in ("uv", "monaitoring", "setup", "service", "test", "hook", "update",
             sys.exit("the install block no longer says 'uv tool install ... monaitoring'")
         text = text.replace(said[0], f"{said[1]} {wheel}")
         (work / "python-version").write_text(said[2])
-    # The hook block starts in the checkout and changes the folder itself.
-    folder = checkout if block == "hook" else f"{checkout}/packaging/systemd"
+    # There is no terminal here to answer the question of install-service.
+    text = text.replace("monaitoring install-service", "monaitoring install-service --yes")
     # set -v: the log shows the line that failed, as written (no token in it).
-    header = f"set -euo pipefail\nexport SUDO_EDITOR=true\ncd {folder}\nset -v\n"
+    header = "set -euo pipefail\ncd /home/tester\nset -v\n"
     (work / f"{block}.sh").write_text(header + text + "\n")
 PY
 chmod -R a+rX "$work"
@@ -80,6 +81,8 @@ RUN if command -v apt-get >/dev/null; then \\
       dnf install -y systemd dbus sudo util-linux shadow-utils python3 && \\
       { command -v curl >/dev/null || dnf install -y curl; }; \\
     fi
+# An update of its own, which monaitoring has to find further down.
+RUN if command -v apt-get >/dev/null; then apt-get install -y tree; else dnf install -y tree; fi
 RUN useradd --create-home --shell /bin/bash tester && \\
     echo 'tester ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/tester && chmod 0440 /etc/sudoers.d/tester
 CMD ["/sbin/init"]
@@ -97,12 +100,9 @@ case $state in running | degraded) ;; *) die "systemd is not up: $state" ;; esac
 # shellcheck disable=SC2016
 echo "$image: sudo is $(inside sh -c 'readlink -f "$(command -v sudo)"')"
 
-inside mkdir -p /home/tester/monaitoring /tmp/steps
-"${podman[@]}" cp "$root/packaging" "$name:/home/tester/monaitoring/packaging"
-"${podman[@]}" cp "$root/examples" "$name:/home/tester/monaitoring/examples"
+inside mkdir -p /tmp/steps
 "${podman[@]}" cp "$wheel" "$name:/tmp/"
 "${podman[@]}" cp "$work/." "$name:/tmp/steps"
-inside chown -R tester: /home/tester/monaitoring
 inside chmod -R a+rX /tmp/steps "/tmp/$(basename "$wheel")"
 
 # run BLOCK: the block of the docs, typed by the user. Its output stays in $output.
@@ -154,20 +154,95 @@ check_process() {
   esac
 }
 
+# rights FILE "MODE OWNER:GROUP"
+rights() {
+  local got
+  got=$(inside stat -c '%a %U:%G' "$1")
+  [ "$got" = "$2" ] || die "$1 has $got, not $2"
+}
+# masked FILE: a link to /dev/null
+masked() {
+  [ "$(inside readlink "$1")" = /dev/null ] || die "$1 is not a link to /dev/null"
+}
+units=/etc/systemd/system
+check_files() {
+  rights /etc/sysusers.d/monaitoring.conf "644 root:root"
+  rights /etc/monaitoring "755 root:root"
+  rights /etc/monaitoring/config.yaml "640 root:monaitoring"
+  rights $units/monaitoring.service "644 root:root"
+  masked $units/monaitoring.service.d/10-monaitoring.conf
+}
+
 run uv
 run monaitoring
-run setup
-grep -qx 'config ok' <<<"$output" || die "check-config did not say 'config ok'"
 run service
+step="the service after install-service"
+healthy
+check_files
+step="a second run"
+run service
+grep -qx 'nothing to do' <<<"$output" || die "a second run did not say 'nothing to do'"
+step="a unit that the user changed"
+inside sh -c "echo '# mine' >>$units/monaitoring.service"
+run service
+inside grep -qx '# mine' $units/monaitoring.service || die "the changed unit was replaced"
+inside test -f $units/monaitoring.service.new || die "no monaitoring.service.new"
+grep -q 'monaitoring.service is not what monaitoring writes' <<<"$output" || die "no note about the change"
+# "Delete it and run this command again."
+inside rm $units/monaitoring.service
+run service
+check_files
+inside test ! -e $units/monaitoring.service.new || die "monaitoring.service.new was left"
 step="waiting for the service"
 healthy
 run test
-echo # curl ends its answer without a line break
-[ "$output" = "[]" ] || die "the test message did not answer []"
+# Run as root, so this also shows that check-config can give up root on a real system.
+grep -qx 'checking the files with the rights of the user monaitoring' <<<"$output" ||
+  die "check-config did not check as the service's user"
+grep -qx 'no channel to test: notify is empty' <<<"$output" || die "no line about the test message"
+grep -qx 'config ok' <<<"$output" || die "check-config --send-test did not say 'config ok'"
 step="checking the process"
 check_process
 
+# The updates of this system as the AI gets them: from the real log, and as if that could
+# not be read (then from the RPM database), by the service's user, inside the unit's limits.
+step="the updates of the system"
+cat >"$work/updates.py" <<'PY'
+import asyncio, os, pathlib
+from datetime import UTC, datetime, timedelta
+
+from monaitoring import host
+
+text = ""
+for title, logs in (("logs", None), ("without logs", {})):
+    found = asyncio.run(host.recent_changes(datetime.now(UTC) - timedelta(hours=24), logs=logs))
+    text += f"--- {title}, uid {os.getuid()}: looked at {found.looked}\n{found.text(24, 50)}\n"
+pathlib.Path(os.environ["STATE_DIRECTORY"], "updates.txt").write_text(text)
+PY
+chmod a+r "$work/updates.py"
+"${podman[@]}" cp "$work/updates.py" "$name:/opt/monaitoring/updates.py"
+extra=/etc/systemd/system/monaitoring.service.d
+inside mkdir -p "$extra" # the guide above has a file of its own in there
+inside sh -c "printf '[Service]\nExecStartPost=%s -I /opt/monaitoring/updates.py\n' \
+  /opt/monaitoring/tool/monaitoring/bin/python >$extra/ci.conf"
+inside systemctl daemon-reload
+inside systemctl restart monaitoring
+updates=$(inside cat /var/lib/monaitoring/updates.txt)
+echo "$updates"
+inside rm "$extra/ci.conf" /opt/monaitoring/updates.py /var/lib/monaitoring/updates.txt
+inside systemctl daemon-reload
+expected=1
+if inside sh -c 'command -v rpm' >/dev/null; then expected=2; fi
+[ "$(grep -cE 'installed (or updated )?tree ' <<<"$updates")" -ge "$expected" ] ||
+  die "the installed package is not in the list of updates"
+grep -q ", uid $(inside id -u monaitoring):" <<<"$updates" || die "not read as the service's user"
+
 run hook
+step="the files of the hook"
+rights $units/monaitoring-report@.service "644 root:root"
+rights $units/service.d/10-monaitoring.conf "644 root:root"
+masked $units/monaitoring-report@.service.d/10-monaitoring.conf
+check_files
 # What a user expects from the hook: a unit fails, monaitoring is told and opens an incident.
 step="the report of a failed unit"
 failing=monaitoring-ci-fails.service
@@ -187,19 +262,66 @@ for _ in $(seq 60); do
 done
 [ "${reported:-}" = yes ] || die "the failed unit was not reported: no request or no incident"
 echo "the hook reported $failing"
+
+# The backup while the service runs, then a restore over an emptied data folder (#114): the
+# open incident is back and the old admin token works again. As the user would, with sudo.
+# Nothing in the data folder may belong to root afterwards, or the service is locked out.
+incident() {
+  inside curl -fs --max-time 5 http://127.0.0.1:9130/api/incidents | python3 -I -c '
+import json, sys
+print(*(f"{i['"'"'id'"'"']} {i['"'"'opened_at'"'"']}" for i in json.load(sys.stdin) if sys.argv[1] in i["title"]))
+' "$failing"
+}
+not_of_root() {
+  local found
+  found=$(inside find /var/lib/monaitoring ! -user monaitoring)
+  [ -z "$found" ] || die "not owned by monaitoring: $found"
+}
+step="the incident before the backup"
+before_incident=$(incident)
+[ -n "$before_incident" ] || die "no incident to back up"
+old_token=$(inside cat /var/lib/monaitoring/admin-token)
+run backup
+step="after the backup"
+not_of_root
+healthy
+inside systemctl stop monaitoring
+inside sh -c 'rm -f /var/lib/monaitoring/monaitoring.db* /var/lib/monaitoring/admin-token'
+run restore
+step="after the restore"
+healthy
+not_of_root
+[ "$(incident)" = "$before_incident" ] || die "the incident is not back: $(incident)"
+inside curl -fs --max-time 10 -X POST -H "Authorization: Bearer $old_token" \
+  http://127.0.0.1:9130/api/notify/test >/dev/null || die "the old admin token does not work"
+
 inside rm "/etc/systemd/system/$failing"
 inside systemctl daemon-reload
 
 step="before the update"
+# The unit as an older version would have written it: unchanged by the user, but not ours of
+# today. The update has to replace it and restart the service.
+inside python3 -I -c '
+import hashlib, pathlib
+unit = pathlib.Path("/etc/systemd/system/monaitoring.service")
+rest = unit.read_text().split("\n", 1)[1] + "# of an older version\n"
+digest = hashlib.sha256(rest.encode()).hexdigest()
+unit.write_text(f"# monaitoring-checksum: {digest}\n{rest}")
+'
 before=$(main_pid)
 run update
 grep -q '^monaitoring [0-9]' <<<"$output" || die "no version after the update"
 step="the service after the update"
 healthy
 [ "$(main_pid)" != "$before" ] || die "the service was not restarted"
+if inside grep -q 'of an older version' $units/monaitoring.service; then
+  die "the unit was not replaced"
+fi
+check_files
 check_process
 
 run remove
+run remove-program
 step="nothing is left of the service"
 for unit in monaitoring.service monaitoring-report@x.service; do
   state=$(inside systemctl show -p LoadState --value "$unit")
@@ -207,8 +329,15 @@ for unit in monaitoring.service monaitoring-report@x.service; do
 done
 hook=$(inside systemctl show -p OnFailure --value systemd-journald.service)
 [ -z "$hook" ] || die "services still report to $hook"
+left=$(inside find /etc/systemd/system /etc/sysusers.d -name '*monaitoring*')
+[ -z "$left" ] || die "left behind: $left"
 inside test ! -e /usr/local/bin/monaitoring
 inside test ! -e /opt/monaitoring
+step="config, data and user are still there"
+inside test -f /etc/monaitoring/config.yaml
+inside test -f /var/lib/monaitoring/monaitoring.db
+inside id monaitoring >/dev/null
+step="nothing is left of the service"
 if inside curl -fs --max-time 5 http://127.0.0.1:9130/api/health; then
   die "something still answers on port 9130"
 fi

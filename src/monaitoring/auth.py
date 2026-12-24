@@ -3,32 +3,47 @@
 Reading is open (the API listens on loopback by default). Anything that changes state needs
 either the admin token, or an identity header set by a trusted reverse proxy. The
 `OnFailure` hook has its own token, so reachability of the port is never the credential.
+
+A secret file that cannot be used does not end the program: monaitoring goes on and nobody
+gets in that way, until the file is fixed. It is tried again every RETRY_S seconds.
 """
 
 from __future__ import annotations
 
+import asyncio
+import errno
 import hashlib
 import hmac
 import ipaddress
 import logging
 import os
 import secrets
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 
 from .config import AuthConfig
+from .files import read_secret_file
 
 log = logging.getLogger(__name__)
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
+RETRY_S = 15.0
+
 
 def load_or_create_token(path: Path) -> str:
-    """Read a secret from `path`, creating it (mode 0600) on first start."""
+    """Read a secret from `path`, creating it (mode 0600) on first start. Raises `OSError`
+    or `UnicodeError` when that is not possible."""
     try:
-        token = path.read_text().strip()
+        mode = path.stat().st_mode
+        if stat.S_ISDIR(mode):
+            raise IsADirectoryError(errno.EISDIR, "it is a folder, not a file", str(path))
+        if not stat.S_ISREG(mode):  # reading a pipe would wait for ever
+            raise OSError(errno.EINVAL, "it is not a regular file", str(path))
+        token = read_secret_file(path)
         if token:
             return token
     except FileNotFoundError:
@@ -42,11 +57,58 @@ def load_or_create_token(path: Path) -> str:
     return token
 
 
+def why_not(exc: OSError | UnicodeError) -> str:
+    """The reason a file cannot be used, without its path or anything from inside it."""
+    if isinstance(exc, UnicodeError):
+        return "it is not text"
+    return exc.strerror or type(exc).__name__
+
+
 PROXY_SECRET_HEADER = "x-monaitoring-proxy-secret"
 
 
 def _digest(token: str) -> bytes:
     return hashlib.sha256(token.encode()).digest()
+
+
+class _Secret:
+    """The secret in a file. While the file cannot be used, nothing matches it."""
+
+    def __init__(self, path: Path, meanwhile: str) -> None:
+        self.path = path
+        self._meanwhile = meanwhile  # what does not work without it, for the log
+        self._digest: bytes | None = None
+        self._problem: str | None = None
+        self.load()
+
+    @property
+    def usable(self) -> bool:
+        return self._digest is not None
+
+    def load(self) -> None:
+        try:
+            token = load_or_create_token(self.path)
+        except (OSError, UnicodeError) as exc:
+            why = why_not(exc)
+            if why != self._problem:
+                log.error(
+                    "cannot use %s: %s. %s until you fix or remove it. monaitoring is trying "
+                    "again every %.0f s.",
+                    self.path,
+                    why,
+                    self._meanwhile,
+                    RETRY_S,
+                )
+            self._problem = why
+            return
+        if self._problem is not None:
+            log.info("%s can be used now", self.path)
+        self._digest = _digest(token)
+
+    def matches(self, token: str) -> bool:
+        if self._digest is None or not token:
+            return False
+        return hmac.compare_digest(self._digest, _digest(token))
 
 
 def bearer(request: Request) -> str:
@@ -78,27 +140,41 @@ def _client_ip(request: Request) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
 
 class Auth:
     def __init__(self, cfg: AuthConfig, state_dir: Path) -> None:
-        admin = load_or_create_token(cfg.admin_token_file or state_dir / "admin-token")
-        hook = load_or_create_token(cfg.hook_token_file or state_dir / "hook-token")
-        self._admin = _digest(admin)
-        self._hook = _digest(hook)
+        self._admin = _Secret(
+            cfg.admin_token_file or state_dir / "admin-token", "Nobody can use the admin token"
+        )
+        self._hook = _Secret(
+            cfg.hook_token_file or state_dir / "hook-token",
+            "Reports of failed units (OnFailure=) are refused",
+        )
         self._networks: list[Network] = [
             ipaddress.ip_network(n, strict=False) for n in cfg.trusted_proxies
         ]
         self._identity_header = cfg.identity_header
         self._logged: set[str] = set()  # reasons for a refused proxy login, one line each
-        self._proxy_secret: bytes | None = None
+        self._proxy_secret: _Secret | None = None
         if cfg.identity_header:
-            secret = load_or_create_token(cfg.proxy_secret_file or state_dir / "proxy-secret")
-            self._proxy_secret = _digest(secret)
+            self._proxy_secret = _Secret(
+                cfg.proxy_secret_file or state_dir / "proxy-secret",
+                "Logins through your proxy are refused",
+            )
 
-    @staticmethod
-    def _matches(expected: bytes, token: str) -> bool:
-        return bool(token) and hmac.compare_digest(expected, _digest(token))
+    @property
+    def admin_file(self) -> Path | None:
+        """Where the admin token can be read, for the log of the start."""
+        return self._admin.path if self._admin.usable else None
+
+    async def repair(self) -> None:
+        """Try the files that cannot be used again, until every one can."""
+        files = [s for s in (self._admin, self._hook, self._proxy_secret) if s is not None]
+        while broken := [s for s in files if not s.usable]:
+            await asyncio.sleep(RETRY_S)
+            for secret in broken:
+                secret.load()
 
     def admin_actor(self, request: Request) -> str | None:
         """Who is making a state-changing call, or None if they are not allowed to."""
-        if self._matches(self._admin, bearer(request)):
+        if self._admin.matches(bearer(request)):
             return "admin-token"
         if self._identity_header and self._proxy_secret is not None:
             # The peer address must be the real TCP peer: the server runs with proxy_headers
@@ -113,7 +189,7 @@ class Auth:
                 and identity
                 and not _not_a_name(identity)
                 and any(ip in net for net in self._networks)
-                and self._matches(self._proxy_secret, secret)
+                and self._proxy_secret.matches(secret)
             ):
                 return identity[:200]
         return None
@@ -128,12 +204,12 @@ class Auth:
         """Why the login of the user's own proxy was refused, for a request that
         `admin_actor` turned down. Only a request with the right proxy secret is told
         anything, so the answer cannot help to guess the secret."""
-        if not self._identity_header or self._proxy_secret is None:
-            return None
+        if self._proxy_secret is None or not self._proxy_secret.usable:
+            return None  # the log says already why nobody gets in that way
         secret = request.headers.get(PROXY_SECRET_HEADER)
         if secret is None:
             return None
-        if not self._matches(self._proxy_secret, secret):
+        if not self._proxy_secret.matches(secret):
             self._log_once(
                 "secret",
                 "a request has a wrong or empty X-Monaitoring-Proxy-Secret; the proxy must "
@@ -172,7 +248,7 @@ class Auth:
             log.warning("proxy login refused: %s (logged once)", text)
 
     def hook_ok(self, request: Request) -> bool:
-        return self._matches(self._hook, bearer(request))
+        return self._hook.matches(bearer(request))
 
 
 def check_same_origin(request: Request) -> None:

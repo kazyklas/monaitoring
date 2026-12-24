@@ -1,6 +1,15 @@
 ## What and why
 
-<!-- What changes for users, and why. Link the issue: "Closes #123". -->
+<!-- First, three easy sentences for people: what was wrong or missing, and what is better now.
+Link the issue: "Closes #123". -->
+
+## After the update
+
+<!-- What somebody has to do after updating, or "Nothing". -->
+
+---
+
+<!-- The technical part: what changed and how you checked it. -->
 
 ## Checklist
 
@@ -13,6 +22,6 @@ Tick what applies; say why anything relevant was skipped.
 - [ ] Website docs (`website/docs/index.html`) updated, including the config reference, API/CLI tables and sidebar (details go here)
 - [ ] `README.md` only if its feature bullets, quick start, minimal config, docs links or status changed (keep it short; links absolute)
 - [ ] Landing page (`website/index.html`) still accurate (feature cards, install tabs, example config)
-- [ ] Packaging: `nix/package.nix` (deps, `npmDepsHash`), `nix/module.nix` + VM test, `packaging/systemd`, `packaging/container`, `Containerfile`
+- [ ] Packaging: `nix/package.nix` (deps, `npmDepsHash`), `nix/module.nix` + VM test, `src/monaitoring/data/systemd`, `packaging/container`, `Containerfile`
 - [ ] Design doc (`docs/design.md`) updated if a decision, requirement or milestone changed
 - [ ] `AGENTS.md` updated if layout, commands, conventions or this checklist changed

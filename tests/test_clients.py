@@ -304,13 +304,13 @@ async def test_only_checks_send_the_user_agent(tmp_path: Path) -> None:
             monitor = live.monitor
             assert monitor.probe_detector is not None
             await monitor.probe_detector.check()
-            await monitor.toolbox._t_http_check({"url": server.url + "/tool"})
+            await monitor.toolbox._t_http_check({"url": server.url + "/health"})
             (notifier,) = monitor.outbox.notifiers.values()
             await send_within(notifier, message())
             ((_, provider),) = monitor.diagnoser.chain(1)
             await provider.complete("s", [{"role": "user", "content": "u"}], json_output=False)
     agents = {path: h["user-agent"] for path, h in server.requests}
-    assert agents["/probe"] == agents["/tool"] == USER_AGENT
+    assert agents["/probe"] == agents["/health"] == USER_AGENT
     assert not agents["/alert"].startswith("monaitoring")
     assert not agents["/v1/chat/completions"].startswith("monaitoring")
 

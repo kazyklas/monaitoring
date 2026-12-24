@@ -38,6 +38,7 @@ from .models import (
     UserState,
     incident_title,
     utcnow,
+    without_earlier_note,
 )
 from .notifier_ids import Changes, Known, match, match_old_names
 
@@ -401,6 +402,11 @@ class OutboxRow:
     created_at: datetime
 
 
+class DatabaseVersionError(Exception):
+    """The database is of a format this version cannot use. The text says what is wrong
+    with the file and what to do; it reads after the file's path."""
+
+
 class Store:
     def __init__(self, path: Path | str) -> None:
         if str(path) != ":memory:":
@@ -414,6 +420,7 @@ class Store:
         self.write_error_busy = False  # the last failure was only another program's lock
         self.recovered_at: datetime | None = None  # when saving last started to work again
         self._corrupt = False
+        self.folder_lock: int | None = None  # see backup.claim; held until close()
         self._next_test = 0.0  # monotonic; the next test write while all is well
         try:
             with self._lock:
@@ -432,14 +439,15 @@ class Store:
             version == 0
             and self._conn.execute("SELECT 1 FROM sqlite_master WHERE name='incidents'").fetchone()
         ):
-            raise RuntimeError(
-                "this database comes from a pre-release version without a schema version; "
-                "delete it (or the whole state directory) and start again"
+            raise DatabaseVersionError(
+                "comes from a pre-release version without a schema version; delete it (or the "
+                "whole state directory) and start again."
             )
         if version > len(MIGRATIONS):
-            raise RuntimeError(
-                f"database schema v{version} is newer than this version of monaitoring "
-                f"(v{len(MIGRATIONS)}); refusing to open it"
+            raise DatabaseVersionError(
+                f"was made by a newer monaitoring (format {version}, this one knows "
+                f"{len(MIGRATIONS)}). Install the newer version again. If you made a copy of "
+                "this file before the update, you can put that back instead."
             )
         for step in range(version, len(MIGRATIONS)):
             try:
@@ -460,6 +468,9 @@ class Store:
 
     def close(self) -> None:
         self._conn.close()
+        if self.folder_lock is not None:
+            os.close(self.folder_lock)
+            self.folder_lock = None
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -798,7 +809,8 @@ class Store:
             ).fetchone()
             if row is None:
                 return True
-            changed = row["last_message"] != signal.message
+            said = without_earlier_note(row["last_message"])
+            changed = said != without_earlier_note(signal.message)
             stale = signal.ts - datetime.fromisoformat(row["last_logged_at"]) >= SIGNAL_LOG_REFRESH
             if changed or stale:
                 c.execute(
@@ -1826,17 +1838,23 @@ class Store:
         )
         return int(row["n"]) if row else 0
 
-    def learning_started(self) -> datetime | None:
-        row = self._one("SELECT value FROM meta WHERE name=?", (LEARNING_STARTED,))
-        return _dt(row["value"]) if row else None
+    def meta(self, name: str) -> str | None:
+        row = self._one("SELECT value FROM meta WHERE name=?", (name,))
+        return str(row["value"]) if row else None
 
-    def start_learning(self, when: datetime) -> None:
+    def set_meta(self, name: str, value: str) -> None:
         with self._tx() as c:
             c.execute(
                 "INSERT INTO meta VALUES (?,?)"
                 " ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-                (LEARNING_STARTED, _ts(when)),
+                (name, value),
             )
+
+    def learning_started(self) -> datetime | None:
+        return _dt(self.meta(LEARNING_STARTED))
+
+    def start_learning(self, when: datetime) -> None:
+        self.set_meta(LEARNING_STARTED, _ts(when))
 
     # -- one-off cleanups ----------------------------------------------------------------
     # Table and column names come from scrub.py, never from input.
@@ -1915,30 +1933,48 @@ class Store:
     # -- retention -----------------------------------------------------------------------
 
     def prune(
-        self, now: datetime, *, probe_days: int, probe_hourly_days: int, incident_days: int
+        self,
+        now: datetime,
+        *,
+        probe_days: int | None,
+        probe_hourly_days: int | None,
+        incident_days: int | None,
     ) -> dict[str, int]:
-        """Roll old probe results into hourly aggregates, then delete what has aged out."""
-        raw_cutoff = _ts(now - timedelta(days=probe_days))
-        hourly_cutoff = _ts(now - timedelta(days=probe_hourly_days))
-        incident_cutoff = _ts(now - timedelta(days=incident_days))
+        """Roll old probe results into hourly aggregates, then delete what has aged out.
+        None keeps everything: nothing is rolled up or deleted for that key."""
+
+        def cutoff(days: int | None) -> str | None:
+            return None if days is None else _ts(now - timedelta(days=days))
+
+        raw_cutoff = cutoff(probe_days)
+        hourly_cutoff = cutoff(probe_hourly_days)
+        incident_cutoff = cutoff(incident_days)
+        raw = hourly = incidents = 0
         with self._tx() as c:
-            c.execute(
-                "INSERT INTO probe_hourly(service, hour, n, ok_n, avg_latency_ms, max_latency_ms)"
-                " SELECT service, substr(ts,1,13)||':00:00+00:00', COUNT(*), SUM(ok),"
-                " AVG(latency_ms), MAX(latency_ms) FROM probe_results WHERE ts<?"
-                " GROUP BY service, substr(ts,1,13)"
-                " ON CONFLICT(service, hour) DO UPDATE SET"
-                " avg_latency_ms=(COALESCE(avg_latency_ms,0)*n"
-                " + COALESCE(excluded.avg_latency_ms,0)*excluded.n) / (n+excluded.n),"
-                " n=n+excluded.n, ok_n=ok_n+excluded.ok_n,"
-                " max_latency_ms=MAX(max_latency_ms, excluded.max_latency_ms)",
-                (raw_cutoff,),
-            )
-            raw = c.execute("DELETE FROM probe_results WHERE ts<?", (raw_cutoff,)).rowcount
-            hourly = c.execute("DELETE FROM probe_hourly WHERE hour<?", (hourly_cutoff,)).rowcount
-            incidents = c.execute(
-                "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?", (incident_cutoff,)
-            ).rowcount
+            if raw_cutoff is not None:
+                c.execute(
+                    "INSERT INTO probe_hourly"
+                    "(service, hour, n, ok_n, avg_latency_ms, max_latency_ms)"
+                    " SELECT service, substr(ts,1,13)||':00:00+00:00', COUNT(*), SUM(ok),"
+                    " AVG(latency_ms), MAX(latency_ms) FROM probe_results WHERE ts<?"
+                    " GROUP BY service, substr(ts,1,13)"
+                    " ON CONFLICT(service, hour) DO UPDATE SET"
+                    " avg_latency_ms=(COALESCE(avg_latency_ms,0)*n"
+                    " + COALESCE(excluded.avg_latency_ms,0)*excluded.n) / (n+excluded.n),"
+                    " n=n+excluded.n, ok_n=ok_n+excluded.ok_n,"
+                    " max_latency_ms=MAX(max_latency_ms, excluded.max_latency_ms)",
+                    (raw_cutoff,),
+                )
+                raw = c.execute("DELETE FROM probe_results WHERE ts<?", (raw_cutoff,)).rowcount
+            if hourly_cutoff is not None:
+                hourly = c.execute(
+                    "DELETE FROM probe_hourly WHERE hour<?", (hourly_cutoff,)
+                ).rowcount
+            if incident_cutoff is not None:
+                incidents = c.execute(
+                    "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?",
+                    (incident_cutoff,),
+                ).rowcount
             restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
             c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
             c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
@@ -1948,12 +1984,14 @@ class Store:
                 "DELETE FROM unheard WHERE incident_id IN"
                 " (SELECT id FROM incidents WHERE state='resolved')"
             )
-            # Sent notifications of live incidents are history too; keep a year like incidents.
-            c.execute(
-                "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
-            )
-            c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
-            c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
+            if incident_cutoff is not None:
+                # Sent notifications of live incidents are history too, kept like incidents.
+                c.execute(
+                    "DELETE FROM notifications WHERE state!='pending' AND ts<?",
+                    (incident_cutoff,),
+                )
+                c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
+                c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
 
     # -- image registry checks -----------------------------------------------------------

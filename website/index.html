@@ -76,6 +76,7 @@
                 >Quick install <svg class="icon"><use href="/assets/icons.svg#arrow-right" /></svg
               ></a>
               <a class="btn" href="/docs/"><svg class="icon"><use href="/assets/icons.svg#book" /></svg>Read the docs</a>
+              <a class="btn" href="/docs/#quickstart">Try the demo</a>
             </div>
             <div class="hero-install glass" data-copy="git clone https://github.com/kazyklas/monaitoring.git">
               <span class="prompt">$</span><code>git clone https://github.com/kazyklas/monaitoring.git</code>
@@ -87,50 +88,17 @@
             </div>
           </div>
 
-          <!-- Dashboard mockup (illustration, not a screenshot) -->
-          <div class="mock glass" role="img" aria-label="The monaitoring dashboard: one incident open, vitals and service uptime">
-            <div class="mock-chrome" aria-hidden="true">
-              <i></i><i></i><i></i><span class="url">127.0.0.1:9130</span>
-            </div>
-            <div class="mock-body" aria-hidden="true">
-              <div class="mock-side glass">
-                <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
-                <span class="mock-nav on"><svg class="icon"><use href="/assets/icons.svg#grid" /></svg>Overview</span>
-                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#siren" /></svg>Incidents</span>
-                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#file" /></svg>Digest</span>
-                <span class="mock-nav"><svg class="icon"><use href="/assets/icons.svg#sliders" /></svg>Settings</span>
-              </div>
-              <div class="mock-main">
-                <div class="mock-banner glass">
-                  <span class="ic"><svg class="icon"><use href="/assets/icons.svg#alert" /></svg></span>
-                  <div>
-                    <b>1 problem: nextcloud is down</b>
-                    <small>postgresql.service was OOM-killed · diagnosed, 82 % confidence</small>
-                  </div>
-                </div>
-                <div class="mock-row">
-                  <div class="mock-gauge glass">
-                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--accent)" stroke-width="5" stroke-linecap="round" stroke-dasharray="46 113" transform="rotate(-90 22 22)" /></svg>
-                    <div><b>41%</b><small>CPU</small></div>
-                  </div>
-                  <div class="mock-gauge glass">
-                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--warn)" stroke-width="5" stroke-linecap="round" stroke-dasharray="99 113" transform="rotate(-90 22 22)" /></svg>
-                    <div><b>88%</b><small>Memory</small></div>
-                  </div>
-                  <div class="mock-gauge glass">
-                    <svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18" fill="none" stroke="var(--track)" stroke-width="5" /><circle cx="22" cy="22" r="18" fill="none" stroke="var(--accent-2)" stroke-width="5" stroke-linecap="round" stroke-dasharray="72 113" transform="rotate(-90 22 22)" /></svg>
-                    <div><b>64%</b><small>Disk /</small></div>
-                  </div>
-                </div>
-                <div class="mock-services glass">
-                  <div class="mock-svc"><span class="dot" style="color: var(--bad)"></span><span>nextcloud</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="w"></i><i class="b"></i><i class="b"></i><i class="b"></i></span><span class="num">97.1%</span></div>
-                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>jellyfin</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">100%</span></div>
-                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>llama</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i class="w"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">99.8%</span></div>
-                  <div class="mock-svc"><span class="dot" style="color: var(--ok)"></span><span>DNS</span><span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="num">100%</span></div>
-                </div>
-              </div>
-            </div>
-          </div>
+          <!-- Made by scripts/screenshots.mjs from `monaitoring demo`. site.js makes the
+               "light" sources follow the theme button. -->
+          <figure class="shot">
+            <picture>
+              <source data-light data-width="(max-width: 600px)" media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="/assets/phone-light.webp" width="780" height="1688" />
+              <source media="(max-width: 600px)" srcset="/assets/phone-dark.webp" width="780" height="1688" />
+              <source data-light media="(prefers-color-scheme: light)" srcset="/assets/overview-light.webp" width="2560" height="1720" />
+              <img src="/assets/overview-dark.webp" width="2560" height="1720" alt="The monaitoring dashboard: three open incidents, the first says that a database does not start since its image was updated; below, every service with its uptime of the last 24 hours" />
+            </picture>
+            <figcaption>The dashboard of <a href="/docs/#quickstart">the demo</a>, with made-up data.</figcaption>
+          </figure>
         </div>
       </section>
 
@@ -173,6 +141,7 @@
               <p>
                 Before any model runs, monaitoring collects the unit's logs, its dependencies, probe history, resources
                 and recent changes. Each diagnosis quotes that evidence, and monaitoring checks every quote.
+                <code>monaitoring eval</code> shows how good your model is.
               </p>
             </article>
             <article class="card glass">
@@ -215,7 +184,7 @@
               <h3>A live dashboard</h3>
               <p>
                 Services with 24 h uptime and a link to open each one, open incidents and vitals, updated live over SSE. Each incident shows the
-                diagnosis first, then the evidence, tool calls, timeline and a follow-up chat.
+                diagnosis first, then the evidence, tool calls, timeline and a follow-up chat. It also lists what is not watched, why, and what to do.
               </p>
             </article>
             <article class="card glass">
@@ -231,7 +200,7 @@
               <h3>Notifies where you are</h3>
               <p>
                 PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack, Discord, Teams, Telegram,
-                Pushover, Matrix, email, ntfy, Gotify and webhooks built in, Apprise for 100+ more. On-call alerts resolve
+                Pushover, Matrix, email, ntfy, Gotify and webhooks built in, Apprise for 100+ more. One setting puts a link to the dashboard into every message. On-call alerts resolve
                 themselves on recovery; a database outbox retries a failed push for up to 24 hours, and a channel that stays broken is shown.
                 <a href="#integrations">All integrations</a>
               </p>
@@ -280,7 +249,7 @@
               the plain alert, so the diagnosis never holds you up.
             </p>
             <ul class="checks">
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Evidence first.</b> The same fixed bundle every time, shown in the dashboard exactly as the model saw it.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Evidence first.</b> The same fixed bundle every time, shown in the dashboard. A small model gets the most telling part.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Quotes are checked.</b> Each quote that is not in the evidence lowers the confidence, and the dashboard marks it.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Escalates when unsure.</b> Tier 2 runs on low confidence, critical incidents or repeats, within a daily budget. If one provider is down or out of quota, the next one in its fallback list answers.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Never acts.</b> The suggested fixes are text for a person to read. Nothing runs on its own.</span></li>
@@ -320,7 +289,7 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
           <div class="section-head">
             <span class="eyebrow">How it works</span>
             <h2>Detect, collect, diagnose, notify</h2>
-            <p>One small Python service with one SQLite file. No agents to deploy, no time-series database, no cloud account needed.</p>
+            <p>One small Python service with one SQLite file, which <code>monaitoring backup</code> saves while it runs. No agents to deploy, no time-series database, no cloud account needed.</p>
           </div>
           <div class="grid grid-4 steps">
             <div class="step glass">
@@ -409,7 +378,8 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
             <h2>Running in five minutes</h2>
             <p>
               Pick how you run your hosts. The dashboard and API answer on <code>http://127.0.0.1:9130</code>. The
-              <a href="/docs/#install">install guide</a> covers every step in detail.
+              <a href="/docs/#install">install guide</a> covers every step in detail. New to this? The
+              <a href="/docs/guides/">guides</a> go from your first alert to backups, step by step.
             </p>
           </div>
 
@@ -463,24 +433,21 @@ services.monaitoring = {
             </div>
 
             <div class="tabpanel" role="tabpanel" id="p-ctr" aria-labelledby="t-ctr" hidden>
-              <p>Host networking, read-only journal and D-Bus, and a read-only socket proxy for the container API that opens no port. Put your <code>config.yaml</code> in <code>./config</code>.</p>
+              <p>For Docker or Podman, as root, on <code>amd64</code> and <code>arm64</code>. Host networking, the log and D-Bus read-only, and a read-only socket proxy for the container API that opens no port. <a href="/docs/#install-container">All steps</a></p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
 cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
-export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-export CONTAINER_SOCKET=/run/podman/podman.sock   # only with Podman
-$EDITOR config/config.yaml            # first: alerts, checks, AI (all optional)
-podman compose up -d                  # or: docker compose up -d
-# then send a test message (no notifier: the answer is [])
-curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat /data/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'
+sudo docker compose up -d
+# Podman, and everything step by step: see the docs</pre>
               </div>
             </div>
 
             <div class="tabpanel" role="tabpanel" id="p-pip" aria-labelledby="t-pip" hidden>
-              <p>Install system-wide, create the user, drop in the config and the hardened unit. Install <code>git</code> too if you link your NixOS repository.</p>
+              <p>Install system-wide, then let <code>install-service</code> create the user, the settings file and the hardened unit. Install <code>git</code> too if you link your NixOS repository.</p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh |
@@ -490,20 +457,15 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python 
 sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
   UV_TOOL_BIN_DIR=/usr/local/bin \
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/systemd
-sudo install -D -m 0644 monaitoring.sysusers.conf /etc/sysusers.d/monaitoring.conf
-sudo systemd-sysusers
-sudo install -D -m 0640 -g monaitoring ../../examples/monaitoring.yaml /etc/monaitoring/config.yaml
-sudoedit /etc/monaitoring/config.yaml      # first: alerts, checks, AI (all optional)
-sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml
-sudo install -D -m 0644 monaitoring.service /etc/systemd/system/monaitoring.service
-sudo mkdir -p /etc/systemd/system/monaitoring.service.d
-sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.conf
-sudo systemctl daemon-reload && sudo systemctl enable --now monaitoring
-# then send a test message (no notifier: the answer is [])
-sleep 3
-curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
+# the user, the settings file and the service; it shows the list and asks first
+sudo /usr/local/bin/monaitoring install-service</pre>
+              </div>
+              <p>Then fill in the settings and send a test message:</p>
+              <div class="code">
+                <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudoedit /etc/monaitoring/config.yaml      # alerts, checks, AI (all optional)
+sudo systemctl restart monaitoring
+sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre>
               </div>
             </div>
 
@@ -514,8 +476,8 @@ curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-tok
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
 (cd frontend && npm ci && npm run build)     # builds the dashboard into the package
 uv sync
-uv run monaitoring check-config examples/monaitoring.yaml
-MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
+uv run monaitoring check-config --send-test examples/monaitoring.yaml
+uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state
 # open http://127.0.0.1:9130</pre>
               </div>
             </div>
@@ -534,7 +496,7 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
               TLS. Add a notifier to get pushes, a model to get diagnoses, and probes for the services you care about.
             </p>
             <ul class="checks">
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Validate it with <code>monaitoring check-config</code> before you restart.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Check it with <code>monaitoring check-config --send-test</code>: it finds missing files and sends a real test message.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Unknown keys are warned about, not rejected, so a rollback still starts.</span></li>
               <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span>Keep secrets in files: <code>token_file</code>, <code>api_key_file</code>, <code>url_file</code>.</span></li>
             </ul>
@@ -546,6 +508,7 @@ MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitori
             <div class="code-head"><span>/etc/monaitoring/config.yaml</span></div>
 <pre data-lang="yaml">server:
   # port: 9130
+  public_url: https://monaitoring.example.org  # messages link to the dashboard
 
 probes:
   - name: jellyfin
@@ -554,7 +517,6 @@ probes:
 notify:
   - type: ntfy
     url: https://ntfy.sh/your-topic           # your own: monaitoring gen-token --topic
-    base_url: https://monaitoring.example.org   # pushes open the incident
   - type: pagerduty
     token_file: /etc/monaitoring/pagerduty-key  # resolves when the incident recovers
     min_severity: critical
@@ -580,7 +542,7 @@ models:
     fallbacks:                       # ...or these, in order, if it fails
       - provider: openai
         url: https://api.openai.com/v1
-        model: gpt-5
+        model: gpt-6.2-sol
         api_key_env: OPENAI_API_KEY
       - provider: anthropic
         api_key_file: /etc/monaitoring/anthropic-key
@@ -688,6 +650,7 @@ metrics:
             <ul>
               <li><a href="https://github.com/kazyklas/monaitoring">GitHub</a></li>
               <li><a href="https://github.com/kazyklas/monaitoring/issues">Issues</a></li>
+              <li><a href="https://github.com/kazyklas/monaitoring/discussions">Questions</a></li>
               <li><a href="https://github.com/kazyklas/monaitoring/releases">Releases</a></li>
               <li><a href="https://github.com/kazyklas/monaitoring/blob/main/LICENSE">License</a></li>
             </ul>

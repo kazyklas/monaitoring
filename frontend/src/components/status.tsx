@@ -27,7 +27,7 @@ export function StatusMark({
   const s = STATUS[status];
   const Icon = s.icon;
   return (
-    <span className={cn("status-mark inline-flex items-center gap-1", s.color, className)}>
+    <span className={cn("status-mark inline-flex shrink-0 items-center gap-1 whitespace-nowrap", s.color, className)}>
       <Icon className="size-3.5 shrink-0" aria-hidden />
       {showLabel ? (
         <span className="text-xs font-medium">{s.label}</span>

@@ -27,7 +27,8 @@ decides (`container_stderr`, see `container_line_is_error`).
 Polled (every `interval_s`) rather than followed, which costs one short journalctl run per
 cycle and never leaves a process behind. The two reads, errors and patterns, each keep their
 own window and mark (`journalwatch.LogRead`): a failed one is read again with the next check,
-and entries are de-duplicated by their realtime stamp.
+and entries are de-duplicated by their realtime stamp. Both are saved (`journalwatch.LogPosition`),
+so that after a stop monaitoring reads on; lines read late count at their own time.
 """
 
 from __future__ import annotations
@@ -41,18 +42,18 @@ import re
 import sqlite3
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from functools import partial
 
 from ..config import JournalDetector as JournalSettings
 from ..host import Journal
 from ..logpatterns import pattern_hash
 from ..logsources import source_name
-from ..models import Severity, Signal, SignalStatus, one_line, utcnow
+from ..models import Severity, Signal, SignalStatus, one_line, utcnow, waits_for_summary
 from ..oomkills import is_reported_kill
 from ..store import PATTERNS_KEPT, Store, is_storage_error
-from .journalwatch import LogRead
+from .journalwatch import LogPosition, LogRead, logged_at
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +77,9 @@ CAUSES = {
     "out of memory": "oom",
 }
 OWN = ("monaitoring.service", "monaitoring-report@*.service")
+# Nothing that nobody has heard of yet is over right after the first `quiet_s` of a run: the
+# summary after a boot is due then, and the sweep that sends it may come a little later.
+SUMMARY_GRACE = timedelta(minutes=1)
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # The first level marker near the start of a line: `level=info` (logfmt), `"level":"error"`
@@ -108,13 +112,6 @@ def container_line_is_error(message: str) -> bool:
     return bool(_STARTS.match(text))
 
 
-def _logged_at(entry: dict[str, str], now: datetime) -> datetime:
-    try:
-        return min(now, datetime.fromtimestamp(int(entry["ts"]) / 1e6, UTC))
-    except (ValueError, OverflowError, OSError):
-        return now
-
-
 class _Window:
     """The error lines of one source within `window_s`."""
 
@@ -137,6 +134,7 @@ class _Burst:
         self.new_count = 0  # the same, counting new lines only
         self.new_kinds: Counter[str] = Counter()
         self.own_count = 0  # the same, counting the lines of the incident of the source
+        self.last: datetime | None = None  # when the newest line of a burst was written
 
 
 @dataclass
@@ -147,6 +145,13 @@ class _Held:
     message: str
     severity: Severity
     why: str  # "new", or why it is `info`: "known", "learning" or "noisy"
+    quote: str = ""  # of a new line, behind the message
+    earlier: str = ""  # when, while all its lines are from before the start
+    more: dict[str, str] = field(default_factory=dict)  # the same for the details
+
+    @property
+    def text(self) -> str:
+        return self.message + self.earlier + self.quote
 
 
 def _push_newest(heap: list[datetime], value: datetime, size: int) -> None:
@@ -166,6 +171,7 @@ class JournalDetector:
         redact: Callable[[str], str] = str,
         health: list[LogRead] | None = None,
         kills_reported_elsewhere: bool = False,
+        position: LogPosition | None = None,
     ) -> None:
         self.kills_reported_elsewhere = kills_reported_elsewhere
         self.redact = redact
@@ -188,7 +194,27 @@ class JournalDetector:
         self._any_burst: dict[str, datetime] = {}
         self._own_burst: dict[str, datetime] = {}
         self._started = utcnow()
+        self.position = position
+        if position is not None and journal.available:
+            for log_read in (self._error_read, self._match_read):
+                position.follow(log_read, self._started)
         self._pattern_re = "|".join(re.escape(p) for p in cfg.patterns) if cfg.patterns else None
+
+    @property
+    def reads(self) -> tuple[LogRead, ...]:
+        """The reads that a check makes; without patterns only one."""
+        match = (self._match_read,) if self._pattern_re else ()
+        return (self._error_read, *match)
+
+    def handed_over(self) -> None:
+        """The engine has the signals of the last check: how far it read can be saved."""
+        self._error_read.confirm()
+        self._match_read.confirm()
+        if self.position is not None:
+            self.position.save(utcnow())
+
+    def _earlier(self, logged: datetime, now: datetime) -> tuple[str, dict[str, str]]:
+        return self.position.earlier(logged, now) if self.position is not None else ("", {})
 
     def _ignored(self, subject: str, entry: dict[str, str]) -> bool:
         # Also by the unit names, which patterns in the config may name.
@@ -279,7 +305,7 @@ class JournalDetector:
             lowered = e["message"].lower()
             pattern = next((p for p in self.cfg.patterns if p.lower() in lowered), None)
             if pattern:
-                logged = _logged_at(e, now)
+                logged = logged_at(e, now)
                 written[subject] = max(logged, written.get(subject, logged))
                 for last in (self._any_burst, self._own_burst):
                     last[subject] = max(logged, last.get(subject, logged))
@@ -299,16 +325,17 @@ class JournalDetector:
             batch.setdefault(subject, []).append(e)
 
         for subject, (pattern, line) in hit_pattern.items():
+            earlier, more = self._earlier(written[subject], now)
             signals.append(
                 Signal(
                     source=SOURCE,
                     subject=subject,
                     status=SignalStatus.FAILING,
-                    message=f"logged {pattern!r}",
+                    message=f"logged {pattern!r}{earlier}",
                     severity=Severity.MAJOR,
                     ts=now,
                     cause_marker=CAUSES.get(pattern.lower()),
-                    details={"line": line},
+                    details={"line": line} | more,
                     since=written[subject],
                 )
             )
@@ -345,13 +372,17 @@ class JournalDetector:
     def _over(self, now: datetime, quiet: timedelta) -> list[Signal]:
         """`OK` for the sources whose incident is over (see the module docstring)."""
         # After a start the windows are empty: nothing is over before a burst could show.
-        if now - self._started < max(quiet, timedelta(seconds=self.cfg.window_s)):
+        running, wait = now - self._started, max(quiet, timedelta(seconds=self.cfg.window_s))
+        if running < wait:
             return []
         signals = []
         many, window, q = self.cfg.errors_to_open, self.cfg.window_s // 60, self.cfg.quiet_s // 60
         for incident_id, key, subject in self.store.active_failing_keys(f"{SOURCE}:"):
             incident = self.store.get_incident(incident_id, now)
             info = incident.severity is Severity.INFO
+            untold = incident.user_state is None and not incident.muted and not info
+            if waits_for_summary(incident) or (untold and running < wait + SUMMARY_GRACE):
+                continue
             last = (self._any_burst if info else self._own_burst).get(subject)
             quiet_since = last or self._started
             if incident.down_since <= now:  # later: the clock was set back since
@@ -419,7 +450,7 @@ class JournalDetector:
             head = message[:600]
             kind = cache.get(head) or cache.setdefault(head, pattern_hash(message))
             # Lines read late count at their own time, or an hour of them looks like a burst.
-            logged = _logged_at(e, now)
+            logged = logged_at(e, now)
             at = logged if self._error_read.late else now
             state.lines.append((at, kind))
             _push_newest(state.newest, logged, threshold)
@@ -438,13 +469,16 @@ class JournalDetector:
                 burst.kinds.update([kind] if above else (k for _, k in state.lines))
                 above = True
                 self._any_burst[subject] = at
+                burst.last = logged
             else:
                 above = False
             if mine >= threshold and own(kind):
                 burst.own_count = max(burst.own_count, mine)
                 self._own_burst[subject] = at
+                burst.last = logged
             if new >= threshold:
                 burst.new_count = max(burst.new_count, new)
+                burst.last = logged
                 if not new_above:
                     burst.new_kinds.update(k for _, k in state.lines if k not in known)
                 elif kind not in known:
@@ -469,6 +503,7 @@ class JournalDetector:
                 del self._held[subject]
                 held = None
         newly = False
+        had = held
         if (
             not learning
             and not matched_pattern
@@ -488,6 +523,11 @@ class JournalDetector:
                 burst.count, "learning" if learning else "known"
             )
 
+        if held is not None and burst.last is not None:
+            if burst.last >= self._started:
+                held.earlier, held.more = "", {}  # it goes on now
+            elif held is not had:
+                held.earlier, held.more = self._earlier(burst.last, now)
         about_new = began is not None and any(first >= began for first, _ in known.values())
         write = self._learn(subject, burst, known, now, learning, matched_pattern, newly)
         if about_new:  # the incident about new lines is open: more of them are part of it
@@ -507,10 +547,10 @@ class JournalDetector:
             source=SOURCE,
             subject=subject,
             status=SignalStatus.FAILING,
-            message=held.message,
+            message=held.text,
             severity=held.severity,
             ts=now,
-            details={} if held.why == "new" else {"why": held.why},
+            details=held.more | ({} if held.why == "new" else {"why": held.why}),
             # A recovered incident that new errors bring back must quote those, not the old.
             retitle=held.why == "new" and real is None,
             since=heap[0] if heap else None,
@@ -529,14 +569,15 @@ class JournalDetector:
 
     def _new_burst(self, burst: _Burst, state: _Window) -> _Held:
         message = f"{burst.new_count} new errors in {self.cfg.window_s // 60} min"
+        quote = ""
         # The most frequent new line of which the text is still here.
         for kind, _ in burst.new_kinds.most_common():
             if kind in state.texts:
                 # Redacted whole, then cut: half a secret no longer looks like one.
                 line = self.redact(state.texts[kind]).strip().partition("\n")[0]
-                message += f': "{one_line(line, LINE_CHARS)}"'
+                quote = f': "{one_line(line, LINE_CHARS)}"'
                 break
-        return _Held(message, Severity.MINOR, "new")
+        return _Held(message, Severity.MINOR, "new", quote)
 
     def _learn(
         self,

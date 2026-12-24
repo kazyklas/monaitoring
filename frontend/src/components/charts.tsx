@@ -1,15 +1,18 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import type { UptimeBucket } from "@/lib/types";
 import { clock, ms, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** A floating label for hovered marks. Text uses text tokens, never the mark colour. */
 function Tip({ children, x }: { children: ReactNode; x: number }) {
+  const at = Math.min(92, Math.max(8, x));
   return (
     <div
       role="tooltip"
-      className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 rounded-lg border border-border bg-surface-solid px-2.5 py-1.5 text-xs whitespace-nowrap shadow-xl"
-      style={{ left: `${Math.min(92, Math.max(8, x))}%` }}
+      className="pointer-events-none absolute bottom-full z-20 mb-1.5 -translate-x-1/2 max-sm:[translate:calc(var(--at)*-1%)] rounded-lg border border-border bg-surface-solid px-2.5 py-1.5 text-xs whitespace-nowrap shadow-xl"
+      // On a phone the label moves left by as much of itself as the point is along the chart,
+      // so it stays inside it.
+      style={{ left: `${at}%`, "--at": at } as CSSProperties}
     >
       {children}
     </div>
@@ -129,7 +132,7 @@ export function Meter({
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
         <span className="min-w-0 text-xs break-words text-fg-2">{label}</span>
-        <span className="num text-sm text-fg">
+        <span className="num shrink-0 text-sm text-fg">
           {display ?? pct(v)}
           {level === "bad" && <span className="ml-1 text-xs text-bad">high</span>}
           {level === "warn" && <span className="ml-1 text-xs text-warn">elevated</span>}
@@ -145,7 +148,11 @@ export function Meter({
       >
         <div className={cn("h-full rounded-full", fill)} style={{ width: `${v ?? 0}%` }} />
       </div>
-      {sub && <div className="mt-0.5 truncate text-xs text-fg-2">{sub}</div>}
+      {sub && (
+        <div className="mt-0.5 text-xs text-fg-2 sm:truncate" title={sub}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
@@ -182,17 +189,18 @@ export function RadialGauge({
   const color =
     level === "bad" ? "var(--bad)" : level === "warn" ? "var(--warn)" : `url(#${CSS.escape(gid)})`;
   return (
-    <div className="flex min-w-0 flex-col items-center gap-1">
+    // On a phone the gauges share the row and shrink to 64 px; if that is not enough they wrap.
+    <div className="flex max-w-28 min-w-0 grow basis-16 flex-col items-center gap-1 sm:max-w-none sm:grow-0 sm:basis-auto">
       <div
-        className="relative"
-        style={{ width: size, height: size }}
+        className="relative aspect-square max-w-full"
+        style={{ width: size }}
         role="meter"
         aria-label={label}
         aria-valuenow={v ?? undefined}
         aria-valuemin={0}
         aria-valuemax={100}
       >
-        <svg width={size} height={size} className="rotate-[135deg]" aria-hidden>
+        <svg viewBox={`0 0 ${size} ${size}`} className="size-full rotate-[135deg]" aria-hidden>
           <defs>
             <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
               <stop offset="0%" stopColor="var(--accent-2)" />
@@ -227,11 +235,11 @@ export function RadialGauge({
           )}
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="num text-xl font-semibold tracking-tight">{display ?? pct(v)}</span>
+          <span className="num text-base font-semibold tracking-tight sm:text-xl">{display ?? pct(v)}</span>
           <span className="text-[11px] text-fg-2">{label}</span>
         </div>
       </div>
-      <div className="h-4 max-w-[140px] truncate text-center text-xs text-fg-2" title={sub}>
+      <div className="max-w-full text-center text-xs text-fg-2 max-sm:line-clamp-3 sm:h-4 sm:max-w-[140px] sm:truncate" title={sub}>
         {level === "bad" ? (
           <span className="text-bad">high</span>
         ) : level === "warn" ? (
@@ -250,7 +258,7 @@ export function ConfidenceMeter({ value, adjusted }: { value: number; adjusted?:
   const filled = Math.round(value * steps);
   const word = value >= 0.75 ? "high" : value >= 0.5 ? "medium" : "low";
   return (
-    <div className="flex items-center gap-2" title={`confidence ${value.toFixed(2)}`}>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1" title={`confidence ${value.toFixed(2)}`}>
       <div className="flex gap-[2px]" aria-hidden>
         {Array.from({ length: steps }, (_, i) => (
           <div
@@ -259,7 +267,7 @@ export function ConfidenceMeter({ value, adjusted }: { value: number; adjusted?:
           />
         ))}
       </div>
-      <span className="num text-sm">{value.toFixed(2)}</span>
+      <span className="num shrink-0 text-sm">{value.toFixed(2)}</span>
       <span className="text-xs text-fg-2">
         {word} confidence
         {adjusted != null && adjusted > value && (

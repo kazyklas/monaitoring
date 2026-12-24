@@ -1,0 +1,37 @@
+title: A web page stops answering and no log says why
+incident:
+  source: probe
+  subject: blog
+  severity: major
+  message: no answer within 10 s
+  since: '2026-11-26T15:31:00+01:00'
+evidence:
+  signals: |
+    incident: blog: no answer within 10 s
+    severity: major
+    affected: blog
+    2026-11-26T14:31:00+00:00 probe:blog failing no answer within 10 s
+  host_errors: |
+    2026-11-26T15:27:02+0100 myhost bluetoothd[702]: Failed to set mode: Failed (0x03)
+  probe_history: |
+    ## blog (newest first)
+    2026-11-26T14:31:00+00:00 FAIL timeout status=None 10002 ms
+    2026-11-26T14:30:00+00:00 FAIL timeout status=None 10003 ms
+    2026-11-26T14:29:00+00:00 ok status=200 198 ms
+    2026-11-26T14:28:00+00:00 ok status=200 210 ms
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  unknown: true
+  affected: [blog.service]

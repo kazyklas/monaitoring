@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -142,24 +143,29 @@ def kill(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
 
 
-async def _reap(proc: asyncio.subprocess.Process) -> None:
+async def reap_killed(proc: asyncio.subprocess.Process, name: str) -> None:
     """Wait for a child that has ended or been killed, but not for ever: a process stuck on a
     dead disk cannot be killed."""
 
-    async def reap() -> None:
+    async def drain() -> None:
         assert proc.stdout is not None and proc.stderr is not None
         # wait() also waits for the pipes to close, which they only do once they are empty.
         await asyncio.gather(_head(proc.stdout, 0), _head(proc.stderr, 0))
         await proc.wait()
 
     try:
-        await asyncio.wait_for(reap(), KILL_WAIT_S)
+        await asyncio.wait_for(drain(), KILL_WAIT_S)
     except TimeoutError:
-        log.warning("a killed journalctl (pid %s) did not end", proc.pid)
+        log.warning("a killed %s (pid %s) did not end", name, proc.pid)
 
 
 async def run_bounded(
-    argv: list[str], *, timeout_s: float, max_line: int, max_lines: int
+    argv: list[str],
+    *,
+    timeout_s: float,
+    max_line: int,
+    max_lines: int,
+    env: dict[str, str] | None = None,
 ) -> Output:
     """Run a fixed read-only command (never through a shell) and keep at most `max_lines`
     lines and `MAX_OUTPUT_BYTES`. Raises OSError; TimeoutError is one. The child is gone
@@ -169,6 +175,7 @@ async def run_bounded(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.DEVNULL,
+        env=env,
     )
     assert proc.stdout is not None and proc.stderr is not None
     out = Output()
@@ -183,5 +190,5 @@ async def run_bounded(
         kill(proc)  # before anything is awaited: a second cancel must not leave it running
         errors.cancel()
         await asyncio.wait([errors])
-        await _reap(proc)
+        await reap_killed(proc, os.path.basename(argv[0]))
     return out

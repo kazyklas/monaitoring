@@ -34,6 +34,15 @@ ENGINE_FAILURES = 3
 # Containers lost in one engine outage share one incident (and one push), not one each.
 LOST_MARKER = "container-engine:lost"
 LOST_MESSAGE = "container did not come back after the container engine was away"
+PROXIES = ("caddy", "traefik")  # monaitoring can ask these which websites they serve
+
+
+def _proxy(c: ContainerInfo) -> str:
+    """Which proxy the container runs, if any. Compose calls it `shop-traefik-1`, so its
+    Compose service and its image (`docker.io/library/traefik:v3`) count as well as its name."""
+    image = c.image.rpartition("/")[2].partition("@")[0].partition(":")[0]
+    names = (c.name, c.compose.partition("/")[2], image)
+    return next((p for p in PROXIES if p in names), "")
 
 
 class ContainerDetector:
@@ -51,6 +60,9 @@ class ContainerDetector:
         self.interval_s = cfg.interval_s
         self.client = client
         self.store = store
+        self.watched: int | None = None  # containers of the last good answer, without ignored
+        self.published = 0  # of those, running ones with a published port
+        self.proxies: set[str] = set()  # reverse proxies that run as a container
         self._running: set[str] = set()  # names seen running at the last check
         self._restarts: dict[str, deque[tuple[datetime, int]]] = {}
         self._failed = 0  # failed checks of the engine in a row
@@ -138,13 +150,16 @@ class ContainerDetector:
         except (httpx.HTTPError, ValueError):
             return self._engine_failed(now)
         if self.listed is not None:
-            self.listed(found)
+            self.listed(await self.client.with_published_ports(found))
         # The first answer after a failure may come before the engine restarted everything.
         settling, self._failed, self._warned = self._failed > 0, 0, False
         if self._down:
             self._down = False
             self._away |= self._running
         containers = [c for c in found if not self._ignored(c.name)]
+        self.watched = len(containers)
+        self.published = sum(1 for c in containers if c.state == "running" and c.ports)
+        self.proxies = {p for c in containers if c.state == "running" and (p := _proxy(c))}
         window = timedelta(seconds=self.cfg.restart_window_s)
         signals: list[Signal] = self._engine_ok(now)
         seen: set[str] = set()

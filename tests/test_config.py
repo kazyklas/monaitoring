@@ -6,8 +6,17 @@ from typing import Any
 import pytest
 import yaml
 
-from monaitoring.config import Config, ConfigError, load_config, parse_config, unknown_keys
+from monaitoring.config import (
+    Config,
+    ConfigError,
+    load_config,
+    load_server_address,
+    parse_config,
+    unknown_keys,
+)
+from monaitoring.hosts import HostMiddleware
 from monaitoring.notifier_ids import notifier_names
+from monaitoring.references import check_references
 
 DESIGN_DOC_MINIMAL = """
 models:
@@ -79,14 +88,14 @@ def test_13_duplicate_probe_names_rejected() -> None:
 
 
 def test_13_notifier_url_is_validated() -> None:
-    with pytest.raises(ConfigError, match="notify.0.url"):
+    with pytest.raises(ConfigError, match=r"notify\[0\]\.url"):
         parse_config({"notify": [{"type": "ntfy", "url": "not a url"}]})
 
 
 def test_9_short_tokens_are_rejected_and_never_echoed() -> None:
     with pytest.raises(ConfigError) as exc:
         parse_config({"apps": [{"name": "finance", "token": "change-me"}]})
-    assert "apps.0.token" in str(exc.value)
+    assert "apps[0].token" in str(exc.value)
     assert "change-me" not in str(exc.value)
 
 
@@ -103,17 +112,124 @@ def test_unreadable_or_malformed_file_gives_a_clean_error(tmp_path: Path) -> Non
         load_config(write(tmp_path, "- just\n- a list\n"))
 
 
-def test_allowed_hosts_follow_the_listen_address() -> None:
-    assert "localhost" in Config().server.effective_allowed_hosts()
-    exposed = parse_config({"server": {"listen": "0.0.0.0"}})
-    assert exposed.server.effective_allowed_hosts() == ["*"]
-    pinned = parse_config({"server": {"listen": "0.0.0.0", "allowed_hosts": ["mon.example"]}})
-    assert pinned.server.effective_allowed_hosts() == [
-        "localhost",
-        "127.0.0.1",
-        "[::1]",
-        "mon.example",
-    ]  # the hook and local tools keep working
+def answered(server: dict[str, Any], host: str) -> bool:
+    config = parse_config({"server": server})
+    middleware = HostMiddleware(lambda *_: None, config.server)  # type: ignore[arg-type,return-value]
+    return middleware.any_name or middleware.answers(host)[0]
+
+
+@pytest.mark.parametrize(
+    "listen",
+    ["127.0.0.1", "127.0.0.2", "::1", "localhost", "0.0.0.0", "::", "", "192.0.2.1", "myhost"],
+)
+def test_addresses_and_own_names_are_answered_whatever_is_configured(listen: str) -> None:
+    server = {"listen": listen, "allowed_hosts": ["mon.example.org"]}
+    own = ["127.0.0.1:9130", "192.0.2.1:9130", "[::1]:9130", "[fd00::1]", "10.1.2.3."]
+    for host in [*own, "localhost:9130", "LocalHost.", "a.localhost", "MON.example.org.:9130"]:
+        assert answered(server, host), host
+    assert answered(server, "myhost:9130") == (listen == "myhost")
+    for host in ["rebind.test", "1.2.3.4.rebind.test", "[rebind.test]", "", "::1", "a:b:c"]:
+        assert not answered(server, host), host
+
+
+@pytest.mark.parametrize(
+    ("listen", "any_name"),
+    [
+        ("127.0.0.1", False),
+        ("127.0.0.2", False),
+        ("::1", False),
+        ("localhost", False),
+        ("0.0.0.0", True),
+        ("::", True),
+        ("", True),
+        ("192.0.2.1", True),
+        ("myhost", True),
+    ],
+)
+def test_allowed_hosts_follow_the_listen_address(listen: str, any_name: bool) -> None:
+    assert answered({"listen": listen}, "rebind.test") is any_name
+
+
+def test_allowed_hosts_wildcards() -> None:
+    server = {"allowed_hosts": ["*.example.org"]}
+    assert answered(server, "a.example.org") and answered(server, "b.a.example.org")
+    assert not answered(server, "example.org") and not answered(server, "badexample.org")
+    assert answered({"allowed_hosts": ["*"]}, "rebind.test")
+    assert not answered({"listen": "0.0.0.0", "allowed_hosts": [""]}, "rebind.test")
+
+
+@pytest.mark.parametrize(
+    ("pasted", "name"),
+    [
+        ("https://mon.example.org/", "mon.example.org"),
+        ("https://user@mon.example.org:9130/path?q=1", "mon.example.org"),
+        ("mon.example.org:9130", "mon.example.org"),
+        (" MON.example.org. ", "mon.example.org"),
+        ("[fd00::1]", "fd00::1"),
+        ("[fd00::1]:9130", "fd00::1"),
+        ("fd00::1", "fd00::1"),
+        ("*.Example.org", "*.example.org"),
+        ("*", "*"),
+    ],
+)
+def test_allowed_hosts_understand_what_people_paste(pasted: str, name: str) -> None:
+    config = parse_config({"server": {"allowed_hosts": [pasted]}})
+    assert config.server.allowed_hosts == [name]
+
+
+@pytest.mark.parametrize("entry", ["mon.*.org", "*example.org", "*.", "*.*.org", "**"])
+def test_a_wildcard_in_the_wrong_place_is_an_error(entry: str) -> None:
+    with pytest.raises(ConfigError, match=r"for example \*\.example\.org"):
+        parse_config({"server": {"allowed_hosts": [entry]}})
+
+
+@pytest.mark.parametrize("entry", ["a.example.org b.example.org", "https://a.test, https://b.test"])
+def test_two_names_in_one_entry_are_an_error(entry: str) -> None:
+    with pytest.raises(ConfigError, match="an entry of its own"):
+        parse_config({"server": {"allowed_hosts": [entry]}})
+
+
+@pytest.mark.parametrize(
+    ("written", "address"),
+    [(" 127.0.0.1 ", "127.0.0.1"), ("[fd00::1]", "fd00::1"), ("::", "::"), ("", "")],
+)
+def test_listen_is_only_the_address(written: str, address: str) -> None:
+    assert parse_config({"server": {"listen": written}}).server.listen == address
+
+
+@pytest.mark.parametrize("written", [" ", "[]"])
+def test_a_blank_listen_does_not_mean_every_address(written: str) -> None:
+    with pytest.raises(ConfigError, match="write an address"):
+        parse_config({"server": {"listen": written}})
+
+
+@pytest.mark.parametrize(
+    "written", ["10.0.0.1:9130", "http://10.0.0.1", "[::1]:9130", "myhost/", "myhost:9130"]
+)
+def test_listen_refuses_a_scheme_a_port_and_a_path(written: str, tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="write only the address, without http://"):
+        parse_config({"server": {"listen": written}})
+    with pytest.raises(ConfigError, match="invalid server.listen"):
+        load_server_address(write(tmp_path, yaml.safe_dump({"server": {"listen": written}})))
+
+
+@pytest.mark.parametrize(
+    ("listen", "url"),
+    [
+        ("127.0.0.1", "http://127.0.0.1:9130"),
+        ("127.0.0.2", "http://127.0.0.2:9130"),
+        ("::1", "http://[::1]:9130"),
+        ("localhost", "http://localhost:9130"),
+        ("0.0.0.0", "http://127.0.0.1:9130"),
+        ("::", "http://127.0.0.1:9130"),
+        ("", "http://127.0.0.1:9130"),
+        ("192.0.2.1", "http://127.0.0.1:9130"),
+        ("fd00::1", "http://127.0.0.1:9130"),
+        ("myhost", "http://127.0.0.1:9130"),
+    ],
+)
+def test_the_own_url(listen: str, url: str) -> None:
+    assert parse_config({"server": {"listen": listen}}).server.local_url() == url
 
 
 def test_r2_1_identity_header_without_trusted_proxies_is_a_config_error() -> None:
@@ -216,7 +332,7 @@ def test_service_links_default_parse_and_reject_other_schemes(
     for bad in ["javascript:alert(1)", "ftp://x.test/", "/relative"]:
         with pytest.raises(ConfigError, match="links"):
             parse_config({"links": {"x": bad}})
-        with pytest.raises(ConfigError, match="probes.0.link"):
+        with pytest.raises(ConfigError, match=r"probes\[0\]\.link"):
             parse_config({"probes": [{"name": "a", "url": "http://a.test/", "link": bad}]})
     with pytest.raises(ConfigError, match="at most 10"):
         parse_config({"links": {"x": [f"https://h{i}.test/" for i in range(11)]}})
@@ -258,7 +374,7 @@ def test_notifier_field_validation() -> None:
     with pytest.raises(ConfigError, match="chat_id"):
         parse_config({"notify": [{"type": "telegram", "token": "t", "chat_id": "not a chat"}]})
     email = {"type": "email", "smtp_host": "h", "from_address": "a@b.c", "to": ["x"]}
-    with pytest.raises(ConfigError, match=r"to\.0"):
+    with pytest.raises(ConfigError, match=r"to\[0\]"):
         parse_config({"notify": [email]})
     matrix = {"type": "matrix", "url": "https://m.x", "token": "t", "room_id": "#a"}
     with pytest.raises(ConfigError, match="room_id"):
@@ -473,17 +589,19 @@ def test_an_app_token_from_the_docs_is_refused(token: str) -> None:
     assert token not in str(exc.value)
 
 
-def test_a_url_file_with_an_example_address_warns_but_starts(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def said_about(entry: dict[str, str]) -> str:
+    """What the check of the config says; loading itself opens no `url_file`."""
+    config = parse_config({"notify": [entry]})
+    return " ".join(p.text for p in check_references(config) if p.level == "warning")
+
+
+def test_a_url_file_with_an_example_address_warns_but_starts(tmp_path: Path) -> None:
     url_file = tmp_path / "url"
     for kind, url in (("ntfy", "https://ntfy.sh/your-topic"), ("slack", "https://example.org/x")):
         url_file.write_text(url + "\n")
-        caplog.clear()
-        with caplog.at_level(logging.WARNING):
-            parse_config({"notify": [{"type": kind, "url_file": str(url_file)}]})
-        assert "still holds the address from an example" in caplog.text
-        assert url not in caplog.text and "shorter than" not in caplog.text
+        said = said_about({"type": kind, "url_file": str(url_file)})
+        assert "still holds the address from an example" in said
+        assert url not in said and "shorter than" not in said
 
 
 def test_a_short_ntfy_sh_topic_warns_without_naming_it(
@@ -491,11 +609,11 @@ def test_a_short_ntfy_sh_topic_warns_without_naming_it(
 ) -> None:
     url_file = tmp_path / "url"
     url_file.write_text("https://ntfy.sh/homelab\n")
-    for entry in ({"url": "https://ntfy.sh/homelab"}, {"url_file": str(url_file)}):
-        caplog.clear()
-        with caplog.at_level(logging.WARNING):
-            parse_config({"notify": [{"type": "ntfy", **entry}]})
-        assert "others can guess it" in caplog.text and "homelab" not in caplog.text
+    said = said_about({"type": "ntfy", "url_file": str(url_file)})
+    assert "others can guess it" in said and "homelab" not in said
+    with caplog.at_level(logging.WARNING):
+        parse_config({"notify": [{"type": "ntfy", "url": "https://ntfy.sh/homelab"}]})
+    assert "others can guess it" in caplog.text and "homelab" not in caplog.text
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         parse_config(
@@ -538,7 +656,7 @@ def test_notifier_names_are_checked_and_unique() -> None:
     ok = parse_config({"notify": [entry("Phone_2.home-" + "x" * 27), entry("b")]})
     assert [n.name for n in ok.notify][1] == "b"
     for bad in ("", "x" * 41, "two words", "ntfy:0", "ntfy (removed)", "a\n"):
-        with pytest.raises(ConfigError, match=r"notify\.0\.name: .*1 to 40 letters.*no spaces"):
+        with pytest.raises(ConfigError, match=r"notify\[0\]\.name: .*1 to 40 letters.*no spaces"):
             parse_config({"notify": [entry(bad)]})
     with pytest.raises(ConfigError, match="two entries are called 'a', each needs its own name"):
         parse_config({"notify": [entry("a"), entry("a")]})
@@ -588,3 +706,13 @@ def test_redact_keys_default_and_typos_warn(caplog: pytest.LogCaptureFixture) ->
     assert config.redact.values_from_all_keys is False and config.redact.emails is None
     typo = {"redact": {"values_from_all_key": True}}
     assert unknown_keys(Config, typo) == ["redact.values_from_all_key"]
+
+
+def test_what_http_check_may_open(tmp_path: Path) -> None:
+    assert Config().diagnosis.http_check == "probes"
+    path = tmp_path / "monaitoring.yaml"
+    for written, mode in (("off", "off"), ('"off"', "off"), ("loopback", "loopback")):
+        path.write_text(f"diagnosis:\n  http_check: {written}\n")  # a bare off is false to YAML
+        assert load_config(path).diagnosis.http_check == mode
+    with pytest.raises(ConfigError, match="probes, loopback, off"):
+        parse_config({"diagnosis": {"http_check": True}})

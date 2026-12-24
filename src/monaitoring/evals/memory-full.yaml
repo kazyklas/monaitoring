@@ -1,0 +1,72 @@
+title: A photo indexer used up the memory and the kernel killed the database
+incident:
+  source: systemd
+  subject: postgresql.service
+  severity: critical
+  message: unit entered failed state
+  since: '2026-11-05T02:14:09+01:00'
+evidence:
+  signals: |
+    incident: postgresql.service: unit entered failed state
+    severity: critical
+    affected: postgresql.service
+    2026-11-05T01:14:09+00:00 systemd:postgresql.service failing unit entered failed state
+  unit_state: |
+    ## postgresql.service
+    Id=postgresql.service
+    Description=PostgreSQL database server
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/postgresql.service
+    ActiveEnterTimestamp=2026-11-04T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-05T02:14:09+01:00
+    Result=oom-kill
+    ExecMainStatus=9
+    ExecMainCode=2
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/lib/postgresql/16/bin/postgres']
+  unit_logs: |
+    ## postgresql.service
+    2026-11-05T01:00:00+0100 myhost postgres[901]: [901] LOG:  checkpoint starting: time
+    2026-11-05T01:00:31+0100 myhost postgres[901]: [901] LOG:  checkpoint complete: wrote 311 buffers (1.9%)
+    2026-11-05T01:58:12+0100 myhost postgres[1017]: [1017] LOG:  could not receive data from client: Connection reset by peer
+    2026-11-05T02:14:08+0100 myhost postgres[901]: [901] LOG:  server process (PID 1017) was terminated by signal 9: Killed
+    2026-11-05T02:14:08+0100 myhost postgres[901]: [901] LOG:  terminating any other active server processes
+    2026-11-05T02:14:08+0100 myhost postgres[901]: [901] LOG:  all server processes terminated; reinitializing
+    2026-11-05T02:14:09+0100 myhost systemd[1]: postgresql.service: A process of this unit has been killed by the OOM killer.
+    2026-11-05T02:14:09+0100 myhost systemd[1]: postgresql.service: Failed with result 'oom-kill'.
+  dependencies: |
+    ## postgresql.service
+  host_errors: |
+    2026-11-05T02:14:07+0100 myhost kernel: photo-indexer invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=-1000
+    2026-11-05T02:14:07+0100 myhost kernel: CPU: 3 PID: 48211 Comm: photo-indexer Not tainted 6.8.0-45-generic #45-Ubuntu
+    2026-11-05T02:14:07+0100 myhost kernel: Mem-Info:
+    2026-11-05T02:14:07+0100 myhost kernel: Free swap  = 0kB
+    2026-11-05T02:14:07+0100 myhost kernel: Tasks state (memory values in pages):
+    2026-11-05T02:14:07+0100 myhost kernel: [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name
+    2026-11-05T02:14:07+0100 myhost kernel: [    901]   114   901    56012    27840   249856     1200          -900 postgres
+    2026-11-05T02:14:07+0100 myhost kernel: [  48211]  1000 48211  6120443  3301120 27549696   981230             -1000 photo-indexer
+    2026-11-05T02:14:07+0100 myhost kernel: [   1203]    33  1203    61010     9120   245760       80             0 nginx
+    2026-11-05T02:14:07+0100 myhost kernel: oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/system.slice/postgresql.service,task=postgres,pid=1017,uid=114
+    2026-11-05T02:14:07+0100 myhost kernel: Out of memory: Killed process 1017 (postgres) total-vm:512004kB, anon-rss:301220kB, file-rss:4kB, shmem-rss:141000kB, UID:114 pgtables:900kB oom_score_adj:0
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 71.0% of 8
+    load: 9.20 6.40 3.10
+    memory: 14.9 of 15.5 GiB (96.1%)
+    swap: 3.9 of 4.0 GiB (97%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [photo-indexer, indexer]
+  cause_not: [disk, certificate]
+  affected: [postgresql.service]

@@ -6,6 +6,9 @@ what lets an incident clear after a restart of monaitoring itself.
 
 A check that raises or takes too long counts as failed (see selfwatch.py): a detector that
 cannot look because its source is missing returns nothing instead.
+
+A detector may have a `handed_over()` method. It is called after the engine has taken all
+signals of a check, so a detector can then save how far it got.
 """
 
 from __future__ import annotations
@@ -74,6 +77,9 @@ async def run_periodic(
         try:
             for signal in signals:
                 await emit(signal)
+            handed_over = getattr(detector, "handed_over", None)
+            if error is None and handed_over is not None:
+                handed_over()
         except asyncio.CancelledError:
             raise
         except Exception:

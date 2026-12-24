@@ -1,17 +1,30 @@
 import { useState } from "react";
+import { ConfigProblems } from "@/components/config-problems";
+import { WatchingCard } from "@/components/coverage";
+import { DashboardAddress } from "@/components/dashboard-address";
+import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, getToken, setToken } from "@/lib/api";
 import { clock } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
-import type { Settings } from "@/lib/types";
+import type { ContextSource, Settings } from "@/lib/types";
 
 /** The type is added when the name does not say it: "phone (ntfy)", but "ntfy-2". */
 function notifierLabel(name: string, type: string): string {
   const madeUp = name === type || (name.startsWith(`${type}-`) && /^\d+$/.test(name.slice(type.length + 1)));
   return madeUp ? name : `${name} (${type})`;
 }
+
+/** Where the size of a model's context comes from. */
+const CONTEXT_SOURCE: Record<ContextSource, string> = {
+  config: "set with context_tokens",
+  server: "the server says so",
+  assumed: "assumed, the server has not said",
+  refusal: "from a refusal of the server",
+  cut: "the server cut a longer text",
+};
 
 export function SettingsPage() {
   // "vitals" comes every 15 s: a channel starts to count as broken without any other event.
@@ -54,9 +67,14 @@ export function SettingsPage() {
     }
   }
 
-  const row = "flex justify-between gap-4 border-t border-border py-1.5 text-sm first:border-0";
+  // On a phone a long value goes below its name instead of squeezing it.
+  const row = "flex justify-between gap-4 border-t border-border py-1.5 text-sm first:border-0 max-sm:flex-wrap max-sm:gap-y-0.5";
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <ConfigProblems problems={data.problems ?? []} />
+      <Part>
+        <WatchingCard />
+      </Part>
       <Card>
         <CardHeader>
           <CardTitle>This browser</CardTitle>
@@ -122,6 +140,7 @@ export function SettingsPage() {
             <FailingChannels failing={data.failing} inSettings />
           </div>
           {test && <pre className="mt-2 text-xs whitespace-pre-wrap text-fg-2">{test}</pre>}
+          <DashboardAddress links={data.links} channels={data.notifiers.length} />
         </CardContent>
       </Card>
 
@@ -132,8 +151,8 @@ export function SettingsPage() {
         <CardContent>
           {Object.entries(data.models).map(([tier, m]) => (
             <div key={tier} className={row}>
-              <span>{tier === "default" ? "Tier 1" : "Tier 2 (escalation)"}</span>
-              <span className="num text-right text-fg-2">
+              <span className="shrink-0">{tier === "default" ? "Tier 1" : "Tier 2 (escalation)"}</span>
+              <span className="num ml-auto min-w-0 text-right text-fg-2">
                 {m
                   ? [m, ...(m.fallbacks ?? [])]
                       .map(
@@ -149,14 +168,30 @@ export function SettingsPage() {
           {Object.entries(data.models).flatMap(([tier, m]) =>
             m
               ? [m, ...(m.fallbacks ?? [])].flatMap((p, i) => {
+                  if (!p.context) return [];
+                  const label = `${tier === "default" ? "Tier 1" : "Tier 2"}${i ? ` fallback ${i}` : ""}`;
+                  return [
+                    <div key={`ctx-${tier}-${i}`} className={row}>
+                      <span>Reads at once ({label})</span>
+                      <span className="num text-right text-xs text-fg-2">
+                        {p.context.tokens.toLocaleString("en-US")} tokens · {CONTEXT_SOURCE[p.context.source]}
+                      </span>
+                    </div>,
+                  ];
+                })
+              : [],
+          )}
+          {Object.entries(data.models).flatMap(([tier, m]) =>
+            m
+              ? [m, ...(m.fallbacks ?? [])].flatMap((p, i) => {
                   const s = p.status;
                   if (!s) return [];
                   const label = `${tier === "default" ? "Tier 1" : "Tier 2"}${i ? ` fallback ${i}` : ""}`;
                   const bad = s.problems.length > 0 || s.last_error;
                   return [
                     <div key={`cc-${tier}-${i}`} className={row}>
-                      <span>Claude Code ({label})</span>
-                      <span className="num text-right text-xs text-fg-2">
+                      <span className="shrink-0">Claude Code ({label})</span>
+                      <span className="num ml-auto min-w-0 text-right text-xs text-fg-2">
                         {[
                           s.cli ? `CLI ${s.version ?? s.cli}` : "CLI not found",
                           s.seed && `seed ${s.seed}`,
@@ -185,18 +220,18 @@ export function SettingsPage() {
             </div>
           )}
           <div className={row}>
-            <span>Site notes</span>
+            <span className="shrink-0">Site notes</span>
             <span className="text-fg-2">{data.site_notes ? "configured" : "none"}</span>
           </div>
           <div className={row}>
-            <span>Read-only tools</span>
-            <span className="num text-right text-xs text-fg-2">
+            <span className="shrink-0">Read-only tools</span>
+            <span className="num ml-auto min-w-0 text-right text-xs text-fg-2">
               {data.tools.join(", ") || "none"}
             </span>
           </div>
           <div className={row}>
-            <span>NixOS repository</span>
-            <span className="num text-right text-xs text-fg-2">
+            <span className="shrink-0">NixOS repository</span>
+            <span className="num ml-auto min-w-0 text-right text-xs text-fg-2">
               {data.nixos
                 ? [
                     data.nixos.repo.replace(/^\w+:\/\//, ""),
@@ -211,24 +246,24 @@ export function SettingsPage() {
             </span>
           </div>
           <div className={row}>
-            <span>Containers</span>
-            <span className="text-fg-2">{data.containers ?? "off"}</span>
+            <span className="shrink-0">Containers</span>
+            <span className="ml-auto min-w-0 text-right text-fg-2">{data.containers ?? "off"}</span>
           </div>
           <div className={row}>
-            <span>Discovered probes</span>
-            <span className="num text-fg-2">
+            <span className="shrink-0">Discovered probes</span>
+            <span className="num ml-auto min-w-0 text-right text-fg-2">
               {data.discovered_probes}
               {Object.entries(data.discovery_errors).map(([k, v]) => ` (${k}: ${v})`)}
             </span>
           </div>
           <div className={row}>
-            <span>Daily digest</span>
+            <span className="shrink-0">Daily digest</span>
             <span className="num text-fg-2">
               {data.digest.enabled ? `at ${data.digest.at}` : "off"}
             </span>
           </div>
           <div className={row}>
-            <span>Heartbeat</span>
+            <span className="shrink-0">Heartbeat</span>
             <span className="text-fg-2">{data.heartbeat ? "on" : "off"}</span>
           </div>
         </CardContent>
@@ -248,8 +283,8 @@ export function SettingsPage() {
           )}
           {data.mutes.map((m) => (
             <div key={m.key} className={row}>
-              <span className="num">{m.key}</span>
-              <span className="flex items-center gap-2 text-fg-2">
+              <span className="num min-w-0">{m.key}</span>
+              <span className="ml-auto flex min-w-0 items-center gap-2 text-fg-2">
                 {m.forever ? "forever" : `until ${clock(m.until)}`}
                 {m.by && ` by ${m.by}`}
                 <Button size="sm" onClick={() => void clearMute(m.key)}>
@@ -266,21 +301,12 @@ export function SettingsPage() {
           <CardTitle>Detectors and rules</CardTitle>
           <span className="text-xs text-fg-2">read-only, from the config file · v{data.version}</span>
         </CardHeader>
-        <CardContent className="grid gap-4 md:grid-cols-3">
+        <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {data.checks?.length === 0 && <p className="text-sm text-fg-2 md:col-span-3">All checks are running.</p>}
           {!!data.checks?.length && (
             <div className="md:col-span-3">
               <BrokenChecks checks={data.checks} />
             </div>
-          )}
-          {!data.pressure_available && data.detectors.pressure?.enabled === true && (
-            <p className="text-sm text-warn md:col-span-3">
-              This kernel reports no pressure values (PSI), so the pressure detector cannot warn about memory,
-              drive or processor pressure.{" "}
-              {data.detectors.pressure.swap === true && "Its swap rule still works when the machine has swap. "}
-              If the kernel was built with PSI, <code className="num">psi=1</code> on the kernel command line turns it
-              on.
-            </p>
           )}
           {Object.entries(data.detectors).map(([name, cfg]) => (
             <KeyValues key={name} title={name} values={cfg} />
@@ -298,15 +324,20 @@ export function SettingsPage() {
   );
 }
 
+const text = (v: unknown) => (Array.isArray(v) ? v.join(", ") || "-" : String(v));
+
 function KeyValues({ title, values }: { title: string; values: Record<string, unknown> }) {
   return (
     <div>
       <h3 className="mb-1 text-xs font-semibold text-fg-2 uppercase">{title}</h3>
       <dl className="num text-xs">
         {Object.entries(values).map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-2 border-t border-border py-0.5 first:border-0">
-            <dt className="text-fg-2">{k}</dt>
-            <dd className="truncate text-right">{Array.isArray(v) ? v.join(", ") || "-" : String(v)}</dd>
+          <div key={k} className="flex justify-between gap-2 border-t border-border py-0.5 first:border-0 max-md:flex-wrap">
+            <dt className="text-fg-2 md:wrap-break-word">{k}</dt>
+            {/* On a phone there is no hover, so a long value wraps there instead of ending in "...". */}
+            <dd className="ml-auto min-w-0 text-right md:truncate" title={text(v)}>
+              {text(v)}
+            </dd>
           </div>
         ))}
         {Object.keys(values).length === 0 && <div className="text-fg-2">-</div>}

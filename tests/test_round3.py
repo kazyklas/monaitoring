@@ -35,7 +35,7 @@ from .conftest import live_server
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 F, OK = SignalStatus.FAILING, SignalStatus.OK
 ROOT = Path(__file__).parent.parent
-SYSTEMD = ROOT / "packaging" / "systemd"
+SYSTEMD = ROOT / "src" / "monaitoring" / "data" / "systemd"
 ENTRY_POINT = Path(sys.executable).parent / "monaitoring"  # the installed console script
 
 
@@ -116,7 +116,7 @@ def test_r3_1_report_unit_runs_as_the_group_that_can_read_the_config() -> None:
     sysusers = (SYSTEMD / "monaitoring.sysusers.conf").read_text()
     assert "g monaitoring" in sysusers
     docs = (ROOT / "website" / "docs" / "index.html").read_text()
-    assert "-m 0640 -g monaitoring" in docs  # the group the config is given to
+    assert "0640 root:monaitoring" in docs  # the group install-service gives the config to
     # The hardening DynamicUser= implied stays.
     for key in ("NoNewPrivileges", "ProtectSystem", "PrivateTmp", "RemoveIPC", "RestrictSUIDSGID"):
         assert key in service, key

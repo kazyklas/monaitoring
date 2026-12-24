@@ -1,37 +1,55 @@
 """YAML configuration. Everything has a default.
 
 Unknown keys are ignored with a warning rather than rejected, so rolling back to an older
-version with a newer config still starts. Typos are caught by the warning.
+version with a newer config still starts. Typos are caught by the warning. The texts for
+people, with the line of the file, are made in config_errors.py.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-import yaml
+import httpx
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     HttpUrl,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
+    field_serializer,
     field_validator,
     model_validator,
 )
 
+from . import config_errors
+from .config_errors import ConfigError, unknown_keys
+from .files import read_secret_file
 from .models import Severity
+from .short_forms import Words, written_out
+
+__all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
 
 log = logging.getLogger(__name__)
 
 # Sections the design describes but this version does not implement yet. Accepted silently.
 RESERVED_KEYS: set[str] = set()
+
+# Upper limits that no real use reaches; they stop a typing mistake from switching a check off.
+_HOUR, _DAY, _WEEK, _MONTH = 3600, 86400, 7 * 86400, 30 * 86400
+MAX_RETENTION_DAYS = 3650
 
 Token = Annotated[str, StringConstraints(min_length=16, max_length=256)]
 LinkName = Annotated[str, StringConstraints(min_length=1, max_length=256)]
@@ -39,43 +57,251 @@ LinkName = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 class _Section(BaseModel):
     # Never echo input values in validation errors: they can be tokens.
-    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
+    # `.nan` and `.inf` are numbers to YAML, and would slip through or switch a check off.
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _short_forms(cls, data: Any) -> Any:
+        return written_out(cls, data) if isinstance(data, dict) else data
 
 
 class ServerAddress(_Section):
     """Where the API listens. Split out because `monaitoring report` needs only this."""
 
-    listen: str = "127.0.0.1"
+    listen: str = "127.0.0.1"  # "" means every address
     port: int = Field(default=9130, ge=1, le=65535)
+
+    @field_validator("listen")
+    @classmethod
+    def _only_the_address(cls, value: str) -> str:
+        written, value = value, value.strip()
+        if value.startswith("[") and value.endswith("]"):
+            value = value[1:-1]
+        if written and not value:  # a typo must not open the dashboard to every address
+            raise ValueError('write an address, or "" for every address')
+        # A colon is only right inside an IPv6 address; everything else is a port.
+        if "/" in value or (":" in value and not _is_ip(value)):
+            raise ValueError(
+                "write only the address, without http:// and without a port (that is `server.port`)"
+            )
+        return value
+
+    def local_host(self) -> str:
+        """Where monaitoring reaches itself: a loopback address in `listen`, else 127.0.0.1,
+        which it then listens on as well (listener.py)."""
+        if self.listen.lower() == "localhost":
+            return "localhost"
+        if _is_ip(self.listen) and ipaddress.ip_address(self.listen).is_loopback:
+            return self.listen
+        return "127.0.0.1"
+
+    def local_url(self) -> str:
+        host = self.local_host()
+        return f"http://[{host}]:{self.port}" if ":" in host else f"http://{host}:{self.port}"
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def is_loopback(listen: str) -> bool:
+    """Whether `server.listen` keeps the API on this computer."""
+    name = listen.lower().rstrip(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    return _is_ip(name) and ipaddress.ip_address(name).is_loopback
+
+
+def _host_name(entry: str) -> str:
+    """One entry of `allowed_hosts`, also as people paste it (`https://name:9130/path`)."""
+    name = entry.strip().lower()
+    name = name.split("://", 1)[-1]
+    name = re.split(r"[/?#]", name, maxsplit=1)[0].rsplit("@", 1)[-1]
+    if name.startswith("["):
+        name = name[1:].split("]", 1)[0]
+    elif not _is_ip(name):
+        name = re.sub(r":[0-9]*\Z", "", name)
+    if re.search(r"[\s,;]", name):
+        raise ValueError(
+            "write each name as an entry of its own: [one.example.org, two.example.org]"
+        )
+    if "*" in name and name != "*":
+        rest = name.removeprefix("*.")
+        if rest == name or "*" in rest or not rest.strip("."):
+            raise ValueError(
+                "`*` is only allowed alone (any name) or as `*.` at the start, for example "
+                "*.example.org"
+            )
+    return name.removesuffix(".")
+
+
+# The pages of the dashboard, as they can be at the end of a pasted address.
+_DASHBOARD_PAGE = re.compile(r"(/(incidents(/[0-9]+)?|settings|digest|images|services(/.*)?))?\Z")
+_URL_HOST = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\Z")
+_WRITE_IT_AS = "write it as https://monaitoring.example.org"
+
+
+def dashboard_url(text: str) -> str:
+    """The address of the dashboard as people paste it, in its one clean form: scheme and
+    name in lower case, no default port, no slash and no page of the dashboard at the end.
+    The messages of the errors never repeat the value: it may hold a password."""
+    text = text.strip()
+    if not re.match(r"(?i)https?://", text):
+        raise ValueError(f"start it with https:// or http://; {_WRITE_IT_AS}")
+    if "?" in text or "#" in text:
+        raise ValueError(f"leave out everything from `?` or `#` on; {_WRITE_IT_AS}")
+    broken = f"this is not a web address; {_WRITE_IT_AS}"
+    if re.search(r"[\s\\]", text):
+        raise ValueError(broken)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        raise ValueError(broken) from None
+    netloc = parts.netloc.rpartition("@")[2]
+    if not netloc.startswith("[") and netloc.count(":") > 1:
+        raise ValueError(f"{broken} (an IPv6 address goes in [brackets])")
+    bad_port = f"the port is a number from 1 to 65535; {_WRITE_IT_AS}"
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError(bad_port) from None
+    if "@" in parts.netloc:
+        raise ValueError(f"leave out the user name and password; {_WRITE_IT_AS}")
+    host = (parts.hostname or "").removesuffix(".")
+    if parts.netloc.startswith("["):
+        if not _is_ip(host) or "%" in host:
+            raise ValueError(broken)
+        host = f"[{ipaddress.ip_address(host).compressed}]"
+    else:
+        if not host.isascii():
+            try:  # the form in which browsers ask for it (Python's own codec has old rules)
+                host = httpx.URL(scheme="http", host=host).raw_host.decode()
+            except (httpx.InvalidURL, UnicodeError):
+                raise ValueError(broken) from None
+        if len(host) > 253 or not _URL_HOST.match(host):
+            raise ValueError(broken)
+    if port == 0:
+        raise ValueError(bad_port)
+    address = host.strip("[]")
+    if _is_ip(address) and ipaddress.ip_address(address).is_unspecified:
+        raise ValueError(
+            "nobody can open 0.0.0.0 or [::]; write the name or address that you type to "
+            "open the dashboard"
+        )
+    if _DASHBOARD_PAGE.sub("", parts.path.rstrip("/"), count=1):
+        raise ValueError(
+            "the dashboard does not work below a path; give it a name or a port of its own "
+            "and write the address without the path"
+        )
+    scheme = parts.scheme.lower()
+    default = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port not in (None, default) else "")
+
+
+SYSTEM_STATE_DIR = Path("/var/lib/monaitoring")
+
+
+@dataclass
+class ServerOptions:
+    """What `monaitoring run` puts into the `server:` section before it is checked, so that
+    everything that is worked out from it is right (`claude.config_dir`, say)."""
+
+    state_dir: Path | None = None  # --state-dir: wins over the file and the environment
+    port: int | None = None  # --port: the same
+    fallback_state_dir: Path | None = None  # only if nobody else chose a folder
+    fell_back: bool = False  # set when the fallback was used
+
+
+_server_options: ContextVar[ServerOptions | None] = ContextVar("server_options", default=None)
+
+
+@contextmanager
+def server_options(options: ServerOptions) -> Iterator[None]:
+    """For the config that is loaded inside this block."""
+    before = _server_options.set(options)
+    try:
+        yield
+    finally:
+        _server_options.reset(before)
+
+
+def chosen_by_environment() -> str:
+    """$MONAITORING_STATE_DIR (the container image), else $STATE_DIRECTORY (systemd sets it
+    for `StateDirectory=`, colon-separated if there are several), else empty."""
+    systemd = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
+    return os.environ.get("MONAITORING_STATE_DIR") or systemd
 
 
 def default_state_dir() -> Path:
-    """$MONAITORING_STATE_DIR (the container image), else $STATE_DIRECTORY (systemd sets it
-    for `StateDirectory=`, colon-separated if there are several), else the system path. So no
-    install method needs `server.state_dir` in its config."""
-    chosen = os.environ.get("MONAITORING_STATE_DIR")
-    systemd = os.environ.get("STATE_DIRECTORY", "").split(":")[0]
-    return Path(chosen or systemd or "/var/lib/monaitoring")
+    """What the environment says, else the system path. So no install method needs
+    `server.state_dir` in its config."""
+    return Path(chosen_by_environment() or SYSTEM_STATE_DIR)
 
 
 class ServerConfig(ServerAddress):
     state_dir: Path = Field(default_factory=default_state_dir)
-    # Extra Host headers the API answers to, e.g. a reverse proxy's public name (defeats DNS
-    # rebinding). Loopback names are always allowed. Empty on a non-loopback listen = any.
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_the_command_line(cls, data: Any) -> Any:
+        options = _server_options.get()
+        if options is None or not isinstance(data, dict):
+            return data
+        data = dict(data)
+        if options.state_dir is not None:
+            data["state_dir"] = options.state_dir
+        elif (
+            options.fallback_state_dir is not None
+            and "state_dir" not in data
+            and not chosen_by_environment()
+        ):
+            data["state_dir"] = options.fallback_state_dir
+            options.fell_back = True
+        if options.port is not None:
+            data["port"] = options.port
+        return data
+
+    # Names the API answers to besides IP addresses and localhost, e.g. a reverse proxy's
+    # public name (defeats DNS rebinding, see hosts.py). Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Where people open the dashboard: the links in messages. Its name is answered like one
+    # of `allowed_hosts`.
+    public_url: str | None = None
     # Dashboard themes: CSS-variable files; `theme.css` in here is loaded on every page
     # (/etc/monaitoring/themes on a native install, /config/themes in the container).
     themes_dir: Path | None = None
 
-    def effective_allowed_hosts(self) -> list[str]:
-        """Loopback names are always allowed: the OnFailure hook and local tools reach the API
-        that way, whatever public name a reverse proxy uses."""
-        loopback = ["localhost", "127.0.0.1", "[::1]"]
-        if self.allowed_hosts:
-            return loopback + [h for h in self.allowed_hosts if h not in loopback]
-        if self.listen in {"127.0.0.1", "::1", "localhost"}:
-            return loopback
-        return ["*"]  # exposed deliberately; actions are still protected by auth
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _host_names(cls, entries: list[str]) -> list[str]:
+        # An entry that ends up empty stays: an empty list would mean "any name".
+        return [_host_name(entry) for entry in entries]
+
+    @field_validator("public_url")
+    @classmethod
+    def _clean_public_url(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
+            return None
+        return dashboard_url(value)
+
+    # Set when `public_url` still held the address of the example, for references.py.
+    _example_public_url: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def _no_example_address(self) -> ServerConfig:
+        if self.public_url and is_placeholder(self.public_url):  # a dead link is worse than none
+            self.public_url = None
+            self._example_public_url = True
+        return self
+
+    @property
+    def example_public_url(self) -> bool:
+        return self._example_public_url
 
 
 class AuthConfig(_Section):
@@ -87,7 +313,7 @@ class AuthConfig(_Section):
     # `trusted_proxies`, the request carries the proxy secret (X-Monaitoring-Proxy-Secret, from
     # `proxy_secret_file`, default <state_dir>/proxy-secret), and the identity header is set.
     # The proxy must set that header itself, replacing whatever the client sent.
-    trusted_proxies: list[str] = Field(default_factory=list)  # IPs or CIDRs
+    trusted_proxies: Annotated[list[str], Words] = Field(default_factory=list)  # IPs or CIDRs
     identity_header: str | None = None  # e.g. Remote-User
     proxy_secret_file: Path | None = None
 
@@ -102,7 +328,7 @@ class ProbeConfig(_Section):
     name: str = Field(min_length=1, max_length=100)
     url: HttpUrl
     severity: Severity = Severity.MAJOR
-    expect_status: int | None = None  # None = any status up to max_ok_status
+    expect_status: int | None = Field(default=None, ge=100, le=999)  # None: up to max_ok_status
     max_ok_status: int = Field(default=399, ge=200, le=599)
     # Where a person opens this service (the dashboard shows it as a link). Replaces the
     # URL found by discovery. Not probed.
@@ -131,45 +357,47 @@ class ProbeConfig(_Section):
 
 class ProbesDetector(_Section):
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
-    failures_to_open: int = Field(default=2, ge=1)
-    timeout_s: float = Field(default=10, gt=0)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
+    failures_to_open: int = Field(default=2, ge=1, le=1000)
+    timeout_s: float = Field(default=10, gt=0, le=_HOUR)
 
 
 class DnsDetector(_Section):
     enabled: bool = True
     # Empty by default: an offline-by-design host must not alert forever on a made-up name.
-    names: list[str] = Field(default_factory=list)
-    public_resolvers: list[str] = Field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
-    interval_s: float = Field(default=60, ge=1)
-    failures_to_open: int = Field(default=2, ge=1)
+    names: Annotated[list[str], Words] = Field(default_factory=list)
+    public_resolvers: Annotated[list[str], Words] = Field(
+        default_factory=lambda: ["1.1.1.1", "9.9.9.9"]
+    )
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
+    failures_to_open: int = Field(default=2, ge=1, le=1000)
 
 
 class SystemdDetector(_Section):
     """Failed-unit scan, recovery and crash-loop detection, all over D-Bus."""
 
     enabled: bool = True
-    interval_s: float = Field(default=30, ge=1)
-    restarts_to_open: int = Field(default=3, ge=2)
-    restart_window_s: int = 600
+    interval_s: float = Field(default=30, ge=1, le=_WEEK)
+    restarts_to_open: int = Field(default=3, ge=2, le=1000)
+    restart_window_s: int = Field(default=600, ge=60, le=_DAY)
     # Without a restart counter (old systemd), a unit must sit in auto-restart this many
     # polls in a row to count as a crash loop.
-    auto_restart_polls: int = Field(default=3, ge=2)
+    auto_restart_polls: int = Field(default=3, ge=2, le=1000)
     # Units (fnmatch patterns) that are known to be broken and must never be reported,
     # neither by the scan nor by the OnFailure hook.
-    ignore_units: list[str] = Field(default_factory=list)
+    ignore_units: Annotated[list[str], Words] = Field(default_factory=list)
 
 
 class ResourcesDetector(_Section):
     """Disk, memory, GPU temperature and kernel OOM kills."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # Mount points to watch; the state directory is always added.
     disks: list[str] = Field(default_factory=lambda: ["/"])
     disk_percent: float = Field(default=90, gt=0, le=100)
     memory_percent: float = Field(default=95, gt=0, le=100)
-    gpu_temp_c: float = Field(default=85, gt=0)
+    gpu_temp_c: float = Field(default=85, gt=0, le=200)
     oom: bool = True  # report OOM kills from the kernel journal
 
 
@@ -198,31 +426,31 @@ class TlsDetector(_Section):
     """Certificate expiry of every https probe target."""
 
     enabled: bool = True
-    interval_s: float = Field(default=6 * 3600, ge=60)
-    warn_days: int = Field(default=14, ge=1)
+    interval_s: float = Field(default=6 * 3600, ge=60, le=_MONTH)
+    warn_days: int = Field(default=14, ge=1, le=MAX_RETENTION_DAYS)
 
 
 class NetworkDetector(_Section):
     """Default route, and optionally that VPN interfaces are up."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # Interfaces that must exist and be up, e.g. tailscale0, wg0.
-    vpn_interfaces: list[str] = Field(default_factory=list)
+    vpn_interfaces: Annotated[list[str], Words] = Field(default_factory=list)
 
 
 class JournalDetector(_Section):
     """Error bursts and known-bad patterns in the journal (priority <= err)."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=5)
-    window_s: int = Field(default=300, ge=60)
-    errors_to_open: int = Field(default=10, ge=1)
+    interval_s: float = Field(default=60, ge=5, le=_WEEK)
+    window_s: int = Field(default=300, ge=60, le=_WEEK)
+    errors_to_open: int = Field(default=10, ge=1, le=100_000)
     # Case-insensitive substrings that open an incident on their own.
     patterns: list[str] = Field(
         default_factory=lambda: ["Name or service not known", "Out of memory", "I/O error"]
     )
-    ignore_units: list[str] = Field(default_factory=list)  # fnmatch patterns
+    ignore_units: Annotated[list[str], Words] = Field(default_factory=list)  # fnmatch
     # Podman's and Docker's journald log drivers write every line a container prints on
     # stderr at priority err, so access logs (health checks) and INFO lines looked like
     # errors. level: count a container line only if its own level is error or worse (or it
@@ -231,7 +459,7 @@ class JournalDetector(_Section):
     container_stderr: Literal["level", "count", "ignore"] = "level"
     # An incident clears after this long without a burst of its own lines (of any lines if
     # it is `info`) and without a pattern match; see detectors/journal.py.
-    quiet_s: int = Field(default=900, ge=60)
+    quiet_s: int = Field(default=900, ge=60, le=_MONTH)
 
 
 class ContainersDetector(_Section):
@@ -239,7 +467,7 @@ class ContainersDetector(_Section):
     socket read-only, or better, point this at a read-only socket proxy."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # The first usable one is used; while there is none, monaitoring keeps looking (the
     # engine may start later). An http(s) URL is used as-is (a proxy).
     sockets: list[str] = Field(
@@ -249,9 +477,9 @@ class ContainersDetector(_Section):
             "/var/run/docker.sock",
         ]
     )
-    restarts_to_open: int = Field(default=3, ge=1)
-    restart_window_s: int = 600
-    ignore: list[str] = Field(default_factory=list)  # container names, fnmatch patterns
+    restarts_to_open: int = Field(default=3, ge=1, le=1000)
+    restart_window_s: int = Field(default=600, ge=60, le=_DAY)
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # container names, fnmatch
 
 
 class DetectorsConfig(_Section):
@@ -271,7 +499,7 @@ class ProxyDiscovery(_Section):
     # Path probed on each discovered host; per-host overrides for apps whose / errors.
     path: str = Field(default="/", pattern=r"^/")
     paths: dict[str, str] = Field(default_factory=dict)  # host -> path, e.g. llama: /health
-    ignore: list[str] = Field(default_factory=list)  # host names, fnmatch patterns
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # host names, fnmatch
     severity: Severity = Severity.MAJOR
 
 
@@ -286,7 +514,7 @@ class TraefikDiscovery(ProxyDiscovery):
 class DiscoveryConfig(_Section):
     """Probe targets found in a reverse proxy's routes, refreshed periodically."""
 
-    interval_s: float = Field(default=300, ge=10)
+    interval_s: float = Field(default=300, ge=10, le=_WEEK)
     caddy: CaddyDiscovery = Field(default_factory=CaddyDiscovery)
     traefik: TraefikDiscovery = Field(default_factory=TraefikDiscovery)
 
@@ -347,7 +575,7 @@ _PLACEHOLDER_DOMAINS = ("example.org", "example.com")
 MIN_NTFY_SH_TOPIC = 16  # `monaitoring gen-token --topic` makes one this long
 
 
-def _is_placeholder(url: str) -> bool:
+def is_placeholder(url: str) -> bool:
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").rstrip(".")
@@ -361,12 +589,29 @@ def _is_placeholder(url: str) -> bool:
     return bool(names & (_PLACEHOLDERS | _PUBLIC_PLACEHOLDERS if public else _PLACEHOLDERS))
 
 
+SHORT_TOPIC = (
+    f"an ntfy.sh topic is shorter than {MIN_NTFY_SH_TOPIC} characters: others can guess "
+    "it and read your alerts; `monaitoring gen-token --topic` makes a safe one"
+)
+
+
+def short_topic(channel: str, url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return False  # a broken address fails at send time
+    topic = parts.path.strip("/").rpartition("/")[2]
+    # No topic at all is an error, which references.py reports.
+    return channel == "ntfy" and host == "ntfy.sh" and 0 < len(topic) < MIN_NTFY_SH_TOPIC
+
+
 def _read_secret(value: str | None, path: Path | None) -> str | None:
     """`*_file` wins over the inline value; read on every send, so rotation needs no restart."""
     if path is not None:
         try:
-            return path.read_text().strip() or None
-        except OSError:
+            return read_secret_file(path) or None
+        except (OSError, UnicodeError):
             return None
     return value
 
@@ -387,7 +632,8 @@ class NotifierConfig(_Section):
     url_file: Path | None = None  # like `url`, read at send time (webhook URLs are secrets)
     # Lowest severity this notifier gets. Default minor; major for the on-call tools.
     min_severity: Severity = Severity.MINOR
-    base_url: str | None = None  # dashboard base URL for deep links
+    # Like `server.public_url`, for this channel only. Wins over it.
+    base_url: str | None = None
     # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,
     # incident.io alert source token, JSM API key, Telegram bot token, Pushover app token,
     # Matrix access token.
@@ -399,7 +645,7 @@ class NotifierConfig(_Section):
     source: str | None = Field(default=None, min_length=1, max_length=100)
     # telegram: a numeric chat id (-100... for channels and groups) or @channelname.
     chat_id: str | None = Field(default=None, pattern=r"^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})$")
-    thread_id: int | None = Field(default=None, ge=1)  # telegram forum topic
+    thread_id: int | None = Field(default=None, ge=1, le=2**63 - 1)  # telegram forum topic
     # pushover: the user or group key (a secret, so `user_key_file` is preferred).
     user_key: str | None = None
     user_key_file: Path | None = None
@@ -414,7 +660,7 @@ class NotifierConfig(_Section):
     password: str | None = None
     password_file: Path | None = None
     from_address: str | None = Field(default=None, pattern=_EMAIL)
-    to: list[Annotated[str, StringConstraints(pattern=_EMAIL)]] = Field(
+    to: Annotated[list[Annotated[str, StringConstraints(pattern=_EMAIL)]], Words] = Field(
         default_factory=list, max_length=50
     )
     timeout_s: float = Field(default=15, ge=1, le=120)  # per request or SMTP session
@@ -426,6 +672,15 @@ class NotifierConfig(_Section):
             raise ValueError("use 1 to 40 letters, digits, '.', '_' or '-' (no spaces)")
         return name
 
+    @field_validator("chat_id", mode="before")
+    @classmethod
+    def _number_as_text(cls, value: Any) -> Any:
+        """Telegram shows a chat id as a number. Only this key takes one: YAML reads `0123`
+        as 83 and `12:30` as 750, so elsewhere a wrong value would be taken in silence."""
+        if type(value) is int and abs(value) < 10**20:
+            return str(value)
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def _default_min_severity(cls, data: Any) -> Any:
@@ -433,7 +688,7 @@ class NotifierConfig(_Section):
         them, so a burst of journal errors does not wake anyone at 3 am. An explicit
         `min_severity` always wins; every other type keeps `minor`."""
         if isinstance(data, dict) and data.get("min_severity") is None:
-            paging = data.get("type") in PAGING_TYPES
+            paging = data.get("type") in tuple(PAGING_TYPES)  # also when it is a list
             data = {**data, "min_severity": Severity.MAJOR if paging else Severity.MINOR}
         return data
 
@@ -472,7 +727,7 @@ class NotifierConfig(_Section):
         if self.smtp_host is not None:
             urls.append(f"smtp://{self.smtp_host}")
         for url in urls:
-            if not _is_placeholder(url):
+            if not is_placeholder(url):
                 continue
             if self.type == "ntfy" or url.startswith(("ntfy://", "ntfys://")):
                 raise ValueError("this is the address from the example, put your own topic here")
@@ -481,26 +736,11 @@ class NotifierConfig(_Section):
 
     @model_validator(mode="after")
     def _warn_about_url(self) -> NotifierConfig:
-        """Warnings, not errors: a `url_file` may be filled in later, and existing setups with
-        a short topic must keep starting. Neither message names the address (it is a secret)."""
-        url = self.secret_url()
-        if url is None:
-            return self
-        if _is_placeholder(url):  # only from url_file: inline ones were refused above
-            log.warning("config: a url_file still holds the address from an example")
-            return self
-        try:
-            parts = urlsplit(url)
-            host = parts.hostname
-        except ValueError:
-            return self  # a broken url_file fails at send time, not at start
-        topic = parts.path.strip("/").rpartition("/")[2]
-        if self.type == "ntfy" and host == "ntfy.sh" and len(topic) < MIN_NTFY_SH_TOPIC:
-            log.warning(
-                "config: an ntfy.sh topic is shorter than %d characters: others can guess "
-                "it and read your alerts; `monaitoring gen-token --topic` makes a safe one",
-                MIN_NTFY_SH_TOPIC,
-            )
+        """A warning, not an error: existing setups with a short topic must keep starting. The
+        address is not named (it is a secret). Loading opens no file that the config names:
+        what a `url_file` holds is looked at by references.py, which it wins over `url`."""
+        if self.url_file is None and self.url is not None and short_topic(self.type, str(self.url)):
+            log.warning("config: %s", SHORT_TOPIC)
         return self
 
     def secret_token(self) -> str | None:
@@ -536,8 +776,9 @@ class AppConfig(_Section):
     name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
     token: Token
     max_severity: Severity = Severity.MAJOR  # events are clamped to this
-    rate_limit_per_min: int = Field(default=60, ge=1)
-    expire_after_s: int | None = 3600  # push-style: auto-recover after this much silence
+    rate_limit_per_min: int = Field(default=60, ge=1, le=100_000)
+    # Push-style: auto-recover after this much silence; null: never.
+    expire_after_s: int | None = Field(default=3600, ge=60, le=MAX_RETENTION_DAYS * _DAY)
 
     @field_validator("token")
     @classmethod
@@ -549,18 +790,18 @@ class AppConfig(_Section):
 
 
 class NotifyRules(_Section):
-    reopen_window_s: int = 30 * 60
+    reopen_window_s: int = Field(default=30 * 60, ge=0, le=_WEEK)
     # The 2nd reopen within the window counts as flapping: one notice, then silence.
-    flap_threshold: int = 2
-    flap_window_s: int = 3600
-    cause_window_s: int = 5 * 60
+    flap_threshold: int = Field(default=2, ge=1, le=100)
+    flap_window_s: int = Field(default=3600, ge=60, le=_WEEK)
+    cause_window_s: int = Field(default=5 * 60, ge=0, le=_DAY)
     # A recovery push waits this long, so a service that bounces back and forth in
     # minutes never leaves the user's last push saying "Recovered" while it is down.
     # It doubles with every recent reopen (capped at reopen_window_s).
-    recovery_holddown_s: int = 120
+    recovery_holddown_s: int = Field(default=120, ge=0, le=_DAY)
     # Keep retrying a notification (backoff capped at 15 min), also after refusals, for this
     # long, then give up and report it in /api/health.
-    delivery_ttl_s: int = 24 * 3600
+    delivery_ttl_s: int = Field(default=_DAY, ge=60, le=_MONTH)
 
 
 class ProviderConfig(_Section):
@@ -573,19 +814,28 @@ class ProviderConfig(_Section):
     provider: Literal["openai", "anthropic", "claude-code"] = "openai"
     # openai: the server's /v1 base (default: Ollama on loopback). anthropic: leave unset.
     url: HttpUrl | None = None
-    # Defaults: qwen4 (openai), claude-opus-5-5 (anthropic).
+    # Defaults: qwen4 (openai), claude-opus-5-6 (anthropic).
     model: str | None = Field(default=None, min_length=1, max_length=200)
     api_key_file: Path | None = None  # read at call time; never stored in the config itself
     # Or the name of an environment variable that holds the key (e.g. OPENAI_API_KEY, from a
     # systemd EnvironmentFile). `api_key_file` wins when both are set.
     api_key_env: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
-    timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
-    max_tokens: int = Field(default=1500, ge=100)
+    # A busy local server may queue the request.
+    timeout_s: float = Field(default=120, gt=0, le=_DAY)
+    # openai only (anthropic asks for at least 16000, claude-code sets none). A cap, not a
+    # price: only used tokens are paid. Models that think first spend them on thinking too.
+    max_tokens: int = Field(default=4000, ge=100, le=10_000_000)
+    # openai only: what the server can read at once, input and answer together. Not set:
+    # monaitoring asks the server, else assumes 8192 (local) or 128000 (hosted).
+    context_tokens: int | None = Field(default=None, ge=2048, le=100_000_000)
     # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
     # where small local models do better with one pass over the evidence; but when tier 1 may
     # propose NixOS fixes (nixos.pr_tiers), "auto" gives it the nixos_* tools, and only those.
     tools: bool | Literal["auto"] = "auto"
-    max_tool_calls: int = Field(default=15, ge=0)
+    # anthropic only: how much the model thinks and writes. Unset: "high" for a diagnosis,
+    # "low" for a question in the chat; set, it counts for both.
+    effort: Literal["low", "medium", "high"] | None = None
+    max_tool_calls: int = Field(default=15, ge=0, le=1000)
     # claude-code only: the CLI to run (default: `claude` on PATH).
     command: str | None = None
     # claude-code only: a Claude Code config folder holding a subscription login
@@ -602,6 +852,8 @@ class ProviderConfig(_Section):
 
     @model_validator(mode="after")
     def _provider_defaults(self) -> ProviderConfig:
+        if self.context_tokens is not None and self.provider != "openai":
+            raise ValueError("context_tokens is for the openai provider only")
         if self.credentials_seed_file is not None:
             if self.provider != "claude-code":
                 raise ValueError("credentials_seed_file is for the claude-code provider only")
@@ -623,7 +875,7 @@ class ProviderConfig(_Section):
             self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
             self.model = self.model or "qwen4"
         elif self.provider == "anthropic":
-            self.model = self.model or "claude-opus-5-5"
+            self.model = self.model or "claude-opus-5-6"
         return self  # claude-code: the CLI's default model unless `model` is set
 
     def hosted(self) -> bool:
@@ -646,7 +898,7 @@ class ProviderConfig(_Section):
 
 
 # Limits a fallback takes from its tier unless it sets them itself.
-_INHERITED = ("timeout_s", "max_tokens", "tools", "max_tool_calls")
+_INHERITED = ("timeout_s", "max_tokens", "tools", "max_tool_calls", "effort")
 
 
 class ModelConfig(ProviderConfig):
@@ -660,6 +912,8 @@ class ModelConfig(ProviderConfig):
     def _inherit_limits(self) -> ModelConfig:
         for fb in self.fallbacks:
             for key in _INHERITED:
+                if key == "effort" and fb.provider != "anthropic":
+                    continue  # it would do nothing there, and be reported as if written
                 if key not in fb.model_fields_set:
                     setattr(fb, key, getattr(self, key))
         return self
@@ -674,8 +928,9 @@ class EscalationConfig(ModelConfig):
     the same fingerprint within 24 h, or on request."""
 
     min_confidence: float = Field(default=0.6, ge=0, le=1)
-    daily_budget: int = Field(default=20, ge=0)  # runs per UTC day; fallbacks are free
-    timeout_s: float = Field(default=300, gt=0)  # the whole run, tool calls included
+    # Runs per UTC day; fallbacks are free.
+    daily_budget: int = Field(default=20, ge=0, le=1_000_000)
+    timeout_s: float = Field(default=300, gt=0, le=_DAY)  # the whole run, tool calls included
 
 
 class ModelsConfig(_Section):
@@ -685,7 +940,15 @@ class ModelsConfig(_Section):
 
 class DiagnosisConfig(_Section):
     # Hold the "opened" push this long for the diagnosis, then send it plain. At most a day.
-    notify_wait_s: float = Field(default=90, ge=0)
+    notify_wait_s: float = Field(default=90, ge=0, le=_DAY)
+    # What the model may open with http_check: watched websites and the ports of the problem
+    # ("probes"), those and every address on loopback ("loopback"), or nothing ("off").
+    http_check: Literal["probes", "loopback", "off"] = "probes"
+
+    @field_validator("http_check", mode="before")
+    @classmethod
+    def _yaml_off(cls, value: Any) -> Any:
+        return "off" if value is False else value  # YAML reads a bare `off` as false
 
 
 class RedactConfig(_Section):
@@ -717,7 +980,7 @@ class HeartbeatConfig(_Section):
 
     url: HttpUrl | None = None
     url_file: Path | None = None  # file holding the URL, read at ping time
-    interval_s: float = Field(default=60, ge=10)
+    interval_s: float = Field(default=60, ge=10, le=_WEEK)
 
 
 Forge = Literal["github", "gitlab", "gitea"]
@@ -764,7 +1027,9 @@ class NixosConfig(_Section):
     # Which tiers may propose a fix (with pr_enabled): 1 (the default model) and 2 (the
     # escalation model), each with its fallbacks. Tier 1 on `tools: auto` then gets the
     # nixos_* tools, and only those.
-    pr_tiers: list[Tier] = Field(default_factory=lambda: list(TIERS), min_length=1)
+    pr_tiers: Annotated[list[Tier], Words] = Field(
+        default_factory=lambda: list(TIERS), min_length=1
+    )
     # Where pull requests are opened. Default: detected from the repository host
     # (github.com, gitlab.com or a host with "gitlab" in it, codeberg.org or a host with
     # "gitea"/"forgejo" in it); set it for any other self-hosted instance.
@@ -774,7 +1039,7 @@ class NixosConfig(_Section):
     # https://HOST/api/v1 (Gitea/Forgejo).
     api_url: HttpUrl | None = None
     max_prs_per_day: int = Field(default=3, ge=1, le=50)
-    refresh_s: float = Field(default=900, ge=60)  # how often the checkout is fetched
+    refresh_s: float = Field(default=900, ge=60, le=_MONTH)  # how often the checkout is fetched
 
     @field_validator("repo")
     @classmethod
@@ -879,8 +1144,8 @@ class MetricsConfig(_Section):
         if self.token_file is None:
             return None
         try:
-            return self.token_file.read_text().strip()
-        except OSError:
+            return read_secret_file(self.token_file)
+        except (OSError, UnicodeError):
             return ""
 
 
@@ -892,7 +1157,7 @@ class ImagesConfig(_Section):
     HEAD requests for manifests and reads tag lists."""
 
     enabled: bool = False
-    interval_s: float = Field(default=300, ge=30)  # local image list refresh
+    interval_s: float = Field(default=300, ge=30, le=_WEEK)  # local image list refresh
     # Opt-in: ask the registry (Docker Hub, GHCR, Quay, ...) for the tag's current digest.
     # The only part of this feature that talks to the internet.
     registry_check: bool = False
@@ -902,7 +1167,7 @@ class ImagesConfig(_Section):
     # major (16.6) and in a higher one (17.2). False hides the new majors: they usually need
     # a migration, a bump in the same major usually does not.
     majors: bool = True
-    ignore: list[str] = Field(default_factory=list)  # image references, fnmatch patterns
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # images, fnmatch
 
 
 class SettleConfig(_Section):
@@ -928,9 +1193,27 @@ class SettleConfig(_Section):
 
 
 class RetentionConfig(_Section):
-    probe_days: int = 7
-    probe_hourly_days: int = 90
-    incident_days: int = 365
+    """How long history is kept, in days. None, written as `forever`: nothing is deleted."""
+
+    probe_days: int | None = Field(default=7, ge=1, le=MAX_RETENTION_DAYS)
+    probe_hourly_days: int | None = Field(default=90, ge=1, le=MAX_RETENTION_DAYS)
+    incident_days: int | None = Field(default=365, ge=1, le=MAX_RETENTION_DAYS)
+
+    @field_validator("probe_days", "probe_hourly_days", "incident_days", mode="before")
+    @classmethod
+    def _forever(cls, value: Any) -> Any:
+        # A key with nothing behind it must not mean "forever": nobody wrote that.
+        if value is None:
+            raise ValueError("nothing is written here. Add the value, or remove the line.")
+        if isinstance(value, bool):  # `yes` would be 1 day: nearly the whole history deleted
+            raise ValueError("write a number of days, for example 14 or 14d, or forever.")
+        if isinstance(value, str) and value.strip().lower() == "forever":
+            return None
+        return value
+
+    @field_serializer("probe_days", "probe_hourly_days", "incident_days", when_used="json")
+    def _as_written(self, days: int | None) -> int | str:
+        return "forever" if days is None else days
 
 
 class Config(_Section):
@@ -957,19 +1240,12 @@ class Config(_Section):
     # or a list. Replaces the links found by discovery for that service; [] hides them.
     links: dict[LinkName, list[HttpUrl]] = Field(default_factory=dict)
 
-    @field_validator("links", mode="before")
-    @classmethod
-    def _links_as_lists(cls, value: Any) -> Any:
-        if isinstance(value, dict):
-            return {k: [v] if isinstance(v, str) else v for k, v in value.items()}
-        return value
-
     @field_validator("links")
     @classmethod
     def _few_links(cls, links: dict[str, list[HttpUrl]]) -> dict[str, list[HttpUrl]]:
         for name, urls in links.items():
             if len(urls) > 10:
-                raise ValueError(f"links.{name}: at most 10 URLs")
+                raise ValueError(f"{name}: at most 10 URLs, remove some")
         return links
 
     @field_validator("probes")
@@ -978,7 +1254,7 @@ class Config(_Section):
         seen: set[str] = set()
         for probe in probes:
             if probe.name in seen:
-                raise ValueError(f"duplicate probe name {probe.name!r}")
+                raise ValueError(f"duplicate probe name {probe.name!r}, give each its own name")
             seen.add(probe.name)
         return probes
 
@@ -991,20 +1267,27 @@ class Config(_Section):
             raise ValueError(f"two entries are called '{double}', each needs its own name")
         return entries
 
+    @field_validator("notify")
+    @classmethod
+    def _clean_base_urls(cls, entries: list[NotifierConfig]) -> list[NotifierConfig]:
+        """Never an error: `base_url` took any text before, and an update must not keep
+        monaitoring from starting. What cannot be cleaned stays; references.py warns."""
+        for entry in entries:
+            if entry.base_url:
+                with contextlib.suppress(ValueError):
+                    entry.base_url = dashboard_url(entry.base_url)
+        return entries
+
     @field_validator("apps")
     @classmethod
     def _unique_app_names(cls, apps: list[AppConfig]) -> list[AppConfig]:
         names = [a.name for a in apps]
         if len(set(names)) != len(names):
-            raise ValueError("duplicate app name")
-        return apps
-
-    @model_validator(mode="after")
-    def _unique_tokens(self) -> Config:
-        tokens = [a.token for a in self.apps]
+            raise ValueError("duplicate app name, give each app its own name")
+        tokens = [a.token for a in apps]
         if len(set(tokens)) != len(tokens):
-            raise ValueError("two apps share a token")
-        return self
+            raise ValueError("two apps share a token, make one each with `monaitoring gen-token`")
+        return apps
 
     @model_validator(mode="after")
     def _warn_pr_tier_without_tools(self) -> Config:
@@ -1058,55 +1341,33 @@ class Config(_Section):
         return self
 
 
-def unknown_keys(model: type[BaseModel], data: Any, prefix: str = "") -> list[str]:
-    """Dotted paths in `data` that `model` does not know. Used to warn about typos."""
-    if not isinstance(data, dict):
-        return []
-    found: list[str] = []
-    for key, value in data.items():
-        path = f"{prefix}{key}"
-        field = model.model_fields.get(key)
-        if field is None:
-            if not (prefix == "" and key in RESERVED_KEYS):
-                found.append(path)
-            continue
-        found += _nested_unknown(field.annotation, value, path)
-    return found
-
-
-def _nested_unknown(annotation: Any, value: Any, path: str) -> list[str]:
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return unknown_keys(annotation, value, f"{path}.")
-    args = getattr(annotation, "__args__", ())
-    if isinstance(value, list):
-        out: list[str] = []
-        for i, item in enumerate(value):
-            for arg in args:
-                if isinstance(arg, type) and issubclass(arg, BaseModel):
-                    out += unknown_keys(arg, item, f"{path}[{i}].")
-        return out
-    return []
-
-
-class ConfigError(Exception):
-    """Invalid configuration, with a message that is safe to print (no input values)."""
-
-
 def parse_config(data: Any) -> Config:
+    return _parse(data, None)
+
+
+def _parse(data: Any, document: config_errors.Document | None) -> Config:
     if data is None:
         data = {}
     if not isinstance(data, dict):
-        raise ConfigError("config must be a YAML mapping")
-    for path in unknown_keys(Config, data):
-        log.warning("config: unknown key %r ignored", path)
+        raise _not_sections(data, document)
+    for text in config_errors.warnings(Config, data, document, RESERVED_KEYS):
+        log.warning("%s", text if document else f"config: {text}")
     try:
         return Config.model_validate(data)
     except ValidationError as exc:
-        lines = [
-            f"{'.'.join(str(p) for p in err['loc']) or '<root>'}: {err['msg']}"
-            for err in exc.errors(include_input=False, include_url=False)
-        ]
-        raise ConfigError("invalid config:\n  " + "\n  ".join(lines)) from None
+        raise config_errors.validation_error(Config, data, exc, document) from None
+
+
+def _not_sections(data: Any, document: config_errors.Document | None) -> ConfigError:
+    where = "config"
+    if document is not None and document.node is not None:
+        where = f"{document.path}, line {document.node.start_mark.line + 1}"
+    held = "a list" if isinstance(data, list) else "a single value"
+    return ConfigError(
+        f"{where}: the file must be a YAML mapping, with sections such as `notify:` at the "
+        f"start of a line, but it holds {held}. Write a section name first, and a space "
+        "after each colon."
+    )
 
 
 def load_server_address(path: Path) -> ServerAddress:
@@ -1115,31 +1376,40 @@ def load_server_address(path: Path) -> ServerAddress:
     The OnFailure hook must keep working when an unrelated part of the config is invalid
     (a short app token, say): monaitoring itself reports that at startup.
     """
-    try:
-        data = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigError(f"cannot read {path}: {type(exc).__name__}") from None
+    data = config_errors.load_data(path, config_errors.read_text(path))
     server = data.get("server") if isinstance(data, dict) else None
     try:
         return ServerAddress.model_validate(server if isinstance(server, dict) else {})
     except ValidationError as exc:
         fields = ", ".join(f"server.{err['loc'][0]}" for err in exc.errors() if err["loc"])
-        raise ConfigError(f"invalid {fields or 'server'} in {path}") from None
+        raise ConfigError(
+            f"invalid {fields or 'server'} in {path} (check-config says why)"
+        ) from None
 
 
-def load_config(path: Path | None) -> Config:
+def load_config(path: Path | None, *, check_rights: bool = True) -> Config:
+    return load_config_document(path, check_rights=check_rights)[0]
+
+
+def load_config_document(
+    path: Path | None, *, check_rights: bool = True
+) -> tuple[Config, config_errors.Document | None]:
+    """The config and the file as it was parsed, for the lines. Read once: a config that
+    comes from a pipe cannot be read a second time."""
     if path is None:
-        return Config()
+        return Config(), None
+    document = config_errors.load_document(path, Config, config_errors.read_text(path))
+    data = document.data
     try:
-        data = yaml.safe_load(path.read_text())
         mode = path.stat().st_mode
-    except (OSError, yaml.YAMLError) as exc:
-        raise ConfigError(f"cannot read {path}: {type(exc).__name__}") from None
+    except OSError:  # gone since it was read
+        mode = 0
     secrets = ("apps", "notify", "heartbeat")
-    if isinstance(data, dict) and any(data.get(k) for k in secrets) and mode & 0o007:
+    holds = isinstance(data, dict) and any(data.get(k) for k in secrets)
+    if check_rights and holds and mode & 0o007:
         log.warning(
             "config %s is readable by other users but holds secrets (app tokens, notifier "
             "URLs); run: chmod 0640 and give the service's group read access",
             path,
         )
-    return parse_config(data)
+    return _parse(data, document), document

@@ -100,8 +100,8 @@ def test_repeated_lines_fold_ignoring_timestamp_and_pid() -> None:
     ]
     folded = fold_repeats(lines)
     assert len(folded) == 2
-    assert folded[0].endswith("[repeated 3x]")
-    assert "11:42:01" in folded[0]  # the first occurrence is kept
+    # The newest occurrence is kept, where it came: the lines stay in the order of time.
+    assert folded[1].endswith("[repeated 3x]") and "11:43:31" in folded[1]
 
 
 def test_newest_keeps_the_tail_and_says_so() -> None:
@@ -193,13 +193,13 @@ async def test_provider_errors_never_carry_the_url() -> None:
     )
     with pytest.raises(ProviderError) as err:
         await p.complete("s", [], json_output=False)
-    assert str(err.value) == "HTTP 503"
+    assert str(err.value).startswith("HTTP 503; ") and "secret-host" not in str(err.value)
 
 
 def test_model_defaults_depend_on_provider() -> None:
     assert ModelConfig().model == "qwen4"
     a = ModelConfig(provider="anthropic")
-    assert a.model == "claude-opus-5-5" and a.url is None
+    assert a.model == "claude-opus-5-6" and a.url is None
     cfg = parse_config({"models": {"default": {"provider": "openai", "model": "x"}}})
     assert cfg.models.default is not None and cfg.models.escalation is None
 
@@ -639,8 +639,8 @@ async def test_muting_a_waiting_reopen_still_closes_the_page(tmp_path: Path, hit
     await client.aclose()
 
 
-async def test_a_wait_without_end_still_queues_the_alert(tmp_path: Path, hits: Hits) -> None:
-    async with start(tmp_path, hits, wait=float("inf")) as app:
+async def test_the_longest_wait_still_queues_the_alert(tmp_path: Path, hits: Hits) -> None:
+    async with start(tmp_path, hits, wait=24 * 3600) as app:
         m = mon(app)
         slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
         m.diagnoser.tiers[1] = slow

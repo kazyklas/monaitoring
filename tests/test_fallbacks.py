@@ -53,7 +53,7 @@ def test_fallbacks_parse_and_inherit_the_tier_limits() -> None:
     assert openai.model == "gpt-5" and openai.api_key_env == "OPENAI_API_KEY"
     # Unset limits come from the tier (tier 2's 300 s run), set ones are kept.
     assert openai.timeout_s == 300 and openai.max_tool_calls == 8
-    assert anthropic.timeout_s == 60 and anthropic.model == "claude-opus-5-5"
+    assert anthropic.timeout_s == 60 and anthropic.model == "claude-opus-5-6"
     assert str(local.url) == "http://127.0.0.1:11434/v1" and local.model == "qwen4"
 
 
@@ -84,7 +84,8 @@ def test_fallbacks_cannot_nest() -> None:
 
 def _echo_auth(seen: list[str | None]) -> httpx.AsyncClient:
     def handler(req: httpx.Request) -> httpx.Response:
-        seen.append(req.headers.get("authorization"))
+        if req.method == "POST":  # not the questions about the window (issue #70)
+            seen.append(req.headers.get("authorization"))
         return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -254,10 +255,11 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
                 "provider": "openai",
                 "model": "gpt-5",
                 "credentials": "environment variable OPENAI_API_KEY",
+                "context": {"tokens": 128_000, "source": "assumed"},
             },
             {
                 "provider": "anthropic",
-                "model": "claude-opus-5-5",
+                "model": "claude-opus-5-6",
                 "credentials": "ANTHROPIC_API_KEY or an ant profile",
             },
         ],

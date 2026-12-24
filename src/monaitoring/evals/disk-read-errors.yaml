@@ -1,0 +1,65 @@
+title: A disk has sectors it cannot read
+incident:
+  source: systemd
+  subject: borg-backup.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-18T02:52:02+01:00'
+evidence:
+  signals: |
+    incident: borg-backup.service: unit entered failed state
+    severity: major
+    affected: borg-backup.service
+    2026-11-18T01:52:02+00:00 systemd:borg-backup.service failing unit entered failed state
+  unit_state: |
+    ## borg-backup.service
+    Id=borg-backup.service
+    Description=Nightly borg backup
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/borg-backup.service
+    ActiveEnterTimestamp=2026-11-17T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-18T02:52:02+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/bin/borg create']
+  unit_logs: |
+    ## borg-backup.service
+    2026-11-18T02:30:00+0100 myhost borg[9120]: Creating archive at "/mnt/backup/borg::nightly-2026-11-18"
+    2026-11-18T02:47:31+0100 myhost borg[9120]: /srv/photos/2019/IMG_4410.jpg: read: [Errno 5] Input/output error
+    2026-11-18T02:47:33+0100 myhost borg[9120]: /srv/photos/2019/IMG_4411.jpg: read: [Errno 5] Input/output error
+    2026-11-18T02:52:02+0100 myhost systemd[1]: borg-backup.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-18T02:52:02+0100 myhost systemd[1]: borg-backup.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## borg-backup.service
+  host_errors: |
+    2026-11-18T02:47:31+0100 myhost kernel: ata2.00: exception Emask 0x0 SAct 0x20000 SErr 0x0 action 0x0
+    2026-11-18T02:47:31+0100 myhost kernel: ata2.00: error: { UNC }
+    2026-11-18T02:47:31+0100 myhost kernel: sd 1:0:0:0: [sdb] tag#17 Sense Key : Medium Error [current]
+    2026-11-18T02:47:31+0100 myhost kernel: I/O error, dev sdb, sector 812544120 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 2
+    2026-11-18T02:49:02+0100 myhost smartd[655]: Device: /dev/sdb [SAT], 16 Currently unreadable (pending) sectors (changed +8)
+    2026-11-18T02:49:02+0100 myhost smartd[655]: Device: /dev/sdb [SAT], 16 Offline uncorrectable sectors (changed +8)
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 33.0% used of 234 GiB
+    disk /srv/photos: 78.0% used of 3726 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [sector, medium error, read error, 'I/O error', 'input/output error', bad block, failing disk, failing drive, disk is failing, drive is failing, dying, defective, faulty, damaged, unreadable, sdb, hardware]
+  cause_not: [permission, no space, memory]
+  affected: [borg-backup.service]

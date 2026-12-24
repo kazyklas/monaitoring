@@ -53,7 +53,7 @@ def model(provider: str, url: str) -> ProviderConfig:
 async def test_openai_compatible_model_server(trickling: str) -> None:
     async with httpx.AsyncClient() as http:
         provider = OpenAIProvider(model("openai", trickling), http)
-        with pytest.raises(ProviderError, match="TimeoutError"):
+        with pytest.raises(ProviderError, match="no answer from .* within 0.3 s"):
             await provider.complete("s", [{"role": "user", "content": "q"}], json_output=False)
 
 
@@ -61,5 +61,5 @@ async def test_anthropic(trickling: str, monkeypatch: pytest.MonkeyPatch) -> Non
     pytest.importorskip("anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k" * 20)
     provider = AnthropicProvider(model("anthropic", trickling))
-    with pytest.raises(ProviderError, match="TimeoutError"):
+    with pytest.raises(ProviderError, match="run took longer than 0.3 s"):
         await provider.complete("s", [{"role": "user", "content": "q"}], json_output=False)

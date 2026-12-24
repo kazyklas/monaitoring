@@ -28,6 +28,7 @@ from ..settle import describe as describe_host_event
 from ..store import OPEN_PROBLEMS, OutboxRow, Store, is_storage_error
 from .base import (
     ADDRESS_STATUSES,
+    FIX_PREFIX,
     PAGE_KINDS,
     REFUSED_STATUSES,
     RETRYABLE_CLIENT_STATUSES,
@@ -37,9 +38,12 @@ from .base import (
     NotifierError,
     click_url,
     parse_retry_after,
+    pull_request_of,
 )
 from .channel import MAX_BACKOFF_S, ChannelState, send_within
 from .chat import (
+    PUSHOVER_API,
+    TELEGRAM_API,
     DiscordNotifier,
     MatrixNotifier,
     PushoverNotifier,
@@ -48,6 +52,8 @@ from .chat import (
     TelegramNotifier,
 )
 from .oncall import (
+    JSM_URL,
+    PAGERDUTY_URL,
     IncidentIoNotifier,
     JsmNotifier,
     PagerDutyNotifier,
@@ -59,7 +65,16 @@ from .thread import OneThread
 if TYPE_CHECKING:
     from ..metrics import Metrics
 
+# Where the types that need no `url` send to.
+DEFAULT_APIS = {
+    "pagerduty": PAGERDUTY_URL,
+    "jsm": JSM_URL,
+    "telegram": TELEGRAM_API,
+    "pushover": PUSHOVER_API,
+}
+
 __all__ = [
+    "DEFAULT_APIS",
     "Message",
     "Notifier",
     "NotifierError",
@@ -69,6 +84,7 @@ __all__ = [
     "describe_error",
     "is_refusal",
     "render",
+    "send_test",
     "send_within",
 ]
 
@@ -187,7 +203,12 @@ def _diagnosis_body(event: Event, affected: str) -> str:
     if isinstance(conf, int | float):
         tail += f" · confidence {conf:.2f}"
     lines.append(tail)
-    return "\n".join(lines)[:1500]
+    text = "\n".join(lines)
+    url = pull_request_of(d)
+    if url is None:
+        return text[:1500]
+    fix = f"\n{FIX_PREFIX}{url}"
+    return text[: 1500 - len(fix)] + fix
 
 
 def _payload(event: Event) -> dict[str, Any]:
@@ -327,7 +348,8 @@ class AppriseNotifier:
             apprise: Any = importlib.import_module("apprise")
         except ImportError:
             raise AppriseError(
-                "apprise is not installed: monaitoring[apprise]", refused=True
+                "the package apprise is not installed; install monaitoring[apprise]",
+                refused=True,
             ) from None
         body = message.body
         click = click_url(self.cfg.base_url, message)
@@ -368,6 +390,8 @@ class WebhookNotifier:
             "body": message.body,
             "priority": message.priority,
             "incident": message.payload,
+            "url": click_url(self.cfg.base_url, message),
+            "pull_request_url": pull_request_of(message.payload.get("diagnosis")),
         }
         resp = await self.client.post(_endpoint(self.cfg), json=payload, timeout=self.cfg.timeout_s)
         resp.raise_for_status()
@@ -416,7 +440,7 @@ def describe_error(exc: BaseException) -> str:
     """A short error that is safe to store, log and serve: never the URL, which can hold a
     secret (a webhook token, a private ntfy topic). httpx puts the full URL in its messages;
     NotifierError messages are built from constants and scrubbed service replies."""
-    if isinstance(exc, NotifierError):
+    if isinstance(exc, NotifierError | AppriseError):  # AppriseError: our own sentences
         return str(exc)
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
@@ -464,6 +488,35 @@ def is_channel_error(exc: BaseException) -> bool:
     return isinstance(exc, AppriseError | httpx.HTTPStatusError | httpx.TransportError)
 
 
+async def send_test(
+    notifiers: list[Notifier],
+    sent_from: str,
+    redact: Callable[[str], str],
+    public_url: str | None,
+) -> list[tuple[Notifier, str | None]]:
+    """One test message through each channel, for the button in the dashboard and for
+    `check-config --send-test`: with each what went wrong, or None. All at once, so that a
+    dead one does not hold up the others; the order is the one given."""
+    message = Message(
+        kind="test",
+        title="monaitoring test notification",
+        body=f"Sent {sent_from}.",
+        priority="low",
+        incident_id=0,
+        payload={},
+        public_url=public_url,
+    )
+
+    async def attempt(notifier: Notifier) -> tuple[Notifier, str | None]:
+        try:
+            await send_within(notifier, message)
+        except Exception as exc:
+            return notifier, redact(describe_error(exc))
+        return notifier, None
+
+    return list(await asyncio.gather(*map(attempt, notifiers)))
+
+
 class Outbox:
     def __init__(
         self,
@@ -478,6 +531,8 @@ class Outbox:
         self.notifiers = {n.name: n for n in notifiers}
         self.rules = rules
         self.metrics: Metrics | None = None
+        # Set by the monitor. Asked at each send: the address can become known later.
+        self.public_url: Callable[[], str | None] = lambda: None
         # Set by the monitor. Error texts are stored and shown, so they are cleaned too.
         self.redact: Callable[[str], str] = str
         # Results of send attempts that the database did not take, by row id: None for sent,
@@ -488,6 +543,7 @@ class Outbox:
         # By notifier: the list of open problems as it was last tried (after it got through:
         # in the form that was accepted), and the incidents it listed.
         self._listed: dict[str, tuple[OutboxRow, list[int]]] = {}
+        self._closing = False  # monaitoring is stopping: begin no message
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -849,6 +905,8 @@ class Outbox:
             # succeeds exposes the next one, a row that fails moves into the future or is
             # closed.
             for _ in range(200):
+                if self._closing:
+                    break
                 now = clock()
                 since = None
                 if state.resting(now):
@@ -862,6 +920,8 @@ class Outbox:
                     break
                 blocked = False
                 for row in rows:
+                    if self._closing:
+                        break
                     # A long queue for a slow service is work, not a loop that stopped.
                     if self.metrics is not None:
                         self.metrics.loop_alive("outbox", name)
@@ -929,6 +989,27 @@ class Outbox:
                 self._expire(state, clock())
         return sent
 
+    async def close(self, wait_s: float) -> None:
+        """For the stop of the program: no message is begun from now on, and those on their
+        way get up to `wait_s` to finish and to be written down. What takes longer stays
+        waiting and is sent after the next start (better twice than never)."""
+        self._closing = True
+        # A pass holds its channel's lock, and the only thing it waits for in there is a
+        # send. So a held lock is a message on its way, and a free one has written it down.
+        busy = {name: s.lock for name, s in self._channels.items() if s.lock.locked()}
+        try:
+            async with asyncio.timeout(wait_s):
+                for lock in busy.values():
+                    async with lock:
+                        pass
+        except TimeoutError:
+            log.warning(
+                "a message was still on its way via %s after %g s; it stays waiting and is "
+                "sent after the next start, so it may arrive twice; there is nothing to do",
+                ", ".join(sorted(name for name, lock in busy.items() if lock.locked())),
+                wait_s,
+            )
+
     def _count_refusal(self, row_id: int) -> None:
         # Rows that were replaced or expired leave their count behind, so the oldest goes.
         count = self._refused.pop(row_id, 0) + 1
@@ -971,7 +1052,7 @@ class Outbox:
     async def _send(self, notifier: Notifier, row: OutboxRow, short: bool) -> Message:
         """One try for one row. `short` sends the short form from the start. Returns the
         message in the form that got through."""
-        message = _message(row)
+        message = replace(_message(row), public_url=self.public_url())
         if short:
             message = _short(message)
         try:

@@ -65,6 +65,7 @@ EVENT_KINDS = (
     "expired",
 )
 DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
+TOKEN_KINDS = ("input", "cache_write", "cache_read", "output")
 
 DETECTOR_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
 PROBE_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
@@ -157,8 +158,14 @@ class Metrics:
         )
         self.diagnosis_tokens = Counter(
             "monaitoring_diagnosis_tokens_total",
-            "Tokens used by AI diagnosis runs (input plus output, as the provider reports).",
+            "Tokens processed by AI diagnosis runs (input, cached included, plus output).",
             ["tier", "provider", "model"],
+            registry=r,
+        )
+        self.diagnosis_tokens_by_kind = Counter(
+            "monaitoring_diagnosis_tokens_by_kind_total",
+            "The same tokens by kind, for providers that count them apart (anthropic).",
+            ["tier", "provider", "model", "kind"],
             registry=r,
         )
         self.diagnosis_tool_calls = Counter(
@@ -244,12 +251,16 @@ class Metrics:
         tokens: int | None = None,
         tool_calls: int = 0,
         confidence: float | None = None,
+        token_kinds: dict[str, int] | None = None,
     ) -> None:
         t = str(tier)
         self.diagnosis_runs.labels(t, provider, model, "success" if ok else "failure").inc()
         self.diagnosis_duration.labels(t).observe(seconds)
         if tokens:
             self.diagnosis_tokens.labels(t, provider, model).inc(tokens)
+        for kind in TOKEN_KINDS if token_kinds is not None else ():
+            count = (token_kinds or {}).get(kind, 0)
+            self.diagnosis_tokens_by_kind.labels(t, provider, model, kind).inc(count)
         if tool_calls:
             self.diagnosis_tool_calls.labels(t).inc(tool_calls)
         if ok and confidence is not None:

@@ -5,7 +5,16 @@ description = "AI monitoring for Linux hosts: detects failures, explains them, n
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
+authors = [{ name = "The monaitoring contributors" }]
+keywords = ["monitoring", "linux", "systemd", "homelab", "self-hosted", "alerting", "llm", "ollama"]
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: No Input/Output (Daemon)",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: System :: Monitoring",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
@@ -22,6 +31,12 @@ dependencies = [
     "dbus-fast>=5.2.0",
     "prometheus-client>=0.21",
 ]
+
+[project.urls]
+Documentation = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/"
+Source = "https://github.com/kazyklas/monaitoring"
+Issues = "https://github.com/kazyklas/monaitoring/issues"
+Changelog = "https://github.com/kazyklas/monaitoring/releases"
 
 [project.scripts]
 monaitoring = "monaitoring.cli:main"
@@ -45,7 +60,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["uv_build>=0.13.10,<0.14.0"]
+requires = ["uv_build>=0.13.10,<0.15.0"]
 build-backend = "uv_build"
 
 [tool.pytest.ini_options]

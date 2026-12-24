@@ -26,6 +26,7 @@ from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, method
 
 from monaitoring import containers, digest
+from monaitoring import host as host_module
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
 from monaitoring.config import DnsDetector as DnsSettings
@@ -1281,7 +1282,7 @@ class FakeSystemd:
     """A fake system bus with systemd on it. `mode` says how the next calls go."""
 
     def __init__(self) -> None:
-        self.mode = "ok"  # ok, hangs, refused, broken (once), no-systemd
+        self.mode = "ok"  # ok, hangs, refused, closed, denied, broken (once), no-systemd
         self.units: list[tuple[str, str, int]] = []  # name, active state, restarts
         self.buses: list[FakeBus] = []
         self.attempts = 0
@@ -1291,6 +1292,8 @@ class FakeSystemd:
         await asyncio.sleep(0)
         if self.mode == "refused":
             raise ConnectionRefusedError("refused")
+        if self.mode == "closed":
+            raise ConnectionResetError(104, "Connection reset by peer")
         self.buses.append(FakeBus(self))
         return self.buses[-1]
 
@@ -1315,6 +1318,8 @@ class FakeBus:
         msg.serial = 1
         if mode == "no-systemd":
             return Message.new_error(msg, "org.freedesktop.DBus.Error.ServiceUnknown", "none")
+        if mode == "denied":
+            return Message.new_error(msg, "org.freedesktop.DBus.Error.AccessDenied", "no")
         if msg.member == "LoadUnit":
             return Message.new_method_return(msg, "o", ["/u/" + str(msg.body[0]).replace(".", "_")])
         if msg.member == "Get":
@@ -1467,6 +1472,67 @@ async def test_blind_for_5_minutes_opens_an_incident_and_keeps_the_others(
         "systemd": IncidentState.RECOVERED,
         "b.service": IncidentState.OPEN,
     }
+
+
+@pytest.mark.parametrize(
+    ("mode", "uid_map", "in_image", "says"),
+    [
+        ("closed", "0 0 4294967295", True, "sudo systemd-sysusers --inline 'u monaitoring-contai"),
+        ("closed", "0 1000 1\n1 100000 65536", True, "start it with sudo"),
+        ("closed", "0 0 4294967295", False, ""),
+        ("denied", "0 0 4294967295", True, "apparmor=unconfined"),
+        ("denied", "0 0 4294967295", False, ""),
+        ("refused", "0 0 4294967295", True, ""),
+    ],
+)
+async def test_a_container_that_d_bus_turns_away_says_what_to_do(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    uid_map: str,
+    in_image: bool,
+    says: str,
+) -> None:
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    (tmp_path / "uid_map").write_text(uid_map)
+    monkeypatch.setattr(host_module, "UID_MAP", tmp_path / "uid_map")
+    monkeypatch.setattr(systemd_module.os, "getuid", lambda: 9130)
+    if in_image:
+        monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
+    else:
+        monkeypatch.delenv("MONAITORING_IMAGE_CONFIG", raising=False)
+    watch = SystemdWatchDetector(units, {}, clock)
+    systemd.mode = mode
+    signals = []
+    for _ in range(12):
+        signals = await watch.check()
+        clock.now += 61
+    assert (says in units.advice) if says else units.advice == ""
+    assert signals[0].details.get("advice", "") == units.advice
+    assert caplog.text.count(says or "nothing to say") == (1 if says else 0)  # logged once
+    systemd.mode = "ok"
+    [signal] = await watch.check()
+    assert signal.status is SignalStatus.OK and units.advice == ""
+
+
+async def test_one_closed_connection_is_no_reason_for_advice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """D-Bus that is being restarted closes the connection too."""
+    systemd, units, clock = fake_units(monkeypatch, tmp_path)
+    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
+    monkeypatch.setattr(systemd_module.os, "getuid", lambda: 9130)
+    for mode in ("closed", "refused", "closed", "ok", "closed"):
+        systemd.mode = mode
+        if mode == "ok":
+            await units.ping()
+            systemd.buses[-1].connected = False
+        else:
+            with pytest.raises(SystemdUnavailable):
+                await units.ping()
+        assert units.advice == ""
+        clock.now += 61
 
 
 @pytest.mark.parametrize(("mode", "socket_there"), [("refused", False), ("no-systemd", True)])

@@ -1,0 +1,58 @@
+title: The login of the cloud upload has run out
+incident:
+  source: systemd
+  subject: cloud-upload.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-22T01:00:06+01:00'
+evidence:
+  signals: |
+    incident: cloud-upload.service: unit entered failed state
+    severity: major
+    affected: cloud-upload.service
+    2026-11-22T00:00:06+00:00 systemd:cloud-upload.service failing unit entered failed state
+  unit_state: |
+    ## cloud-upload.service
+    Id=cloud-upload.service
+    Description=Upload backups
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/cloud-upload.service
+    ActiveEnterTimestamp=2026-11-21T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-22T01:00:06+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/bin/cloud-upload']
+  unit_logs: |
+    ## cloud-upload.service
+    2026-11-22T01:00:03+0100 myhost cloud-upload[4471]: 214 files to upload
+    2026-11-22T01:00:05+0100 myhost cloud-upload[4471]: warning: clock skew 2 s, ignoring
+    2026-11-22T01:00:06+0100 myhost cloud-upload[4471]: POST https://storage.example.org/v2/upload -> 401 Unauthorized {"error":"invalid_grant","error_description":"Token has been expired or revoked."}
+    2026-11-22T01:00:06+0100 myhost cloud-upload[4471]: upload failed: 401 Unauthorized
+    2026-11-22T01:00:06+0100 myhost systemd[1]: cloud-upload.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-22T01:00:06+0100 myhost systemd[1]: cloud-upload.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## cloud-upload.service
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [token, expired, revoked, credential, authenticat, authoriz, authoris, unauthorized, '401', invalid_grant, login, log in, log-in, sign in, sign-in, logged out]
+  cause_not: [disk, memory]
+  affected: [cloud-upload.service]

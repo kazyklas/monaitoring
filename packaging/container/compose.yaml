@@ -1,4 +1,5 @@
-# monaitoring with Podman or Docker: `podman compose up -d` (or `docker compose up -d`).
+# monaitoring with Podman or Docker, as root: `sudo docker compose up -d` (or `sudo podman
+# compose up -d`). Every step is in the docs, section "Container".
 #
 # Two rules (see docs/design.md, "Container: what to mount"):
 # - host networking, or DNS checks test the container's resolver and loopback services
@@ -8,30 +9,50 @@
 services:
   monaitoring:
     image: ghcr.io/kazyklas/monaitoring:latest
+    container_name: monaitoring   # so that `docker exec monaitoring ...` works
     network_mode: host
-    restart: unless-stopped
+    restart: always   # Podman 4 starts only these again after a reboot (podman-restart.service)
     # Read the journal and talk to systemd over D-Bus as the host's systemd-journal group.
-    # Find its id with: getent group systemd-journal
-    # 9130 is the group of the socket proxy's socket file.
-    group_add: ["${JOURNAL_GID:-190}", "9130"]
+    # Its id differs from system to system: it is written once into the file .env next to
+    # this one (see the docs). 9130 is the group of the socket proxy's socket file.
+    group_add:
+      - "${JOURNAL_GID:?write it into the file .env: echo JOURNAL_GID=, then the number from getent group systemd-journal}"
+      - "9130"
     # No depends_on: monaitoring finds the proxy's socket when it appears, and it must also
     # start when the proxy fails. No containers beats no monitoring.
     read_only: true
-    security_opt: ["no-new-privileges:true"]
+    # label=disable: on Fedora and RHEL, SELinux would keep the container away from the log,
+    # D-Bus and ./config. apparmor=unconfined: on Ubuntu and Debian, Docker's AppArmor profile
+    # forbids D-Bus, so failed services would not be seen. Neither gives it any rights: it
+    # stays a normal user without capabilities on a read-only file system.
+    security_opt: ["no-new-privileges:true", "label=disable", "apparmor=unconfined"]
     cap_drop: [ALL]
     volumes:
       - ./config:/config:ro                      # config.yaml, site-notes.md, themes/
       - monaitoring-data:/data                   # state: one SQLite file
       - proxy:/run/proxy:ro                      # the socket proxy's socket file
-      - /var/log/journal:/var/log/journal:ro
-      - /run/log/journal:/run/log/journal:ro
-      - /etc/machine-id:/etc/machine-id:ro
-      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
-      # Recorded changes: whichever your distribution has. On NixOS the profiles also let
+      # The folders, not what is in them: they are there on every system, also where the log
+      # is kept only in memory (no /var/log/journal). The file rights still protect the rest
+      # of /var/log, and the package history (apt, dnf, pacman) comes with it. Not on openSUSE:
+      # its zypp history is for root only.
+      - /var/log:/var/log:ro
+      - /run/log:/run/log:ro
+      - type: bind                               # never make a folder in its place
+        source: /etc/machine-id
+        target: /etc/machine-id
+        read_only: true
+        bind:
+          create_host_path: false
+      # The folder also survives a restart of D-Bus. Debian and Ubuntu answer only a user that
+      # they know: the setup in the docs creates it (monaitoring-container, 9130).
+      - /run/dbus:/run/dbus:ro
+      # Recorded changes: the package logs are in /var/log above. On NixOS the profiles also let
       # the settle period notice rebuilds (boots are seen through /proc without a mount);
       # /run/current-system cannot be mounted as a link, so the `system` profile stands in.
       # - /nix/var/nix/profiles:/nix/var/nix/profiles:ro
-      # - /var/log/apt:/var/log/apt:ro
+      # Disks of the host: the container sees only the disk its own files are on. Mount the
+      # other one and name it in config.yaml (detectors: resources: disks).
+      # - /mnt/data:/mnt/data:ro
       # Claude subscription (claude-code provider): the image does not bundle the proprietary
       # `claude` CLI. Mount the native installer's binary and set `command` (see below).
       # - /home/me/.local/bin/claude:/usr/local/bin/claude:ro
@@ -41,7 +62,7 @@ services:
     # env_file: ./monaitoring.env
     #
     # Your Claude subscription, copied in (no uid mapping needed). Once, and again after
-    # you log in anew: podman secret create --replace claude-credentials ~/.claude/.credentials.json
+    # you log in anew: sudo podman secret create --replace claude-credentials ~/.claude/.credentials.json
     # then in config.yaml, on the claude-code provider:
     #   command: /usr/local/bin/claude
     #   credentials_seed_file: /run/secrets/claude-credentials   # copied to /data/claude
@@ -60,15 +81,16 @@ services:
   # Read-only container API for the containers detector and the Images page. It opens no
   # port: it answers on a socket file that only these two containers see. monaitoring finds
   # it without any setting. What it lets through is in socket-proxy.cfg.
-  # With Podman: export CONTAINER_SOCKET=/run/podman/podman.sock
+  # With Podman: CONTAINER_SOCKET=/run/podman/podman.sock in the file .env
   socket-proxy:
     image: docker.io/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
-    restart: unless-stopped
+    restart: always
     network_mode: none
     user: "0:0"            # the container socket belongs to root
     group_add: ["9130"]    # lets the proxy give its socket file to this group
     read_only: true
-    security_opt: ["no-new-privileges:true"]
+    # label=disable: with SELinux it could not open the engine's socket.
+    security_opt: ["no-new-privileges:true", "label=disable"]
     cap_drop: [ALL]
     volumes:
       - ./socket-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro

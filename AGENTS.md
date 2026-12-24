@@ -42,11 +42,17 @@ Read the relevant section before changing behaviour.
 | --- | --- |
 | `src/monaitoring/` | The Python package (layout: `uv_build`, `src/`). |
 | `src/monaitoring/config.py` | The whole YAML config schema (pydantic). Every key has a default. |
+| `src/monaitoring/files.py` | Bounded reading of files the config names (a regular file only, no waiting). Every file that holds a secret is read through it. |
+| `src/monaitoring/short_forms.py` | Turns short ways of writing a value into the long way before pydantic checks it: empty sections, one value for a list, `90%`, `5m`, `14d`. |
+| `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
-| `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `health`, `report`, `gen-token`. |
+| `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `eval`, `health`, `report`, `backup`, `restore`, `gen-token`, `install-service`. |
+| `src/monaitoring/demo.py` | `monaitoring demo`: the API and dashboard on made-up data, without detectors, clients, notifiers or models. **A new field or route that a page shows also gets a value here** (`tests/test_demo.py` opens every route). |
+| `src/monaitoring/references.py` | What the config names outside itself (files, folders, programs, extras): `check_references()` for `check-config`, `run` and Settings, and giving up root for `check-config`. A problem's `text` never holds a config value. |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. It keeps cookies only for the redirects of one call. |
 | `src/monaitoring/clients.py` | The only place that makes HTTP clients (`new_client()`, no stored cookies; a test enforces it). The app has three: `checks` (probes, `http_check`, discovery, registry check; no keep-alive, sends the monaitoring user agent), `send` (notifiers, heartbeat, pull requests) and `ai` (model provider). |
 | `src/monaitoring/redact.py`, `scrub.py` | Secrets are removed at the entrance (`Monitor.emit()`; text that does not pass it is redacted where it is made). `scrub.py` cleans rows of older versions, once per migration that sets its mark (add one when the rules find more). |
+| `src/monaitoring/listener.py`, `hosts.py` | The sockets monaitoring listens on (`server.listen`, the extra `127.0.0.1`), and which `Host` names are answered. |
 | `src/monaitoring/engine.py` | Incident engine: signals to incidents, reopen, flapping, cause folding, one incident per service. |
 | `src/monaitoring/topology.py` | Which service a container, unit, log or probe belongs to (pure, no I/O; fed by the detectors). Tests in `tests/test_topology.py` and `tests/test_engine_services.py`. |
 | `src/monaitoring/settle.py` | Settle periods: boot and NixOS rebuild watchers (pluggable `HostWatcher`), the quiet window the engine asks about, incident attribution. Tests in `tests/test_settle.py`; they point the watchers at temp dirs (the `conftest.py` autouse fixture keeps the real `/proc` and `/run/current-system` out of every other test). |
@@ -55,13 +61,16 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/memstat.py`, `memusers.py`, `oomkills.py` | Memory facts without root: swap and pressure (PSI) from `/proc`, the biggest users from cgroup v2, and kills by `systemd-oomd` and `earlyoom` in the journal. Every reader takes the folder as an argument, so tests use a fake `/proc`. |
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. `channel.py`: the rest of a failing channel and the limit around a send. `thread.py`: the one thread of a blocking sender. |
 | `src/monaitoring/notifier_ids.py` | Notifier names, the keyed fingerprint of an entry, and matching the entries of the last run to the config, so that stored messages follow their notifier (`Store.sync_notifiers`). |
-| `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `tools.py` | AI diagnosis: evidence bundle, quote check, model providers, read-only tools. |
+| `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `context_window.py`, `model_errors.py`, `tools.py`, `reach.py` | AI diagnosis: evidence bundle and what of it fits a model, quote check, model providers and their context window, read-only tools and what `http_check` and `dns_check` may reach. |
+| `src/monaitoring/evaluate.py`, `evals/` | `monaitoring eval`: one YAML file per made-up incident with its evidence and the known answer, and the plain-code scoring. It asks through `diagnosis.ask_fitted()`, like a real first diagnosis. Cases hold only made-up names and documentation addresses. Tests in `tests/test_eval.py`. |
 | `src/monaitoring/metrics.py` | Prometheus / OpenMetrics metrics on `GET /metrics` (`metrics.enabled`). A new metric goes here and into the docs catalogue (`#metrics`); labels only take config- or code-bounded values. |
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens), cached in the `image_checks` table. Tests in `tests/test_images.py`. |
 | `src/monaitoring/selfwatch.py` | monaitoring watches its own checks and loops: time limits, when one counts as broken, restarting a loop. A new detector or loop needs a name in `CANNOT`. Tests in `tests/test_selfwatch.py`. |
+| `src/monaitoring/coverage.py` | What is watched and what is not (`GET /api/coverage`, the card in Settings and the line on the overview). Only reads what the checks know: no request, process or file. Tests in `tests/test_coverage.py`. |
 | `src/monaitoring/watchdog.py` | The systemd watchdog thread (`WatchdogSec=` in the unit and the Nix module). Tests in `tests/test_watchdog.py`. |
 | `src/monaitoring/storage_alarm.py` | The alert sent without the database when it cannot be written (full disk, read-only, moved, damaged). Tests in `tests/test_store_unwritable.py`. |
+| `src/monaitoring/backup.py` | `monaitoring backup` and `restore`: the database and key files in one `.tar.gz`, the lock on the state folder, and finishing an interrupted restore. Tests in `tests/test_cli.py`. |
 | `src/monaitoring/store.py` | SQLite store; schema versioned with `PRAGMA user_version` and the `MIGRATIONS` list. |
 | `src/monaitoring/models.py` | Shared pydantic data shapes (`Signal`, `Incident`, ...). |
 | `src/monaitoring/web/` | Dashboard build output. Generated by `npm run build`, **not in git**. |
@@ -69,14 +78,19 @@ Read the relevant section before changing behaviour.
 | `frontend/tests/` | Dashboard tests (Vitest, Testing Library, jsdom). `support.tsx` runs the real routes against a fake API. |
 | `tests/` | pytest suite. `conftest.py` runs the app under a real uvicorn server. |
 | `examples/monaitoring.yaml` | The annotated example config. Doubles as the dev config. Safe unchanged: nothing that sends or probes is active (`##` explains, `#` is a setting; removing that `#` keeps the YAML valid, which `tests/test_config.py` checks). |
-| `packaging/systemd/` | Hardened units, the `OnFailure=` drop-in with its masks, sysusers file. |
-| `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml` and `start-test.sh`. |
+| `src/monaitoring/data/` | Files that the program installs: `systemd/` (hardened units, the `OnFailure=` drop-in, sysusers file; the masks are made by the code) and `monaitoring.yaml`, a link to `examples/monaitoring.yaml`, so that there is one copy. |
+| `src/monaitoring/service_install.py` | `monaitoring install-service`, the only code that writes outside of the data folder; run by a person as root, never by the service. Tests in `tests/test_service_install.py`. |
+| `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
-| `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
-| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (on `v*` tags), `website.yml` (Azure deploy). |
+| `scripts/screenshots.mjs` | Makes the pictures in `website/assets/` from the demo (see [Pictures](#pictures)). |
+| `website/` | Product website (`index.html`), docs (`docs/index.html`) and the guides (`docs/guides/index.html`, same header, footer and script as the docs; keep them in step). No build step. CI runs the `<pre id="install-...">` and `id="container-...">` blocks of the docs, and the `id="systemd-backup"`, `systemd-restore` and `container-<engine>-backup/restore/update/remove/remove-data` blocks of the guides (`.github/scripts/`). |
+| `.github/workflows/` | `ci.yml` (tests, dashboard, Nix checks and build, proxy examples, compose and image start tests, `all-green`), `nixos.yml` (the NixOS VM test), `newest.yml` (tests with the newest packages), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). See [Workflows](#workflows). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
+| `CONTRIBUTING.md` | One page for people: report a problem, ask a question, run from source, send a change. Details stay here. |
+| `.github/ISSUE_TEMPLATE/`, `.github/DISCUSSION_TEMPLATE/` | Issue forms and the links beside them; the form for a question in Discussions (its file is named after the category, `q-a`). GitHub shows an invalid form as nothing, so `tests/test_github_files.py` checks them. |
+| `.github/pull_request_template.md`, `.github/release.yml` | What a pull request is asked, and how the release page sorts pull requests by label. |
 | `SECURITY.md` | How to report a security problem and what counts as one. At most 25 lines. |
 | `.github/dependabot.yml` | Monthly updates of dependencies, see [Dependabot](#dependabot). |
 | `.gitleaksignore` | Made-up values in old commits that the search for secrets may pass, see [Secrets](#secrets). |
@@ -104,9 +118,31 @@ uv sync
 
 ## Build, run and test
 
-Run all of these before you push. CI (`.github/workflows/ci.yml`) runs the same checks on
-Python 3.12 to 3.15, builds the dashboard, builds the Nix package, and starts the compose
-file's socket proxy to check it opens no port (`.github/scripts/compose-ports.sh`).
+Run all of these before you push. CI (`.github/workflows/ci.yml`) runs them too, on
+Python 3.12 to 3.15. It also builds the dashboard, checks the NixOS module and builds the
+Nix package (not the VM test, see [Workflows](#workflows)), starts the compose file's socket
+proxy to check it opens no port (`.github/scripts/compose-ports.sh`), and runs the container
+steps of the docs with Docker and with Podman (`.github/scripts/compose-install.sh`; the
+`<pre id="container-...">` blocks are run as they are).
+
+### Workflows
+
+- `ci.yml` runs on every pull request and every push to `main`. Its last job, `all-green`,
+  fails when any other job did not succeed. **A new job in `ci.yml` goes into the `needs` of
+  `all-green`.**
+- The test job sets `UV_PYTHON`. Without it `uv run` takes the Python of `.python-version`,
+  whatever `uv sync --python` was told. To try another version here:
+  `UV_PYTHON=3.15 uv run pytest`.
+- `nixos.yml` runs the VM test on pull requests that touch the module or the program, on
+  every push to `main`, once a week and by hand. It is **not a required check**: look at it
+  when it runs.
+- `newest.yml` runs once a week and by hand: `ruff`, `mypy`, `pytest` and the dashboard with
+  the newest versions that `pyproject.toml` and `package.json` allow. Nothing is saved. The
+  page of a run lists the versions that differ from the lock files.
+- Every job has `timeout-minutes` (`tests/test_packaging.py` checks it), and every workflow
+  has `permissions: contents: read`.
+- A new push to a pull request ends the run of the push before. A run on `main` or for a tag
+  is never ended.
 
 ### Backend
 
@@ -119,10 +155,10 @@ uv run pytest tests/test_detectors.py -k dns    # a subset
 # The reverse proxy examples of the docs with the real programs (skipped without them):
 nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl -c uv run pytest tests/test_proxy_examples.py
 uv run monaitoring check-config examples/monaitoring.yaml
-MONAITORING_STATE_DIR=./state uv run monaitoring run --config examples/monaitoring.yaml
+uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state
 ```
 
-If startup fails with "pre-release version", delete `./state` (until the first release the
+If the start waits and says "pre-release version", delete `./state` (until the first release the
 schema may change without a migration).
 
 ### Dashboard
@@ -144,8 +180,8 @@ or Prettier config: **do not run Prettier** (or any formatter) over `frontend/` 
 
 ```sh
 nix build .#monaitoring -L                       # the package, dashboard included (CI runs this)
-nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident
-nix build .#checks.x86_64-linux.module-eval -L   # module evaluation only (seconds): claude-code wiring
+nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident (nixos.yml)
+nix build .#checks.x86_64-linux.module-eval -L   # no VM: claude-code wiring, config check; builds the package once (CI)
 nix flake check                                  # all checks
 ```
 
@@ -167,20 +203,23 @@ nix flake check                                  # all checks
   A new file the build needs outside those must be added to the fileset.
 - `flake.nix`, `nix/module.nix` and `nix/package.nix` are formatted with `nixfmt`
   (`nix run nixpkgs#nixfmt -- --check flake.nix nix/module.nix nix/package.nix`). Keep
-  them that way; do not reformat `nix/test.nix` wholesale.
+  them that way (CI checks it); do not reformat `nix/test.nix` wholesale.
+- CI also evaluates the VM test without running it. The test configures no Claude Code CLI
+  (`claudePackage = null`): `pkgs.claude-code` is unfree.
 
 ### Container
 
 ```sh
 podman build -t monaitoring -f Containerfile .
 DOCKER=podman packaging/container/start-test.sh monaitoring   # starts it and checks it
-podman compose -f packaging/container/compose.yaml up -d
+# compose asks for the group of the log, once, in packaging/container/.env (docs):
+sudo podman compose -f packaging/container/compose.yaml up -d
 ```
 
 The start test runs the image read-only, without capabilities or network, and calls
 `monaitoring health`, `--help`, git and journalctl in it. CI runs it on every pull request,
-and `release.yml` runs it before the image is pushed (amd64). A program the image needs
-gets a line in the script.
+and `release.yml` runs it on both platforms before anything is published. A program the image
+needs gets a line in the script.
 
 The image installs the `anthropic` and `apprise` extras. A new optional extra that should
 ship in the image must be added to both `uv sync` lines in the `Containerfile`.
@@ -190,11 +229,26 @@ ship in the image must be added to both `uv sync` lines in the `Containerfile`.
 `.github/scripts/systemd-install.sh IMAGE WHEEL` runs the commands of the docs (the
 `<pre id="install-...">` blocks of `#install-systemd` and `#onfailure`) as a normal user
 with sudo, in a container where systemd is PID 1. Only the package name is replaced by the
-wheel. It needs rootful podman, so it usually only runs in `install.yml`: on changes to the
+wheel, and `install-service` gets `--yes` (there is no terminal). The block whose last
+line is `install-service` must end with it: the question would read the lines after it. It needs rootful podman, so it usually only runs in `install.yml`: on changes to the
 files it tests, once a week and by hand. It depends on servers of others (images,
 distribution packages, `uv`), so it is **not a required check**. Keep the block ids.
 `tests/test_install_docs.py` checks the commands without a container: among others, that the
 docs, the README and the landing page name one Python for the service, one that `ci.yml` tests.
+
+### Pictures
+
+The pictures on the website and in the README are made from `monaitoring demo`. Make them
+again when a change of the dashboard shows in them, look at each one, and commit them:
+
+```sh
+cd frontend && npm ci && npm run build && cd ..
+nix shell nixpkgs#nodejs_22 nixpkgs#chromium nixpkgs#libwebp -c node scripts/screenshots.mjs
+```
+
+The script uses no npm package. It gives the demo and the browser the same fixed time, so
+two runs on one machine give the same files. It fails when a picture is over 200 KB or all
+are over 1 MB.
 
 ### Website
 
@@ -211,21 +265,60 @@ It needs the secret `AZURE_STATIC_WEB_APPS_API_TOKEN`.
 
 ## Release
 
-A `v*` tag (for example `v0.2.0`) runs `release.yml`: it builds the dashboard into the
-wheel, checks that the tag equals `uv version --short`, publishes to PyPI (trusted
-publishing), builds and signs the multi-arch image on GHCR, and builds the Nix package.
+The version is written in one place: `project.version` in `pyproject.toml`. The program reads
+it from the installed package (a source folder that is not installed says `0+unknown`), the
+Nix package reads the file, and the dashboard has no number of its own.
 
-To release, bump the version in **all** of these together, then tag:
+To release:
 
-- `pyproject.toml` (`project.version`; the Nix package reads it from here)
-- `src/monaitoring/__init__.py` (`__version__`)
-- `frontend/package.json` (`version`)
-- the README **Status** section and quick start, the docs overview status and the website
-  install tables if they say "from the
-  first tagged release" or similar
+1. In a pull request, run `uv version 0.2.0` (it changes `pyproject.toml` and `uv.lock`). A
+   test version is `0.2.0rc1`, not `0.2.0-rc1`: PyPI knows only the first form. For the first
+   release, also change "from the first tagged release" and similar in the README, the docs
+   and the landing page.
+2. Merge it. Then tag that commit of `main`: `git tag v0.2.0 && git push origin v0.2.0`.
+3. Approve the `pypi` job when GitHub asks.
 
-There is no CHANGELOG file. Describe user-visible changes in the pull request; do not
-create a changelog unless asked.
+`release.yml` then does this, and stops at the first failure:
+
+1. `check`: the tag is `v` plus the version, `uv.lock` agrees, the commit is on `main`.
+2. `tests`: all of `ci.yml`.
+3. Build, and try what was built: `wheel` and sdist, installed with `pip` in clean Python
+   containers (`try`); the `image` for amd64 and arm64, each built and started on its own
+   kind of machine; both put together in a throwaway registry (`manifest`).
+4. Publish: `pypi`, then `ghcr` (push, sign, then the other tags), then `github-release`.
+
+The image gets the tag of its version. `0.2` and `latest` are added only when no higher
+normal version has a git tag, and never for a test version (`.github/scripts/release.py`).
+
+A dry run does steps 1 to 3 and publishes nothing: start the workflow by hand
+(*Actions*, *release*, *Run workflow*). A pull request that touches the release gets one too,
+without `tests`, because `ci.yml` runs there anyway.
+
+When a job fails:
+
+- **Before `pypi` published:** nothing is public. Fix it on `main`, delete the tag
+  (`git push origin :v0.2.0; git tag -d v0.2.0`) and tag again. Delete the tag even if you
+  give the version up: a tag that stays keeps lower versions from becoming `latest`.
+- **`pypi`, `ghcr` or `github-release`, for a passing reason:** press *Re-run failed jobs*
+  (GitHub allows it for 30 days). The files of the run are still there and nothing is built
+  again. PyPI accepts a file it already has when it is exactly the same. If a half-made
+  release page is left over, delete the page (not the tag) first.
+- **After `pypi` published, and the fix needs a change in the repository:** a re-run uses the
+  old workflow. A version on PyPI cannot be replaced, so release the next one.
+
+Once, by the owner, **before the first tag**:
+
+- On pypi.org, add a *pending trusted publisher*: project `monaitoring`, this repository,
+  workflow `release.yml`, environment `pypi`. It does not reserve the name until the first
+  upload.
+- In the repository settings, create the environment `pypi` with yourself as required
+  reviewer. Without this, GitHub creates it by itself on the first run, with no approval.
+- After the first push, set the container package `monaitoring` to *public* (it starts
+  private, and `podman pull` answers "denied").
+
+There is no CHANGELOG file. The release page lists the merged pull requests, sorted by label
+(`.github/release.yml`). Describe user-visible changes in the pull request; do not create a
+changelog unless asked.
 
 ## Secrets
 
@@ -257,18 +350,20 @@ CI must be green. Then, by kind:
 
 - **Python** (`uv`): `nix/package.nix` changes only when the list of dependencies changes.
   The `nix` job can still fail: nixpkgs may be older than a new lowest version in
-  `pyproject.toml`. The range of `uv_build` there is also written in `nix/package.nix`
-  (`--replace-fail`): change both together.
+  `pyproject.toml`. A new range of `uv_build` needs nothing: `nix/package.nix` leaves it out.
 - **npm**: put the new `npmDepsHash` into `nix/package.nix`
   (`nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json`) and push it to
   Dependabot's branch.
-- **GitHub Actions**: CI does not try the new version in `release.yml` (runs on a tag only)
-  or in the deploy of `website.yml` (no secret for Dependabot). Read the release notes.
-- **Images**: the `image` job builds and starts the `Containerfile`, the `compose` job tries
-  the socket proxy. Python and Node are changed by hand, together in `Containerfile`,
+- **GitHub Actions**: every action is pinned to a full commit with the version behind it
+  (`tests/test_release.py` checks it); Dependabot changes both. A dry run of `release.yml`
+  does not try the actions of the publishing jobs, and CI does not try the deploy of
+  `website.yml` (no secret for Dependabot). Read the release notes.
+- **Images**: the `image` job builds and starts the `Containerfile` and installs it with the
+  steps of the docs, the `compose` job tries the socket proxy. Python and Node are changed by
+  hand, together in `Containerfile`,
   `ci.yml` and `flake.nix`, and so is the minor version of HAProxy (3.4 and 3.6 get fixes
   for years, 3.5 does not). Dependabot does not see the `curl` image in
-  `.github/scripts/compose-ports.sh`.
+  `.github/scripts/compose-ports.sh`, nor `podman-compose` in `ci.yml`.
 
 ## Coding conventions
 
@@ -284,6 +379,10 @@ Observed in the code; follow them.
   (`extra="ignore"`, `hide_input_in_errors=True`). **Every key has a safe default** and
   bounds (`Field(ge=..., le=...)`). Unknown keys warn instead of failing, so a rollback
   with a newer config still starts.
+- The name of a config key says how it may be written (`short_forms.py`): `_s` takes `5m`,
+  `_days` takes `14d`, `_percent` takes `90%`; end a key so only if that is what it holds. A
+  list of single words (host names, units, addresses) is marked `Words`: a text with a space
+  or a comma in it is then refused as several values.
 - Secrets never live in the config if avoidable: use a `*_file` key (`token_file`,
   `api_key_file`, `url_file`) read at use time. Secrets never appear in logs, error text,
   the database or the public API (`/api/settings` strips them). Notifier and webhook URLs
@@ -307,9 +406,13 @@ Observed in the code; follow them.
   must never crash the monitor.
 - Everything is read-only towards the host. The model never gets a shell; tools are fixed
   operations with every argument checked in code. Never add anything that acts on the host.
+  One command writes to the system, `monaitoring install-service` (`service_install.py`):
+  a person runs it once, by hand, as root. The service never imports or calls it (a test
+  checks this); keep it so.
   The `claude` CLI runs with `ISOLATION_FLAGS` (`providers.py`: no settings files, hooks,
   plugins, slash commands, CLAUDE.md or memory) in an empty working directory; keep them,
-  and re-check them with a hostile config folder when the CLI changes.
+  and re-check them with a hostile config folder when the CLI changes. No secret is ever a
+  program argument (every user of the machine can read those): a file or the environment.
   The one write, `nixos_propose_fix`, is opt-in (`nixos.pr_enabled`, for the tiers in
   `nixos.pr_tiers`), and only pushes a new branch and opens a pull/merge request for
   review; keep it that way (never the base branch, never a force push, one per incident
@@ -345,6 +448,13 @@ Observed in the code; follow them.
   `src/index.css`, so themes keep working; do not hard-code colours.
 - Data comes from `src/lib/api.ts` and `useLiveQuery` (`src/lib/live.ts`), which refetches
   on Server-Sent Events.
+- Every page works on a phone 320 px wide, in light and dark: nothing is cut off, overlaps or
+  makes the page wider. Give each grid its columns (`grid-cols-1`), put tables in `Table`
+  (`components/ui/table.tsx`), and wrap long text instead of cutting it (there is no hover).
+  The tests have no layout, so look in a real browser at 320, 360 and 390 px with long names,
+  long errors and data of the day before (times then show their date):
+  `document.documentElement.scrollWidth` must equal the screen width, and
+  short words must not break letter by letter.
 
 ### Docs and prose
 
@@ -359,6 +469,8 @@ Observed in the code; follow them.
 ### Git
 
 - Branch from `main`; open a pull request; CI must be green.
+- Give the pull request one of the labels `enhancement` (New), `bug` (Fixed) or
+  `documentation`, so the release page sorts it. Without one it is under "Other changes".
 - Commit subjects are short, imperative and say what changed
   ("Don't crash startup on unreachable container sockets or CA bundles").
 - Never commit `src/monaitoring/web/`, `state/`, `*.db`, `.venv/`, `node_modules/` or
@@ -376,6 +488,8 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Tests added or updated; `uv run pytest` passes.
 - [ ] Dashboard builds (`npm run build`) and `npm test` passes if anything in `frontend/` or
       the API changed.
+- [ ] A new field, page or route that the dashboard shows also has a value in the demo
+      (`src/monaitoring/demo.py`); new pictures if it shows in them.
 - [ ] `website/docs/index.html` describes the change: the feature section, the
       configuration reference, the API or CLI table, the troubleshooting list. A new
       section also gets an entry in the docs sidebar navigation. This is where details go.
@@ -393,9 +507,13 @@ why anything that looks relevant was skipped. The PR template
 
 ### A new or changed config key
 
-- [ ] `src/monaitoring/config.py`: field with a safe default and bounds; secrets as a
-      `*_file` key; kept out of `/api/settings` if secret.
+- [ ] `src/monaitoring/config.py`: field with a safe default and bounds (every number has a
+      lower and an upper one, `tests/test_config_limits.py` checks it); secrets as a
+      `*_file` key; kept out of `/api/settings` if secret. A key that can make another one
+      useless gets a warning in `references.py` (`windows`).
 - [ ] `tests/test_config.py`: default, validation, and the unknown-key warning still right.
+- [ ] A key that names a file, folder or program: its check in `references.py`, and its line
+      in `tests/test_references.py` (a test fails for a `Path` key without one).
 - [ ] `examples/monaitoring.yaml`: a commented example with a one-line explanation.
 - [ ] `packaging/container/config.yaml` if the container needs a different default.
 - [ ] The docs feature section and the configuration reference (`#cfg-server`, `#cfg-probes`, `#cfg-detectors`, `#cfg-discovery`, `#cfg-notify`,
@@ -409,11 +527,13 @@ why anything that looks relevant was skipped. The PR template
 - [ ] A config class in `config.py`, added to `DetectorsConfig`.
 - [ ] Wired into `Monitor` in `app.py`; switches itself off when its source is missing.
 - [ ] A name people understand in `CANNOT` in `selfwatch.py` (a test checks this).
+- [ ] An area in `coverage.py` (`AREAS`, `DETECTOR_AREAS`; a test checks this) that says when
+      it is watched and why not, and a value for it in `demo.py`.
 - [ ] Tests in `tests/test_detectors.py` (opens, clears, source missing).
 - [ ] Docs `#detectors` table and `#cfg-detectors`; landing page "Detects failures out of
       the box" card; example config line; the README **What it does** bullet if the list
       of sources there changes.
-- [ ] Host access it needs, in every install method: `packaging/systemd/*.service`
+- [ ] Host access it needs, in every install method: `src/monaitoring/data/systemd/*.service`
       (hardening, `SupplementaryGroups`), `nix/module.nix` (the shared `hardening` set,
       `extraGroups`, `path`), `packaging/container/compose.yaml` (read-only mounts) and
       the `Containerfile` (runtime packages). Keep the systemd unit and the Nix module in
@@ -429,6 +549,8 @@ why anything that looks relevant was skipped. The PR template
       (`refused=True`: the message is kept and the channel rests in a slower rhythm; never
       drop a message for one answer), 5xx and 429 are retried with `Retry-After`, and the
       URL/token never appears in logs, errors or the API.
+      The link to the dashboard comes from `click_url(self.cfg.base_url, message)`; add the
+      type to `CHANNELS` in `tests/test_public_url.py`.
 - [ ] Tests in `tests/test_notifier_integrations.py` (or `tests/test_notifiers.py` for the
       outbox): payload shape, trigger/resolve keys, error classification, no secret in errors.
 - [ ] Docs `#notifiers` (table and example), `#cfg-notify` and troubleshooting; the
@@ -437,6 +559,14 @@ why anything that looks relevant was skipped. The PR template
       example config.
 - [ ] A new Python dependency as an extra: `pyproject.toml` (then `uv lock`),
       `nix/package.nix` `optional-dependencies`, and the `Containerfile` `--extra` flags.
+
+### A change to the prompt or the evidence
+
+- [ ] Whoever changes the prompt (`diagnosis.py`) or what the evidence holds or looks like
+      (`evidence.py` and what it calls) runs `monaitoring eval` with at least one model before
+      and after, and puts both results into the pull request.
+- [ ] The cases in `evals/` still have the form of the real evidence (a new or renamed part,
+      a new line format); a change of the prompt raises `PROMPT_VERSION`.
 
 ### A new model provider or read-only tool
 
@@ -481,7 +611,8 @@ why anything that looks relevant was skipped. The PR template
       the docs `#install-nixos` options table (the README quick start only if the minimal
       setup changes).
 - [ ] Workflow changes keep `ci.yml`, `release.yml` and the docs release notes (and the
-      README **Status** / quick start) in agreement.
+      README **Status** / quick start) in agreement. Every action is pinned to a full commit.
+      `actionlint` and `zizmor .github/workflows` (both in nixpkgs) show nothing new.
 
 ### Website-only changes
 

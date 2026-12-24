@@ -395,3 +395,53 @@ async def test_apprise_sends_from_one_thread_that_does_not_hold_up_a_stop() -> N
     assert ("apprise", True) in threads
     # A thread of a pool is not a daemon: the program could not stop while it hangs.
     assert not [name for name, daemon in threads if "ThreadPoolExecutor" in name]
+
+
+# -- the end: nothing new is begun, what is on its way is waited for (issue #171) -------
+
+
+async def test_after_close_no_message_is_begun_and_a_failure_is_written_down() -> None:
+    started = asyncio.Event()
+    answer = asyncio.Event()
+    good: list[str] = []
+    tries: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "dead.test":
+            tries.append("slow")
+            started.set()
+            await answer.wait()
+            return httpx.Response(503)
+        good.append("good")
+        return httpx.Response(200)
+
+    store = Store(":memory:")
+    box = two(store, handler)
+    fill(store, box, 2, ts=None)
+    task = asyncio.create_task(box.run_forever(0.01))
+    await asyncio.wait_for(started.wait(), 10)
+    await until(lambda: len(good) == 2)
+    closing = asyncio.create_task(box.close(30))
+    await asyncio.sleep(0)
+    assert not closing.done()  # the slow channel is in the middle of a send
+    box.enqueue(opened(store, "later"))
+    answer.set()
+    await asyncio.wait_for(closing, 10)
+    assert rows(store)[0][:2] == ("pending", 1)  # the 503 is noted
+    assert await box.deliver_pending() == 0
+    assert (len(tries), len(good)) == (1, 2)
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
+async def test_close_does_not_wait_for_a_channel_that_rests() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    store = Store(":memory:")
+    box = outbox(store, [cfg("webhook", DEAD)], handler)
+    fill(store, box, 2, ts=None)
+    await box.deliver_pending()
+    async with asyncio.timeout(5):
+        await box.close(60)

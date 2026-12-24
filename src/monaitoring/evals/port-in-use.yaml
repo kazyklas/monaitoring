@@ -1,0 +1,60 @@
+title: Apache was installed and took port 80 from nginx
+incident:
+  source: systemd
+  subject: nginx.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-12T16:40:03+01:00'
+evidence:
+  signals: |
+    incident: nginx.service: unit entered failed state
+    severity: major
+    affected: nginx.service
+    2026-11-12T15:40:03+00:00 systemd:nginx.service failing unit entered failed state
+  unit_state: |
+    ## nginx.service
+    Id=nginx.service
+    Description=A high performance web server and a reverse proxy server
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/nginx.service
+    ActiveEnterTimestamp=2026-11-12T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-12T16:40:03+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/sbin/nginx -g daemon on; master_process on;']
+  unit_logs: |
+    ## nginx.service
+    2026-11-12T16:40:02+0100 myhost nginx[1540]: nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)
+    2026-11-12T16:40:02+0100 myhost nginx[1540]: nginx: [emerg] bind() to [::]:80 failed (98: Address already in use)
+    2026-11-12T16:40:03+0100 myhost nginx[1540]: nginx: [emerg] still could not bind()
+    2026-11-12T16:40:03+0100 myhost systemd[1]: nginx.service: Control process exited, code=exited, status=1/FAILURE
+    2026-11-12T16:40:03+0100 myhost systemd[1]: nginx.service: Failed with result 'exit-code'.
+    2026-11-12T16:40:03+0100 myhost systemd[1]: Failed to start nginx.service - A high performance web server and a reverse proxy server.
+  dependencies: |
+    ## nginx.service
+  host_errors: |
+    2026-11-12T16:39:12+0100 myhost apache2[1502]: AH00558: apache2: Could not reliably determine the server's fully qualified domain name, using 127.0.1.1. Set the 'ServerName' directive globally to suppress this message
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    2026-11-12T16:39:05+01:00 apt: installed apache2 (2.4.58-1ubuntu8.5); installed apache2-bin (2.4.58-1ubuntu8.5); installed phpmyadmin (4:5.2.1)
+expected:
+  cause_any: [apache, apache2, httpd]
+  cause_not: [certificate, disk, memory]
+  affected: [nginx.service]

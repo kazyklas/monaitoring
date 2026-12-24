@@ -1,0 +1,56 @@
+title: A program ends with an error and says nothing
+incident:
+  source: systemd
+  subject: report-mailer.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-25T03:00:04+01:00'
+evidence:
+  signals: |
+    incident: report-mailer.service: unit entered failed state
+    severity: major
+    affected: report-mailer.service
+    2026-11-25T02:00:04+00:00 systemd:report-mailer.service failing unit entered failed state
+  unit_state: |
+    ## report-mailer.service
+    Id=report-mailer.service
+    Description=Send the weekly report
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/report-mailer.service
+    ActiveEnterTimestamp=2026-11-25T03:00:00+01:00
+    InactiveEnterTimestamp=2026-11-25T03:00:04+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/local/bin/report-mailer']
+  unit_logs: |
+    ## report-mailer.service
+    2026-11-25T03:00:00+0100 myhost systemd[1]: Started report-mailer.service - Send the weekly report.
+    2026-11-25T03:00:04+0100 myhost systemd[1]: report-mailer.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-25T03:00:04+0100 myhost systemd[1]: report-mailer.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## report-mailer.service
+  host_errors: |
+    2026-11-25T02:12:40+0100 myhost bluetoothd[702]: Failed to set mode: Failed (0x03)
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  unknown: true
+  affected: [report-mailer.service]

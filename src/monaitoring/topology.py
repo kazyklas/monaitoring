@@ -151,6 +151,21 @@ class Topology:
             return self._probe(subject)
         return None
 
+    def published(self, services: set[str]) -> list[tuple[str, int]]:
+        """(address, port) where the containers of these services publish. A port that
+        another service's container had since is not theirs any more."""
+        out: list[tuple[str, int]] = []
+        for port, found in self._publishing.items():
+            for address in {on for on, c in found if c.service in services}:
+                there = [
+                    c
+                    for on, c in found
+                    if on == address or on in _ANY_ADDRESS or address in _ANY_ADDRESS
+                ]
+                if all(c.service in services for c in _ran_last(there)):
+                    out.append((address, port))
+        return sorted(out, key=lambda p: (p[1], p[0]))
+
     def _container(self, name: str) -> str:
         known = self._containers.get(name)
         return known.service if known is not None else f"container:{name}"
@@ -185,10 +200,13 @@ class Topology:
         if probe.unit:
             return self._unit(probe.unit)
         found = self._by_address(str(probe.url))
-        if found:
+        named = self._by_name(probe.name.lower())
+        # One that was never seen running may be an old container that nobody removed: then
+        # a name that leads somewhere is the better hint.
+        if found and (named is None or any(c.ran for c in found)):
             services = {c.service for c in found}
             return services.pop() if len(services) == 1 else None
-        return self._by_name(probe.name.lower())
+        return named
 
     def _by_address(self, url: str) -> list[_Container]:
         """The containers that answer at the address of a probe."""

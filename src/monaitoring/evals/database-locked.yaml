@@ -1,0 +1,72 @@
+title: A slow backup holds the database lock
+incident:
+  source: probe
+  subject: finance
+  severity: major
+  message: HTTP 500
+  since: '2026-11-14T02:06:12+01:00'
+  affected: [finance, finance-web.service]
+evidence:
+  signals: |
+    incident: finance: HTTP 500
+    severity: major
+    affected: finance, finance-web.service
+    2026-11-14T01:06:12+00:00 probe:finance failing HTTP 500
+    2026-11-14T01:03:40+00:00 journal:finance-web.service failing logged 'database is locked'
+  unit_state: |
+    ## finance-web.service
+    Id=finance-web.service
+    Description=Finance web app
+    LoadState=loaded
+    ActiveState=active
+    SubState=running
+    FragmentPath=/usr/lib/systemd/system/finance-web.service
+    ActiveEnterTimestamp=2026-11-13T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=success
+    ExecMainStatus=0
+    ExecMainCode=0
+    NRestarts=0
+    Restart=no
+    MainPID=702
+    Type=simple
+    ExecStart=['/usr/bin/finance-web']
+  unit_logs: |
+    ## finance-web.service
+    2026-11-14T01:55:00+0100 myhost finance-web[702]: GET /api/summary 200 41ms
+    2026-11-14T02:00:14+0100 myhost finance-web[702]: POST /api/transactions 200 88ms
+    2026-11-14T02:03:40+0100 myhost finance-web[702]: POST /api/transactions 500 5021ms
+    2026-11-14T02:05:12+0100 myhost finance-web[702]: GET /api/health 500 5011ms
+    2026-11-14T02:06:12+0100 myhost finance-web[702]: sqlite3.OperationalError: database is locked  [repeated 4x]
+    2026-11-14T02:06:12+0100 myhost finance-web[702]: GET /api/health 500 5013ms
+  dependencies: |
+    ## finance-web.service
+  host_errors: |
+    2026-11-14T02:01:30+0100 myhost finance-backup[5120]: BEGIN EXCLUSIVE; .backup to /mnt/backup/finance.db
+    2026-11-14T02:02:11+0100 myhost kernel: CIFS: VFS: \\nas.example.org has not responded in 180 seconds. Reconnecting...
+    2026-11-14T02:04:02+0100 myhost finance-backup[5120]: copied 44 of 812 MB
+    2026-11-14T02:05:58+0100 myhost smartd[655]: Device: /dev/sda [SAT], SMART Usage Attribute: 194 Temperature_Celsius changed from 112 to 111
+  probe_history: |
+    ## finance (newest first)
+    2026-11-14T01:06:12+00:00 FAIL HTTP 500 status=500 5013 ms
+    2026-11-14T01:05:12+00:00 FAIL HTTP 500 status=500 5011 ms
+    2026-11-14T01:03:00+00:00 ok status=200 47 ms
+    2026-11-14T01:00:00+00:00 ok status=200 41 ms
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 8.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 44.0% used of 116 GiB
+    disk /mnt/backup: 71.0% used of 931 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [backup, back-up, back up]
+  cause_not: [disk full, memory, certificate]
+  affected: [finance-web.service]

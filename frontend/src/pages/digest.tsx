@@ -35,7 +35,7 @@ export function DigestPage() {
           <CardContent className="flex flex-col gap-3">
             {digests.slice(0, 7).map((d) => (
               <div key={d.id} className="border-b border-border pb-2 last:border-0">
-                <div className="flex justify-between gap-2 text-sm font-medium">
+                <div className="flex flex-wrap justify-between gap-x-2 text-sm font-medium">
                   <span>{d.title}</span>
                   <span className="num text-xs text-fg-2">
                     {new Date(d.ts).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}

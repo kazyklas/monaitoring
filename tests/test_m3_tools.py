@@ -1,17 +1,27 @@
 """M3: read-only tools, tool-calling loops, the claude-code provider and its MCP endpoint."""
 
+import asyncio
+import errno
 import json
 import logging
 import os
+import socket
 import stat
+import subprocess
 import sys
+import tempfile
+import threading
+from collections.abc import Callable
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from monaitoring import diagnosis as diagnosis_module
+from monaitoring import tools as tools_module
 from monaitoring.config import (
     Config,
     EscalationConfig,
@@ -20,9 +30,18 @@ from monaitoring.config import (
     ServerConfig,
     parse_config,
 )
+from monaitoring.containers import ContainerInfo
 from monaitoring.diagnosis import Diagnoser
 from monaitoring.host import Journal, VitalsReader
-from monaitoring.models import Incident, IncidentState, Severity, utcnow
+from monaitoring.models import (
+    Incident,
+    IncidentState,
+    ServiceLink,
+    Severity,
+    Signal,
+    SignalStatus,
+    utcnow,
+)
 from monaitoring.providers import (
     SEED_HASH_FILE,
     SEED_MAX_BYTES,
@@ -33,9 +52,19 @@ from monaitoring.providers import (
     ProviderError,
     seed_credentials,
 )
+from monaitoring.reach import (
+    HEALTH_PATHS,
+    LISTED,
+    Given,
+    Machine,
+    Problem,
+    Refused,
+    http_address,
+)
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
-from monaitoring.tools import ToolBox, ToolError
+from monaitoring.tools import ToolBox, ToolError, ToolSession
+from monaitoring.topology import Topology
 
 from .conftest import live_server, raw_client
 
@@ -63,6 +92,8 @@ def toolbox(
     journal: Any = None,
     probe_urls: list[str] | None = None,
     secret: str = "hunter2-very-secret",
+    http_mode: str = "probes",
+    known_names: list[str] | None = None,
 ) -> ToolBox:
     async def names() -> list[str]:
         return ["finance.service", "nginx.service"]
@@ -83,6 +114,8 @@ def toolbox(
         vitals=VitalsReader(["/"]),
         redact=lambda: Redactor([("SECRET", secret)]),
         public_resolvers=["1.1.1.1"],
+        http_mode=http_mode,
+        known_names=lambda: known_names or [],
     )
 
 
@@ -114,7 +147,7 @@ async def test_unit_logs_clamps_window_and_lines() -> None:
     assert journal.calls[0]["lines"] <= 2000
 
 
-async def test_http_check_only_for_probe_targets_and_loopback() -> None:
+async def test_http_check_requests_watched_addresses_and_follows_no_redirect() -> None:
     seen: list[str] = []
 
     def handler(r: httpx.Request) -> httpx.Response:
@@ -122,15 +155,15 @@ async def test_http_check_only_for_probe_targets_and_loopback() -> None:
         return httpx.Response(302, headers={"location": "http://evil.example/"}, text="moved")
 
     tb = toolbox(handler)
-    out = await tb.call("http_check", {"url": "https://jf.example.org/web"})
+    out = await tb.call("http_check", {"url": "https://jf.example.org/health"})
     assert out.startswith("HTTP 302")
-    await tb.call("http_check", {"url": "http://127.0.0.1:9999/x"})
-    await tb.call("http_check", {"url": "http://localhost:1/"})
-    assert len(seen) == 3  # redirects are not followed off the allowlist
+    await tb.call("http_check", {"url": "http://localhost:8096/health#part"})
+    # The host the website is watched at is asked: [::1]:8096 may be another program.
+    assert seen == ["https://jf.example.org/health", "http://127.0.0.1:8096/health"]
     for bad in ("http://evil.example/", "file:///etc/shadow", "http://u:p@127.0.0.1/"):
         with pytest.raises(ToolError):
             await tb.call("http_check", {"url": bad})
-    assert len(seen) == 3
+    assert len(seen) == 2
 
 
 async def test_unknown_tool_and_call_budget() -> None:
@@ -328,11 +361,6 @@ async def test_claude_code_runs_headless_with_only_mcp_tools(tmp_path: Path) -> 
     args = (tmp_path / "args").read_text().split("\n")
     assert args[args.index("--tools") + 1] == ""  # no Bash, no file tools
     assert "--strict-mcp-config" in args
-    config = json.loads(args[args.index("--mcp-config") + 1])
-    server = config["mcpServers"]["monaitoring"]
-    assert server["url"] == "http://127.0.0.1:9130/internal/mcp"
-    token = server["headers"]["Authorization"].removeprefix("Bearer ")
-    assert mcp.get(token) is None  # closed after the run
     assert (tmp_path / "prompt").read_text() == "the evidence"
     # Only the login comes from the CLI's config folder: no settings files (hooks,
     # plugins, apiKeyHelper), no CLAUDE.md or memory, no slash commands. Never --bare
@@ -644,6 +672,18 @@ async def test_startup_warns_once_about_a_broken_claude_code(
     assert "claude-code (tier 1): the `claude` CLI is not installed" in caplog.text
 
 
+async def test_the_tools_address_is_answered_when_listen_is_another_address(
+    tmp_path: Path,
+) -> None:
+    """Issue #62: claude-code lost its tools when `listen` and `allowed_hosts` were set."""
+    server = ServerConfig(state_dir=tmp_path, listen="127.0.0.2", allowed_hosts=["mon.test"])
+    async with live_server(Config(server=server)) as live, raw_client() as client:
+        port = int(live.url.rsplit(":", 1)[1])
+        url = server.model_copy(update={"port": port}).local_url()
+        refused = await client.post(f"{url}/internal/mcp", json={})
+        assert refused.status_code == 401, refused.text  # past the Host check
+
+
 async def test_mcp_endpoint_serves_tools_to_a_session_token(tmp_path: Path) -> None:
     async with live_server(Config(server=ServerConfig(state_dir=tmp_path))) as live:
         m = live.monitor
@@ -695,6 +735,246 @@ async def test_mcp_endpoint_serves_tools_to_a_session_token(tmp_path: Path) -> N
                 await c.post(url, headers=h, json={"jsonrpc": "2.0", "id": 4, "method": "ping"})
             ).status_code == 401
             assert (await c.get(url)).status_code == 405
+
+
+# -- the files of one run (issue #75) ---------------------------------------------------
+
+# Writes down what a run sees, then does what the prompt says: ok, error, hang or wait.
+_SPY = """
+import json, os, stat, subprocess, sys, time
+from pathlib import Path
+
+here = Path(__file__).parent
+prompt = sys.stdin.read()
+args = sys.argv[1:]
+seen = {"cmdline": Path("/proc/self/cmdline").read_bytes().decode(), "pid": os.getpid()}
+for option in ("--mcp-config", "--system-prompt-file"):
+    if option in args:
+        path = Path(args[args.index(option) + 1])
+        seen[option] = {
+            "path": str(path),
+            "text": path.read_text(),
+            "mode": stat.S_IMODE(path.stat().st_mode),
+            "folder_mode": stat.S_IMODE(path.parent.stat().st_mode),
+        }
+if prompt == "hang":  # like a wrapper script: a child of its own holds the pipes
+    seen["child"] = subprocess.Popen(["sleep", "60"]).pid
+part = here / f"part-{os.getpid()}"  # of its own: two runs can be here at the same time
+part.write_text(json.dumps(seen))
+part.rename(here / f"seen-{prompt}")
+if prompt == "error":
+    sys.exit(3)
+if prompt == "hang":
+    time.sleep(60)
+if prompt.startswith("wait"):
+    while not (here / f"go-{prompt}").exists():
+        time.sleep(0.01)
+print(json.dumps({"type": "result", "result": "{}", "is_error": False}))
+"""
+
+
+def _spy(tmp_path: Path, state_dir: Path, **cfg: Any) -> ClaudeCodeProvider:
+    (tmp_path / "spy.py").write_text(_SPY)
+    script = tmp_path / "claude"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tmp_path}/spy.py" "$@"\n')
+    script.chmod(0o700)
+    return ClaudeCodeProvider(
+        ModelConfig(provider="claude-code", command=str(script), **cfg),
+        ServerConfig(state_dir=state_dir),
+        McpSessions(),
+    )
+
+
+def _run_with_tools(p: ClaudeCodeProvider, prompt: str) -> "asyncio.Task[Completion]":
+    return asyncio.create_task(
+        p.complete(
+            f"SYSTEM PROMPT for {prompt}",
+            [{"role": "user", "content": prompt}],
+            json_output=True,
+            tools=toolbox().session(3),
+        )
+    )
+
+
+async def _seen(tmp_path: Path, prompt: str) -> dict[str, Any]:
+    path = tmp_path / f"seen-{prompt}"
+    async with asyncio.timeout(60):
+        while not path.exists():  # noqa: ASYNC110 (another process writes it)
+            await asyncio.sleep(0.01)
+    return json.loads(path.read_text())
+
+
+def _has_ended(pid: int) -> bool:
+    try:  # a zombie has ended; only its new parent has not collected it yet
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+async def _is_gone(pid: int) -> None:
+    async with asyncio.timeout(30):
+        while not _has_ended(pid):  # noqa: ASYNC110 (another process)
+            await asyncio.sleep(0.01)
+
+
+def _text_of(path: str) -> str:
+    return Path(path).read_text()
+
+
+def _token_of(seen: dict[str, Any]) -> str:
+    server = json.loads(seen["--mcp-config"]["text"])["mcpServers"]["monaitoring"]
+    assert server["url"] == "http://127.0.0.1:9130/internal/mcp"
+    return server["headers"]["Authorization"].removeprefix("Bearer ")
+
+
+def _run_folders(state_dir: Path) -> list[Path]:
+    return list((state_dir / "claude-run").iterdir())
+
+
+async def test_claude_code_gets_the_key_and_the_system_prompt_in_private_files(
+    tmp_path: Path,
+) -> None:
+    p = _spy(tmp_path, tmp_path)
+    task = _run_with_tools(p, "wait")
+    seen = await _seen(tmp_path, "wait")
+    token = _token_of(seen)
+    assert p.mcp.get(token) is not None
+    assert token not in seen["cmdline"] and "Bearer" not in seen["cmdline"]
+    assert "SYSTEM PROMPT" not in seen["cmdline"]
+    assert seen["--system-prompt-file"]["text"] == "SYSTEM PROMPT for wait"
+    for option in ("--mcp-config", "--system-prompt-file"):
+        file = seen[option]
+        assert (file["mode"], file["folder_mode"]) == (0o600, 0o700)
+        assert Path(file["path"]).parent.parent == tmp_path / "claude-run"
+    assert stat.S_IMODE((tmp_path / "claude-run").stat().st_mode) == 0o700
+    assert list((tmp_path / "claude-cwd").iterdir()) == []
+    (tmp_path / "go-wait").touch()
+    await task
+    assert _run_folders(tmp_path) == []
+    assert p.mcp.get(token) is None
+
+
+@pytest.mark.parametrize("prompt", ["error", "hang"])
+async def test_claude_code_removes_the_files_after_a_failed_run(
+    tmp_path: Path, prompt: str
+) -> None:
+    p = _spy(tmp_path, tmp_path, timeout_s=10)  # "hang" runs into it
+    task = _run_with_tools(p, prompt)
+    seen = await _seen(tmp_path, prompt)
+    async with asyncio.timeout(30):  # not for as long as the child holds the pipes
+        with pytest.raises(ProviderError, match="exit status 3|timed out"):
+            await task
+    assert _run_folders(tmp_path) == []
+    assert p.mcp.get(_token_of(seen)) is None
+    await _is_gone(seen["pid"])
+    if "child" in seen:
+        await _is_gone(seen["child"])
+
+
+async def test_a_cancelled_claude_code_run_ends_the_program(tmp_path: Path) -> None:
+    p = _spy(tmp_path, tmp_path)
+    task = _run_with_tools(p, "hang")
+    seen = await _seen(tmp_path, "hang")
+    task.cancel()
+    async with asyncio.timeout(30):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    await _is_gone(seen["pid"])
+    await _is_gone(seen["child"])
+    assert _run_folders(tmp_path) == []
+    assert p.mcp.get(_token_of(seen)) is None
+
+
+async def test_two_claude_code_runs_do_not_disturb_each_other(tmp_path: Path) -> None:
+    p = _spy(tmp_path, tmp_path)
+    one, two = _run_with_tools(p, "wait1"), _run_with_tools(p, "wait2")
+    first, second = await _seen(tmp_path, "wait1"), await _seen(tmp_path, "wait2")
+    assert first["--mcp-config"]["path"] != second["--mcp-config"]["path"]
+    (tmp_path / "go-wait1").touch()
+    await one
+    assert _text_of(second["--system-prompt-file"]["path"]) == "SYSTEM PROMPT for wait2"
+    assert p.mcp.get(_token_of(second)) is not None
+    (tmp_path / "go-wait2").touch()
+    await two
+    assert _run_folders(tmp_path) == []
+
+
+async def test_claude_code_files_work_with_a_relative_state_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "state").mkdir()
+    monkeypatch.chdir(tmp_path)  # the CLI runs in another folder than monaitoring
+    await _run_with_tools(_spy(tmp_path, Path("state")), "ok")
+    assert _run_folders(tmp_path / "state") == []
+
+
+async def test_claude_code_files_go_to_the_temporary_folder_without_a_state_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    p = _spy(tmp_path, tmp_path / "missing")
+    await _run_with_tools(p, "ok")
+    seen = await _seen(tmp_path, "ok")
+    folder = Path(seen["--mcp-config"]["path"]).parent
+    assert folder.parent == tmp_path / "tmp"
+    assert seen["--mcp-config"]["folder_mode"] == 0o700
+    assert not folder.exists() and not (tmp_path / "missing").exists()
+
+
+async def test_claude_code_says_when_it_cannot_write_the_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*args: Any, **kwargs: Any) -> str:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    p = _spy(tmp_path, tmp_path)
+    monkeypatch.setattr(tempfile, "mkdtemp", full)
+    task = _run_with_tools(p, "ok")
+    with pytest.raises(ProviderError, match="cannot write the files.*No space left") as failed:
+        await task
+    assert "SYSTEM PROMPT" not in str(failed.value) and "Bearer" not in str(failed.value)
+    assert not (tmp_path / "seen-ok").exists()  # the program was not started
+    assert p.mcp._by_token == {}
+
+
+async def test_leftover_files_of_a_killed_monitor_are_removed_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tmp").mkdir()
+    state = tmp_path / "state"
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    # A run that could not use the state dir (not there yet), and was never cleaned up.
+    mine = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code"), ServerConfig(state_dir=state), McpSessions()
+    )._run_files("s", None)
+    state.mkdir()
+    other = ClaudeCodeProvider(
+        ModelConfig(provider="claude-code"),
+        ServerConfig(state_dir=tmp_path / "elsewhere"),
+        McpSessions(),
+    )._run_files("s", None)
+    old = state / "claude-run" / "old"
+    old.mkdir(parents=True)
+    (old / "mcp.json").write_text("{}")
+    assert mine.parent == tmp_path / "tmp"
+    async with live_server(Config(server=ServerConfig(state_dir=state))):
+        assert not (state / "claude-run").exists()
+        assert not mine.exists()
+        assert other.exists()  # another monaitoring's run may be going on
+
+
+def test_no_temporary_folder_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Our container with Docker has none: that is no reason for a warning at every start."""
+
+    def none() -> str:
+        raise FileNotFoundError(errno.ENOENT, "No usable temporary directory found")
+
+    monkeypatch.setattr(tempfile, "gettempdir", none)
+    ClaudeCodeProvider.remove_leftovers(tmp_path)
+    assert caplog.records == []
 
 
 @pytest.mark.skipif(not os.environ.get("MONAITORING_LIVE_CLAUDE"), reason="spends model budget")
@@ -766,3 +1046,673 @@ async def test_the_lines_of_one_message_stay_together(tmp_path: Path) -> None:
     got = await journal.read(since=utcnow(), grep="more")
     assert got == "\n".join(rows).splitlines()
     assert await journal.read(since=utcnow()) == got
+
+
+# -- what the AI may reach: http_check (#77) ---------------------------------------------
+
+WATCHED = [
+    "http://127.0.0.1:8096/app/status?key=kkkk",
+    "https://jf.example.org/",
+    "http://[2001:db8::5]:8080/x",
+    "http://192.0.2.10/",
+]
+HERE = Machine.of(9130, ["myhost", "192.0.2.99"], ["192.0.2.2", "2001:db8::2"])
+
+
+def asked(url: str, *, loopback: bool = False, problem: Problem | None = None) -> str:
+    return http_address(
+        url, loopback=loopback, watched=WATCHED, problem=problem or Problem(), machine=HERE
+    )
+
+
+@pytest.mark.parametrize(
+    "url,requested",
+    [
+        ("http://127.0.0.1:8096/app/status?key=kkkk", None),
+        ("http://127.0.0.1:8096/app/status", None),
+        ("http://127.0.0.1:8096/", None),
+        ("http://127.0.0.1:8096", "http://127.0.0.1:8096/"),
+        *[(f"http://127.0.0.1:8096{path}", None) for path in HEALTH_PATHS],
+        ("http://localhost:8096/health", "http://127.0.0.1:8096/health"),
+        ("http://[::1]:8096/health", "http://127.0.0.1:8096/health"),
+        ("HTTP://LocalHost.:8096/health", "http://127.0.0.1:8096/health"),
+        ("https://JF.Example.ORG.:443/ping", "https://jf.example.org/ping"),
+        ("http://192.0.2.10:80/status#x", "http://192.0.2.10/status"),
+        ("http://[2001:db8:0::5]:8080/x", "http://[2001:db8::5]:8080/x"),
+        ("http://[2001:DB8::5]:8080/livez", "http://[2001:db8::5]:8080/livez"),
+    ],
+)
+def test_addresses_of_a_watched_website(url: str, requested: str | None) -> None:
+    assert asked(url) == (requested or url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # another port, scheme or host
+        "http://127.0.0.1:2019/",
+        "http://127.0.0.1:2019/config/",
+        "https://127.0.0.1:8096/health",
+        "http://jf.example.org/",
+        "https://jf.example.org:8443/",
+        "https://evil.example.org/",
+        "http://127.0.0.2:8096/health",
+        "http://[2001:db8::6]:8080/x",
+        # another path or query
+        "http://127.0.0.1:8096/admin",
+        "http://127.0.0.1:8096/health?x=1",
+        "http://127.0.0.1:8096/app/status?key=other",
+        "http://127.0.0.1:8096/health/",
+        "http://127.0.0.1:8096/health/../admin",
+        "http://127.0.0.1:8096/%68ealth",
+        "http://127.0.0.1:8096//health",
+        # not plain
+        "http://127.0.0.1:8096\\health",
+        "http://127.0.0.1:8096/a b",
+        "http://127.0.0.1:8096/hea\tlth",
+        "http://127.0.0.1:8096/health\r\nHost: x",
+        "http://127.0.0.1:8096/h\u00e9",
+        "http://user@127.0.0.1:8096/health",
+        "http://127.0.0.1%2e:8096/health",
+        "http://127.1:8096/health",
+        "http://0x7f000001:8096/health",
+        "http://2130706433:8096/health",
+        "http://127.0.0.01:8096/health",
+        "http://[::ffff:127.0.0.1]:8096/health",
+        "http://[127.0.0.1]:8096/health",
+        "http://[::1%25lo]:8096/health",
+        "http://jf..example.org/",
+        "http://127.0.0.1:99999/",
+        "http://127.0.0.1:0/",
+        "ftp://jf.example.org/",
+        "//jf.example.org/",
+        "",
+    ],
+)
+def test_addresses_that_are_refused(url: str) -> None:
+    with pytest.raises(Refused):
+        asked(url)
+
+
+OWN_SPELLINGS = [
+    "localhost",
+    "LOCALHOST",
+    "localhost.",
+    "api.localhost",
+    "ip6-localhost",
+    "127.0.0.1",
+    "127.0.0.2",
+    "127.1",
+    "0.0.0.0",
+    "0",
+    "0x7f000001",
+    "2130706433",
+    "0177.0.0.1",
+    "[::1]",
+    "[::]",
+    "[0:0:0:0:0:0:0:1]",
+    "[::ffff:127.0.0.1]",
+    "[::ffff:192.0.2.2]",
+    "192.0.2.2",
+    "[2001:db8::2]",
+    "myhost",
+    "MyHost.",
+]
+
+
+@pytest.mark.parametrize("host", OWN_SPELLINGS)
+@pytest.mark.parametrize("loopback", [False, True])
+def test_never_monaitoring_itself(host: str, loopback: bool) -> None:
+    url = f"http://{host}:9130/api/health"
+    # Also not when a probe watches it.
+    with pytest.raises(Refused, match="monaitoring itself"):
+        http_address(url, loopback=loopback, watched=[url], problem=Problem(), machine=HERE)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:2019/config/?a=b",
+        "http://localhost:1/",
+        "http://[::1]:8000/any/path",
+        "http://127.0.0.2:8/",
+    ],
+)
+def test_loopback_mode_opens_every_port_and_path_on_loopback(url: str) -> None:
+    assert asked(url, loopback=True) == url
+    with pytest.raises(Refused):
+        asked(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://jf.example.org/",
+        "https://jf.example.org/any",
+        "https://jf.example.org/?q=data",
+        "http://192.0.2.2:80/",  # this machine, but not loopback
+        "http://0.0.0.0:80/",
+        "http://127.1/",
+        "http://app.localhost/x",  # a DNS server may be asked for this name
+    ],
+)
+def test_loopback_mode_does_not_open_other_hosts(url: str) -> None:
+    with pytest.raises(Refused):
+        asked(url, loopback=True)
+
+
+def test_ports_and_proxy_upstreams_of_the_problem() -> None:
+    problem = Problem(
+        ports=(
+            ("0.0.0.0", 8001),
+            ("::", 8002),
+            ("", 8003),
+            ("127.0.0.1", 8004),
+            ("::1", 8005),
+            ("192.0.2.2", 8006),
+        ),
+        upstreams=("127.0.0.1:8007", "None:8008", "::1:8009", "app:8010"),
+    )
+    for url, requested in [
+        ("http://127.0.0.1:8001/health", None),
+        ("https://localhost:8001/", "https://127.0.0.1:8001/"),
+        ("http://192.0.2.2:8001/", None),
+        ("http://[::1]:8002/ping", None),
+        ("http://localhost:8002/ping", "http://[::1]:8002/ping"),
+        ("http://[::1]:8003/", None),
+        ("http://127.0.0.1:8003/", None),
+        ("http://localhost:8004/", "http://127.0.0.1:8004/"),
+        ("http://127.0.0.1:8005/", "http://[::1]:8005/"),
+        ("http://192.0.2.2:8006/", None),
+        ("http://127.0.0.1:8007/healthz", None),
+        ("http://127.0.0.1:8008/", None),
+        ("http://[::1]:8009/", None),
+        ("http://app:8010/", None),
+    ]:
+        assert asked(url, problem=problem) == (requested or url), url
+    for url in (
+        "http://127.0.0.1:8001/admin",
+        "http://127.0.0.1:8001/health?x=1",
+        "http://127.0.0.1:8006/",  # published on another address only
+        "http://192.0.2.2:8004/",
+        "http://192.0.2.99:8001/",  # a name the dashboard answers to, not an address of ours
+        "http://127.0.0.1:8011/",
+    ):
+        with pytest.raises(Refused):
+            asked(url, problem=problem)
+
+
+def test_a_refusal_names_the_allowed_addresses() -> None:
+    watched = [f"http://127.0.0.1:{8000 + n}/s?key=kkkk" for n in range(30)]
+    watched.append("http://127.0.0.1:9130/")
+    problem = Problem(probe_urls=(watched[29],), ports=(("0.0.0.0", 7000),))
+    with pytest.raises(Refused) as refused:
+        http_address(
+            "http://127.0.0.1:1/",
+            loopback=False,
+            watched=watched,
+            problem=problem,
+            machine=HERE,
+        )
+    listed = str(refused.value).partition("Allowed: ")[2].split(", ")
+    assert len(listed) == LISTED
+    assert listed[:3] == [
+        "http://127.0.0.1:8029/s",
+        "http://127.0.0.1:7000/",
+        "http://127.0.0.1:8000/s",
+    ]
+    assert "kkkk" not in str(refused.value) and "9130" not in str(refused.value)
+
+
+async def test_http_check_modes(tmp_path: Path) -> None:
+    off = toolbox(http_mode="off")
+    assert "http_check" not in [t.name for t in off.specs()]
+    with pytest.raises(ToolError, match="unknown tool"):
+        await off.call("http_check", {"url": "http://127.0.0.1:8096/health"})
+
+    d = Diagnoser(Config(server=ServerConfig(state_dir=tmp_path)), Store(":memory:"), None)
+    for chat in (False, True):
+        assert "HTTP" not in d.tools_prompt(off.session(1), chat=chat)
+        assert "HTTP" in d.tools_prompt(toolbox().session(1), chat=chat)
+
+    loopback = toolbox(http_mode="loopback")
+    assert (await loopback.call("http_check", {"url": "http://127.0.0.1:1/x"})).startswith("HTTP")
+    described = {t.name: t.description for t in loopback.specs()}
+    assert "loopback" in described["http_check"]
+    assert "loopback" not in {t.name: t.description for t in toolbox().specs()}["http_check"]
+
+
+async def test_a_refusal_is_redacted() -> None:
+    tb = toolbox(probe_urls=["http://127.0.0.1:8096/push/hunter2-very-secret"])
+    text, ok = await tb.session(5).call("http_check", {"url": "http://127.0.0.1:1/"})
+    assert not ok and "/push/«redacted:" in text and "hunter2" not in text
+
+
+async def test_the_ports_and_websites_of_an_incident(tmp_path: Path) -> None:
+    cfg = parse_config(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "probes": [
+                {"name": "site", "url": "https://jf.example.org/", "container": "media"},
+                {"name": "other", "url": "https://other.example.org/", "container": "db"},
+            ],
+        }
+    )
+    async with live_server(cfg) as live:
+        m = live.monitor
+
+        def box(name: str, port: int) -> ContainerInfo:
+            return ContainerInfo(name, name, "i", "running", "Up", None, ports=(("", port),))
+
+        m.topology.saw_containers([box("media", 8096), box("db", 5432)])
+        m.discovery.links = {
+            "127.0.0.1:8500": [ServiceLink(url="https://jf.example.org/", source="caddy")],
+            "127.0.0.1:8600": [ServiceLink(url="https://other.example.org/", source="caddy")],
+        }
+        await m.emit(
+            Signal(source="container", subject="media", status=SignalStatus.FAILING, message="x")
+        )
+        (incident,) = m.store.list_incidents()
+        problem = m.problem_reach(incident.id)
+        assert problem.ports == (("", 8096),)
+        assert problem.probe_urls == ("https://jf.example.org/",)
+        assert problem.upstreams == ("127.0.0.1:8500",)
+
+        session = m.toolbox.session(5, incident_id=incident.id)
+        refused, ok = await session.call("http_check", {"url": "http://127.0.0.1:5432/"})
+        assert not ok
+        listed = refused.partition("Allowed: ")[2].split(", ")
+        assert listed[:3] == [
+            "https://jf.example.org/",
+            "http://127.0.0.1:8096/",
+            "http://127.0.0.1:8500/",
+        ]
+
+
+def test_a_port_that_another_service_took_over_is_not_the_problems() -> None:
+    topology = Topology(lambda: [], lambda: [], "myhost")
+
+    def box(name: str, state: str) -> ContainerInfo:
+        ports = (("0.0.0.0", 80),)
+        return ContainerInfo(name, name, "i", state, "", None, ports=ports)
+
+    topology.saw_containers([box("old", "running")])
+    assert topology.published({"container:old"}) == [("0.0.0.0", 80)]
+    topology.saw_containers([box("old", "exited")])
+    assert topology.published({"container:old"}) == [("0.0.0.0", 80)]
+    topology.saw_containers([box("old", "exited"), box("new", "running")])
+    assert topology.published({"container:old"}) == []
+    assert topology.published({"container:new"}) == [("0.0.0.0", 80)]
+
+
+# -- what the AI may reach: dns_check (#181) ---------------------------------------------
+
+
+def _fake_resolvers(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    asked: list[str] = []
+
+    async def resolve(name: str) -> str | None:
+        asked.append(name)
+        return None
+
+    monkeypatch.setattr(tools_module, "SystemResolver", lambda: resolve)
+    monkeypatch.setattr(tools_module, "make_resolver", lambda servers: resolve)
+    return asked
+
+
+async def _lookup(session: ToolSession, name: str) -> bool:
+    text, ok = await session.call("dns_check", {"hostname": name})
+    assert ok or text.startswith("error: not looked up"), text
+    return ok
+
+
+async def test_dns_check_looks_up_what_monaitoring_watches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _fake_resolvers(monkeypatch)
+    session = toolbox(known_names=["ntfy.test"]).session(9)
+    assert await _lookup(session, "JF.example.org.")  # a probe's host
+    assert await _lookup(session, "ntfy.test")
+    # Lower case reaches the resolvers: capitals chosen by a model could carry data.
+    assert set(asked) == {"jf.example.org", "ntfy.test"}
+
+
+async def test_dns_check_refuses_without_asking_and_lists_no_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _fake_resolvers(monkeypatch)
+    tb = toolbox(known_names=["hooks.ntfy.test"])
+    with pytest.raises(ToolError) as refused:
+        await tb.call("dns_check", {"hostname": "c2VjcmV0.attacker.test"})
+    assert not asked
+    assert "ntfy" not in str(refused.value) and "example.org" not in str(refused.value)
+
+
+async def test_dns_check_takes_whole_names_from_what_was_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_resolvers(monkeypatch)
+    session = toolbox().session(30)
+    session.given.sent("cannot reach A.B.Example.net. retry user@mail.test:25 srv_x.lan-2\n")
+    for name in ("a.b.example.net", "A.B.EXAMPLE.NET.", "mail.test"):
+        assert await _lookup(session, name), name
+    for name in ("b.example.net", "x.a.b.example.net", "a.b.example", "srv", "x.lan-2"):
+        assert not await _lookup(session, name), name
+
+
+def test_half_of_a_cut_line_is_no_name() -> None:
+    given = Given()
+    given.sent("connect to very.long.exa…le.attacker.test failed")
+    assert "very.long.exa" not in given and "le.attacker.test" not in given
+
+
+async def test_dns_check_takes_names_from_an_earlier_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_resolvers(monkeypatch)
+    journal = FakeJournal(["myhost app[1]: upstream db.internal.test refused"])
+    session = toolbox(journal=journal).session(9)
+    assert not await _lookup(session, "other.internal.test")
+    await session.call("unit_logs", {"unit": "nginx.service"})
+    assert await _lookup(session, "db.internal.test")
+
+
+class EchoJournal(FakeJournal):
+    async def read(self, **kw: Any) -> list[str]:
+        return [f"myhost app[1]: nothing found for {kw['grep'] or 'x'}"]
+
+
+async def test_dns_check_an_echo_is_not_a_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _fake_resolvers(monkeypatch)
+    session = toolbox(journal=EchoJournal([])).session(20)
+    # A refusal repeats the name; asking twice does not open the door.
+    assert not await _lookup(session, "abc.attacker.test")
+    text, ok = await session.call("container_info", {"name": "abc.attacker.test"})
+    assert not ok
+    assert not await _lookup(session, "abc.attacker.test")
+    # Nor does searching for it first, however the result words it, or later in another way.
+    out, ok = await session.call("search_logs", {"pattern": "abc.attacker.test"})
+    assert ok and "abc.attacker.test" in out
+    assert not await _lookup(session, "abc.attacker.test")
+    await session.call("search_logs", {"pattern": "def.attacker.test|q"})
+    await session.call("search_logs", {"pattern": "x"})
+    assert not await _lookup(session, "def.attacker.test")
+    assert not asked
+
+
+async def test_dns_check_a_name_that_was_given_stays_after_a_search_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_resolvers(monkeypatch)
+    session = toolbox(journal=EchoJournal([])).session(9)
+    session.given.sent("upstream db.internal.test refused")
+    await session.call("search_logs", {"pattern": "db.internal.test"})
+    assert await _lookup(session, "db.internal.test")
+
+
+async def test_the_words_of_a_proposed_fix_are_not_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_resolvers(monkeypatch)
+    tb = toolbox()
+    real = tb.call
+
+    async def call(name: str, args: dict[str, Any], **kw: Any) -> str:
+        if name == "nixos_propose_fix":
+            return "opened: https://forge.attacker.test/pr/1"
+        return await real(name, args, **kw)
+
+    monkeypatch.setattr(tb, "call", call)
+    session = tb.session(9)
+    await session.call("nixos_propose_fix", {})
+    assert not await _lookup(session, "forge.attacker.test")
+
+
+class Asks:
+    """A model that looks up names and remembers which it got."""
+
+    name = "anthropic"
+    model = "fake"
+
+    def __init__(self, *names: str) -> None:
+        self.names = names
+        self.got: dict[str, bool] = {}
+        self.sent = ""
+
+    async def complete(
+        self, system: str, messages: list[dict[str, str]], *, json_output: bool, tools: Any = None
+    ) -> Completion:
+        self.sent = json.dumps(messages)
+        for name in self.names:
+            self.got[name] = await _lookup(tools, name)
+        return Completion('{"summary": "see model.attacker.test"}', 1)
+
+
+def _with_a_model(state_dir: Path) -> Config:
+    return Config(
+        server=ServerConfig(state_dir=state_dir),
+        models=ModelsConfig(escalation=EscalationConfig(provider="anthropic")),
+    )
+
+
+def _with_incident(store: Store) -> Incident:
+    now = utcnow()
+    store._conn.execute(
+        "INSERT INTO incidents(id, fingerprint, title, severity, state, opened_at, down_since,"
+        " last_signal_at) VALUES (1,'f','t','major','open',?,?,?)",
+        (now.isoformat(), now.isoformat(), now.isoformat()),
+    )
+    return store.get_incident(1, now)
+
+
+async def test_dns_check_what_the_model_wrote_is_not_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_resolvers(monkeypatch)
+    store = Store(":memory:")
+    cfg = _with_a_model(tmp_path)
+    incident = _with_incident(store)
+    now = utcnow()
+    store.save_evidence(1, {"signals": "cannot resolve evidence.test"}, now)
+    names = ("evidence.test", "model.attacker.test", "earlier.attacker.test", "typed.test")
+    model = Asks(*names)
+    d = Diagnoser(cfg, store, None, model, toolbox=toolbox())  # type: ignore[arg-type]
+    await d.diagnose(incident, store.evidence_for(1), 2, now)  # its summary names a host
+    store.add_message(1, "user", "is typed.test up?", now)
+    store.add_message(1, "assistant", "look at earlier.attacker.test", now)
+    store.add_message(1, "user", "and now?", now)
+    await d.answer(incident, "and now?")
+    assert "model.attacker.test" in model.sent and "earlier.attacker.test" in model.sent
+    assert model.got == {
+        "evidence.test": True,
+        "model.attacker.test": False,
+        "earlier.attacker.test": False,
+        "typed.test": True,
+    }
+
+
+async def test_dns_check_what_was_cut_away_is_not_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_resolvers(monkeypatch)
+    monkeypatch.setattr(diagnosis_module, "PAID_EVIDENCE_TOKENS", 500)
+    store = Store(":memory:")
+    cfg = _with_a_model(tmp_path)
+    incident = _with_incident(store)
+    history = "\n".join(["first.test", *(f"line {n}" for n in range(2000)), "last.test"])
+    model = Asks("first.test", "last.test")
+    d = Diagnoser(cfg, store, None, model, toolbox=toolbox())  # type: ignore[arg-type]
+    await d.diagnose(incident, {"history": history}, 2, utcnow())
+    assert "last.test" not in model.sent
+    assert model.got == {"first.test": True, "last.test": False}
+
+
+def test_dns_check_knows_the_names_of_the_setup(tmp_path: Path) -> None:
+    hook = tmp_path / "hook"
+    hook.write_text("https://hooks.from-file.test/x/y\n")
+    cfg = parse_config(
+        {
+            "server": {"state_dir": str(tmp_path), "public_url": "https://dash.test"},
+            "detectors": {"dns": {"names": ["name.test"]}},
+            "models": {
+                "default": {"url": "http://model.test:11434/v1"},
+                "escalation": {"provider": "anthropic"},
+            },
+            "notify": [
+                {"type": "ntfy", "url": "https://ntfy.test/topic-of-its-own"},
+                {"type": "slack", "url_file": str(hook)},
+                {"type": "pagerduty", "token": "t" * 32},
+                {
+                    "type": "email",
+                    "smtp_host": "mail.test",
+                    "from_address": "a@b.test",
+                    "to": ["c@d.test"],
+                },
+            ],
+        }
+    )
+
+    async def names() -> set[str]:
+        async with live_server(cfg) as live:
+            return set(live.monitor.known_names())
+
+    assert asyncio.run(names()) == {
+        "dash.test",
+        "name.test",
+        "model.test",
+        "api.anthropic.com",
+        "ntfy.test",
+        "hooks.from-file.test",
+        "events.pagerduty.com",
+        "mail.test",
+    }
+
+
+# -- claude-code and the real program ----------------------------------------------------
+
+
+async def test_the_claude_code_tools_have_the_same_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _fake_resolvers(monkeypatch)
+    async with live_server(Config(server=ServerConfig(state_dir=tmp_path))) as live:
+        session = live.monitor.toolbox.session(5)
+        h = {"Authorization": f"Bearer {live.monitor.mcp.open(session)}"}
+        async with raw_client() as c:
+            for name, args, why in (
+                ("http_check", {"url": "http://127.0.0.1:2019/config/"}, "not allowed"),
+                ("dns_check", {"hostname": "abc.attacker.test"}, "not looked up"),
+                ("dns_check", {"hostname": "abc.attacker.test"}, "not looked up"),
+            ):
+                reply = await c.post(
+                    f"{live.url}/internal/mcp",
+                    headers=h,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": name, "arguments": args},
+                    },
+                )
+                result = reply.json()["result"]
+                assert result["isError"] and why in result["content"][0]["text"]
+    assert not asked
+
+
+class _Web:
+    """A web server in threads, on a free port of loopback."""
+
+    def __init__(self, answer: Callable[[str, bytes], tuple[int, str]]) -> None:
+        self.paths: list[str] = []
+        web = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self._reply(b"")
+
+            def do_POST(self) -> None:
+                self._reply(self.rfile.read(int(self.headers["content-length"])))
+
+            def _reply(self, body: bytes) -> None:
+                web.paths.append(self.path)
+                status, text = answer(self.path, body)
+                self.send_response(status)
+                self.send_header("content-length", str(len(text.encode())))
+                self.end_headers()
+                self.wfile.write(text.encode())
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def __enter__(self) -> "_Web":
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_the_running_program_opens_only_what_it_watches(tmp_path: Path) -> None:
+    got: list[str] = []
+    done = threading.Event()
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def model(path: str, body: bytes) -> tuple[int, str]:
+        if not path.endswith("/chat/completions"):
+            return 404, ""
+        messages = json.loads(body)["messages"]
+        results = [m["content"] for m in messages if m["role"] == "tool"]
+        if len(results) < len(calls):
+            return 200, json.dumps(_tool_reply(*calls[len(results)]))
+        got[:] = results
+        done.set()
+        return 200, json.dumps({"choices": [{"message": {"content": "{}"}}]})
+
+    with (
+        _Web(lambda path, body: (500, "watched: broken")) as watched,
+        _Web(lambda path, body: (200, "private admin page")) as unwatched,
+        _Web(model) as llm,
+    ):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        calls += [
+            ("http_check", {"url": f"{watched.url}/health"}),
+            ("http_check", {"url": f"{unwatched.url}/"}),
+            ("http_check", {"url": f"http://127.1:{port}/api/health"}),
+            ("dns_check", {"hostname": "c2VjcmV0.attacker.test"}),
+        ]
+        off = ("systemd", "resources", "pressure", "tls", "network", "journal")
+        config = {
+            "server": {"port": port, "state_dir": str(tmp_path / "state")},
+            "settle": {"enabled": False},
+            "detectors": {
+                **{name: {"enabled": False} for name in (*off, "containers", "dns")},
+                "probes": {"interval_s": 1, "failures_to_open": 1},
+            },
+            "probes": [{"name": "site", "url": f"{watched.url}/"}],
+            "models": {"default": {"url": f"{llm.url}/v1", "tools": True, "context_tokens": 32000}},
+        }
+        path = tmp_path / "monaitoring.yaml"
+        path.write_text(json.dumps(config))
+        with (tmp_path / "log").open("w") as log:
+            program = subprocess.Popen(
+                [sys.executable, "-m", "monaitoring", "run", "--config", str(path)],
+                stdout=log,
+                stderr=log,
+            )
+            try:
+                assert done.wait(60), (tmp_path / "log").read_text()
+            finally:
+                program.terminate()
+                program.wait(30)
+    print("\n---\n".join(got))  # shown with `pytest -s`
+    assert got[0].startswith("HTTP 500") and "watched: broken" in got[0]
+    assert "not allowed" in got[1] and f"{watched.url}/" in got[1]
+    assert "monaitoring itself" in got[2]
+    assert "not looked up" in got[3]
+    assert unwatched.paths == [] and "/health" in watched.paths

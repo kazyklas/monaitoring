@@ -1,0 +1,59 @@
+title: A new version of a library makes the photo server crash
+incident:
+  source: systemd
+  subject: photoprism.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-23T09:30:41+01:00'
+evidence:
+  signals: |
+    incident: photoprism.service: unit entered failed state
+    severity: major
+    affected: photoprism.service
+    2026-11-23T08:30:41+00:00 systemd:photoprism.service failing unit entered failed state
+  unit_state: |
+    ## photoprism.service
+    Id=photoprism.service
+    Description=PhotoPrism
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/photoprism.service
+    ActiveEnterTimestamp=2026-11-23T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-23T09:30:41+01:00
+    Result=core-dump
+    ExecMainStatus=11
+    ExecMainCode=3
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/opt/photoprism/bin/photoprism start']
+  unit_logs: |
+    ## photoprism.service
+    2026-11-23T09:30:02+0100 myhost photoprism[2204]: time="2026-11-23T09:30:02+01:00" level=info msg="index: started"
+    2026-11-23T09:30:19+0100 myhost photoprism[2204]: time="2026-11-23T09:30:19+01:00" level=warning msg="index: unsupported file type .xmp"
+    2026-11-23T09:30:41+0100 myhost systemd[1]: photoprism.service: Main process exited, code=dumped, status=11/SEGV
+    2026-11-23T09:30:41+0100 myhost systemd[1]: photoprism.service: Failed with result 'core-dump'.
+  dependencies: |
+    ## photoprism.service
+  host_errors: |
+    2026-11-23T09:30:40+0100 myhost kernel: photoprism[2231]: segfault at 0 ip 00007f3a1c2b44d1 sp 00007f3a0bffe8c0 error 4 in libheif.so.1.19.1[7f3a1c280000+a2000] likely on CPU 2 (core 2, socket 0)
+    2026-11-23T09:30:41+0100 myhost systemd-coredump[2260]: Process 2204 (photoprism) of user 990 dumped core.
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    2026-11-23T06:10:44+01:00 apt: upgraded libheif1 (1.17.6-1ubuntu4 -> 1.19.1-1); upgraded libaom3 (3.8.2-2 -> 3.8.2-2ubuntu0.1)
+expected:
+  cause_any: [libheif, HEIF library, HEIC library]
+  cause_not: [disk, certificate]
+  affected: [photoprism.service]

@@ -42,6 +42,8 @@ export interface SettleStatus {
   until: string | null;
   cause: HostEvent | null;
   notify_critical: boolean;
+  /** Only `monaitoring demo`: everything on the page is made up. */
+  demo?: boolean;
 }
 
 export interface IncidentRow extends Incident {
@@ -169,6 +171,8 @@ export interface Overview {
   quiet_log_sources?: number;
   /** Until then no burst of log errors sends a message; null when that time is over. */
   log_learning_until?: string | null;
+  /** What is left to set up, as sentences. */
+  hints?: string[];
 }
 
 export interface EvidenceItem {
@@ -188,13 +192,27 @@ export interface DiagnosisResult {
   affected: string[];
   /** A pull request with a proposed fix on the linked NixOS repository (any tier in nixos.pr_tiers; one per incident). */
   pull_request?: string | null;
+  /** Set only when the model did not get all of the collected text. */
+  seen?: SeenInfo | null;
 }
+
+export interface SeenInfo {
+  /** How much of the collected text the model got. */
+  percent: number;
+  /** What the server reads at once; null for anthropic and claude-code. */
+  window: number | null;
+  source: ContextSource | null;
+}
+
+export type ContextSource = "config" | "server" | "assumed" | "refusal" | "cut";
 
 export interface ProviderInfo {
   provider: string;
   model: string | null;
   /** Where its credentials come from (a config folder, a key file, a variable); never the secret. */
   credentials?: string;
+  /** openai only: how many tokens the server reads at once, and where the number is from. */
+  context?: { tokens: number; source: ContextSource };
   /** claude-code only: what the provider needs and has. No secrets. */
   status?: ClaudeCodeStatus;
 }
@@ -321,13 +339,55 @@ export interface Digest {
   data: Record<string, unknown>;
 }
 
+/** Something in the config that is not right: a missing file, say. Never holds a value. */
+export interface ConfigProblem {
+  key: string;
+  text: string;
+  level: "error" | "warning" | "hint";
+}
+
+export type AreaState = "watching" | "starting" | "unset" | "off" | "missing" | "no_access" | "failing";
+
+export interface Area {
+  id: string;
+  title: string;
+  state: AreaState;
+  detail: string;
+  reason: string;
+  fix: string;
+  docs: string;
+  /** Who is told (AI, messages, heartbeat): nothing is watched there. */
+  told: boolean;
+}
+
+export interface Suggestion {
+  id: string;
+  text: string;
+  docs: string;
+}
+
+export interface Coverage {
+  areas: Area[];
+  suggestions: Suggestion[];
+  hidden: Suggestion[];
+}
+
+/** The address the links in messages use; `own` are the channels with a `base_url`. */
+export interface DashboardLinks {
+  url: string | null;
+  source: "config" | "caddy" | "traefik" | null;
+  own: string[];
+}
+
 export interface Settings {
+  problems: ConfigProblem[];
   version: string;
   detectors: Record<string, Record<string, unknown>>;
   notify_rules: Record<string, number>;
-  retention: Record<string, number>;
+  retention: Record<string, number | "forever">;
   probes: { name: string; severity: Severity; expect_status: number | null }[];
   notifiers: { name: string; type: string; min_severity: Severity }[];
+  links: DashboardLinks;
   failing: FailingNotifier[];
   checks?: BrokenCheck[];
   apps: { name: string; max_severity: Severity; rate_limit_per_min: number }[];

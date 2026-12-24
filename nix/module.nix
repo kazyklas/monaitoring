@@ -9,7 +9,7 @@
 #       models.escalation = {
 #         provider = "claude-code";
 #         fallbacks = [ { provider = "openai"; url = "https://api.openai.com/v1";
-#                         model = "gpt-5"; api_key_env = "OPENAI_API_KEY"; } ];
+#                         model = "gpt-6.2-sol"; api_key_env = "OPENAI_API_KEY"; } ];
 #       };
 #       discovery.caddy.enabled = true;
 #       metrics.enabled = true;  # Prometheus / OpenTelemetry scrape on :9130/metrics
@@ -70,14 +70,19 @@ let
   # Keys a provider sets itself win; a provider with an API key or token is left alone.
   injectOne =
     p: if isClaude p && !(p ? api_key_file) && !(p ? api_key_env) then claudeKeys // p else p;
+  # monaitoring takes one fallback without a list, and a section or list that is null, so the
+  # module has to as well.
+  fallbacksOf = t: if (t.fallbacks or null) == null then [ ] else lib.toList t.fallbacks;
   injectTier =
-    t: injectOne t // lib.optionalAttrs (t ? fallbacks) { fallbacks = map injectOne t.fallbacks; };
-  userModels = cfg.settings.models or { };
+    t:
+    injectOne t
+    // lib.optionalAttrs (fallbacksOf t != [ ]) { fallbacks = map injectOne (fallbacksOf t); };
+  userModels = if (cfg.settings.models or null) == null then { } else cfg.settings.models;
   userTiers = lib.filter (t: t != null) [
     (userModels.default or null)
     (userModels.escalation or null)
   ];
-  claudeProviders = lib.concatMap (t: lib.filter isClaude ([ t ] ++ (t.fallbacks or [ ]))) userTiers;
+  claudeProviders = lib.concatMap (t: lib.filter isClaude ([ t ] ++ fallbacksOf t)) userTiers;
   settings =
     if claudeKeys == { } || userModels == { } then
       cfg.settings
@@ -107,9 +112,23 @@ let
   # that into the assertion below, with a message that says what to do.
   claudeEvaluates = cfg.claudePackage != null && (builtins.tryEval cfg.claudePackage.outPath).success;
 
-  generated = yaml.generate "monaitoring.yaml" (
+  unchecked = yaml.generate "monaitoring.yaml" (
     lib.recursiveUpdate (lib.recursiveUpdate { server.state_dir = stateDir; } repoSettings) settings
   );
+  # A config that cannot be loaded never reaches the computer: exit code 2. With 1 it loads,
+  # so monaitoring starts and the build goes on; the lines say what cannot work. --no-files:
+  # the secrets are not there while the system is built. Left out when the computer that
+  # builds cannot run programs of the one the system is for.
+  generated =
+    if pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform then
+      pkgs.runCommand "monaitoring.yaml" { } ''
+        rc=0
+        ${exe} check-config --no-files ${unchecked} || rc=$?
+        if [ "$rc" -gt 1 ]; then exit "$rc"; fi
+        cp ${unchecked} $out
+      ''
+    else
+      unchecked;
   # Whose login claudeCredentialsFile is: set, or derived from /home/<user>/... or /root/...
   claudeOwner =
     let
@@ -221,7 +240,9 @@ in
         }
       '';
       description = ''
-        monaitoring configuration (see examples/monaitoring.yaml). Written to the Nix store,
+        monaitoring configuration (see examples/monaitoring.yaml). It is checked while the
+        system is built (`check-config --no-files`): a mistake that would keep monaitoring
+        from loading it fails the build, anything else is only printed. Written to the Nix store,
         which is world-readable: keep secrets out (use `token_file`, `url_file`,
         `api_key_file`, `api_key_env` with `environmentFile`, or `configFile`).
         `server.state_dir` is fixed to ${stateDir}.

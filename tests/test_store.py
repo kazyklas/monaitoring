@@ -10,7 +10,7 @@ from monaitoring.engine import Engine
 from monaitoring.models import IncidentState, Signal, SignalStatus
 from monaitoring.redact import Redactor, RedactorCache
 from monaitoring.scrub import scrub_history, scrub_live
-from monaitoring.store import MIGRATIONS, Store
+from monaitoring.store import MIGRATIONS, DatabaseVersionError, Store
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -31,7 +31,7 @@ def test_database_from_the_future_is_refused(tmp_path: Path) -> None:
     conn = sqlite3.connect(path)
     conn.execute("PRAGMA user_version=999")
     conn.close()
-    with pytest.raises(RuntimeError, match="newer"):
+    with pytest.raises(DatabaseVersionError, match="newer"):
         Store(path)
 
 
@@ -103,6 +103,29 @@ def test_14_old_resolved_incidents_are_deleted_with_their_signals() -> None:
     assert store._all("SELECT * FROM incident_subjects") == []
 
 
+def test_prune_with_forever_keeps_everything() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    engine.process(
+        Signal(source="probe", subject="a", status=SignalStatus.FAILING, message="x", ts=T0)
+    )
+    engine.resolve_by_hand(1, T0)
+    store.add_probe_result("svc", T0, True, 5.0, 200, None)
+    store.add_digest(T0, "title", "body", {})
+
+    later = T0 + timedelta(days=20 * 365)
+    deleted = store.prune(later, probe_days=None, probe_hourly_days=None, incident_days=None)
+
+    assert deleted == {"probe_results": 0, "probe_hourly": 0, "incidents": 0}
+    assert len(store.list_incidents()) == 1
+    assert len(store._all("SELECT * FROM probe_results")) == 1
+    assert len(store._all("SELECT * FROM digests")) == 1
+    assert store._all("SELECT * FROM probe_hourly") == []
+    # Hourly values are kept too, once they are made.
+    store.prune(later, probe_days=1, probe_hourly_days=None, incident_days=None)
+    assert len(store._all("SELECT * FROM probe_hourly")) == 1
+
+
 def test_open_incidents_are_never_pruned() -> None:
     store = Store(":memory:")
     Engine(store, NotifyRules()).process(
@@ -119,7 +142,7 @@ def test_pre_release_database_gets_a_clear_error_not_a_sql_error(tmp_path: Path)
     conn.execute("CREATE TABLE incidents (id INTEGER PRIMARY KEY)")
     conn.commit()
     conn.close()
-    with pytest.raises(RuntimeError, match="pre-release"):
+    with pytest.raises(DatabaseVersionError, match="pre-release"):
         Store(path)
 
 

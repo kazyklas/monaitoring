@@ -1,0 +1,611 @@
+"""What is watched, what is not, why, and what to do about it (`GET /api/coverage`).
+
+Every check switches itself off quietly when its source is missing, so a dashboard can be all
+green while half of the computer is not looked at. One function for each area says how it is.
+It only collects what the checks already know: no request, no process and no file, so it
+answers at once. A detector that is left out could not answer for itself, which is why the
+areas are listed here; a test fails when a detector has none.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel
+
+from .host import in_image
+from .store import is_storage_error
+
+if TYPE_CHECKING:
+    from .app import Monitor
+
+log = logging.getLogger(__name__)
+
+State = Literal["watching", "starting", "unset", "off", "missing", "no_access", "failing"]
+HIDDEN = "coverage_hidden"  # in `meta`: the ids of the suggestions that are not wanted
+MAX_SUGGESTIONS = 3
+_NAMES = 3  # names shown in a detail; a computer can have 60 disks
+_NAME_CHARS = 40
+
+CHECK_FAILED = "The last check failed."
+CHECK_FAILED_FIX = "Look at the log of monaitoring; if it stays, report it as a bug."
+
+
+class Area(BaseModel):
+    id: str
+    title: str
+    state: State
+    detail: str = ""  # what exactly is watched, in a few words
+    reason: str = ""  # one short sentence, for all that is not watched as it could be
+    fix: str = ""  # what to do, in one sentence
+    docs: str = ""  # an anchor of the docs page
+    told: bool = False  # who is told: nothing is watched here, the area is set up or not
+
+
+class Suggestion(BaseModel):
+    id: str
+    text: str
+    docs: str
+
+
+class Coverage(BaseModel):
+    areas: list[Area]
+    suggestions: list[Suggestion] = []
+    hidden: list[Suggestion] = []  # hidden with "I do not need this"; can be shown again
+
+
+SUGGESTIONS = {
+    s.id: s
+    for s in (
+        Suggestion(
+            id="websites",
+            text="Containers publish ports, but no website is checked. Add their addresses under "
+            "probes in the config to hear when one stops answering.",
+            docs="#cfg-probes",
+        ),
+        Suggestion(
+            id="discovery-caddy",
+            text="Caddy runs here. Set discovery.caddy.enabled to true to check the websites it "
+            "serves.",
+            docs="#discovery",
+        ),
+        Suggestion(
+            id="discovery-traefik",
+            text="Traefik runs here. Set discovery.traefik.enabled to true to check the websites "
+            "it serves.",
+            docs="#discovery",
+        ),
+        Suggestion(
+            id="certificates",
+            text="Websites with https are checked, but their certificates are not. Set "
+            "detectors.tls.enabled to true to be warned before one ends.",
+            docs="#cfg-detectors",
+        ),
+    )
+}
+
+
+def _count(number: int, one: str, many: str = "") -> str:
+    return f"{number} {one if number == 1 else many or one + 's'}"
+
+
+def _names(names: list[str]) -> str:
+    shown = [n if len(n) <= _NAME_CHARS else n[: _NAME_CHARS - 3] + "..." for n in names[:_NAMES]]
+    more = f" and {len(names) - _NAMES} more" if len(names) > _NAMES else ""
+    return ", ".join(shown) + more
+
+
+def _sentence(text: str) -> str:
+    text = text.strip().replace("`", "")
+    return text[:1].upper() + text[1:].rstrip(".") + "." if text else ""
+
+
+def _detector(m: Monitor, name: str) -> Any:
+    return next((d for d in m.detectors if d.name == name), None)
+
+
+def _failed(m: Monitor, *checks: str) -> bool:
+    return any(m.selfwatch.failing(c) for c in checks)
+
+
+def _is(state: State, detail: str = "", reason: str = "", fix: str = "") -> dict[str, Any]:
+    return {"state": state, "detail": detail, "reason": reason, "fix": fix}
+
+
+def _broken() -> dict[str, Any]:
+    return _is("failing", reason=CHECK_FAILED, fix=CHECK_FAILED_FIX)
+
+
+def _off(key: str) -> dict[str, Any]:
+    return _is("off", reason="The config switches this off.", fix=f"Set {key} to true.")
+
+
+def _services(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.systemd.enabled:
+        return _off("detectors.systemd.enabled")
+    units, scan = m.units, m.unit_scan
+    if units is None or scan is None:
+        return _is("missing", reason="monaitoring has no connection to systemd.")
+    if getattr(units, "error", ""):
+        advice = getattr(units, "advice", "")
+        denied = any(w in units.error for w in ("AccessDenied", "PermissionError"))  # type: ignore[attr-defined]
+        if advice or denied:
+            return _is(
+                "no_access",
+                reason="monaitoring may not ask systemd.",
+                fix=advice or "Let the user of monaitoring use the system D-Bus.",
+            )
+        if getattr(units, "absent", False):
+            fix = (
+                "If this computer runs systemd, mount the D-Bus socket as compose.yaml does."
+                if in_image()
+                else ""
+            )
+            return _is("missing", reason="There is no systemd to ask here.", fix=fix)
+        return _is(
+            "failing",
+            reason="systemd does not answer.",
+            fix="Check that systemd and D-Bus run on this computer.",
+        )
+    if _failed(m, "systemd-scan", "systemd-recovery"):
+        return _broken()
+    if scan.watched is None:
+        return _is("starting")
+    return _is("watching", _count(scan.watched, "service"))
+
+
+def _log(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.journal.enabled:
+        return _off("detectors.journal.enabled")
+    found = _detector(m, "journal")
+    if not m.journal.available or found is None:
+        return _is(
+            "missing",
+            reason="This computer has no journalctl, so there is no system log to read.",
+        )
+    reads = found.reads
+    bad = [r for r in reads if r.failures]
+    if advice := next((r.advice for r in bad if r.advice), ""):
+        return _is("no_access", reason="monaitoring may not read the system log.", fix=advice)
+    if bad:
+        return _is(
+            "failing",
+            reason="The system log cannot be read.",
+            fix="Look at the log of monaitoring for what journalctl says.",
+        )
+    if _failed(m, "journal"):
+        return _broken()
+    if not all(r.good for r in reads):
+        return _is("starting")
+    return _is("watching", "errors and known problems")
+
+
+def _no_socket(m: Monitor, client: Any) -> dict[str, Any]:
+    """Why there is no container engine to talk to."""
+    if not client.sockets:
+        return _is(
+            "unset",
+            reason="The list of container sockets is empty.",
+            fix="Set detectors.containers.sockets.",
+        )
+    if client.denied:
+        fix = (
+            "Use the socket proxy of compose.yaml."
+            if in_image()
+            else "Give the user of monaitoring the group that may use the socket."
+        )
+        return _is("no_access", reason="monaitoring may not use the container socket.", fix=fix)
+    return _is(
+        "missing",
+        reason="No Podman or Docker socket was found.",
+        fix="If you use containers, point detectors.containers.sockets at the socket.",
+    )
+
+
+def _engine_down() -> dict[str, Any]:
+    return _is(
+        "failing",
+        reason="The container engine does not answer.",
+        fix="Check that Podman or Docker runs.",
+    )
+
+
+def _containers(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.containers.enabled or m.containers is None:
+        return _off("detectors.containers.enabled")
+    client = m.containers
+    if client.endpoint is None:
+        return _no_socket(m, client)
+    if client.problem == "no permission":
+        return _is(
+            "no_access",
+            reason="monaitoring may not use the container socket.",
+            fix="Give the user of monaitoring the group that may use the socket.",
+        )
+    if client.problem is not None:
+        return _engine_down()
+    if _failed(m, "containers"):
+        return _broken()
+    found = _detector(m, "containers")
+    if found is None or found.watched is None:
+        return _is("starting")
+    return _is("watching", _count(found.watched, "container"))
+
+
+def _images(m: Monitor) -> dict[str, Any]:
+    if not m.config.images.enabled or m.images is None:
+        return _off("images.enabled")
+    images = m.images
+    if images.client.endpoint is None:
+        return _no_socket(m, images.client)
+    if images.error:
+        return _is(
+            "failing",
+            reason=_sentence(f"The image list could not be read: {images.error}"),
+            fix="Check that Podman or Docker answers.",
+        )
+    if _failed(m, "images"):
+        return _broken()
+    if images.refreshed_at is None:
+        return _is("starting")
+    asked = ", newer ones looked for" if m.config.images.registry_check else ""
+    return _is("watching", _count(len(images.rows), "image") + asked)
+
+
+def _websites(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.probes.enabled:
+        return _off("detectors.probes.enabled")
+    probes = m.all_probes()
+    found = len(probes) - len(m.config.probes)
+    detail = _count(len(probes), "website") if probes else ""
+    if found > 0:
+        detail += f", {found} of them found by discovery"
+    if m.discovery.enabled and m.discovery.errors:
+        return _is(
+            "failing",
+            detail,
+            reason="The list of websites could not be read from the proxy.",
+            fix="Check the address under discovery and that the proxy runs.",
+        )
+    if not probes:
+        return _is(
+            "unset",
+            reason="No website is checked.",
+            fix="Add addresses under probes, or turn on discovery.",
+        )
+    if _failed(m, "http-probe"):
+        return _broken()
+    detector = m.probe_detector
+    if detector is None or not detector.last_ok:
+        return _is("starting", detail)
+    return _is("watching", detail)
+
+
+def _certificates(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.tls.enabled:
+        return _off("detectors.tls.enabled")
+    if m.tls is None or not m.tls.targets():
+        return _is(
+            "unset",
+            reason="No website with https is checked.",
+            fix="Add an https address under probes.",
+        )
+    if _failed(m, "tls"):
+        return _broken()
+    seen = m.tls.status.values()
+    if not seen:
+        return _is("starting")
+    read = sum(1 for s in seen if s.expires or (s.error and "rejected" in s.error))
+    if not read:
+        return _is(
+            "failing",
+            reason="No certificate could be read at the last check.",
+            fix="Check that the websites with https answer.",
+        )
+    unread = len(seen) - read
+    more = f", {unread} could not be read" if unread else ""
+    return _is("watching", _count(read, "certificate") + more)
+
+
+def _dns(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.detectors.dns
+    if not cfg.enabled:
+        return _off("detectors.dns.enabled")
+    if not cfg.names:
+        return _is(
+            "unset", reason="No name is looked up.", fix="Add names under detectors.dns.names."
+        )
+    if _failed(m, "dns"):
+        return _broken()
+    found = _detector(m, "dns")
+    if found is None or not found.checked:
+        return _is("starting")
+    return _is("watching", f"{_count(len(cfg.names), 'name')}: {_names(cfg.names)}")
+
+
+def _network(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.network.enabled:
+        return _off("detectors.network.enabled")
+    if _failed(m, "network"):
+        return _broken()
+    found = _detector(m, "network")
+    if found is None or found.route_readable is None:
+        return _is("starting")
+    if not found.route_readable:
+        return _is("missing", reason="The routing table of this computer cannot be read.")
+    return _is("watching", "the default route")
+
+
+def _vpn(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.detectors.network
+    if not cfg.enabled:
+        return _off("detectors.network.enabled")
+    if not cfg.vpn_interfaces:
+        return _is(
+            "unset",
+            reason="No VPN is checked.",
+            fix="Add its interface under detectors.network.vpn_interfaces.",
+        )
+    if _failed(m, "network"):
+        return _broken()
+    found = _detector(m, "network")
+    if found is None or found.route_readable is None:
+        return _is("starting")
+    return _is("watching", _names(cfg.vpn_interfaces))
+
+
+def _resources(m: Monitor) -> tuple[dict[str, Any] | None, Any]:
+    """The answer that disks, memory and the graphics card share, or the detector."""
+    if not m.config.detectors.resources.enabled:
+        return _off("detectors.resources.enabled"), None
+    if _failed(m, "resources"):
+        return _broken(), None
+    found = _detector(m, "resources")
+    if found is None or found.last is None:
+        return _is("starting"), None
+    return None, found
+
+
+def _disks(m: Monitor) -> dict[str, Any]:
+    early, found = _resources(m)
+    if early is not None:
+        return early
+    last = found.last
+    if problems := [p for p in last.disk_problems if p.kind != "waiting"]:
+        first = problems[0]
+        return _is(
+            "no_access" if "Permission denied" in first.reason else "failing",
+            _names([p.path for p in problems]),
+            reason=f"Disk {_names([first.path])} {first.reason.rstrip('.')}.",
+            fix="Check that the disk is mounted and that monaitoring may read it.",
+        )
+    if not last.disks:
+        return _is("starting")
+    return _is("watching", _names([d.path for d in last.disks]))
+
+
+def _memory(m: Monitor) -> dict[str, Any]:
+    early, found = _resources(m)
+    if early is not None:
+        return early
+    if found.last.memory_percent is None:
+        return _is("missing", reason="The memory use of this computer cannot be read.")
+    if not m.config.detectors.resources.oom:
+        return _is("watching", "memory use")
+    if found.names_kills:
+        return _is("watching", "memory use and out-of-memory kills")
+    if found.counts_kills:
+        return _is("watching", "memory use; out-of-memory kills only as a number")
+    return _is(
+        "failing",
+        "memory use",
+        reason="Out-of-memory kills cannot be seen.",
+        fix="Let monaitoring read the system log.",
+    )
+
+
+def _gpu(m: Monitor) -> dict[str, Any]:
+    early, found = _resources(m)
+    if early is not None:
+        return early
+    if found.reader.gpu_failed:
+        return _is(
+            "failing",
+            reason="nvidia-smi gives no answer.",
+            fix="Run nvidia-smi in a terminal and fix what it says.",
+        )
+    gpus = found.last.gpus
+    if not gpus:
+        return _is(
+            "missing",
+            reason="No NVIDIA graphics card with nvidia-smi was found.",
+            fix="If this computer has one, make nvidia-smi available to monaitoring.",
+        )
+    if not (hot := [g.name for g in gpus if g.temperature_c is not None]):
+        return _is("missing", reason="The graphics card reports no temperature.")
+    return _is("watching", f"temperature of {_names(hot)}")
+
+
+def _pressure(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.detectors.pressure
+    if not cfg.enabled:
+        return _off("detectors.pressure.enabled")
+    if _failed(m, "pressure"):
+        return _broken()
+    found = _detector(m, "pressure")
+    if found is None or found.has_pressure is None:
+        return _is("starting")
+    swap = cfg.swap and bool(found.swap_total)
+    if found.has_pressure:
+        return _is("watching", "memory, drive and processor pressure" + (", swap" if swap else ""))
+    reason = "This kernel reports no pressure values (PSI)."
+    fix = "If it was built with PSI, add psi=1 to the kernel command line."
+    if swap:
+        return _is("watching", "swap only", reason, fix)
+    return _is("missing", reason=reason, fix=fix)
+
+
+def _ai(m: Monitor) -> dict[str, Any]:
+    models = m.config.models
+    if models.default is None:
+        return _is(
+            "unset",
+            reason="No AI model is set up, so incidents are not explained.",
+            fix="Add a model under models.default.",
+        )
+    if m.diagnoser.failed:
+        return _is(
+            "failing",
+            reason="The last AI explanation failed.",
+            fix="Open the incident to read why, then press Investigate again.",
+        )
+    if m.claude_problem:
+        return _is("failing", reason="Claude Code is not ready.", fix=_sentence(m.claude_problem))
+    second = " and a second model" if models.escalation else ""
+    return _is("watching", "a model" + second)
+
+
+def _messages(m: Monitor) -> dict[str, Any]:
+    if not m.config.notify:
+        return _is(
+            "unset",
+            reason="No messages are sent: problems only show on this dashboard.",
+            fix="Add a channel under notify.",
+        )
+    if failing := m.failing_notifiers():
+        return _is(
+            "failing",
+            reason=f"Messages to {_names([f.notifier for f in failing])} are not arriving.",
+            fix="Check that the service is running and that its address and key are right, "
+            "then use Send test.",
+        )
+    try:
+        given_up = m.store.given_up()
+    except sqlite3.DatabaseError as exc:
+        if not is_storage_error(exc):
+            raise
+        given_up = {}
+    if given_up:
+        return _is(
+            "failing",
+            reason=f"Some messages via {_names(list(given_up))} were given up on.",
+            fix="Fix the channel, then use Send test.",
+        )
+    if _failed(m, "outbox"):
+        return _broken()
+    names = list(m.outbox.notifiers)
+    return _is("watching", f"{_count(len(names), 'channel')}: {_names(names)}")
+
+
+def _heartbeat(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.heartbeat
+    if not (cfg.url or cfg.url_file):
+        return _is(
+            "unset",
+            reason="Nobody notices when this computer is off.",
+            fix="Add heartbeat.url or heartbeat.url_file.",
+        )
+    if _failed(m, "heartbeat"):
+        return _broken()
+    if m.heartbeat_last is None:
+        return _is("starting")
+    reason, fix = m.heartbeat_last
+    if reason:
+        return _is("failing", reason=reason, fix=fix)
+    return _is("watching", f"a ping every {cfg.interval_s:g} s")
+
+
+# id -> (title, docs anchor, who is told, how it is)
+AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
+    "services": ("Services (systemd)", "#detectors", False, _services),
+    "log": ("System log", "#log-errors", False, _log),
+    "containers": ("Containers", "#detectors", False, _containers),
+    "images": ("Container images", "#images", False, _images),
+    "websites": ("Websites", "#cfg-probes", False, _websites),
+    "certificates": ("Certificates", "#cfg-detectors", False, _certificates),
+    "dns": ("DNS", "#cfg-detectors", False, _dns),
+    "network": ("Network", "#cfg-detectors", False, _network),
+    "vpn": ("VPN", "#cfg-detectors", False, _vpn),
+    "disks": ("Disks", "#cfg-detectors", False, _disks),
+    "memory": ("Memory", "#cfg-detectors", False, _memory),
+    "pressure": ("Pressure and swap", "#pressure", False, _pressure),
+    "gpu": ("Graphics card", "#detectors", False, _gpu),
+    "ai": ("AI explanations", "#providers", True, _ai),
+    "messages": ("Messages", "#notifiers", True, _messages),
+    "heartbeat": ("Heartbeat", "#cfg-other", True, _heartbeat),
+}
+
+# Which areas each section of `detectors` is shown in (a test: none is left out).
+DETECTOR_AREAS = {
+    "probes": ("websites",),
+    "dns": ("dns",),
+    "systemd": ("services",),
+    "resources": ("disks", "memory", "gpu"),
+    "pressure": ("pressure",),
+    "tls": ("certificates",),
+    "network": ("network", "vpn"),
+    "journal": ("log",),
+    "containers": ("containers",),
+}
+
+
+def area(ident: str, **how: Any) -> Area:
+    title, docs, told, _ = AREAS[ident]
+    return Area(id=ident, title=title, docs=docs, told=told, **how)
+
+
+def hidden_ids(m: Monitor) -> list[str]:
+    try:
+        found = json.loads(m.store.meta(HIDDEN) or "[]")
+    except sqlite3.DatabaseError as exc:
+        if not is_storage_error(exc):
+            raise
+        return []
+    except (ValueError, RecursionError):
+        return []
+    return [i for i in SUGGESTIONS if i in found] if isinstance(found, list) else []
+
+
+def set_hidden(m: Monitor, ident: str, hidden: bool) -> None:
+    now = set(hidden_ids(m))
+    now = now | {ident} if hidden else now - {ident}
+    m.store.set_meta(HIDDEN, json.dumps(sorted(now)))
+
+
+def _suggested(m: Monitor) -> list[str]:
+    """From what the checks have seen already, the most useful first."""
+    cfg = m.config
+    containers = _detector(m, "containers")
+    services = m.unit_scan
+    proxies = set(containers.proxies if containers else ()) | set(
+        services.proxies if services else ()
+    )
+    found = []
+    probes_on = cfg.detectors.probes.enabled
+    if probes_on and not m.all_probes() and containers and containers.published:
+        found.append("websites")
+    for name, proxy in (("caddy", cfg.discovery.caddy), ("traefik", cfg.discovery.traefik)):
+        if probes_on and name in proxies and not proxy.enabled:
+            found.append(f"discovery-{name}")
+    https = any(urlsplit(str(p.url)).scheme == "https" for p in m.all_probes())
+    if probes_on and https and not cfg.detectors.tls.enabled:
+        found.append("certificates")
+    return found
+
+
+def assemble(areas: list[Area], suggested: list[str], hidden: list[str]) -> Coverage:
+    return Coverage(
+        areas=areas,
+        suggestions=[SUGGESTIONS[i] for i in suggested if i not in hidden][:MAX_SUGGESTIONS],
+        hidden=[SUGGESTIONS[i] for i in hidden],
+    )
+
+
+def collect(m: Monitor) -> Coverage:
+    areas = [area(ident, **how(m)) for ident, (_, _, _, how) in AREAS.items()]
+    return assemble(areas, _suggested(m), hidden_ids(m))

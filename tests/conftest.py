@@ -14,6 +14,7 @@ from monaitoring import settle
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
+from monaitoring.listener import open_sockets
 from monaitoring.store import Store
 
 
@@ -50,7 +51,8 @@ async def live_server(config: Config, **app_kwargs: object) -> AsyncIterator[Liv
     app = create_app(config, start_background=False, store=Store(":memory:"), **app_kwargs)  # type: ignore[arg-type]
     server = uvicorn.Server(server_config(app, config, port=0))
     server.config.log_level = "warning"
-    task = asyncio.create_task(server.serve())
+    sockets = open_sockets(config.server, port=0)
+    task = asyncio.create_task(server.serve(sockets=sockets))
     try:
         for _ in range(200):
             if server.started:

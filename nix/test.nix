@@ -44,6 +44,9 @@ self: {
           ];
         };
         environmentFile = "/etc/monaitoring-env";
+        # No Claude Code CLI: pkgs.claude-code is unfree, and the module refuses a claude-code
+        # provider without it. The test calls no model.
+        claudePackage = null;
         nixosRepo = {
           enable = true;
           url = "file://${configRepo}";
@@ -81,10 +84,15 @@ self: {
         "curl -sf http://127.0.0.1:9130/api/incidents | jq -e '.[] | select(.title | test(\"broken.service\"))'",
         timeout=60,
     )
-    # The report unit succeeded (it is collected, so look at the journal).
-    machine.succeed("journalctl -u 'monaitoring-report@broken.service.service' | grep -q 'Finished\\|Deactivated'")
+    # The report unit succeeded (it is collected, so look at the journal). It can still be
+    # running here: the scan of the units may have opened the incident first.
+    machine.wait_until_succeeds(
+        "journalctl -u 'monaitoring-report@broken.service.service' | grep -c 'Finished\\|Deactivated'",
+        timeout=60,
+    )
     machine.succeed("curl -sf http://127.0.0.1:9130/api/health | jq -e '.status == \"ok\"'")
-    machine.succeed("curl -sf http://127.0.0.1:9130/ | grep -q '<div id=\"root\">'")
+    # `grep -c` and not `-q`, which stops reading at the first match: curl then fails.
+    machine.succeed("curl -sf http://127.0.0.1:9130/ | grep -c '<div id=\"root\">'")
 
     # The configuration repository is checked out and its tools are offered.
     machine.wait_until_succeeds(
@@ -94,7 +102,7 @@ self: {
     machine.succeed("curl -sf http://127.0.0.1:9130/api/settings | jq -e '.tools | index(\"nixos_read_file\")'")
     machine.succeed("test -f /var/lib/monaitoring/nixos-repo/hosts/machine/default.nix")
     # Prometheus exposition (metrics.enabled), with the failed unit counted.
-    machine.succeed("curl -sf http://127.0.0.1:9130/metrics | grep -q '^monaitoring_build_info{'")
+    machine.succeed("curl -sf http://127.0.0.1:9130/metrics | grep -c '^monaitoring_build_info{'")
     machine.succeed(
         "curl -sf http://127.0.0.1:9130/metrics"
         " | grep -E '^monaitoring_signals_total\\{source=\"systemd\",status=\"failing\"\\} [1-9]'"

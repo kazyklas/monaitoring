@@ -18,7 +18,7 @@ import socket
 import stat
 import struct
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -33,6 +33,15 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _EXIT_RE = re.compile(r"Exited \((-?\d+)\)")
 # While there is no engine socket, look for one at most this often.
 LOOK_AGAIN_S = 30.0
+# The details of stopped containers, for their ports (Docker): at most this many calls at
+# once and in one round, none started after LOOKUP_ROUND_S, and a failed one is asked again
+# only after ASK_AGAIN_S. A round is so never held up for more than the two times together.
+LOOKUPS_AT_ONCE = 4
+LOOKUPS_PER_ROUND = 50
+LOOKUP_ROUND_S = 1.0
+LOOKUP_TIMEOUT_S = 1.0
+ASK_AGAIN_S = 300.0
+_RUNS = ("running", "paused")  # these have their ports in the list
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,23 @@ def parse_container(c: dict[str, Any]) -> ContainerInfo:
         ports=tuple(published),
         addresses=tuple(a for a in addresses if a),
     )
+
+
+def _bound_ports(details: dict[str, Any]) -> tuple[tuple[str, int], ...]:
+    """The fixed TCP ports of the host in `inspect`, as `ports` of `ContainerInfo`. A port
+    that is chosen at each start (no number, or a range) says nothing while it is stopped."""
+    host = details.get("HostConfig")
+    if not isinstance(host, dict):
+        raise ValueError("the container details have no HostConfig")
+    found: list[tuple[str, int]] = []
+    for key, bindings in _dict(host.get("PortBindings")).items():
+        if not str(key).endswith("/tcp") or not isinstance(bindings, list):
+            continue
+        for binding in map(_dict, bindings):
+            port = str(binding.get("HostPort") or "")
+            if port.isascii() and port.isdigit() and 0 < int(port) <= 65535:
+                found.append((str(binding.get("HostIp") or ""), int(port)))
+    return tuple(found)
 
 
 def socket_state(path: str) -> str:
@@ -262,11 +288,17 @@ class ContainerClient:
         self.timeout_s = timeout_s
         self.endpoint: str | None = None
         self.answered = False  # the container list was read from this endpoint at least once
+        self.denied = False  # no socket is in use, and one of them may not be used
         self.problem: str | None = None  # why the last read of the container list failed
         self.engine = "Container engine"  # "Docker" or "Podman", once it has said so
         self._clients: dict[str, httpx.AsyncClient] = {}
         self._looked_at: float | None = None
         self._closed = False
+        # By container id, forgotten when it leaves the list: its ports, and when to ask
+        # again for those that could not be read.
+        self._published: dict[str, tuple[tuple[str, int], ...]] = {}
+        self._ask_after: dict[str, float] = {}
+        self._lookup_logged = False
         self._look()
         if self.endpoint is None:
             log.info("containers: no usable engine socket yet; looking again while running")
@@ -309,10 +341,13 @@ class ContainerClient:
         if self._looked_at is not None and now - self._looked_at < LOOK_AGAIN_S:
             return
         self._looked_at = now
+        denied = False
         for candidate in self.sockets:
             if _is_url(candidate) or usable_socket(candidate):
                 self._use(candidate)
                 return
+            denied = denied or socket_state(candidate) == "denied"
+        self.denied = denied
 
     def _use(self, candidate: str) -> None:
         self.endpoint = candidate
@@ -402,6 +437,63 @@ class ContainerClient:
         if not self.available:
             return []
         return [parse_container(c) for c in await self._list()]
+
+    async def with_published_ports(self, found: list[ContainerInfo]) -> list[ContainerInfo]:
+        """`found`, the whole list, with the ports of stopped containers. Docker lists them
+        only while a container runs (Podman always): the ones seen then are kept, else the
+        details are asked once. What fails or does not fit in this round comes later."""
+        if self.engine == "Podman":
+            return found
+        ids = {c.id for c in found}
+        self._published = {i: p for i, p in self._published.items() if i in ids}
+        self._ask_after = {i: t for i, t in self._ask_after.items() if i in ids}
+        now = time.monotonic()
+        due: list[ContainerInfo] = []
+        for c in found:
+            if c.ports:
+                self._published[c.id] = c.ports
+                self._ask_after.pop(c.id, None)
+            elif c.state not in _RUNS and c.id not in self._published and valid_name(c.id):
+                if self._ask_after.get(c.id, now) <= now:
+                    due.append(c)
+        # First those never asked, then those that failed; among them the crashed ones,
+        # which may have an incident, before the cleanly stopped.
+        due.sort(key=lambda c: (c.id in self._ask_after, c.exit_code in (0, None)))
+        queue = iter(due[:LOOKUPS_PER_ROUND])
+        deadline = now + LOOKUP_ROUND_S
+
+        async def worker() -> None:
+            for c in queue:  # shared: each container is taken by one worker
+                await self._look_up(c.id)
+                if time.monotonic() >= deadline:
+                    break
+
+        await asyncio.gather(*(worker() for _ in range(LOOKUPS_AT_ONCE)))
+        return [
+            replace(c, ports=self._published[c.id])
+            if not c.ports and c.state not in _RUNS and c.id in self._published
+            else c
+            for c in found
+        ]
+
+    async def _look_up(self, container_id: str) -> None:
+        try:
+            async with asyncio.timeout(LOOKUP_TIMEOUT_S):
+                ports = _bound_ports(await self.inspect(container_id))
+        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+            self._ask_after[container_id] = time.monotonic() + ASK_AGAIN_S
+            gone = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404
+            if not gone and not self._lookup_logged:  # once: it is asked again and again
+                self._lookup_logged = True
+                why = "no answer in time" if isinstance(exc, TimeoutError) else self._why(exc)
+                log.info(
+                    "containers: cannot read the ports of a stopped container (%s); "
+                    "trying again later",
+                    why,
+                )
+            return
+        self._published[container_id] = ports
+        self._ask_after.pop(container_id, None)
 
     async def images(self) -> list[dict[str, Any]]:
         """The raw image list (`Id`, `RepoTags`, `RepoDigests`, `Created`, `Size`)."""

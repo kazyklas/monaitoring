@@ -1,0 +1,70 @@
+title: The graphics card dropped off the bus
+incident:
+  source: probe
+  subject: ollama
+  severity: major
+  message: HTTP 500
+  since: '2026-11-17T21:03:00+01:00'
+  affected: [ollama, ollama.service]
+evidence:
+  signals: |
+    incident: ollama: HTTP 500
+    severity: major
+    affected: ollama, ollama.service
+    2026-11-17T20:03:00+00:00 probe:ollama failing HTTP 500
+    2026-11-17T20:02:39+00:00 journal:ollama.service failing logged 'CUDA error: unknown error'
+  unit_state: |
+    ## ollama.service
+    Id=ollama.service
+    Description=Ollama Service
+    LoadState=loaded
+    ActiveState=active
+    SubState=running
+    FragmentPath=/usr/lib/systemd/system/ollama.service
+    ActiveEnterTimestamp=2026-11-17T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=success
+    ExecMainStatus=0
+    ExecMainCode=0
+    NRestarts=0
+    Restart=no
+    MainPID=640
+    Type=simple
+    ExecStart=['/usr/local/bin/ollama serve']
+  unit_logs: |
+    ## ollama.service
+    2026-11-17T20:30:11+0100 myhost ollama[640]: [GIN] 2026/11/17 - 20:30:11 | 200 |  4.1s | 127.0.0.1 | POST "/api/chat"
+    2026-11-17T20:44:02+0100 myhost ollama[640]: time=2026-11-17T20:44:02 level=WARN msg="gpu VRAM usage didn't recover within timeout" seconds=5.0
+    2026-11-17T21:02:38+0100 myhost ollama[640]: cuda_v12: CUDA error: unknown error
+    2026-11-17T21:02:38+0100 myhost ollama[640]: llama runner process has terminated: exit status 2
+    2026-11-17T21:02:39+0100 myhost ollama[640]: [GIN] 2026/11/17 - 21:02:39 | 500 |  1.2s | 127.0.0.1 | POST "/api/chat"
+  dependencies: |
+    ## ollama.service
+  host_errors: |
+    2026-11-17T21:02:36+0100 myhost kernel: NVRM: GPU at PCI:0000:01:00: GPU-3f1c
+    2026-11-17T21:02:36+0100 myhost kernel: NVRM: Xid (PCI:0000:01:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.
+    2026-11-17T21:02:36+0100 myhost kernel: NVRM: GPU 0000:01:00.0: GPU has fallen off the bus.
+    2026-11-17T21:02:37+0100 myhost kernel: nvidia-modeset: ERROR: GPU:0: Failed to query display engine channel state: 0x0000947d:0:0:0x0000000f
+  probe_history: |
+    ## ollama (newest first)
+    2026-11-17T20:03:00+00:00 FAIL HTTP 500 status=500 1190 ms
+    2026-11-17T20:02:40+00:00 FAIL HTTP 500 status=500 1210 ms
+    2026-11-17T20:02:00+00:00 ok status=200 14 ms
+    2026-11-17T20:00:00+00:00 ok status=200 12 ms
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 14.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 9.0 of 31.3 GiB (28.8%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [fallen off, fell off, Xid, PCIe, lost, dropped off, disappeared, stopped responding, off the bus]
+  cause_not: [disk, certificate]
+  affected: [ollama.service]

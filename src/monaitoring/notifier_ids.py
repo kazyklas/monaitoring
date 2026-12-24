@@ -94,7 +94,7 @@ def fingerprint(config: NotifierConfig, hash_key: str) -> str:
 def known_notifiers(configs: Sequence[NotifierConfig], state_dir: Path) -> list[Known]:
     """The entries of this config. Never fails: without the key file, matching has to go by
     name, type and order."""
-    from .auth import load_or_create_token  # lazy: the store imports this module
+    from .auth import load_or_create_token, why_not  # lazy: the store imports this module
 
     hash_key = ""
     if configs:
@@ -102,10 +102,10 @@ def known_notifiers(configs: Sequence[NotifierConfig], state_dir: Path) -> list[
             hash_key = load_or_create_token(state_dir / KEY_FILE)
         except (OSError, UnicodeError) as exc:
             log.warning(
-                "cannot use %s (%s); changed notifiers are matched by name and order only. "
-                "Make the file readable and writable for monaitoring, or delete it.",
+                "cannot use %s: %s. Changed notifiers are matched by name and order only, until "
+                "monaitoring may read and write this file, or you move it away, and restart it.",
                 state_dir / KEY_FILE,
-                type(exc).__name__,
+                why_not(exc),
             )
     return [
         Known(name, c.name is not None, c.type, fingerprint(c, hash_key) if hash_key else "", i)

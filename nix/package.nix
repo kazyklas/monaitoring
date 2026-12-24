@@ -15,7 +15,7 @@ let
     src = lib.cleanSource ../frontend;
     nodejs = nodejs_22;
     # Update with: nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json
-    npmDepsHash = "sha256-8t3gu4sIv8lSZxMZBKrFRtZw/1fz+Dq+8Di8gyXpNmg=";
+    npmDepsHash = "sha256-GnfAXiYUCI2HOI9bTESTuZuPZg5TURxFciFKbD7GvTM=";
     buildPhase = ''
       runHook preBuild
       npx tsc -b
@@ -41,12 +41,15 @@ python3Packages.buildPythonApplication {
       ../README.md
       ../LICENSE
       ../src
+      # src/monaitoring/data/monaitoring.yaml is a link to this file.
+      ../examples/monaitoring.yaml
     ];
   };
 
   postPatch = ''
-    # nixpkgs' uv-build may trail the pinned range; any 0.x with the same layout works.
-    substituteInPlace pyproject.toml --replace-fail 'uv_build>=0.13.10,<0.14.0' 'uv_build'
+    # nixpkgs' uv-build may trail the range in pyproject.toml; any 0.x with the same layout works.
+    sed -i 's/"uv_build[^"]*"/"uv_build"/' pyproject.toml
+    grep -qxF 'requires = ["uv_build"]' pyproject.toml
     rm -rf src/monaitoring/web
     cp -r ${dashboard} src/monaitoring/web
     chmod -R u+w src/monaitoring/web

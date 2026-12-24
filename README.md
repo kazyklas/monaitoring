@@ -3,6 +3,8 @@
 AI monitoring for a single Linux host: it detects failures, explains them, and notifies you
 once per problem.
 
+![The monaitoring dashboard with made-up data: three open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
+
 **Documentation:** <https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/>
 
 ## What it does
@@ -18,22 +20,28 @@ once per problem.
   settles, then sends one summary of what is still broken.
 - **Diagnoses** every incident with a model you choose (local OpenAI-compatible server,
   Anthropic API, or a Claude subscription through Claude Code), from a redacted evidence
-  bundle. Every quoted log line is checked against the evidence.
+  bundle. Every quoted log line is checked against the evidence. `monaitoring eval` shows how
+  often a model is right on 26 made-up problems.
 - **Escalates** to a stronger model with read-only tools when the first answer is unsure.
   The model never gets a shell and never acts on the host.
 - **Notifies** PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack,
   Discord, Teams, Telegram, Pushover, Matrix, email, ntfy, Gotify, Apprise or a webhook,
   through an outbox that retries for 24 h.
 - **Shows** a live dashboard on port 9130: services, incidents with their diagnosis and
-  evidence, container images, and a follow-up chat.
+  evidence, container images, a follow-up chat, and a list of what is watched and what is not.
 - **Links** your NixOS configuration repository as context, and can open a pull request
   with a proposed fix for you to review (opt-in).
 - **Exports** Prometheus / OpenTelemetry metrics on `/metrics` (opt-in).
+- **Backs up** its history and keys into one file with `monaitoring backup`, also while it
+  runs.
 
 ## Quick start
 
 Packages and the container image are published from the first tagged release; until then,
 use NixOS or [run from source](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-source).
+
+**Look first**, with made-up data and no setup: `uv run monaitoring demo` in a checkout with a
+built dashboard ([how](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#quickstart)), or `uvx monaitoring demo` from the first tagged release.
 
 **NixOS** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-nixos))
 
@@ -44,15 +52,19 @@ services.monaitoring.enable = true;                                 # sends noth
 # services.monaitoring.settings.notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
 ```
 
+After the switch, send a real test message under **Settings** in the dashboard, or with
+[`check-config --send-test`](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#check).
+
 **Container** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-container))
 
 ```sh
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
-export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-export CONTAINER_SOCKET=/run/podman/podman.sock   # only with Podman
-$EDITOR config/config.yaml   # first: where alerts go, what to check (optional)
-podman compose up -d
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" > .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'
+sudo docker compose up -d    # Podman needs two more settings: see the docs
+# send a real test message; it also finds missing files
+sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml
 ```
 
 **Python package and systemd** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-systemd))
@@ -65,13 +77,13 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python 
 sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
   UV_TOOL_BIN_DIR=/usr/local/bin \
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-# install the units from packaging/systemd and /etc/monaitoring/config.yaml (see the docs),
-# then edit the config before you start the service
-sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml
-sudo systemctl enable --now monaitoring
+# The user, the settings file and the service. It shows the list and asks first.
+sudo /usr/local/bin/monaitoring install-service
 ```
 
-Then open <http://127.0.0.1:9130> and send a test message under **Settings**.
+Then open <http://127.0.0.1:9130>. To get alerts, fill in `/etc/monaitoring/config.yaml`, restart
+with `sudo systemctl restart monaitoring`, and send a test message with
+`sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml`.
 
 ## Minimal config
 
@@ -95,11 +107,12 @@ Every key has a default. The annotated example is
 
 | Topic | Where |
 | --- | --- |
+| Guides: first alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
 | Install (NixOS, container, systemd, source) | [#install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install) |
 | Configuration reference | [#configuration](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#configuration) |
 | Detectors | [#detectors](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#detectors) |
 | How alerts behave | [#alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#alerts) |
-| AI diagnosis, tools and providers | [#ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#ai), [#providers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#providers) |
+| AI diagnosis, tools and providers | [#ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#ai), [#providers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#providers), [#eval](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#eval) |
 | Claude subscription (`claude-code`) | [#claude-subscription](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#claude-subscription) |
 | Notifiers | [#notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#notifiers) |
 | NixOS repository and pull requests | [#nixos-repo](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#nixos-repo) |
@@ -128,14 +141,10 @@ Report a security problem privately, as
 
 ## Contributing
 
-Issues and pull requests are welcome. Read
-[AGENTS.md](https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md) first: it maps the
-repository, lists the build and test commands, and has the checklist every change must pass.
-
-```sh
-uv sync && uv run pytest
-cd frontend && npm ci && npm run build      # the dashboard
-```
+Reports and pull requests are welcome, most of all a problem that monaitoring did not
+notice. [CONTRIBUTING.md](https://github.com/kazyklas/monaitoring/blob/main/CONTRIBUTING.md)
+says how to report one, how to run it from source and how to send a change. Questions go to
+[Discussions](https://github.com/kazyklas/monaitoring/discussions).
 
 ## License
 

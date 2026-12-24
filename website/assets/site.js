@@ -5,13 +5,21 @@
   const KEY = "monaitoring-site.theme";
 
   // ---- Theme ----
+  // <picture> only knows the theme of the system: make its light sources follow ours.
+  const pictures = () => {
+    document.querySelectorAll("source[data-light]").forEach((s) => {
+      s.media = current() === "light" ? s.dataset.width || "all" : "not all";
+    });
+  };
   const themeBtn = document.querySelector("[data-theme-toggle]");
   const current = () =>
     root.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  pictures();
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
       const next = current() === "dark" ? "light" : "dark";
       root.dataset.theme = next;
+      pictures();
       try {
         localStorage.setItem(KEY, next);
       } catch {}
@@ -152,7 +160,8 @@
         const q = search.value.trim().toLowerCase();
         items.forEach((li) => {
           const a = li.querySelector("a");
-          const target = a && document.querySelector(a.getAttribute("href"));
+          const href = a && a.getAttribute("href");
+          const target = href && href.startsWith("#") && document.querySelector(href);
           const hay = (li.textContent + " " + (target ? target.parentElement.textContent : "")).toLowerCase();
           li.hidden = q !== "" && !hay.includes(q);
         });

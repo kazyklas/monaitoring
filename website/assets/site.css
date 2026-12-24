@@ -145,6 +145,15 @@ pre {
   border-radius: 6px;
   white-space: nowrap;
 }
+/* A long command inside a sentence breaks; it would make the whole page wider than the screen. */
+@media (max-width: 1200px) {
+  :not(pre) > code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+}
 
 .skip {
   position: absolute;
@@ -314,6 +323,22 @@ pre {
   }
   .gh-btn span {
     display: none;
+  }
+}
+/* The smallest phones, and pages that are zoomed in a lot. */
+@media (max-width: 360px) {
+  .site-header .wrap {
+    padding: 0 10px;
+  }
+  .site-header .bar {
+    gap: 8px;
+    padding: 0 8px;
+  }
+  .header-actions {
+    gap: 4px;
+  }
+  .header-actions .gh-btn {
+    padding: 0 9px;
   }
 }
 
@@ -526,193 +551,28 @@ section {
   }
 }
 
-/* ---------- Dashboard mockup ---------- */
-.mock {
-  position: relative;
-  padding: 14px;
-  border-radius: 26px;
+/* ---------- Pictures of the dashboard ---------- */
+.shot {
+  margin: 0;
 }
-.mock::before {
-  content: "";
-  position: absolute;
-  inset: -40px -20px auto auto;
-  width: 280px;
-  height: 280px;
-  background: radial-gradient(closest-side, var(--accent-glow), transparent);
-  filter: blur(30px);
-  opacity: 0.5;
-  z-index: -1;
-}
-.mock-chrome {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 6px 12px;
-}
-.mock-chrome i {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--track);
-}
-.mock-chrome .url {
-  margin-left: 10px;
-  flex: 1;
-  height: 24px;
-  border-radius: 8px;
-  background: var(--surface-2);
-  font: 12px/24px var(--font-mono);
-  color: var(--text-2);
-  padding: 0 10px;
-}
-.mock-body {
-  display: grid;
-  grid-template-columns: 150px 1fr;
-  gap: 12px;
-}
-.mock-side {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px;
-  border-radius: 18px;
-  font-size: 12px;
-}
-.mock-side .logo-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
-  margin-bottom: 10px;
-}
-.mock-side .logo-mark .icon {
-  width: 14px;
-  height: 14px;
-}
-.mock-nav {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 10px;
-  color: var(--text-2);
-}
-.mock-nav .icon {
-  width: 14px;
-  height: 14px;
-}
-.mock-nav.on {
-  background: var(--accent-soft);
-  color: var(--text);
-  box-shadow: var(--glow);
-}
-.mock-nav.on .icon {
-  color: var(--accent);
-}
-.mock-main {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.mock-banner {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px;
-  border-radius: 18px;
-}
-.mock-banner .ic {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--bad) 14%, transparent);
-  color: var(--bad);
-  flex: none;
-}
-.mock-banner b {
+.shot img {
   display: block;
-  font-size: 14px;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
 }
-.mock-banner small {
+.shot figcaption {
+  margin-top: 8px;
   color: var(--text-2);
-  font-size: 12px;
-}
-.mock-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-.mock-gauge {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 16px;
-  font-size: 12px;
-}
-.mock-gauge svg {
-  width: 44px;
-  height: 44px;
-  flex: none;
-}
-.mock-gauge b {
-  display: block;
-  font: 600 15px var(--font-mono);
-}
-.mock-gauge small {
-  color: var(--text-2);
-}
-.mock-services {
-  padding: 12px;
-  border-radius: 16px;
-  font-size: 12px;
-}
-.mock-svc {
-  display: grid;
-  grid-template-columns: 14px 90px 1fr 46px;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 2px;
-}
-.mock-svc + .mock-svc {
-  border-top: 1px solid var(--border);
-}
-.mock-svc .num {
-  font-family: var(--font-mono);
-  color: var(--text-2);
-  text-align: right;
-}
-.bars {
-  display: flex;
-  gap: 2px;
-  height: 14px;
-}
-.bars i {
-  flex: 1;
-  border-radius: 2px;
-  background: var(--ok);
-  opacity: 0.75;
-}
-.bars i.w {
-  background: var(--warn);
-}
-.bars i.b {
-  background: var(--bad);
+  font-size: 13px;
+  text-align: center;
 }
 @media (max-width: 600px) {
-  .mock-body {
-    grid-template-columns: 1fr;
-  }
-  .mock-side {
-    display: none;
-  }
-  .mock-row {
-    grid-template-columns: 1fr 1fr;
-  }
-  .mock-row > :last-child {
-    display: none;
+  .hero .shot {
+    max-width: 320px;
+    margin: 0 auto;
   }
 }
 
@@ -864,6 +724,7 @@ section {
   font-size: 14px;
 }
 .diag-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1005,10 +866,15 @@ td code {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 6px 8px 6px 14px;
   border-bottom: 1px solid rgb(148 163 184 / 0.12);
   font: 12px var(--font-mono);
   color: #8592ad;
+}
+.code-head span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .code pre {
   margin: 0;
@@ -1041,10 +907,28 @@ td code {
 .copy.done {
   color: var(--ok);
 }
+/* The button lies over the code, so it is solid (a long command would shine through it), and
+   the end of a long line can be scrolled out from under it. */
 .code .copy-float {
   position: absolute;
   top: 8px;
   right: 8px;
+  background: #1a2235;
+}
+.code pre:has(+ .copy-float) {
+  padding-right: 96px;
+}
+@media (max-width: 640px) {
+  /* A phone has no room beside a command: the button gets a row of its own. */
+  .code .copy-float {
+    position: static;
+    display: flex;
+    margin: 0 8px 8px auto;
+  }
+  .code pre:has(+ .copy-float) {
+    padding-right: 16px;
+    padding-bottom: 8px;
+  }
 }
 .tok-k {
   color: var(--tok-key);
@@ -1325,6 +1209,20 @@ td code {
 }
 .docs-content li {
   margin-bottom: 6px;
+}
+.docs-content figure {
+  margin: 0 0 1.4em;
+}
+.docs-content figure img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+}
+.docs-content figcaption {
+  color: var(--text-2);
+  font-size: 14px;
+  margin-top: 6px;
 }
 .anchor {
   color: var(--text-2);

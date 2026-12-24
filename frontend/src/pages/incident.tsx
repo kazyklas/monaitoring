@@ -13,8 +13,10 @@ import { api, ApiError } from "@/lib/api";
 import { clock, duration, full, ms } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { servicePath } from "@/lib/service-path";
-import type { Diagnosis, IncidentDetail } from "@/lib/types";
+import type { Diagnosis, IncidentDetail, SeenInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 
 const PART_LABELS: Record<string, string> = {
   signals: "Signals",
@@ -208,7 +210,7 @@ export function IncidentPage() {
         )}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_380px]">
         <div className="flex min-w-0 flex-col gap-4">
           <Part>
             <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />
@@ -270,7 +272,7 @@ function DiagnosisCard({
         <CardHeader>
           <CardTitle>Diagnosis</CardTitle>
         </CardHeader>
-        <CardContent className="text-sm text-fg-2">
+        <CardContent className="break-words text-sm text-fg-2">
           {running ? (
             <span className="flex items-center gap-2">
               <Loader2 className="size-4 animate-spin" /> Reading the evidence...
@@ -301,6 +303,7 @@ function DiagnosisCard({
           <p className="text-lg leading-snug font-semibold">{r.summary}</p>
           <p className="mt-1 text-base leading-snug">{r.probable_cause}</p>
         </div>
+        {r.seen && <SeenNote seen={r.seen} />}
         <ConfidenceMeter value={r.confidence} adjusted={qc?.original_confidence} />
         {r.pull_request?.startsWith("https://") && (
           <p className="text-sm">
@@ -368,7 +371,7 @@ function DiagnosisCard({
             <summary className="cursor-pointer">All runs ({diagnoses.length})</summary>
             <ul className="mt-1 flex flex-col gap-0.5">
               {diagnoses.map((d) => (
-                <li key={d.id} className="num">
+                <li key={d.id} className="num break-words">
                   {clock(d.started_at)} tier {d.tier} {d.fallback && "fallback "}
                   {d.provider}/{d.model} {d.status}
                   {d.result && ` conf ${d.result.confidence.toFixed(2)}`}
@@ -381,6 +384,34 @@ function DiagnosisCard({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** Says so when the model got only a part of the evidence. */
+function SeenNote({ seen }: { seen: SeenInfo }) {
+  const size = seen.window?.toLocaleString("en-US");
+  const why =
+    seen.window === null
+      ? seen.source === "refusal"
+        ? "the model did not take a longer text, so monaitoring sent it a shorter one."
+        : "monaitoring gives this model at most 100,000 tokens (pieces of words) of it."
+      : seen.source === "assumed"
+        ? `this server did not say how much it reads at once, so monaitoring assumed ${size} tokens (pieces of words).`
+        : seen.source === "cut"
+          ? `this server cut a longer text, so monaitoring sent it a shorter one. It reads about ${size} tokens (pieces of words) at once.`
+          : `this server reads only ${size} tokens (pieces of words) at once.`;
+  return (
+    <p className="rounded-xl border border-border bg-surface-2 px-3.5 py-2 text-sm break-words">
+      {`The AI saw about ${seen.percent} % of the collected text: ${why} `}
+      <a
+        href={`${DOCS}#ai-size`}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="text-accent underline underline-offset-2"
+      >
+        What this means
+      </a>
+    </p>
   );
 }
 
@@ -422,7 +453,7 @@ function Evidence({ evidence }: { evidence: Record<string, string> }) {
     <Card>
       <CardHeader>
         <CardTitle>Evidence</CardTitle>
-        <span className="text-xs text-fg-2">redacted, exactly as the model saw it</span>
+        <span className="text-xs text-fg-2">redacted; all that was collected for the AI</span>
       </CardHeader>
       <CardContent>
         <Tabs
@@ -478,7 +509,7 @@ function Chat({ data }: { data: IncidentDetail }) {
           <div
             key={m.id}
             className={cn(
-              "rounded-2xl px-3.5 py-2 text-sm whitespace-pre-wrap",
+              "rounded-2xl px-3.5 py-2 text-sm break-words whitespace-pre-wrap",
               m.role === "user" ? "ml-8 rounded-br-md bg-accent-soft" : "mr-8 rounded-bl-md bg-surface-2",
             )}
           >

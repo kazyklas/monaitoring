@@ -6,11 +6,13 @@ Split out of `__init__.py` so the integration modules can import them without a 
 
 from __future__ import annotations
 
+import math
 import re
 import socket
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal, Protocol
 
@@ -36,6 +38,8 @@ class Message:
     # The outbox row this message comes from (0 for test messages). Retries of one row
     # carry the same id, so a notifier can make its send idempotent (Matrix txn ids).
     outbox_id: int = 0
+    # Where the dashboard is, if known when this is sent. A channel's `base_url` wins.
+    public_url: str | None = None
 
 
 class Notifier(Protocol):
@@ -114,13 +118,16 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
     value = value.strip()
     try:
-        return max(0.0, float(value))
+        seconds = float(value)
+        return max(0.0, seconds) if math.isfinite(seconds) else None
     except ValueError:
         pass
     try:
         when = parsedate_to_datetime(value)
     except (TypeError, ValueError):
         return None
+    if when.tzinfo is None:  # "-0000": no time zone given, so UTC
+        when = when.replace(tzinfo=UTC)
     return max(0.0, (when - utcnow()).total_seconds())
 
 
@@ -154,17 +161,30 @@ def json_or_empty(resp: httpx.Response) -> dict[str, Any]:
 
 
 def click_url(base_url: str | None, message: Message) -> str | None:
-    """Where tapping the notification goes: the incident, or the digest page."""
-    if not base_url:
+    """Where tapping the notification goes: the incident, or the page about the message."""
+    address = base_url or message.public_url
+    if not address:
         return None
-    base = base_url.rstrip("/")
+    base = address.rstrip("/")
     if message.kind == "digest":
         return f"{base}/digest"
     if message.kind == "channel_failing":
         return f"{base}/settings"
+    if message.kind in ("baseline", "open_problems"):  # about several incidents
+        return f"{base}/incidents"
     if message.incident_id:
         return f"{base}/incidents/{message.incident_id}"
     return base
+
+
+FIX_PREFIX = "Proposed fix: "
+_WEB_LINK = re.compile(r"https://[^\s<>\"]{1,500}")
+
+
+def pull_request_of(diagnosis: object) -> str | None:
+    """The pull request the AI opened, if the diagnosis holds a plain https link."""
+    url = diagnosis.get("pull_request") if isinstance(diagnosis, dict) else None
+    return url if isinstance(url, str) and _WEB_LINK.fullmatch(url) else None
 
 
 def host_name() -> str:
@@ -245,3 +265,17 @@ def truncate_escaped(text: str, limit: int) -> str:
         else:
             hi = mid - 1
     return escape_markup(text[:lo]) + "…"
+
+
+def cut_body(
+    body: str,
+    limit: int,
+    cut: Callable[[str, int], str] = truncate,
+    write: Callable[[str], str] = str,
+) -> str:
+    """Cut a body for a service with a length limit, but keep its "Proposed fix" line."""
+    head, newline, last = body.rpartition("\n")
+    if not (newline and last.startswith(FIX_PREFIX)):
+        return cut(body, limit)
+    last = write(last)
+    return f"{cut(head, limit - len(last) - 1)}\n{last}"

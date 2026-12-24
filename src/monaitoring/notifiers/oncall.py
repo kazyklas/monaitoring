@@ -285,13 +285,15 @@ class SplunkOnCallNotifier(_OnCall):
         await self._post(body)
 
     async def resolve(self, message: Message, key: str) -> None:
-        await self._post(
-            {
-                "message_type": "RECOVERY",
-                "entity_id": key[:512],
-                "entity_display_name": truncate(message.title, 1024),
-                "state_message": truncate(message.body, 20000),
-                "monitoring_tool": "monaitoring",
-                "host_name": self.source,
-            }
-        )
+        body = {
+            "message_type": "RECOVERY",
+            "entity_id": key[:512],
+            "entity_display_name": truncate(message.title, 1024),
+            "state_message": truncate(message.body, 20000),
+            "monitoring_tool": "monaitoring",
+            "host_name": self.source,
+        }
+        click = click_url(self.cfg.base_url, message)
+        if click:
+            body["alert_url"] = click
+        await self._post(body)

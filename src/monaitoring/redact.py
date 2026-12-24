@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
+from .files import FileTooLarge, NotRegularFile, read_limited
 
 log = logging.getLogger(__name__)
 
@@ -358,10 +359,13 @@ def read_redact_file(path: Path, all_keys: bool = False) -> FileValues:
     """An env-style (or `name: value`) file value by value, any other file as one secret."""
     out = FileValues()
     try:
-        if path.stat().st_size > MAX_FILE_BYTES:
-            out.problem = f"is larger than {MAX_FILE_BYTES} bytes, skipped"
-            return out
-        text = path.read_text(errors="replace")
+        text = read_limited(path, MAX_FILE_BYTES).decode(errors="replace")
+    except FileTooLarge:
+        out.problem = f"is larger than {MAX_FILE_BYTES} bytes, skipped"
+        return out
+    except NotRegularFile:
+        out.problem = "is not a regular file, skipped"
+        return out
     except OSError as exc:
         out.problem = f"cannot be read ({type(exc).__name__})"
         return out
@@ -520,6 +524,7 @@ class RedactorCache:
         *,
         all_keys: bool = False,
         emails: bool = False,
+        told_at_start: bool = False,
     ) -> None:
         self.files = files
         self.clock = clock
@@ -528,14 +533,16 @@ class RedactorCache:
         self._checked = clock()
         self._signature = self._stat()
         self._summaries: dict[Path, str] = {}
-        self._redactor = self._build()
+        self._redactor = self._build(warn=not told_at_start)
 
     @classmethod
-    def from_config(cls, config: Config) -> RedactorCache:
+    def from_config(cls, config: Config, *, told_at_start: bool = False) -> RedactorCache:
+        """`told_at_start`: somebody else says which files cannot be used now."""
         return cls(
             config.redact.files,
             all_keys=config.redact.values_from_all_keys,
             emails=config.redacts_emails(),
+            told_at_start=told_at_start,
         )
 
     def __call__(self) -> Redactor:
@@ -549,7 +556,7 @@ class RedactorCache:
                 self._redactor = self._build()
         return self._redactor
 
-    def _build(self) -> Redactor:
+    def _build(self, *, warn: bool = True) -> Redactor:
         """Says at the start, and again only when it changes, what each file does."""
         values: list[tuple[str, str]] = []
         for path in self.files:
@@ -558,9 +565,9 @@ class RedactorCache:
             summary = found.problem or found.summary()
             if self._summaries.get(path) != summary:
                 self._summaries[path] = summary
-                if found.problem:
+                if found.problem and warn:
                     log.warning("redact: %s %s", path, summary)
-                else:
+                elif not found.problem:
                     log.info("redact: %s: %s", path.name, summary)
         return Redactor(values, emails=self.emails)
 

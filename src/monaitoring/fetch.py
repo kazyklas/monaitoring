@@ -43,6 +43,7 @@ async def fetch(
     follow_redirects: bool = False,
     headers: Mapping[str, str] | None = None,
     params: Mapping[str, str] | None = None,
+    json: object = None,
 ) -> httpx.Response:
     """One request, finished within `deadline_s` seconds, redirects included.
 
@@ -58,7 +59,9 @@ async def fetch(
     if max_bytes:
         # Unpacked here, piece by piece: httpx would unpack a small "zip bomb" in one go.
         sent["Accept-Encoding"] = "identity"
-    request = client.build_request(method, url, headers=sent, params=params, timeout=deadline_s)
+    request = client.build_request(
+        method, url, headers=sent, params=params, json=json, timeout=deadline_s
+    )
     answered: httpx.Response | None = None  # the final reply, once its headers are here
     body = bytearray()
     cookies = httpx.Cookies()  # of this call only
@@ -131,8 +134,9 @@ def _finished(
     """A plain, already-read response, so `.json()`, `.text` and `raise_for_status()` work."""
     headers = [
         (k, v)
-        for k, v in response.headers.multi_items()
-        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+        # As bytes: httpx decodes other letters than ASCII, but cannot encode them again.
+        for k, v in response.headers.raw
+        if k.lower() not in (b"content-encoding", b"content-length", b"transfer-encoding")
     ]
     return httpx.Response(
         response.status_code,

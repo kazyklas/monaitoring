@@ -123,9 +123,11 @@ class DnsDetector:
         self.local = local or make_resolver(None)
         self.public = public or make_resolver(cfg.public_resolvers)
         self._streak: dict[str, int] = {}
+        self.checked = False  # a check has run to its end
 
     async def check(self) -> list[Signal]:
         results = await asyncio.gather(*(self._check_name(n) for n in self.cfg.names))
+        self.checked = True
         return [s for group in results for s in group]
 
     async def _check_name(self, name: str) -> list[Signal]:

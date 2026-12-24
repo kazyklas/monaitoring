@@ -12,23 +12,23 @@ import socket
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, dashboard
+from . import __version__, coverage, dashboard
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .clients import Clients, app_clients
-from .config import AppConfig, Config, ProbeConfig
+from .config import AppConfig, Config, ProbeConfig, ServerConfig
 from .containers import ContainerClient, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
@@ -36,7 +36,7 @@ from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
 from .detectors.http_probe import HttpProbeDetector
 from .detectors.journal import JournalDetector
-from .detectors.journalwatch import JournalWatchDetector, LogRead
+from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
@@ -50,12 +50,14 @@ from .detectors.systemd import (
 )
 from .detectors.tls import TlsDetector
 from .diagnosis import Diagnoser
-from .discovery import Discovery
+from .discovery import AddressSource, Discovery, dashboard_address
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
 from .fetch import fetch
+from .files import read_secret_file
 from .host import Journal, JournalError, Vitals, VitalsReader
+from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
 from .memstat import read_pressure
@@ -76,18 +78,21 @@ from .models import (
 )
 from .nixos_repo import NixosRepo
 from .notifier_ids import known_notifiers, notifier_names
-from .notifiers import Notifier, Outbox, build_notifiers
+from .notifiers import DEFAULT_APIS, Outbox, build_notifiers
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
+    OpenAIProvider,
     ProviderError,
     build_provider,
     credential_source,
 )
+from .reach import Problem, name_key
 from .redact import RedactorCache
+from .references import References
 from .scrub import scrub_history, scrub_live
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
-from .settle import Settle, SettleStatus
+from .settle import Settle, SettleStatus, boot_id, boot_time
 from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
 from .tools import ToolBox
@@ -105,11 +110,13 @@ LIST_AFTER_S = 60
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
-# Longest wait for a diagnosis; a larger notify_wait_s (even `.inf`) is no usable time.
-MAX_HOLD_S = 24 * 3600
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 SELFCHECK_INTERVAL_S = 15
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
+# For a message that is on its way at the stop. Part of STOP_WAIT_S, not on top of it: the
+# whole stop must stay below the 10 s after which `docker stop` kills.
+OUTBOX_WAIT_S = 3
+OUTBOX_TASK = "outbox"
 # The subject of an incident about monaitoring itself is "check <name>": it must not start
 # like "journal" or "systemd", whose incidents expire (engine.ttl).
 CHECK_SUBJECT = "check "
@@ -147,6 +154,17 @@ def _cached_addresses() -> Callable[[], list[str]]:
     return get
 
 
+def _site(url: str) -> tuple[str, int]:
+    """The website of an address: its host and port."""
+    try:
+        parts = urlsplit(url)
+        return name_key(parts.hostname or ""), parts.port or (
+            443 if parts.scheme == "https" else 80
+        )
+    except ValueError:
+        return url, 0
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -160,10 +178,12 @@ class Monitor:
         units: UnitSource | None = None,
         told: dict[str, Told] | None = None,
         *,
+        missing_config: Path | None = None,
         send_client: httpx.AsyncClient | None = None,
         ai_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.config = config
+        self.missing_config = missing_config  # the image runs with the defaults
         self.store = store
         self.client = client  # for checks
         # Their own pools in the app (`clients.py`); one client does it all in most tests.
@@ -186,7 +206,8 @@ class Monitor:
         # here, before any detector runs, so the first scan already counts as settling.
         self.settle = Settle(config.settle, store)
         # Which container, unit and probe are one service: they share an incident.
-        self.topology = Topology(self.all_probes, _cached_addresses(), socket.gethostname())
+        self.addresses = _cached_addresses()
+        self.topology = Topology(self.all_probes, self.addresses, socket.gethostname())
         self.engine = Engine(
             store,
             config.notify_rules,
@@ -201,15 +222,19 @@ class Monitor:
             known_notifiers(config.notify, config.server.state_dir),
         )
         self.outbox.metrics = self.metrics
-        self.redaction = RedactorCache.from_config(config)
+        # Quiet about files it cannot read: the check of the config says that at the start.
+        self.redaction = RedactorCache.from_config(config, told_at_start=True)
         self.outbox.redact = self.redact
+        self.outbox.public_url = self.public_url
         # `told`: whom the start already warned that the database cannot be written.
         self.storage = StorageAlarm(
             store, self.outbox.notifiers, config.server.state_dir, told=told
         )
+        self.storage.public_url = self.public_url
         # Events whose push could not be stored; queued again once saving works.
         self._unqueued: list[Event] = []
         self._heartbeat_broken = ""  # the notifiers the last skipped heartbeat was about
+        self._heartbeat_file_read = False  # `heartbeat.url_file` could be read last time
         self._lists_from = time.monotonic() + LIST_AFTER_S
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
@@ -218,6 +243,8 @@ class Monitor:
         with _storage_may_fail("look for a boot or rebuild"):
             self.poll_settle(utcnow())
         self.journal = Journal()
+        # How far the system log was read: the detectors go on there after a stop.
+        self.log_position = LogPosition(store, boot=boot_id(), booted=boot_time(), now=utcnow())
         self.disk_paths = list(
             dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
         )
@@ -244,6 +271,7 @@ class Monitor:
             )
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
+        self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
@@ -276,11 +304,18 @@ class Monitor:
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
             nixos=self.nixos,
+            http_mode=config.diagnosis.http_check,
+            server=config.server,
+            addresses=self.addresses,
+            problem=self.problem_reach,
+            known_names=self.known_names,
         )
         models = config.models
 
         def provider(cfg: Any) -> Any:
-            return build_provider(cfg, self.ai_client, server=config.server, mcp=self.mcp)
+            return build_provider(
+                cfg, self.ai_client, server=config.server, mcp=self.mcp, redact=self.redact
+            )
 
         self.diagnoser = Diagnoser(
             config,
@@ -296,6 +331,9 @@ class Monitor:
         )
         self.diagnoser.metrics = self.metrics
         self.diagnoser.redactor = self.redaction
+        self.claude_problem = ""  # what a claude-code provider was missing at the start
+        # The last heartbeat: (why it did not go out, what to do), both empty when it did.
+        self.heartbeat_last: tuple[str, str] | None = None
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
         # Looks at a unit the hook reports before believing it is down. Only with the scan,
@@ -310,6 +348,13 @@ class Monitor:
             )
         self.metrics.watch(self)
 
+    def dashboard_address(self) -> tuple[str | None, AddressSource | None]:
+        """The address for the links in messages, and where it comes from."""
+        return dashboard_address(self.config.server, self.discovery, self.addresses)
+
+    def public_url(self) -> str | None:
+        return self.dashboard_address()[0]
+
     async def unit_failed(self, unit: str, message: str) -> None:
         await self.emit(
             Signal(
@@ -320,6 +365,17 @@ class Monitor:
                 cause_marker=f"unit:{unit}",
             )
         )
+
+    # What the routes ask about time and about this computer. The demo (demo.py) answers
+    # them with made-up values, so that nothing real shows up in it.
+    def now(self) -> datetime:
+        return utcnow()
+
+    def host_name(self) -> str:
+        return socket.gethostname()
+
+    def pressure_available(self) -> bool:
+        return read_pressure(self.vitals_reader.proc) is not None
 
     def poll_settle(self, now: datetime) -> None:
         """Look for a new boot or rebuild; tell the dashboard when the banner changes."""
@@ -332,6 +388,57 @@ class Monitor:
     async def _unit_names(self) -> list[str]:
         assert self.units is not None
         return [u.name for u in await self.units.list_services()]
+
+    def problem_reach(self, incident_id: int) -> Problem:
+        """The websites, container ports and proxied addresses of an incident, for the
+        tools of its diagnosis."""
+        subjects = self.store.subjects_of(incident_id)
+        # A key is "source:subject".
+        found = [(key[: len(key) - len(s) - 1], s) for key, s, _ in subjects]
+        services = {
+            service
+            for source, subject in found
+            if (service := self.topology.service_of(source, subject))
+        }
+        named = {subject for source, subject in found if source == "probe"}
+        probes = [
+            p
+            for p in self.all_probes()
+            if p.name in named or self.topology.service_of("probe", p.name) in services
+        ]
+        sites = {_site(str(p.url)) for p in probes}
+        upstreams = [
+            upstream
+            for upstream, links in self.discovery.links.items()
+            if any(_site(link.url) in sites for link in links)
+        ]
+        return Problem(
+            probe_urls=tuple(str(p.url) for p in probes),
+            ports=tuple(self.topology.published(services)),
+            upstreams=tuple(upstreams),
+        )
+
+    def known_names(self) -> list[str]:
+        """Names that dns_check may look up besides the hosts of the probes: those that
+        monaitoring is set up to ask for anyway."""
+        config = self.config
+        urls = [config.server.public_url or ""]
+        names = [*config.detectors.dns.names, *self.discovery.hosts]  # hosts: certificates
+        for tier in (config.models.default, config.models.escalation):
+            for model in tier.chain() if tier else []:
+                hosted = "https://api.anthropic.com" if model.provider != "openai" else ""
+                urls.append(str(model.url or hosted))
+        for notifier in config.notify:
+            if notifier.type == "apprise":
+                continue  # its "URLs" hold tokens where a host would be
+            names.append(notifier.smtp_host or "")
+            urls.append(notifier.secret_url() or DEFAULT_APIS.get(notifier.type, ""))
+        for url in urls:
+            try:
+                names.append(urlsplit(url).hostname or "")
+            except ValueError:
+                continue
+        return [name for name in names if name]
 
     def all_probes(self) -> list[ProbeConfig]:
         """Probes from the config, then those discovered from a reverse proxy."""
@@ -385,7 +492,6 @@ class Monitor:
             self.detectors.append(self.tls)
         if det.dns.enabled and det.dns.names:
             self.detectors.append(DnsDetector(det.dns))
-        log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         if det.resources.enabled:
             self.detectors.append(
                 ResourcesDetector(
@@ -396,7 +502,8 @@ class Monitor:
                     journal=self.journal,
                     memory_users=lambda: describe_memory_users(containers=self.containers),
                     redact=self.redact,
-                    health=log_reads,
+                    health=self.log_reads,
+                    position=self.log_position,
                 )
             )
             self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
@@ -413,8 +520,9 @@ class Monitor:
                     self.journal,
                     self.store,
                     redact=self.redact,
-                    health=log_reads,
+                    health=self.log_reads,
                     kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
+                    position=self.log_position,
                 )
             )
         # "Cannot read the system log" is reported again on every check while true. If nothing
@@ -422,7 +530,7 @@ class Monitor:
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
         reads_log = det.journal.enabled or (det.resources.enabled and det.resources.oom)
         if reads_log and self.journal.available:
-            self.detectors.append(JournalWatchDetector(log_reads))
+            self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(
@@ -448,6 +556,26 @@ class Monitor:
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
 
+    def hints(self) -> list[str]:
+        """What is left to set up, for the overview page."""
+        hints = []
+        if self.missing_config is not None:
+            hints.append(
+                f"There is no config file {self.missing_config}, so monaitoring runs with its "
+                "defaults: it watches this host but sends no messages. Put a file config.yaml "
+                f"into the folder that is mounted at {self.missing_config.parent} (with "
+                "compose.yaml: the folder config next to it), then restart the container."
+            )
+        advice = next((r.advice for r in self.log_reads if r.advice), "")
+        if advice:
+            hints.append(f"monaitoring cannot read the system log. {advice}")
+        if advice := getattr(self.units, "advice", ""):
+            hints.append(f"monaitoring cannot ask systemd, so it sees no failed services. {advice}")
+        return hints
+
+    def coverage(self) -> coverage.Coverage:
+        return coverage.collect(self)
+
     def log_learning_until(self) -> datetime | None:
         """While the journal detector learns what is usual here, when that ends."""
         found = next((d for d in self.detectors if isinstance(d, JournalDetector)), None)
@@ -469,6 +597,7 @@ class Monitor:
             await p.probe()
             st = p.status()
             if st["problems"]:
+                self.claude_problem = st["hint"] or "; ".join(st["problems"])
                 log.warning(
                     "claude-code (%s): %s. %s", label, "; ".join(st["problems"]), st["hint"] or ""
                 )
@@ -633,7 +762,7 @@ class Monitor:
         tasks: list[asyncio.Task[None]] = []
 
         def loop(name: str, run: Callable[[], Awaitable[object]]) -> None:
-            tasks.append(asyncio.create_task(supervise(self.selfwatch, name, run)))
+            tasks.append(asyncio.create_task(supervise(self.selfwatch, name, run), name=name))
 
         def passing(name: str, run: Callable[[], Awaitable[object]], interval_s: float) -> None:
             self.selfwatch.watch(name, interval_s=interval_s)
@@ -654,7 +783,7 @@ class Monitor:
             )
         for channel in ("", *self.outbox.notifiers):
             self.selfwatch.watch("outbox", part=channel)
-        loop("outbox", self.outbox.run_forever)
+        loop(OUTBOX_TASK, self.outbox.run_forever)
         passing("sweep", self.sweep_forever, SWEEP_INTERVAL_S)
         passing("vitals", self.vitals_forever, 15)
         passing("selfcheck", self.selfcheck_forever, SELFCHECK_INTERVAL_S)
@@ -733,7 +862,7 @@ class Monitor:
             # Hold only while a diagnosis is actually on its way; a reopen of an incident
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
-            wait = min(self.config.diagnosis.notify_wait_s, MAX_HOLD_S)
+            wait = self.config.diagnosis.notify_wait_s  # at most a day (config.py)
             if event.notify and coming and wait > 0:
                 self._enqueue(event, utcnow() + timedelta(seconds=wait))
             elif event.notify:
@@ -814,6 +943,7 @@ class Monitor:
         result = await self.diagnoser.diagnose(incident, parts, first, utcnow())
         if result is not None:
             self.store.mark_diagnosed(incident_id)
+            self.claude_problem = ""  # a model answers, whatever was missing at the start
         payload = result.model_dump(mode="json") if result else None
         self._release(incident_id, payload)
         self.bus.publish("incident", {"id": incident_id, "kind": "diagnosed"})
@@ -929,9 +1059,15 @@ class Monitor:
         hb = self.config.heartbeat
         if hb.url_file is not None:
             try:
-                return hb.url_file.read_text().strip() or None
+                url = read_secret_file(hb.url_file)
+                self._heartbeat_file_read = True
+                return url or None
             except (OSError, UnicodeError) as exc:
-                log.warning("heartbeat: cannot read url_file (%s)", type(exc).__name__)
+                # Once, when it stops working. A file that never could be read is said by
+                # the check of the config at the start.
+                if self._heartbeat_file_read:
+                    log.warning("heartbeat: cannot read url_file (%s)", type(exc).__name__)
+                    self._heartbeat_file_read = False
                 return None
         return str(hb.url) if hb.url else None
 
@@ -940,12 +1076,24 @@ class Monitor:
         so the outside dead-man's switch raises the alarm through its own channel."""
         url = self.heartbeat_url()
         if url is None:
+            if self.config.heartbeat.url_file is not None:
+                self.heartbeat_last = (
+                    "The heartbeat address cannot be read from url_file.",
+                    "Check that the file holds the address and that monaitoring may read it.",
+                )
             return False
+        held = "The heartbeat is held back on purpose: "
         if self.store.write_error is not None:
+            self.heartbeat_last = (
+                held + "the database cannot be written.",
+                "Free some disk space.",
+            )
             log.warning("heartbeat skipped: cannot save (%s)", self.store.write_error)
             return False
         given_up = self.store.given_up()
+        fix_messages = "Fix what is said about Messages."
         if given_up:
+            self.heartbeat_last = (held + "messages do not arrive.", fix_messages)
             log.warning(
                 "heartbeat skipped: %d notification(s) via %s could not be delivered",
                 sum(given_up.values()),
@@ -954,6 +1102,7 @@ class Monitor:
             return False
         broken = ", ".join(name for name, *_ in self.outbox.failing(utcnow()))
         if broken:
+            self.heartbeat_last = (held + "messages do not arrive.", fix_messages)
             if broken != self._heartbeat_broken:  # once, not at every ping
                 log.warning("heartbeat skipped: notifications via %s are not arriving", broken)
             self._heartbeat_broken = broken
@@ -962,6 +1111,10 @@ class Monitor:
         # Not the heartbeat's own loop: it would keep itself silent.
         stopped = ", ".join(b.check for b in self.selfwatch.broken() if b.check != "heartbeat")
         if stopped:
+            self.heartbeat_last = (
+                held + "a check of monaitoring stopped working.",
+                coverage.CHECK_FAILED_FIX,
+            )
             if stopped != self._heartbeat_checks:  # once, not at every ping
                 log.warning("heartbeat skipped: these checks stopped working: %s", stopped)
             self._heartbeat_checks = stopped
@@ -977,7 +1130,12 @@ class Monitor:
             from .notifiers import describe_error
 
             log.warning("heartbeat failed: %s", describe_error(exc))  # never the URL
+            self.heartbeat_last = (
+                "The heartbeat address did not answer.",
+                "Check the address under heartbeat and the network.",
+            )
             return False
+        self.heartbeat_last = ("", "")
         self.metrics.heartbeat_last_success = time.time()
         return True
 
@@ -1065,6 +1223,20 @@ class NotifierInfo(BaseModel):
     min_severity: Severity
 
 
+class ConfigProblem(BaseModel):
+    key: str
+    text: str  # what is wrong and what to do; never a value from the config
+    level: str  # "error", "warning" or "hint"
+
+
+class DashboardLinks(BaseModel):
+    """The address the links in messages use."""
+
+    url: str | None = None
+    source: AddressSource | None = None
+    own: list[str] = []  # the channels with a `base_url` of their own
+
+
 class Settings(BaseModel):
     """What the Settings page shows. Never secrets: no URLs, tokens or key files."""
 
@@ -1074,6 +1246,7 @@ class Settings(BaseModel):
     retention: dict[str, Any]
     probes: list[dict[str, Any]]
     notifiers: list[NotifierInfo]
+    links: DashboardLinks = DashboardLinks()
     apps: list[dict[str, Any]]
     models: dict[str, Any]
     tier2_budget: int | None
@@ -1091,6 +1264,7 @@ class Settings(BaseModel):
     nixos: dict[str, Any] | None = None
     settle: dict[str, Any] = {}
     pressure_available: bool = False  # the kernel reports pressure (PSI)
+    problems: list[ConfigProblem] = []  # what the config names and is not right
 
 
 class Digest(BaseModel):
@@ -1144,6 +1318,23 @@ def admin_actor(request: Request, monitor: MonitorDep) -> str:
 ActorDep = Annotated[str, Depends(admin_actor)]
 
 
+def _say_what_is_set_up(monitor: Monitor) -> None:
+    """Two lines after a good start: where the admin token is, and what is off because the
+    config says nothing about it."""
+    config = monitor.config
+    if where := monitor.auth.admin_file:
+        log.info("the admin token, for the buttons in the dashboard, is in %s", where.absolute())
+    off = []
+    if not config.notify:
+        off.append("messages (notify is empty)")
+    if config.detectors.probes.enabled and not config.probes and not monitor.discovery.enabled:
+        off.append("website checks (probes is empty)")
+    if config.models.default is None and config.models.escalation is None:
+        off.append("AI (models is empty)")
+    if off:
+        log.info("off: %s", ", ".join(off))
+
+
 def create_app(
     config: Config,
     *,
@@ -1153,9 +1344,11 @@ def create_app(
     units: UnitSource | None = None,
     told: dict[str, Told] | None = None,
     watchdog: Watchdog | None = None,
+    missing_config: Path | None = None,
+    references: References | None = None,
 ) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # A client that was handed in does all three jobs, and stays the caller's to close.
         clients = Clients(http_client, http_client, http_client) if http_client else app_clients()
         db = store or Store(config.server.state_dir / "monaitoring.db")
@@ -1168,14 +1361,18 @@ def create_app(
             clients.checks,
             source,
             told,
+            missing_config=missing_config,
             send_client=clients.send,
             ai_client=clients.ai,
         )
         app.state.monitor = monitor
+        app.state.references = references or References(config)
         # Before anything is sent or served: titles and waiting pushes of an older version.
         scrub_live(db, monitor.redaction())
         with _storage_may_fail("give stored messages the names of the notifiers"):
             monitor.outbox.sync()  # else before the next message is queued or sent
+        # Before the first diagnosis: what a killed monitor left of a claude-code run.
+        ClaudeCodeProvider.remove_leftovers(config.server.state_dir)
         tasks: list[asyncio.Task[None]] = []
         if start_background:
             await monitor.check_claude_code()
@@ -1184,6 +1381,7 @@ def create_app(
             except Exception as exc:
                 log.warning("discovery at start failed: %s", type(exc).__name__)
             tasks = monitor.background()
+            tasks.append(asyncio.create_task(monitor.auth.repair()))
             tasks.append(asyncio.create_task(scrub_history(db, monitor.redaction)))
             if config.detectors.containers.enabled or config.images.enabled:
                 sockets = config.detectors.containers.sockets
@@ -1196,18 +1394,34 @@ def create_app(
             db.release_waiting(utcnow())
         if watchdog is not None:  # the server is about to run: now the loop has to be alive
             tasks.append(asyncio.create_task(watchdog.run_beat()))
+        if start_background:
+            app.state.references.start(tell=True)  # in a thread: it never holds up the start
+            _say_what_is_set_up(monitor)
         try:
             yield
         finally:
+            # First: how far the log was read, and that this is a clean stop.
+            monitor.log_position.stop(utcnow())
             if watchdog is not None:
                 watchdog.disarm()
             tasks += list(monitor._tasks)
+            deadline = asyncio.get_running_loop().time() + STOP_WAIT_S
+            # The outbox goes on for a moment: a message that is cut off now would arrive
+            # and be sent again after the start. The others end meanwhile.
             for t in tasks:
-                t.cancel()
+                if t.get_name() != OUTBOX_TASK:
+                    t.cancel()
+            try:
+                await monitor.outbox.close(OUTBOX_WAIT_S)
+            finally:
+                for t in tasks:
+                    if t.get_name() == OUTBOX_TASK:
+                        t.cancel()
             if tasks:
                 # A task that failed earlier must not keep the clients and the database
                 # from being closed, and one that does not end must not hold up the stop.
-                done, hanging = await asyncio.wait(tasks, timeout=STOP_WAIT_S)
+                left = max(0, deadline - asyncio.get_running_loop().time())
+                done, hanging = await asyncio.wait(tasks, timeout=left)
                 for t in done:
                     if not t.cancelled() and (failure := t.exception()) is not None:
                         log.error("a background task had failed", exc_info=failure)
@@ -1223,9 +1437,17 @@ def create_app(
                 await monitor._images_client.aclose()
             db.close()
 
+    return build_app(config.server, lifespan)
+
+
+def build_app(
+    server: ServerConfig, lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]]
+) -> FastAPI:
+    """The routes and the dashboard. `lifespan` puts the monitor they ask into
+    `app.state.monitor`: the real one (create_app) or the made-up one (demo.py)."""
     app = FastAPI(title="monaitoring", version=__version__, lifespan=lifespan)
     app.add_middleware(BodyLimitMiddleware)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=config.server.effective_allowed_hosts())
+    app.add_middleware(HostMiddleware, server=server)
 
     @app.get("/api/health")
     async def health(monitor: MonitorDep, response: Response) -> Health:
@@ -1314,7 +1536,7 @@ def create_app(
         tier = body.tier if body and body.tier else (2 if 2 in diag.tiers else 1)
         if tier not in diag.tiers:
             raise HTTPException(409, f"tier {tier} is not configured")
-        if tier == 2 and diag.budget_left(utcnow()) <= 0:
+        if tier == 2 and diag.budget_left(monitor.now()) <= 0:
             raise HTTPException(429, "tier 2 daily budget used up")
         if not monitor.start_investigation(incident_id, tier=tier):
             raise HTTPException(409, "an investigation is already running")
@@ -1329,7 +1551,7 @@ def create_app(
             raise HTTPException(409, "no model configured (models.default)")
         # Redacted before it is stored, shown or sent: people paste log lines with secrets.
         text = monitor.collector.redactor()(body.text)
-        monitor.store.add_message(incident_id, "user", text, utcnow())
+        monitor.store.add_message(incident_id, "user", text, monitor.now())
         monitor.bus.publish("message", {"id": incident_id})
         monitor._spawn(monitor.ask(incident_id, text))
         return Accepted()
@@ -1338,7 +1560,7 @@ def create_app(
     async def get_overview(monitor: MonitorDep) -> Overview:
         return dashboard.overview(
             monitor.store,
-            utcnow(),
+            monitor.now(),
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             monitor.vitals,
@@ -1347,13 +1569,15 @@ def create_app(
             monitor.failing_notifiers(),
             monitor.selfwatch.broken(),
             monitor.log_learning_until(),
+            monitor.hints(),
+            host=monitor.host_name(),
         )
 
     @app.get("/api/services")
     async def list_services(monitor: MonitorDep) -> list[ServiceSummary]:
         return dashboard.services(
             monitor.store,
-            utcnow(),
+            monitor.now(),
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             _links(monitor),
@@ -1361,7 +1585,7 @@ def create_app(
 
     @app.get("/api/services/{name:path}")
     async def get_service(name: str, monitor: MonitorDep) -> ServiceDetail:
-        now = utcnow()
+        now = monitor.now()
         all_services = dashboard.services(
             monitor.store,
             now,
@@ -1397,9 +1621,11 @@ def create_app(
         return monitor.images.report()
 
     @app.get("/api/settings")
-    async def get_settings(monitor: MonitorDep) -> Settings:
+    async def get_settings(request: Request, monitor: MonitorDep) -> Settings:
+        problems = await request.app.state.references.current()
         cfg = monitor.config
         esc = cfg.models.escalation
+        address, address_from = monitor.dashboard_address()
 
         def model_info(m: Any, tier: int) -> dict[str, Any] | None:
             if not m:
@@ -1414,6 +1640,9 @@ def create_app(
                     "credentials": credential_source(p),
                 }
                 live = running[i] if i < len(running) else None
+                if isinstance(live, OpenAIProvider):
+                    window = live.window_of.known()  # asks nobody
+                    info["context"] = {"tokens": window.size, "source": window.source}
                 if isinstance(live, ClaudeCodeProvider):
                     info["status"] = live.status()  # CLI, seed, login copy, last error
                 return info
@@ -1433,6 +1662,15 @@ def create_app(
                 NotifierInfo(name=name, type=n.type, min_severity=n.min_severity)
                 for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
             ],
+            links=DashboardLinks(
+                url=address,
+                source=address_from,
+                own=[
+                    name
+                    for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
+                    if n.base_url
+                ],
+            ),
             apps=[
                 {
                     "name": a.name,
@@ -1446,10 +1684,10 @@ def create_app(
                 "escalation": model_info(esc, 2),
             },
             tier2_budget=esc.daily_budget if esc else None,
-            tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(utcnow()))
+            tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(monitor.now()))
             if esc
             else 0,
-            mutes=monitor.store.list_mutes(utcnow()),
+            mutes=monitor.store.list_mutes(monitor.now()),
             site_notes=cfg.site_notes is not None,
             discovered_probes=len(monitor.discovery.probes),
             discovery_errors=dict(monitor.discovery.errors),
@@ -1461,43 +1699,56 @@ def create_app(
             containers=monitor.containers.describe() if monitor.containers is not None else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
             settle=cfg.settle.model_dump(mode="json"),
-            pressure_available=read_pressure(monitor.vitals_reader.proc) is not None,
+            pressure_available=monitor.pressure_available(),
+            problems=[
+                ConfigProblem(key=p.key, text=p.text, level=p.level)
+                for p in problems
+                if not p.covered
+            ],
         )
+
+    @app.get("/api/coverage")
+    async def get_coverage(monitor: MonitorDep) -> coverage.Coverage:
+        """What is watched and what is not, from what the checks know already."""
+        return monitor.coverage()
+
+    def _hide(monitor: Monitor, ident: str, hidden: bool) -> None:
+        if ident not in coverage.SUGGESTIONS:
+            raise HTTPException(404, "no such suggestion")
+        coverage.set_hidden(monitor, ident, hidden)
+
+    @app.post("/api/coverage/suggestions/{ident}/hide", status_code=204)
+    async def hide_suggestion(ident: str, monitor: MonitorDep, actor: ActorDep) -> None:
+        _hide(monitor, ident, True)
+
+    @app.delete("/api/coverage/suggestions/{ident}/hide", status_code=204)
+    async def show_suggestion(ident: str, monitor: MonitorDep, actor: ActorDep) -> None:
+        _hide(monitor, ident, False)
 
     @app.get("/api/settle")
     async def get_settle(monitor: MonitorDep) -> SettleStatus:
         """Whether notifications are held after a boot or rebuild, and until when."""
-        return monitor.settle.status(utcnow())
+        return monitor.settle.status(monitor.now())
 
     @app.get("/api/host-events")
     async def list_host_events(monitor: MonitorDep) -> list[HostEvent]:
         """Recorded boots and NixOS rebuilds, newest first (the last 30 days)."""
-        return monitor.store.host_events(utcnow() - timedelta(days=30))
+        return monitor.store.host_events(monitor.now() - timedelta(days=30))
 
     @app.post("/api/notify/test")
     async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:
-        from .notifiers import Message, describe_error, send_within
+        from .notifiers import send_test
 
-        message = Message(
-            kind="test",
-            title="monaitoring test notification",
-            body=f"Sent from the dashboard by {actor}.",
-            priority="low",
-            incident_id=0,
-            payload={},
+        results = await send_test(
+            list(monitor.outbox.notifiers.values()),
+            f"from the dashboard by {actor}",
+            monitor.redact,
+            monitor.public_url(),
         )
-
-        async def attempt(notifier: Notifier) -> TestResult:
-            try:
-                await send_within(notifier, message)
-            except Exception as exc:
-                error = monitor.redact(describe_error(exc))
-                return TestResult(notifier=notifier.name, ok=False, error=error)
-            monitor.outbox.note_success(notifier.name)
-            return TestResult(notifier=notifier.name, ok=True)
-
-        # All at once, so a dead one does not hold up the answer; the order is the config's.
-        return list(await asyncio.gather(*map(attempt, monitor.outbox.notifiers.values())))
+        for notifier, error in results:
+            if error is None:
+                monitor.outbox.note_success(notifier.name)
+        return [TestResult(notifier=n.name, ok=e is None, error=e) for n, e in results]
 
     @app.get("/api/digests")
     async def list_digests(monitor: MonitorDep) -> list[Digest]:
@@ -1506,7 +1757,7 @@ def create_app(
     @app.post("/api/digest/send", status_code=202)
     async def digest_now(monitor: MonitorDep, actor: ActorDep) -> Accepted:
         """Build and send the digest now (to try the notifiers, or after a change)."""
-        monitor.send_digest(utcnow())
+        monitor.send_digest(monitor.now())
         return Accepted()
 
     @app.post("/internal/mcp", include_in_schema=False)
@@ -1558,7 +1809,7 @@ def create_app(
                 f"its failed state (`systemctl reset-failed {broken[0]}`) first; to stay quiet "
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
             )
-        resolved = monitor.engine.resolve_by_hand(incident_id, utcnow())
+        resolved = monitor.engine.resolve_by_hand(incident_id, monitor.now())
         # A push still waiting for its diagnosis would say "down" after this.
         monitor.outbox.drop_held(incident_id)
         # Close the page in on-call tools too; chat channels are not told.
@@ -1577,7 +1828,7 @@ def create_app(
                 monitor.store.set_mute(key, FOREVER, actor)
             monitor.store.mute_incident(incident_id, FOREVER, actor)
         else:
-            until = utcnow() + timedelta(hours=body.hours)
+            until = monitor.now() + timedelta(hours=body.hours)
             monitor.store.mute_incident(incident_id, until, actor)
         monitor.outbox.mute_held()
         monitor.bus.publish("incident", {"id": incident_id})
@@ -1594,13 +1845,13 @@ def create_app(
 
     @app.get("/api/mutes")
     async def list_mutes(monitor: MonitorDep) -> list[MuteRecord]:
-        return monitor.store.list_mutes(utcnow())
+        return monitor.store.list_mutes(monitor.now())
 
     @app.post("/api/mutes")
     async def add_mute(
         body: ServiceMuteRequest, monitor: MonitorDep, actor: ActorDep
     ) -> MuteRecord:
-        until = FOREVER if body.forever else utcnow() + timedelta(hours=body.hours)
+        until = FOREVER if body.forever else monitor.now() + timedelta(hours=body.hours)
         monitor.store.set_mute(body.key, until, actor)
         monitor.outbox.mute_held()
         monitor.bus.publish("incident", {})

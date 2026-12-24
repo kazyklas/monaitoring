@@ -1,0 +1,32 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/) may have the answer already.
+
+        **This page is public:** take passwords, tokens, secret addresses and private names out of everything you paste.
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What did you try or read?
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install monaitoring?
+      options:
+        - NixOS
+        - Container (Podman or Docker)
+        - Python package and systemd
+        - From source
+        - Not installed yet, or in another way
+  - type: input
+    id: version
+    attributes:
+      label: Version of monaitoring
+      description: "`monaitoring --version` prints it."
