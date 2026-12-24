@@ -7,6 +7,7 @@ people, with the line of the file, are made in config_errors.py.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import logging
 import os
@@ -19,11 +20,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     HttpUrl,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     field_serializer,
@@ -137,6 +140,69 @@ def _host_name(entry: str) -> str:
     return name.removesuffix(".")
 
 
+# The pages of the dashboard, as they can be at the end of a pasted address.
+_DASHBOARD_PAGE = re.compile(r"(/(incidents(/[0-9]+)?|settings|digest|images|services(/.*)?))?\Z")
+_URL_HOST = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*\Z")
+_WRITE_IT_AS = "write it as https://monaitoring.example.org"
+
+
+def dashboard_url(text: str) -> str:
+    """The address of the dashboard as people paste it, in its one clean form: scheme and
+    name in lower case, no default port, no slash and no page of the dashboard at the end.
+    The messages of the errors never repeat the value: it may hold a password."""
+    text = text.strip()
+    if not re.match(r"(?i)https?://", text):
+        raise ValueError(f"start it with https:// or http://; {_WRITE_IT_AS}")
+    if "?" in text or "#" in text:
+        raise ValueError(f"leave out everything from `?` or `#` on; {_WRITE_IT_AS}")
+    broken = f"this is not a web address; {_WRITE_IT_AS}"
+    if re.search(r"[\s\\]", text):
+        raise ValueError(broken)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        raise ValueError(broken) from None
+    netloc = parts.netloc.rpartition("@")[2]
+    if not netloc.startswith("[") and netloc.count(":") > 1:
+        raise ValueError(f"{broken} (an IPv6 address goes in [brackets])")
+    bad_port = f"the port is a number from 1 to 65535; {_WRITE_IT_AS}"
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError(bad_port) from None
+    if "@" in parts.netloc:
+        raise ValueError(f"leave out the user name and password; {_WRITE_IT_AS}")
+    host = (parts.hostname or "").removesuffix(".")
+    if parts.netloc.startswith("["):
+        if not _is_ip(host) or "%" in host:
+            raise ValueError(broken)
+        host = f"[{ipaddress.ip_address(host).compressed}]"
+    else:
+        if not host.isascii():
+            try:  # the form in which browsers ask for it (Python's own codec has old rules)
+                host = httpx.URL(scheme="http", host=host).raw_host.decode()
+            except (httpx.InvalidURL, UnicodeError):
+                raise ValueError(broken) from None
+        if len(host) > 253 or not _URL_HOST.match(host):
+            raise ValueError(broken)
+    if port == 0:
+        raise ValueError(bad_port)
+    address = host.strip("[]")
+    if _is_ip(address) and ipaddress.ip_address(address).is_unspecified:
+        raise ValueError(
+            "nobody can open 0.0.0.0 or [::]; write the name or address that you type to "
+            "open the dashboard"
+        )
+    if _DASHBOARD_PAGE.sub("", parts.path.rstrip("/"), count=1):
+        raise ValueError(
+            "the dashboard does not work below a path; give it a name or a port of its own "
+            "and write the address without the path"
+        )
+    scheme = parts.scheme.lower()
+    default = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port not in (None, default) else "")
+
+
 SYSTEM_STATE_DIR = Path("/var/lib/monaitoring")
 
 
@@ -203,6 +269,9 @@ class ServerConfig(ServerAddress):
     # Names the API answers to besides IP addresses and localhost, e.g. a reverse proxy's
     # public name (defeats DNS rebinding, see hosts.py). Empty on a non-loopback listen = any.
     allowed_hosts: list[str] = Field(default_factory=list)
+    # Where people open the dashboard: the links in messages. Its name is answered like one
+    # of `allowed_hosts`.
+    public_url: str | None = None
     # Dashboard themes: CSS-variable files; `theme.css` in here is loaded on every page
     # (/etc/monaitoring/themes on a native install, /config/themes in the container).
     themes_dir: Path | None = None
@@ -212,6 +281,27 @@ class ServerConfig(ServerAddress):
     def _host_names(cls, entries: list[str]) -> list[str]:
         # An entry that ends up empty stays: an empty list would mean "any name".
         return [_host_name(entry) for entry in entries]
+
+    @field_validator("public_url")
+    @classmethod
+    def _clean_public_url(cls, value: str | None) -> str | None:
+        if not value or not value.strip():
+            return None
+        return dashboard_url(value)
+
+    # Set when `public_url` still held the address of the example, for references.py.
+    _example_public_url: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def _no_example_address(self) -> ServerConfig:
+        if self.public_url and is_placeholder(self.public_url):  # a dead link is worse than none
+            self.public_url = None
+            self._example_public_url = True
+        return self
+
+    @property
+    def example_public_url(self) -> bool:
+        return self._example_public_url
 
 
 class AuthConfig(_Section):
@@ -542,7 +632,8 @@ class NotifierConfig(_Section):
     url_file: Path | None = None  # like `url`, read at send time (webhook URLs are secrets)
     # Lowest severity this notifier gets. Default minor; major for the on-call tools.
     min_severity: Severity = Severity.MINOR
-    base_url: str | None = None  # dashboard base URL for deep links
+    # Like `server.public_url`, for this channel only. Wins over it.
+    base_url: str | None = None
     # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,
     # incident.io alert source token, JSM API key, Telegram bot token, Pushover app token,
     # Matrix access token.
@@ -1156,6 +1247,17 @@ class Config(_Section):
         double = next((n for n in names if names.count(n) > 1), None)
         if double is not None:
             raise ValueError(f"two entries are called '{double}', each needs its own name")
+        return entries
+
+    @field_validator("notify")
+    @classmethod
+    def _clean_base_urls(cls, entries: list[NotifierConfig]) -> list[NotifierConfig]:
+        """Never an error: `base_url` took any text before, and an update must not keep
+        monaitoring from starting. What cannot be cleaned stays; references.py warns."""
+        for entry in entries:
+            if entry.base_url:
+                with contextlib.suppress(ValueError):
+                    entry.base_url = dashboard_url(entry.base_url)
         return entries
 
     @field_validator("apps")

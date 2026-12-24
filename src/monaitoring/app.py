@@ -49,7 +49,7 @@ from .detectors.systemd import (
 )
 from .detectors.tls import TlsDetector
 from .diagnosis import Diagnoser
-from .discovery import Discovery
+from .discovery import AddressSource, Discovery, dashboard_address
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
@@ -192,7 +192,8 @@ class Monitor:
         # here, before any detector runs, so the first scan already counts as settling.
         self.settle = Settle(config.settle, store)
         # Which container, unit and probe are one service: they share an incident.
-        self.topology = Topology(self.all_probes, _cached_addresses(), socket.gethostname())
+        self.addresses = _cached_addresses()
+        self.topology = Topology(self.all_probes, self.addresses, socket.gethostname())
         self.engine = Engine(
             store,
             config.notify_rules,
@@ -210,10 +211,12 @@ class Monitor:
         # Quiet about files it cannot read: the check of the config says that at the start.
         self.redaction = RedactorCache.from_config(config, told_at_start=True)
         self.outbox.redact = self.redact
+        self.outbox.public_url = self.public_url
         # `told`: whom the start already warned that the database cannot be written.
         self.storage = StorageAlarm(
             store, self.outbox.notifiers, config.server.state_dir, told=told
         )
+        self.storage.public_url = self.public_url
         # Events whose push could not be stored; queued again once saving works.
         self._unqueued: list[Event] = []
         self._heartbeat_broken = ""  # the notifiers the last skipped heartbeat was about
@@ -325,6 +328,13 @@ class Monitor:
                 self._spawn,
             )
         self.metrics.watch(self)
+
+    def dashboard_address(self) -> tuple[str | None, AddressSource | None]:
+        """The address for the links in messages, and where it comes from."""
+        return dashboard_address(self.config.server, self.discovery, self.addresses)
+
+    def public_url(self) -> str | None:
+        return self.dashboard_address()[0]
 
     async def unit_failed(self, unit: str, message: str) -> None:
         await self.emit(
@@ -1149,6 +1159,14 @@ class ConfigProblem(BaseModel):
     level: str  # "error", "warning" or "hint"
 
 
+class DashboardLinks(BaseModel):
+    """The address the links in messages use."""
+
+    url: str | None = None
+    source: AddressSource | None = None
+    own: list[str] = []  # the channels with a `base_url` of their own
+
+
 class Settings(BaseModel):
     """What the Settings page shows. Never secrets: no URLs, tokens or key files."""
 
@@ -1158,6 +1176,7 @@ class Settings(BaseModel):
     retention: dict[str, Any]
     probes: list[dict[str, Any]]
     notifiers: list[NotifierInfo]
+    links: DashboardLinks = DashboardLinks()
     apps: list[dict[str, Any]]
     models: dict[str, Any]
     tier2_budget: int | None
@@ -1536,6 +1555,7 @@ def build_app(
         problems = await request.app.state.references.current()
         cfg = monitor.config
         esc = cfg.models.escalation
+        address, address_from = monitor.dashboard_address()
 
         def model_info(m: Any, tier: int) -> dict[str, Any] | None:
             if not m:
@@ -1569,6 +1589,15 @@ def build_app(
                 NotifierInfo(name=name, type=n.type, min_severity=n.min_severity)
                 for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
             ],
+            links=DashboardLinks(
+                url=address,
+                source=address_from,
+                own=[
+                    name
+                    for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
+                    if n.base_url
+                ],
+            ),
             apps=[
                 {
                     "name": a.name,
@@ -1641,6 +1670,7 @@ def build_app(
             list(monitor.outbox.notifiers.values()),
             f"from the dashboard by {actor}",
             monitor.redact,
+            monitor.public_url(),
         )
         for notifier, error in results:
             if error is None:

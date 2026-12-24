@@ -1,5 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
+import { copyText } from "@/lib/clipboard";
 
 export function CopyLine({ text }: { text: string }) {
   const [done, setDone] = useState(false);
@@ -10,12 +11,10 @@ export function CopyLine({ text }: { text: string }) {
         className="shrink-0 text-fg-2 hover:text-fg"
         aria-label="Copy"
         onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(text);
+          // Also on plain http://, as the dashboard often is at home.
+          if (await copyText(text)) {
             setDone(true);
             setTimeout(() => setDone(false), 1200);
-          } catch {
-            /* clipboard needs a secure context */
           }
         }}
       >

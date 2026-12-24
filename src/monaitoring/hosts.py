@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
+from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers
 from starlette.responses import PlainTextResponse
@@ -33,14 +34,17 @@ def _is_ip(text: str, version: int) -> bool:
         return False
 
 
-class HostMiddleware:
-    def __init__(self, app: ASGIApp, server: ServerConfig) -> None:
-        self.app = app
+class HostNames:
+    """The names this server is answered under."""
+
+    def __init__(self, server: ServerConfig) -> None:
         allowed = server.allowed_hosts  # already lower case and without ports (config.py)
         self.names = {"localhost", server.listen.lower().rstrip("."), *allowed}
         self.suffixes = tuple(name[1:] for name in allowed if name.startswith("*."))
+        # From `allowed_hosts` alone: `public_url` adds a name and takes none away.
         self.any_name = "*" in allowed or (not allowed and not is_loopback(server.listen))
-        self._logged: set[str] = set()
+        if server.public_url:
+            self.names.add(urlsplit(server.public_url).hostname or "localhost")
 
     def answers(self, header: str) -> tuple[bool, str]:
         """Whether this `Host` is answered, and its name if it is plain enough to repeat."""
@@ -59,6 +63,13 @@ class HostMiddleware:
             return True, name
         plain = len(name) <= 253 and _PLAIN_NAME.match(name)
         return False, name if plain else ""
+
+
+class HostMiddleware(HostNames):
+    def __init__(self, app: ASGIApp, server: ServerConfig) -> None:
+        super().__init__(server)
+        self.app = app
+        self._logged: set[str] = set()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if self.any_name or scope["type"] not in ("http", "websocket"):

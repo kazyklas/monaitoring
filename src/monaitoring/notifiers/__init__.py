@@ -28,6 +28,7 @@ from ..settle import describe as describe_host_event
 from ..store import OPEN_PROBLEMS, OutboxRow, Store, is_storage_error
 from .base import (
     ADDRESS_STATUSES,
+    FIX_PREFIX,
     PAGE_KINDS,
     REFUSED_STATUSES,
     RETRYABLE_CLIENT_STATUSES,
@@ -37,6 +38,7 @@ from .base import (
     NotifierError,
     click_url,
     parse_retry_after,
+    pull_request_of,
 )
 from .channel import MAX_BACKOFF_S, ChannelState, send_within
 from .chat import (
@@ -188,7 +190,12 @@ def _diagnosis_body(event: Event, affected: str) -> str:
     if isinstance(conf, int | float):
         tail += f" · confidence {conf:.2f}"
     lines.append(tail)
-    return "\n".join(lines)[:1500]
+    text = "\n".join(lines)
+    url = pull_request_of(d)
+    if url is None:
+        return text[:1500]
+    fix = f"\n{FIX_PREFIX}{url}"
+    return text[: 1500 - len(fix)] + fix
 
 
 def _payload(event: Event) -> dict[str, Any]:
@@ -370,6 +377,8 @@ class WebhookNotifier:
             "body": message.body,
             "priority": message.priority,
             "incident": message.payload,
+            "url": click_url(self.cfg.base_url, message),
+            "pull_request_url": pull_request_of(message.payload.get("diagnosis")),
         }
         resp = await self.client.post(_endpoint(self.cfg), json=payload, timeout=self.cfg.timeout_s)
         resp.raise_for_status()
@@ -467,7 +476,10 @@ def is_channel_error(exc: BaseException) -> bool:
 
 
 async def send_test(
-    notifiers: list[Notifier], sent_from: str, redact: Callable[[str], str]
+    notifiers: list[Notifier],
+    sent_from: str,
+    redact: Callable[[str], str],
+    public_url: str | None,
 ) -> list[tuple[Notifier, str | None]]:
     """One test message through each channel, for the button in the dashboard and for
     `check-config --send-test`: with each what went wrong, or None. All at once, so that a
@@ -479,6 +491,7 @@ async def send_test(
         priority="low",
         incident_id=0,
         payload={},
+        public_url=public_url,
     )
 
     async def attempt(notifier: Notifier) -> tuple[Notifier, str | None]:
@@ -505,6 +518,8 @@ class Outbox:
         self.notifiers = {n.name: n for n in notifiers}
         self.rules = rules
         self.metrics: Metrics | None = None
+        # Set by the monitor. Asked at each send: the address can become known later.
+        self.public_url: Callable[[], str | None] = lambda: None
         # Set by the monitor. Error texts are stored and shown, so they are cleaned too.
         self.redact: Callable[[str], str] = str
         # Results of send attempts that the database did not take, by row id: None for sent,
@@ -1024,7 +1039,7 @@ class Outbox:
     async def _send(self, notifier: Notifier, row: OutboxRow, short: bool) -> Message:
         """One try for one row. `short` sends the short form from the start. Returns the
         message in the form that got through."""
-        message = _message(row)
+        message = replace(_message(row), public_url=self.public_url())
         if short:
             message = _short(message)
         try:

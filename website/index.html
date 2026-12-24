@@ -199,7 +199,7 @@
               <h3>Notifies where you are</h3>
               <p>
                 PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack, Discord, Teams, Telegram,
-                Pushover, Matrix, email, ntfy, Gotify and webhooks built in, Apprise for 100+ more. On-call alerts resolve
+                Pushover, Matrix, email, ntfy, Gotify and webhooks built in, Apprise for 100+ more. One setting puts a link to the dashboard into every message. On-call alerts resolve
                 themselves on recovery; a database outbox retries a failed push for up to 24 hours, and a channel that stays broken is shown.
                 <a href="#integrations">All integrations</a>
               </p>
@@ -508,6 +508,7 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state
             <div class="code-head"><span>/etc/monaitoring/config.yaml</span></div>
 <pre data-lang="yaml">server:
   # port: 9130
+  public_url: https://monaitoring.example.org  # messages link to the dashboard
 
 probes:
   - name: jellyfin
@@ -516,7 +517,6 @@ probes:
 notify:
   - type: ntfy
     url: https://ntfy.sh/your-topic           # your own: monaitoring gen-token --topic
-    base_url: https://monaitoring.example.org   # pushes open the incident
   - type: pagerduty
     token_file: /etc/monaitoring/pagerduty-key  # resolves when the incident recovers
     min_severity: critical

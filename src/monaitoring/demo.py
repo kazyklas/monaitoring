@@ -35,7 +35,7 @@ from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
 from .detectors.tls import CertStatus
 from .diagnosis import DiagnosisResult, quote_check
-from .discovery import Discovery
+from .discovery import AddressSource, Discovery
 from .disks import DiskUsage
 from .engine import Engine, Event
 from .events import EventBus
@@ -687,6 +687,9 @@ class DemoMonitor(Monitor):
             for i in AREAS
         ]
         return assemble(areas, ["discovery-caddy"], hidden_ids(self))
+
+    def dashboard_address(self) -> tuple[str | None, AddressSource | None]:
+        return "https://monaitoring.example.org", "config"  # made up, like the rest
 
     # -- what the buttons do ---------------------------------------------------------------
 

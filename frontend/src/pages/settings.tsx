@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ConfigProblems } from "@/components/config-problems";
 import { WatchingCard } from "@/components/coverage";
+import { DashboardAddress } from "@/components/dashboard-address";
 import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
@@ -130,6 +131,7 @@ export function SettingsPage() {
             <FailingChannels failing={data.failing} inSettings />
           </div>
           {test && <pre className="mt-2 text-xs whitespace-pre-wrap text-fg-2">{test}</pre>}
+          <DashboardAddress links={data.links} channels={data.notifiers.length} />
         </CardContent>
       </Card>
 

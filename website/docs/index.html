@@ -803,7 +803,8 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
           <ul>
             <li>No content of a file and no address from a <code>url_file</code> is ever printed.</li>
             <li><b>Whose rights?</b> <code>root</code> can read every file, the service cannot. So when you run it with <code>sudo</code> and the user <code>monaitoring</code> exists, it becomes that user (with the group <code>systemd-journal</code>) before it looks at the files, and says so. <code>--as-user NAME</code> takes another user, <code>--as-user root</code> stays root. A <code>root</code> that may not change its user, as in a container, checks as <code>root</code> and says so.</li>
-            <li><b><code>--send-test</code></b> sends one real test message through every channel, the same one as the button <b>Send test</b>. Then it asks every model, also the fallbacks, one tiny question. That can cost a little money with a paid model. Each gets one line, such as <code>ntfy: ok</code> or <code>telegram: HTTP 401 Unauthorized</code>. It leaves the data folder of the service as it was. So a <code>claude-code</code> login that is kept in that folder is not tried; the line says so.</li>
+            <li><b><code>--send-test</code></b> sends one real test message through every channel, the same one as the button <b>Send test</b>, with the same <a href="#message-links">link to the dashboard</a> (without <code>public_url</code> it reads your reverse proxy for it, as the running monaitoring does). Then it asks every model, also the fallbacks, one tiny question. That can cost a little money with a paid model. Each gets one line, such as <code>ntfy: ok</code> or <code>telegram: HTTP 401 Unauthorized</code>. It leaves the data folder of the service as it was. So a <code>claude-code</code> login that is kept in that folder is not tried; the line says so.</li>
+            <li>With at least one channel, one line says where <a href="#message-links">messages link to</a>, such as <code>messages link to https://monaitoring.example.org</code> or <code>messages have no link: set server.public_url</code>. It is not a warning.</li>
             <li>The last line is <code>config ok</code>, <code>config ok, but 2 warnings (see above)</code> or <code>the config can be read, but 2 things in it cannot work (see above)</code>.</li>
             <li>Exit code: <code>2</code> the config cannot be loaded, <code>1</code> an error or a failed test, <code>0</code> all else. Hints never change it. <code>--strict</code> gives <code>1</code> for warnings too.</li>
             <li><code>--no-files</code> leaves out files, folders, programs and packages: for a computer that does not have the secrets, such as a CI job. It also does not ask whether this computer has the <code>server.listen</code> address. It cannot be used together with <code>--as-user</code>.</li>
@@ -822,6 +823,7 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
               <tr><td><code>port</code></td><td><code>9130</code></td><td>Port for the API and dashboard.</td></tr>
               <tr><td><code>state_dir</code></td><td>see description</td><td>The folder for the SQLite database and the generated tokens. Leave it out. The default is <code>$MONAITORING_STATE_DIR</code> (the container image sets <code>/data</code>), else <code>$STATE_DIRECTORY</code> (systemd sets it for <code>StateDirectory=</code>), else <code>/var/lib/monaitoring</code> (or a <a href="#cli">folder of your own</a> for a normal user who cannot use that). A value in the file wins over all of these, and <code>run --state-dir</code> over the file.</td></tr>
               <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Names the dashboard answers to, such as a reverse proxy's public name. This stops a web page of somebody else from reaching it (DNS rebinding). <code>*.example.org</code> is every name below <code>example.org</code>, <code>*</code> is any name. IP addresses, <code>localhost</code> and a name written in <code>listen</code> always work. When the list is empty and <code>listen</code> is not a loopback address, any name works.</td></tr>
+              <tr><td><code>public_url</code></td><td>none</td><td>The address where you open the dashboard, for example <code>https://monaitoring.example.org</code>. <a href="#message-links">Messages link to it</a>. Its name is also answered, so you need not write it into <code>allowed_hosts</code> too. It starts with <code>http://</code> or <code>https://</code>, has no user name, password, <code>?</code> or <code>#</code>, and no path: the dashboard does not work below a path such as <code>/monaitoring/</code>. A page of the dashboard at the end (<code>/settings</code>) is left out. <code>0.0.0.0</code> and <code>[::]</code> are refused, because nobody can open them. An address under <code>example.org</code> or <code>example.com</code> gets a warning and counts as not set. <code>localhost</code> works, but such a link opens only on this computer. <a href="#check"><code>check-config</code></a> and <b>Settings</b> say so.</td></tr>
               <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables.</td></tr>
             </tbody>
           </table></div>
@@ -830,7 +832,8 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
           <p>By default only the computer itself reaches the dashboard. To open it from other computers at home, write this in the config and restart monaitoring (on NixOS, the same keys go into <code>services.monaitoring.settings</code>):</p>
 <div class="code"><pre data-lang="yaml">server:
   listen: 192.0.2.10                  # the address of this computer in your network
-  # allowed_hosts: [myhost.lan]       # only if you also open it by a name</pre></div>
+  public_url: http://192.0.2.10:9130  # so that messages link to the dashboard
+  # allowed_hosts: [myhost.lan]       # only if you also open it by another name</pre></div>
           <p>Then open <code>http://192.0.2.10:9130</code> (with your address). If nothing answers, the firewall of the computer may block the port. Allow it for your own network only. Use the line for your system, with your network and your network card:</p>
 <div class="code"><pre data-lang="sh">sudo ufw allow from 192.0.2.0/24 to any port 9130 proto tcp      # Ubuntu, Debian with ufw
 # Fedora and others with firewalld:
@@ -1004,7 +1007,7 @@ links:
               <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The type's secret: ntfy access token (optional), Gotify application token, PagerDuty integration (routing) key, incident.io alert source token, JSM API key, Telegram bot token, Pushover application token, Matrix access token. <code>token_file</code> wins and is read at send time.</td></tr>
               <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
               <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). <code>info</code> also sends the <a href="#log-errors">log errors that are not new</a>. On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
-              <tr><td><code>base_url</code></td><td>none</td><td>The dashboard's public URL; messages then link to the incident page (a button in Slack and Teams, a link in PagerDuty and incident.io).</td></tr>
+              <tr><td><code>base_url</code></td><td>none</td><td>Only for a channel that needs another address than <a href="#cfg-server"><code>server.public_url</code></a>; it wins over it. Written the same way. An entry that does not fit these rules is used as it is, and you get a warning.</td></tr>
               <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
               <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id, as Telegram shows it (<code>-100…</code> for groups and channels; quotes are not needed) or <code>@channelname</code>. Required.</td></tr>
               <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
@@ -1707,7 +1710,7 @@ services.monaitoring = {
               <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link.</td></tr>
               <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
               <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>, or <a href="#install-extras">for the systemd service</a>).</td></tr>
-              <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident.</td></tr>
+              <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident: <code>event</code>, <code>title</code>, <code>body</code>, <code>priority</code>, <code>incident</code>, <code>url</code> (<a href="#message-links">the link to the dashboard</a>; <code>null</code> when there is no address) and <code>pull_request_url</code> (the AI's pull request; <code>null</code> when there is none).</td></tr>
             </tbody>
           </table></div>
 <div class="code"><pre data-lang="yaml">notify:
@@ -1757,6 +1760,42 @@ services.monaitoring = {
     urls: ["rocket://user:pass@chat.example.org/room", "mailto://user:pass@example.org"]
   - type: webhook
     url: https://n8n.example.org/webhook/abc</pre></div>
+          <h3 id="message-links">Links to the dashboard in messages</h3>
+          <p>Every message can carry a link to the dashboard. Set the address once:</p>
+<div class="code"><pre data-lang="yaml">server:
+  public_url: https://monaitoring.example.org</pre></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Message</th><th>The link opens</th></tr></thead>
+            <tbody>
+              <tr><td>About one incident (new, down again, worse, flapping, new diagnosis, recovered, resolved)</td><td>that incident</td></tr>
+              <tr><td>About several (the summary after a start, the list for a new notifier)</td><td>the list of incidents</td></tr>
+              <tr><td>Daily digest</td><td>the digest page</td></tr>
+              <tr><td>A notifier is not working</td><td>Settings</td></tr>
+              <tr><td>Test message, "cannot write the database"</td><td>the start page</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Without <code>public_url</code>, monaitoring looks into your reverse proxy (<a href="#discovery">discovery</a>
+            with Caddy or Traefik). It uses an address only when exactly one route leads to its own port on this computer,
+            the dashboard answers to that name (<a href="#cfg-server"><code>allowed_hosts</code></a>), and the route is
+            about nothing but the host. In Traefik the whole rule is <code>Host(`name`)</code>, with no middleware other
+            than a login, headers, compression or a rate limit. In Caddy the host is the only matcher on the way, and
+            nothing rewrites or redirects the request before it reaches monaitoring.
+            With two such addresses, or none, messages have no link: a link that does not open is worse than none. It does
+            not guess from the name of the computer.
+          </p>
+          <p>
+            <b>Settings</b> shows which address the links use and where it comes from. When you open the dashboard under an
+            address that other devices can use and the config has none, Settings offers the two lines to copy.
+            <code>monaitoring check-config</code> says what the config sets, and its <code>--send-test</code> message
+            carries the same link as the one from the button <b>Send test</b>. While monaitoring cannot start, the dashboard is not there,
+            so that message has no link to it.
+          </p>
+          <p>
+            When the AI opened a <a href="#nixos-repo">pull request</a>, the message with that diagnosis ends with
+            <code>Proposed fix: https://…</code>. The text of the pull request has no link to your dashboard, because the
+            repository may be public.
+          </p>
           <p>
             <b>On-call tools page, chat channels inform.</b> PagerDuty, incident.io, JSM and Splunk On-Call get one alert
             per incident, keyed by <code>monaitoring:&lt;host&gt;:&lt;incident id&gt;:&lt;opened at&gt;</code>. It is
@@ -1952,7 +1991,7 @@ heartbeat:
             <code>token_file</code>: every scrape must then send <code>Authorization: Bearer &lt;token&gt;</code>, and an
             empty or unreadable file locks the endpoint rather than opening it. The file is read on every scrape, so
             rotation needs no restart. Prometheus can always scrape an IP address or <code>localhost</code>. A name
-            must be in <a href="#cfg-server"><code>server.allowed_hosts</code></a> if you set that list, or if
+            must be in <a href="#cfg-server"><code>server.allowed_hosts</code></a> (or be the name in <code>public_url</code>) if you set that list, or if
             monaitoring listens on loopback only.
           </p>
 <div class="code"><pre data-lang="yaml"># prometheus.yml
@@ -2035,7 +2074,7 @@ scrape_configs:
             Every route with a host name and an upstream becomes a probe of the upstream itself
             (<code>http://127.0.0.1:8096/</code>), named after the host's first label. Any answer below 500 counts as up,
             since many apps answer <code>/</code> with 401 or 404; use <code>paths</code> for apps whose <code>/</code>
-            errors. A configured probe of the same upstream wins. The public host names are checked by the TLS detector.
+            errors. A configured probe of the same upstream wins. The public host names are checked by the TLS detector. The route to monaitoring itself also gives the <a href="#message-links">link in messages</a>, when you set no <code>public_url</code>.
             Discovery runs at start and every 5 minutes; when the proxy is unreachable, the last result is kept.
           </p>
 
@@ -2172,7 +2211,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
               <tr><td><code>GET /api/host-events</code></td><td>open</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
-              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them.</td></tr>
+              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
               <tr><td><code>GET /api/coverage</code></td><td>open</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already.</td></tr>
               <tr><td><code>POST /api/coverage/suggestions/{id}/hide</code>, <code>DELETE</code> the same</td><td>admin</td><td>Hide a suggestion, or show it again.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
@@ -2213,7 +2252,7 @@ curl -X POST http://127.0.0.1:9130/api/events \
           <p>To open the dashboard without a proxy, inside your own network only, see <a href="#home-network">Open the dashboard to your home network</a>.</p>
           <p>First tell monaitoring about the proxy, and restart it:</p>
 <div class="code"><pre id="proxy-config" data-lang="yaml">server:
-  allowed_hosts: [monaitoring.example.org]   # the public name
+  public_url: https://monaitoring.example.org   # the public address
 auth:
   trusted_proxies: [127.0.0.1]               # the address of the proxy
   identity_header: Remote-User               # where the proxy puts the user name</pre></div>
@@ -2359,7 +2398,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>A saved admin token together with a password at the proxy.</b> With a login at the proxy you need no token. The browser can send only one of the two, so a saved token takes the place of the password and the proxy refuses every button. Remove the token under Settings.</li>
             <li><b>Programs that send a token</b>, such as <a href="#app-events">your apps</a>, cannot pass a password at the proxy. Let them talk to monaitoring directly.</li>
           </ul>
-          <p>Set <code>base_url</code> on your notifiers to the public URL so pushes link straight to the incident.</p>
+          <p>Set <code>server.public_url</code> to the public address, so that <a href="#message-links">messages link to the dashboard</a>. Its name is then answered without <code>allowed_hosts</code>. The proxy must serve monaitoring under a name or port of its own, not below a path.</p>
 
           <h2 id="cli">CLI</h2>
           <div class="table-wrap"><table>
@@ -2442,6 +2481,8 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>Run <code>sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</code> (<a href="#check">checking the config</a>). It names the file that is missing or cannot be read, and shows for each channel what the service answered.</p>
           <h4>The log says "the ntfy address has no topic"</h4>
           <p>An ntfy address ends with the name of a topic, such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>. A server of your own can have a path before it: <code>https://home.example/ntfy/alerts</code>. <code>monaitoring gen-token --topic</code> makes a safe one. monaitoring starts without the topic, but that channel cannot send, and <code>check-config</code> calls it an error.</p>
+          <h4>Messages have no link to the dashboard</h4>
+          <p>Set <code>server.public_url</code> to the address where you open the dashboard from your phone, and restart monaitoring. <b>Settings</b> shows which address is used. Without the setting, a link comes only from a <a href="#message-links">reverse proxy with exactly one address for monaitoring</a>.</p>
           <h4>The dashboard answers 503</h4>
           <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
           <h4 id="refused-name">"monaitoring does not answer to the name ..."</h4>
