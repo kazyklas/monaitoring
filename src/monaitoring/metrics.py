@@ -68,6 +68,8 @@ DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
 TOKEN_KINDS = ("input", "cache_write", "cache_read", "output")
 
 DETECTOR_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
+# The index is the value of monaitoring_job_state.
+JOB_STATES = ("ok", "waiting", "running", "late", "overrun", "failed")
 PROBE_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
 DIAGNOSIS_BUCKETS = (1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600)
 CONFIDENCE_BUCKETS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
@@ -368,6 +370,34 @@ class StateCollector(Collector):
             "AI investigations running right now.",
             value=len(m._running),
         )
+
+        jobs = m.jobs.view(utcnow())
+        if jobs:
+            job_state = GaugeMetricFamily(
+                "monaitoring_job_state",
+                "0 ran well, 1 waiting for its first run, 2 running, 3 late, 4 runs longer "
+                "than allowed, 5 the last run failed.",
+                labels=["name"],
+            )
+            success = GaugeMetricFamily(
+                "monaitoring_job_last_success_timestamp_seconds",
+                "Unix time of the job's last good run; absent until there was one.",
+                labels=["name"],
+            )
+            duration = GaugeMetricFamily(
+                "monaitoring_job_last_duration_seconds",
+                "How long the job's last run with a known start took.",
+                labels=["name"],
+            )
+            for job in jobs:
+                job_state.add_metric([job.name], JOB_STATES.index(job.state))
+                if job.last_success is not None:
+                    success.add_metric([job.name], job.last_success.timestamp())
+                if job.last_duration_s is not None:
+                    duration.add_metric([job.name], job.last_duration_s)
+            yield job_state
+            yield success
+            yield duration
 
         if m.probe_detector is not None:
             up = GaugeMetricFamily(

@@ -96,6 +96,7 @@ FILE_KEYS = {
         "    credentials_seed_file: {p}\n"
     ),
     "site_notes": "site_notes: {p}\n",
+    "jobs[0].token_file": "jobs:\n  - name: a\n    token_file: {p}\n",
     "heartbeat.url_file": "heartbeat:\n  url_file: {p}\n",
     "metrics.token_file": "metrics:\n  enabled: true\n  token_file: {p}\n",
     "nixos.token_file": (

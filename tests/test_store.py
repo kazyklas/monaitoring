@@ -455,3 +455,22 @@ def test_a_v11_database_gets_the_table_unheard(tmp_path: Path) -> None:
     store = Store(path)
     assert store.schema_version() == len(MIGRATIONS) >= 12
     assert store._all("SELECT notifier, incident_id FROM unheard") == []
+
+
+def test_migration_v16_adds_jobs_to_a_v15_database(tmp_path: Path) -> None:
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:15]:
+        conn.executescript(step)
+    conn.execute("PRAGMA user_version=15")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    now = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
+    store.add_job("backup", "wrapper", now)
+    store.start_job_run("backup", "1", now)
+    assert store.running_since("backup") == now
+    store.delete_job("backup")
+    assert store.job_runs("backup") == []
+    store.close()

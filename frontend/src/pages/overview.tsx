@@ -9,6 +9,7 @@ import { WatchingLine } from "@/components/coverage";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
+import { JobsCard } from "@/components/jobs";
 import { StatusMark } from "@/components/status";
 import { UsageList } from "@/components/usage";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -83,6 +84,9 @@ export function OverviewPage() {
               )}
             </CardContent>
           </Card>
+          <Part>
+            <JobsCard />
+          </Part>
         </div>
         <div className="flex flex-col gap-5">
           {data.incidents.length > 0 && (

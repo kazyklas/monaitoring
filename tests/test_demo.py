@@ -96,7 +96,7 @@ def test_the_command_connects_nowhere_and_writes_nothing(tmp_path: Path) -> None
         assert overview["host"] == "homeserver"
         names = {s["name"] for s in overview["services"]}
         assert {name for name, *_ in SERVICES} <= names
-        assert overview["open_count"] == len(OPEN)
+        assert overview["open_count"] == len(OPEN) + 1  # and the late job
         # The buttons: nothing is sent and no model is asked.
         sent = httpx.post(f"{base}/api/notify/test", headers=AUTH, trust_env=False).json()
         assert sent and all(r["ok"] for r in sent)
@@ -149,7 +149,7 @@ async def test_every_route_and_page_answers() -> None:
         usage = (await call("GET", "/api/usage")).json()
         assert usage["entries"][0]["name"] == "container jellyfin" and not usage["reason"]
         incidents = (await call("GET", "/api/incidents")).json()
-        assert len(incidents) == len(OPEN) + len(OLD)
+        assert len(incidents) == len(OPEN) + len(OLD) + 1  # and the late job
         for row in incidents:
             url = f"/api/incidents/{row['id']}"
             detail = (await call("GET", "/api/incidents/{incident_id}", url)).json()
@@ -182,6 +182,16 @@ async def test_every_route_and_page_answers() -> None:
         digests = (await call("GET", "/api/digests")).json()
         assert digests
         await call("GET", "/api/mutes")
+        jobs = (await call("GET", "/api/jobs")).json()
+        assert [j["state"] for j in jobs].count("late") == 1 and len(jobs) == 3
+        forget = "/api/jobs/{name}"
+        dump = "/api/jobs/database%20dump"
+        assert (await c.delete(dump)).status_code == 401
+        await call("DELETE", forget, dump, ok=204, headers=AUTH)
+        for method in ("GET", "HEAD", "POST"):  # no job of the demo has a token
+            await call(method, "/ping", "/ping/" + "x" * 20, ok=404)
+            await call(method, "/ping/{rest:path}", f"/ping/{'x' * 20}/start", ok=404)
+        await call("POST", "/internal/job", ok=401, json={})
         assert any(s["status"] == "muted" for s in overview["services"])
 
         first = overview["incidents"][0]["id"]

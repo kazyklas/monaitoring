@@ -288,6 +288,37 @@ done
 [ "${reported:-}" = yes ] || die "the failed unit was not reported: no request or no incident"
 echo "the hook reported $failing"
 
+# A backup that is a systemd service, as in the docs (#90). The job fails and so does its
+# service: one incident with both names. Only a real systemd starts the wrapper as its child.
+step="a job that is a systemd service"
+cat >"$work/ci-job.service" <<'UNIT'
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/monaitoring job "ci backup" --every 1d -- /bin/sh -c "echo the disk is full; exit 3"
+UNIT
+"${podman[@]}" cp "$work/ci-job.service" "$name:$units/ci-job.service"
+inside systemctl daemon-reload
+if inside systemctl start ci-job.service; then die "the exit code of the job got lost"; fi
+inside journalctl -u ci-job --no-pager | grep -q 'the disk is full' || die "the output of the job got lost"
+job_incidents() {
+  inside curl -fs --max-time 5 http://127.0.0.1:9130/api/incidents | python3 -I -c '
+import json, sys
+names = {"ci backup", "ci-job.service"}
+found = [names & set(i["affected"]) for i in json.load(sys.stdin)]
+print("; ".join(" and ".join(sorted(f)) for f in found if f))
+'
+}
+seen=
+for _ in $(seq 60); do
+  seen=$(job_incidents || true)
+  if grep -q 'ci backup' <<<"$seen" && grep -q 'ci-job' <<<"$seen"; then break; fi
+  sleep 1
+done
+[ "$seen" = "ci backup and ci-job.service" ] || die "not one incident for the job and its service: $seen"
+inside rm $units/ci-job.service
+inside systemctl daemon-reload
+echo "the job and its service are one incident"
+
 # The backup while the service runs, then a restore over an emptied data folder (#114): the
 # open incident is back and the old admin token works again. As the user would, with sudo.
 # Nothing in the data folder may belong to root afterwards, or the service is locked out.

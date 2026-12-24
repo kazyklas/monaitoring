@@ -73,6 +73,7 @@ def build(
     disk_free_gb: float = 100,
     redact: Callable[[str], str] = str,
     ai_line: str = "",  # what the AI used (aiuse.digest_line)
+    jobs_line: str = "",  # jobs.Jobs.digest_line
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
@@ -107,6 +108,8 @@ def build(
     restarts = dict(sorted(store.restarts_since(since).items(), key=lambda r: (-r[1], r[0])))
     if restarts:
         lines.append(_restarted(restarts))
+    if jobs_line:
+        lines.append(jobs_line)
     if ai_line:
         lines.append(ai_line)
     older_open = [i for i in open_now if i.opened_at < since]

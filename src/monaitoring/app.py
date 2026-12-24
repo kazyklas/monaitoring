@@ -29,15 +29,24 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp
 
 from . import __version__, aiuse, coverage, dashboard, listeners
 from . import digest as digest_mod
-from .auth import SESSION_S, Auth, bearer, check_same_origin
+from .auth import SESSION_S, Auth, bearer, check_same_origin, counted_as
 from .clients import Clients, app_clients
-from .config import AppConfig, Config, ProbeConfig, ServerConfig
+from .config import (
+    JOB_LIMITS,
+    JOB_NAME,
+    MAX_JOBS,
+    AppConfig,
+    Config,
+    ProbeConfig,
+    ServerConfig,
+)
 from .containers import ContainerClient, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
@@ -45,6 +54,7 @@ from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
 from .detectors.gpu import GpuDetector
 from .detectors.http_probe import HttpProbeDetector
+from .detectors.jobs import JobsDetector
 from .detectors.journal import JournalDetector
 from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
 from .detectors.network import NetworkDetector
@@ -72,7 +82,16 @@ from .gpu import GpuReader
 from .host import Journal, JournalError, Vitals, VitalsReader, in_image
 from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
-from .limits import BodyLimitMiddleware
+from .joboutput import MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, WINDOW_BYTES, clean_output
+from .jobs import SOURCE as JOB_SOURCE
+from .jobs import Jobs, JobView, TooManyJobs
+from .limits import (
+    MAX_WRONG,
+    PING_TOKEN_KEY,
+    BodyLimitMiddleware,
+    PingPaths,
+    WrongGuesses,
+)
 from .memstat import read_pressure
 from .memusers import describe_memory_users
 from .metrics import Metrics
@@ -191,6 +210,11 @@ def _site(url: str) -> tuple[str, int]:
         return url, 0
 
 
+PINGS_PER_MIN = 60  # for each job
+PING_MAX_BYTES = 1_000_000
+PING_BODY_S = 30.0
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -238,6 +262,7 @@ class Monitor:
             self.addresses,
             socket.gethostname(),
             lambda: self.discovery.links,
+            lambda: self.jobs.units,
         )
         # Which service listens on which port; remembered, for one that is down.
         self.listeners = listeners.Watcher(listeners.Memory(store))
@@ -279,6 +304,11 @@ class Monitor:
         self.journal = Journal()
         # How far the system log was read: the detectors go on there after a stop.
         self.log_position = LogPosition(store, boot=boot_id(), booted=boot_time(), now=utcnow())
+        booted = boot_time()
+        self.jobs = Jobs(store, config, lambda: booted)
+        with _storage_may_fail("set up the jobs"):
+            self.jobs.sync(utcnow())
+        self.ping_guesses = WrongGuesses()  # its own count: a bad cron line is not a login
         resources = config.detectors.resources
         failed: set[str] = set()
         with _storage_may_fail("read which disks are read-only"):
@@ -353,6 +383,7 @@ class Monitor:
             topology=self.topology,
             http=client,
             listeners=self.refresh_listeners,
+            jobs=self.jobs,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -666,6 +697,9 @@ class Monitor:
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
 
+        # Last: it needs no source that could be missing.
+        self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
+
     def hints(self) -> list[str]:
         """What is left to set up, for the overview page."""
         hints = []
@@ -731,6 +765,132 @@ class Monitor:
             elif source == scan.RESTART_SOURCE and unit in scan.looping:
                 broken.append(unit)
         return broken
+
+    # -- jobs that are expected to report ------------------------------------------------
+
+    async def tell_job(self, name: str) -> None:
+        """A report changed a job: its problem, or its end, is told at once."""
+        row = self.store.job(name)
+        if row and (signal := self.jobs.signal(row, utcnow())):
+            await self.emit(signal)
+        self.bus.publish("jobs", {})
+
+    def close_gone_jobs(self) -> None:
+        """A job that was forgotten or left the config: its problem ends without a
+        message (an on-call page is resolved)."""
+        names = {row.name for row in self.store.jobs()}
+        for incident_id, key, subject in self.store.active_failing_keys(f"{JOB_SOURCE}:"):
+            if subject in names:
+                continue
+            events = self.engine.close_without_recovery(
+                incident_id, key, subject, "this job is not watched any more", utcnow()
+            )
+            if self.store.get_incident(incident_id).state is IncidentState.RESOLVED:
+                self.outbox.drop_held(incident_id)  # it would still say "down"
+            for event in events:
+                self.dispatch(event)
+            self.bus.publish("incident", {"id": incident_id})
+
+    def jobs_still_broken(self, incident_id: int) -> list[str]:
+        """Jobs of an incident that the next look would report again."""
+        broken = []
+        for key in self.store.failing_keys(incident_id):
+            source, _, name = key.partition(":")
+            row = self.store.job(name) if source == JOB_SOURCE else None
+            if row and self.jobs.verdict(row, utcnow()).problem:
+                broken.append(name)
+        return broken
+
+    def job_of_ping(self, request: Request, token: str) -> str:
+        """The job of a token in /ping/TOKEN. Wrong ones are counted per address and slowed
+        down. Unlike with the admin token a right one always counts: one wrong line in a
+        crontab must not make every other job of that computer look late, and somebody who
+        guessed a token could only report about its job. Never logs the token."""
+        if token and (name := self.jobs.job_of_token(token)) is not None:
+            return name
+        address = self.auth.client_address(request)
+        key = counted_as(address)
+        if wait := self.ping_guesses.wait(key):
+            raise HTTPException(429, "too many wrong tokens", headers={"Retry-After": str(wait)})
+        if token and self.ping_guesses.add(key) <= MAX_WRONG:
+            log.warning("ping with a wrong token from %s", address)
+        raise HTTPException(404, "not found")
+
+    async def ping(
+        self, name: str, action: str, run: str | None, body: bytes, truncated: bool
+    ) -> None:
+        """One request to /ping/TOKEN: `action` is "", "start", "fail", "log" or a number."""
+        output = ""
+        if body:
+            redact, tokens = self.redaction(), self.jobs.tokens()
+            output = await asyncio.to_thread(
+                functools.partial(clean_output, body, redact, truncated=truncated, tokens=tokens)
+            )
+        now = utcnow()
+        self.jobs.look(now)
+        self.jobs.declare(name, now, every_s=None, grace_s=None, max_runtime_s=None, severity=None)
+        if action == "start":
+            self.store.start_job_run(name, run, now)
+        elif action == "log":
+            row = self.store.job(name)
+            said = "\n".join(t for t in (row.pending_output if row else "", output) if t)
+            said = said[-MAX_OUTPUT_BYTES:]
+            if output:
+                self.store.update_job(name, pending_output=said, last_output=said)
+        else:
+            code = int(action) if action.isdigit() else None
+            self.store.end_job_run(
+                name,
+                run,
+                now,
+                exit_code=code,
+                failed=action == "fail" or bool(code),
+                duration_s=None,
+                output=output,
+            )
+        await self.tell_job(name)
+
+    async def job_report(self, report: JobReport) -> JobAnswer:
+        """What `monaitoring job` sends."""
+        output = ""
+        if report.output:
+            redact, tokens = self.redaction(), self.jobs.tokens()
+            data = report.output.encode("utf-8", errors="replace")
+            output = await asyncio.to_thread(
+                functools.partial(
+                    clean_output, data, redact, tokens=tokens, max_lines=MAX_OUTPUT_LINES
+                )
+            )
+        now = utcnow()
+        self.jobs.look(now)
+        new = self.jobs.declare(
+            report.name,
+            now,
+            every_s=report.every_s,
+            grace_s=report.grace_s,
+            max_runtime_s=report.max_runtime_s,
+            severity=report.severity,
+        )
+        if report.unit:
+            self.jobs.units[report.name] = report.unit
+        else:
+            self.jobs.units.pop(report.name, None)
+        if report.event == "start":
+            self.store.start_job_run(report.name, report.run, now)
+        else:
+            self.store.end_job_run(
+                report.name,
+                report.run,
+                now,
+                exit_code=report.exit_code,
+                failed=report.exit_code != 0,
+                duration_s=report.duration_s,
+                output=output,
+            )
+        await self.tell_job(report.name)
+        row = self.store.job(report.name)
+        every = self.jobs.numbers(row).every_s if row else None
+        return JobAnswer(new=new, every_s=every)
 
     def app_for_token(self, token: str) -> AppConfig | None:
         digest = _hash(token)
@@ -1146,6 +1306,7 @@ class Monitor:
             disk_free_gb=cfg.detectors.resources.disk_free_gb,
             redact=self.redact,
             ai_line=aiuse.digest_line(self.store, aiuse.configured_models(self.diagnoser), now),
+            jobs_line=self.jobs.digest_line(now),
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]
@@ -1331,6 +1492,39 @@ class AppEvent(BaseModel):
         return details
 
 
+class JobReport(BaseModel):
+    """What `monaitoring job` sends about one run."""
+
+    name: str = Field(max_length=64)
+    event: Literal["start", "end"]
+    run: str = Field(pattern=r"^[A-Za-z0-9-]{1,64}$")
+    exit_code: int | None = Field(default=None, ge=0, le=255)
+    output: str = Field(default="", max_length=20_000)
+    duration_s: float | None = Field(default=None, ge=0, le=10 * 366 * 86400)
+    every_s: int | None = Field(default=None, ge=JOB_LIMITS["every"][0], le=JOB_LIMITS["every"][1])
+    grace_s: int | None = Field(default=None, ge=JOB_LIMITS["grace"][0], le=JOB_LIMITS["grace"][1])
+    max_runtime_s: int | None = Field(
+        default=None, ge=JOB_LIMITS["max_runtime"][0], le=JOB_LIMITS["max_runtime"][1]
+    )
+    severity: Severity | None = None
+    # The systemd service whose command the wrapper is, when there is one.
+    unit: str | None = Field(
+        default=None, max_length=256, pattern=r"^[A-Za-z0-9:_.\\@-]+\.service$"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _plain_name(cls, name: str) -> str:
+        if not JOB_NAME.match(name):
+            raise ValueError("use letters, digits, spaces and . _ - only, at most 64")
+        return name
+
+
+class JobAnswer(BaseModel):
+    new: bool  # the job was not known before
+    every_s: int | None  # None: only failures are noticed
+
+
 class MuteRequest(BaseModel):
     hours: float = Field(default=24, gt=0, le=24 * 30)
     # No end: stays until cleared in Settings (or DELETE). For an incident, this mutes its
@@ -1468,6 +1662,12 @@ def admin_actor(request: Request, monitor: MonitorDep) -> str:
 
 
 ActorDep = Annotated[str, Depends(admin_actor)]
+
+
+def _with_hook_token(request: Request, monitor: MonitorDep) -> None:
+    """Before the body is looked at."""
+    if not monitor.auth.hook_ok(request):
+        raise HTTPException(401, "hook token required")
 
 
 def _say_what_is_set_up(monitor: Monitor) -> None:
@@ -1616,6 +1816,7 @@ def build_app(
     app.add_middleware(ReadGate)  # added first: inside the other two
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(HostMiddleware, server=server)
+    app.add_middleware(PingPaths)  # added last: outside the others
 
     @app.get("/api/session")
     async def session(request: Request, monitor: MonitorDep) -> SessionInfo:
@@ -1724,6 +1925,11 @@ def build_app(
             evidence=store.evidence_for(incident_id),
             messages=store.messages_for(incident_id),
             investigating=incident_id in monitor._running,
+            job_outputs=monitor.jobs.outputs(
+                [s for k, s, _ in store.subjects_of(incident_id) if k.startswith(f"{JOB_SOURCE}:")],
+                incident.opened_at - timedelta(minutes=5),
+                incident.resolved_at or incident.recovered_at or monitor.now(),
+            ),
         )
 
     @app.post("/api/incidents/{incident_id}/investigate", status_code=202)
@@ -2049,6 +2255,13 @@ def build_app(
                 f"its failed state (`systemctl reset-failed {broken[0]}`) first; to stay quiet "
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
             )
+        if jobs := monitor.jobs_still_broken(incident_id):
+            raise HTTPException(
+                409,
+                f"cannot resolve: {', '.join(jobs)} still has this problem, so monaitoring "
+                "would report it again within 30 seconds. It closes by itself after the next "
+                "good run; to stay quiet instead, mute the incident, or forget the job.",
+            )
         resolved = monitor.engine.resolve_by_hand(incident_id, monitor.now())
         # A push still waiting for its diagnosis would say "down" after this.
         monitor.outbox.drop_held(incident_id)
@@ -2124,6 +2337,52 @@ def build_app(
             )
         )
         return Accepted()
+
+    async def ping(request: Request, monitor: MonitorDep, rest: str = "") -> Response:
+        """`/ping/TOKEN`, `.../start`, `.../fail`, `.../log` and `.../0` to `.../255`, as
+        healthchecks.io has them. `PingPaths` has taken the token out of the path."""
+        name = monitor.job_of_ping(request, request.scope.get(PING_TOKEN_KEY, ""))
+        number = rest.isascii() and rest.isdigit() and len(rest) <= 3 and int(rest) <= 255
+        if rest not in ("", "start", "fail", "log") and not number:
+            raise HTTPException(404, "not found")
+        if not monitor.allow_event(f"ping:{name}", PINGS_PER_MIN):
+            raise HTTPException(429, "rate limit exceeded", headers={"Retry-After": "60"})
+        body, truncated = await _ping_body(request)
+        run = request.query_params.get("rid", "")
+        known = run if re.fullmatch(r"[A-Za-z0-9-]{1,64}", run) else None
+        await monitor.ping(name, rest, known, body, truncated)
+        return PlainTextResponse("OK")
+
+    for path in ("/ping", "/ping/{rest:path}"):
+        app.add_api_route(path, ping, methods=["GET", "HEAD", "POST"], include_in_schema=False)
+
+    @app.post("/internal/job", include_in_schema=False, dependencies=[Depends(_with_hook_token)])
+    async def job_report(report: JobReport, monitor: MonitorDep) -> JobAnswer:
+        try:
+            return await monitor.job_report(report)
+        except TooManyJobs:
+            raise HTTPException(
+                409,
+                f"there are {MAX_JOBS} jobs already; forget one on the dashboard or remove "
+                "one from the config",
+            ) from None
+
+    @app.get("/api/jobs")
+    async def list_jobs(monitor: MonitorDep) -> list[JobView]:
+        return monitor.jobs.view(monitor.now())
+
+    @app.delete("/api/jobs/{name}", status_code=204)
+    async def forget_job(name: str, monitor: MonitorDep, actor: ActorDep) -> None:
+        if name in monitor.jobs.configured:
+            raise HTTPException(
+                409,
+                f"{name} is in the config; remove it from `jobs:` and restart monaitoring",
+            )
+        if monitor.store.job(name) is None:
+            raise HTTPException(404, "no such job")
+        monitor.jobs.forget(name)
+        monitor.close_gone_jobs()
+        monitor.bus.publish("jobs", {})
 
     @app.post("/internal/unit-failed/{unit}", status_code=202, include_in_schema=False)
     async def unit_failed(
@@ -2297,6 +2556,31 @@ def _mount_ui(app: FastAPI) -> None:
             # index.html under the old name, which the browser cannot read as a script.
             raise HTTPException(404, "not found")
         return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+
+async def _ping_body(request: Request) -> tuple[bytes, bool]:
+    """The end of the body of a ping, and whether there was more before. Refused above
+    PING_MAX_BYTES; only the end is kept in memory."""
+    too_large = HTTPException(413, "request body too large")
+    declared = request.headers.get("content-length", "")
+    if declared.isascii() and declared.isdigit() and int(declared) > PING_MAX_BYTES:
+        raise too_large
+    kept = bytearray()
+    total = 0
+    try:
+        async with asyncio.timeout(PING_BODY_S):
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > PING_MAX_BYTES:
+                    raise too_large
+                kept += chunk
+                if len(kept) > 2 * WINDOW_BYTES:
+                    del kept[:-WINDOW_BYTES]
+    except TimeoutError:
+        raise HTTPException(408, "the body took too long") from None
+    except ClientDisconnect:
+        raise HTTPException(400, "the client went away") from None
+    return bytes(kept), total > len(kept)
 
 
 def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:

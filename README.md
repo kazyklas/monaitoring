@@ -14,6 +14,7 @@ once per problem.
   DNS, containers, every disk (full, read-only or hanging), memory, swap and system pressure, GPU heat, OOM kills,
   expiring TLS certificates and network loss. Plain code, no AI. Caddy and Traefik routes
   become probes on their own.
+- **Watches jobs** such as backups: it tells you when one fails, hangs or does not run.
 - **Folds** signals into one incident per problem (a broken service's container, unit, log
   and website check are one), with reopen, flapping and shared-cause handling, so you get
   one push per problem. After a boot or a NixOS rebuild it stays quiet while the host

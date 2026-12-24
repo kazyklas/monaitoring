@@ -1,5 +1,5 @@
-"""Command line: `monaitoring run|demo|check-config|eval|health|report|backup|restore|gen-token|
-install-service|doctor` and `--version`."""
+"""Command line: `monaitoring run|demo|check-config|eval|health|report|job|backup|restore|
+gen-token|install-service|doctor` and `--version`."""
 
 from __future__ import annotations
 
@@ -25,13 +25,16 @@ from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .config import (
+    JOB_NAME,
     SYSTEM_STATE_DIR,
     Config,
     ConfigError,
     ProviderConfig,
     ServerConfig,
     ServerOptions,
+    job_duration,
     load_config_document,
+    load_hook_file,
     load_server_address,
     server_options,
 )
@@ -761,6 +764,137 @@ def _report(args: argparse.Namespace) -> int:
     return 1
 
 
+def _job_settings(args: argparse.Namespace) -> tuple[str, Path]:
+    """(address of monaitoring, the file of the hook token) for `monaitoring job`."""
+    config = args.config or (SERVICE_CONFIG / "config.yaml")
+    with contextlib.suppress(OSError):
+        if not args.config and not config.is_file():
+            config = None
+    base = args.url or os.environ.get("MONAITORING_URL")
+    hook_file = Path(args.hook_file) if args.hook_file else None
+    if config is not None and not missing_image_config(Path(config)):
+        try:
+            base = base or load_server_address(Path(config)).local_url()
+            hook_file = hook_file or load_hook_file(Path(config))
+        except (ConfigError, OSError) as exc:
+            # The one we looked for ourselves is often only for the service to read.
+            if args.config:
+                jobwrap_say(f"cannot use {config}: {getattr(exc, 'short', exc)}")
+    if hook_file is None:
+        hook_file = SYSTEM_STATE_DIR / "hook-token"
+        # Somebody who runs monaitoring as their own user has the data in their folder.
+        own = _own_folder(args.config)
+        if own is not None and (own / "hook-token").is_file():
+            hook_file = own / "hook-token"
+    return str(base or DEFAULT_URL), hook_file
+
+
+def jobwrap_say(text: str) -> None:
+    from .jobwrap import say  # lazy: only for `monaitoring job`
+
+    say(text)
+
+
+def _job_reporter(args: argparse.Namespace) -> Any:
+    """What tells monaitoring about the run, or None with one line that says what to do.
+    Never an error: the command runs either way."""
+    from . import jobwrap
+
+    name = str(args.name)
+    if not JOB_NAME.match(name):
+        jobwrap.say(
+            "the name may hold letters, digits, spaces and . _ - (at most 64); running "
+            "without reporting"
+        )
+        return None
+    fields: dict[str, Any] = {"name": name, "run": jobwrap.new_run_id()}
+    if unit := jobwrap.own_unit():
+        fields["unit"] = unit
+    for option, key in (
+        ("every", "every_s"),
+        ("grace", "grace_s"),
+        ("max_runtime", "max_runtime_s"),
+    ):
+        if (value := getattr(args, option)) is not None:
+            try:
+                fields[key] = job_duration(option, value)
+            except ValueError as exc:
+                jobwrap.say(f"--{option.replace('_', '-')} {value!r} is ignored: {exc}")
+    if args.severity is not None:
+        if args.severity in ("info", "minor", "major", "critical"):
+            fields["severity"] = args.severity
+        else:
+            jobwrap.say("--severity is ignored: write info, minor, major or critical")
+    base, hook_file = _job_settings(args)
+    try:
+        hook_key = read_secret_file(hook_file)
+    except (OSError, UnicodeError) as exc:
+        why = exc.strerror if isinstance(exc, OSError) else "it is not text"
+        advice = (
+            "run this as root, or pass --token-file"
+            if isinstance(exc, PermissionError)
+            else "start monaitoring first, or pass --token-file"
+        )
+        jobwrap.say(f"not reported: cannot read {hook_file}: {why}; {advice}")
+        return None
+    return jobwrap.Reporter(base, hook_key, fields)
+
+
+def _job(args: argparse.Namespace) -> int:
+    from . import jobwrap
+
+    try:
+        reporter = _job_reporter(args)
+    except Exception as exc:  # the command comes first, whatever goes wrong here
+        jobwrap.say(f"not reported: {type(exc).__name__}: {exc}")
+        reporter = None
+    return jobwrap.run(args.command, reporter)
+
+
+def _add_job_command(sub: Any) -> None:
+    command = sub.add_parser(
+        "job",
+        help="run a command and report it, to hear when it fails, hangs or does not run",
+        usage="monaitoring job NAME [options] -- COMMAND [ARGUMENT ...]",
+    )
+    command.add_argument("name", help="what the job is called, for example 'nightly backup'")
+    command.add_argument("--every", help="how often it should run, for example 1d or 6h")
+    command.add_argument("--grace", help="how late it may be (default: a quarter of --every)")
+    command.add_argument("--max-runtime", help="report a run that takes longer than this")
+    command.add_argument("--severity", help="info, minor, major (default) or critical")
+    command.add_argument("--url", help=f"monaitoring base URL (default {DEFAULT_URL})")
+    command.add_argument("--config", type=Path, help="monaitoring config, for port and token")
+    command.add_argument("--token-file", dest="hook_file", help="file with the hook token")
+    command.set_defaults(func=_job)
+
+
+def _parse_job(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace | None:
+    """The options before `--` and the command behind it. A wrong option must not keep the
+    command from running: it is said, and the command runs."""
+    split = argv.index("--") if "--" in argv else len(argv)
+    options, command = argv[:split], argv[split + 1 :]
+    try:
+        args, unknown = parser.parse_known_args(options)
+    except SystemExit:
+        if not command or {"-h", "--help"} & set(options):
+            raise
+        jobwrap_say("running the command without reporting it")
+        args = argparse.Namespace(cmd="job", command=command, func=_job_unreported)
+        return args
+    if not command:
+        parser.error("write `--` and then the command: monaitoring job NAME -- COMMAND")
+    if unknown:
+        jobwrap_say(f"ignored: {' '.join(unknown)}")
+    args.command = command
+    return args
+
+
+def _job_unreported(args: argparse.Namespace) -> int:
+    from . import jobwrap
+
+    return jobwrap.run(args.command, None)
+
+
 def _refusal(answer: urllib.error.HTTPError, token: str) -> str:
     """What the server said, as one short line without secrets."""
     from .redact import Redactor
@@ -995,11 +1129,13 @@ def main(argv: list[str] | None = None) -> None:
     token.add_argument("--topic", action="store_true", help="print a random ntfy.sh topic URL")
     token.set_defaults(func=_gen_token)
 
+    _add_job_command(sub)
     _add_backup_commands(sub)
     _add_install_command(sub)
     _add_doctor_command(sub)
 
-    args = parser.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    args = (_parse_job(parser, argv) if argv[:1] == ["job"] else None) or parser.parse_args(argv)
     if args.cmd is None:
         parser.print_help(sys.stderr)
         sys.exit(2)

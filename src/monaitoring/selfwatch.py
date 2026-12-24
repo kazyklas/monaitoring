@@ -50,6 +50,7 @@ CANNOT = {
     "systemd-watch": "check that systemd answers",
     "systemd-recovery": "check whether failed services came back",
     "systemd-scan": "check the services",
+    "jobs": "check whether backups and other jobs ran",
     # loops
     "sweep": "follow up on open incidents",
     "outbox": "send notifications",

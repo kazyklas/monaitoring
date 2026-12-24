@@ -47,6 +47,8 @@ from .host import (
     group_lines,
     recent_changes,
 )
+from .jobs import SOURCE as JOB_SOURCE
+from .jobs import Jobs
 from .logpatterns import pattern_of
 from .logsources import journal_matches
 from .models import Incident, SignalRecord, SignalStatus, one_line
@@ -109,6 +111,7 @@ PARTS = (
     "site_notes",
     "nixos_config",
     "signals",
+    "job",
     "unit_state",
     "unit_logs",
     "dependencies",
@@ -337,7 +340,9 @@ class Collector:
         usage: UsageReader | None = None,
         disks: DiskWalker | None = None,
         gpu: Callable[[], Awaitable[list[str]]] | None = None,
+        jobs: Jobs | None = None,
     ) -> None:
+        self.jobs = jobs
         self.usage = usage
         self.disks = disks
         self.gpu = gpu
@@ -409,6 +414,7 @@ class Collector:
                 list(dict.fromkeys(units + containers + probes))
             ),
             "signals": self._async(lambda: self._signals(incident)),
+            "job": self._async(lambda: self._jobs(subjects, now)),
             "unit_state": lambda: self._unit_state(logged, web),
             "unit_logs": lambda: self._unit_logs(units, start, now, web),
             "dependencies": lambda: self._dependencies(logged, containers, web),
@@ -1033,6 +1039,40 @@ class Collector:
 
         return read
 
+    def _jobs(self, subjects: list[tuple[str, str, Any]], now: datetime) -> str:
+        """For each job in the incident: its numbers, its last runs and the output."""
+        names = [s for k, s, _ in subjects if k.startswith(f"{JOB_SOURCE}:")]
+        if not names or self.jobs is None:
+            return ""
+        blocks = []
+        for view in self.jobs.view(now):
+            if view.name not in names:
+                continue
+            row = self.store.job(view.name)
+            lines = [
+                f"## {view.name}: {view.state}",
+                f"expected every {view.every_s} s, grace {view.grace_s} s"
+                if view.every_s
+                else "no expected interval: only failures are noticed",
+                f"longest run allowed: {view.max_runtime_s} s" if view.max_runtime_s else "",
+                f"last good run: {_fmt_ts(view.last_success) or 'none'}",
+                f"last failed run: {_fmt_ts(view.last_failure) or 'none'}"
+                + (f", exit code {view.last_exit}" if view.last_exit is not None else ""),
+                "last runs (start, result, seconds, exit code):",
+                *(
+                    f"{_fmt_ts(r.started_at)} {r.result} {r.duration_s} {r.exit_code}"
+                    for r in view.runs[-10:]
+                ),
+            ]
+            failed = row.failure_output if row else ""
+            latest = row.last_output if row else ""
+            if latest and latest != failed:
+                lines += ["output of the last run:", latest]
+            if failed:  # last: the end of the text is what stays when there is no room
+                lines += ["output of the last failed run:", failed]
+            blocks.append("\n".join(line for line in lines if line))
+        return "\n\n".join(blocks)
+
     def _history(self, incident: Incident) -> str:
         past = self.store.recent_by_fingerprint(incident.fingerprint, incident.id, HISTORY)
         lines = []
@@ -1049,7 +1089,7 @@ class Collector:
 # Who comes first when there is not room for all: (parts, share of the room).
 _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
     (("signals", "unit_state"), 0.15),
-    (("unit_logs",), 0.40),
+    (("job", "unit_logs"), 0.40),
     (("containers",), 0.15),
     (("host_errors",), 0.15),
     (
@@ -1068,7 +1108,7 @@ _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
 # An incident about memory, swap, pressure or a disk: who uses them is worth more than the
 # log of the computer.
 _SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
-    (("signals", "unit_state"), 0.15),
+    (("signals", "unit_state", "job"), 0.15),
     (("resources",), 0.35),
     (("unit_logs",), 0.25),
     (("containers",), 0.10),
@@ -1087,7 +1127,7 @@ _SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
 )
 _ABOUT_RESOURCES = re.compile(r"(?m)^\d{4}-\S+ (?:memory|oom|disk|pressure):")
 _LOG_PARTS = ("unit_logs", "host_errors", "containers")
-_NEWEST_LAST = ("signals", "recent_changes")  # trimmed from the start, not from the end
+_NEWEST_LAST = ("signals", "job", "recent_changes")  # trimmed from the start, not from the end
 _MIN_PART = 80  # less room than this says nothing
 _MARK_ROOM = 24  # for "[123456 lines left out]" and its line break
 _REPEATED = re.compile(r"  \[repeated (\d+)x\]$")
@@ -1332,7 +1372,7 @@ def _sections(name: str, content: str) -> list[_Section]:
     if name not in _LOG_PARTS:
         lines = content.split("\n")
         # What the incident is stays, however many signals follow.
-        keep = 3 if name == "signals" else 0
+        keep = {"signals": 3, "job": 6}.get(name, 0)
         return [_Section("\n".join(lines[:keep]), lines[keep:], newest_last=name in _NEWEST_LAST)]
     out = []
     for block in re.split(r"\n\n(?=## )", content):

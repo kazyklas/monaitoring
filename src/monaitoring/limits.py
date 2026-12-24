@@ -14,6 +14,7 @@ import math
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from urllib.parse import quote
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -22,6 +23,27 @@ WINDOW_S = 60.0
 MAX_ADDRESSES = 1000
 MAX_BODY_BYTES = 64 * 1024
 LIMITED_PREFIXES = ("/api/", "/internal/")
+
+
+PING_TOKEN_KEY = "monaitoring.ping"  # in the ASGI scope: the token of /ping/TOKEN
+
+
+class PingPaths:
+    """Takes the token out of the path of `/ping/TOKEN/...` before anything else sees it,
+    so that it is in no log: the access log of the server reads the same scope. Also forgives
+    doubled and closing slashes; a redirect would let `curl` count the ping as sent."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            parts = [part for part in scope["path"].split("/") if part]
+            if parts and parts[0] == "ping":
+                scope[PING_TOKEN_KEY] = parts[1] if len(parts) > 1 else ""
+                scope["path"] = "/".join(["", "ping", *parts[2:]])
+                scope["raw_path"] = quote(scope["path"]).encode()
+        await self.app(scope, receive, send)
 
 
 class BodyLimitMiddleware:

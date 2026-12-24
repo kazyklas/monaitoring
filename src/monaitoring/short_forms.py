@@ -61,7 +61,7 @@ def written_out(model: type[BaseModel], data: dict[Any, Any]) -> dict[Any, Any]:
         elif name.endswith("_percent"):
             data[name] = _percent(value)
         elif name.endswith("_s"):
-            data[name] = _seconds(value)
+            data[name] = written_seconds(value)
         elif name.endswith("_days"):
             data[name] = _days(value)
         else:
@@ -130,7 +130,7 @@ def _days(value: Any) -> Any:
     return int(found[1]) if found else value
 
 
-def _seconds(value: Any) -> Any:
+def written_seconds(value: Any) -> Any:
     """`90s`, `5m`, `1h30m`, `5 minutes` as a number of seconds; anything else unchanged."""
     if not isinstance(value, str):
         return value

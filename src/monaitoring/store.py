@@ -328,8 +328,43 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (day, tier, provider, model, purpose)
     );
     """,
+    # v16: jobs that are expected to report (jobs.py): one row each, and its last runs.
+    # `every_s` and the other numbers are set for jobs of the wrapper; those of the config
+    # are read from the config. `moved_until`: a deadline that fell into a time in which the
+    # computer was off, moved once until the next success.
+    """
+    CREATE TABLE jobs (
+        name TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        every_s INTEGER,
+        grace_s INTEGER,
+        max_runtime_s INTEGER,
+        severity TEXT,
+        known_at TEXT NOT NULL,
+        last_success TEXT,
+        last_failure TEXT,
+        last_result TEXT,
+        last_exit INTEGER,
+        last_output TEXT NOT NULL DEFAULT '',
+        failure_output TEXT NOT NULL DEFAULT '',
+        pending_output TEXT NOT NULL DEFAULT '',
+        moved_until TEXT
+    );
+    CREATE TABLE job_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job TEXT NOT NULL REFERENCES jobs(name) ON DELETE CASCADE,
+        run TEXT,
+        started_at TEXT,
+        ended_at TEXT,
+        duration_s REAL,
+        exit_code INTEGER,
+        result TEXT NOT NULL
+    );
+    CREATE INDEX job_runs_job ON job_runs(job, id);
+    """,
 ]
 
+JOB_RUNS_KEPT = 30
 PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
 PATTERNS_PER_SOURCE = 500
 PATTERNS_KEPT = 20_000
@@ -440,6 +475,34 @@ class OutboxRow:
     payload: dict[str, Any]
     attempts: int
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class JobRow:
+    name: str
+    source: str  # "config" or "wrapper"
+    every_s: int | None
+    grace_s: int | None
+    max_runtime_s: int | None
+    severity: str | None
+    known_at: datetime
+    last_success: datetime | None
+    last_failure: datetime | None
+    last_result: str | None  # "ok" or "failed"; None until a run has ended
+    last_exit: int | None
+    last_output: str
+    failure_output: str
+    pending_output: str
+    moved_until: datetime | None
+
+
+@dataclass(frozen=True)
+class JobRun:
+    started_at: datetime | None  # None: an end without a start
+    ended_at: datetime | None
+    duration_s: float | None
+    exit_code: int | None
+    result: str  # "running", "ok", "failed" or "lost" (never ended)
 
 
 class DatabaseVersionError(Exception):
@@ -1120,6 +1183,135 @@ class Store:
             "SELECT * FROM incidents WHERE state IN ('open','diagnosed') AND user_state IS NULL"
         )
         return [self._incident(r) for r in rows]
+
+    # -- jobs (jobs.py) ------------------------------------------------------------------
+
+    def jobs(self) -> list[JobRow]:
+        return [_job(r) for r in self._all("SELECT * FROM jobs ORDER BY name COLLATE NOCASE")]
+
+    def job(self, name: str) -> JobRow | None:
+        row = self._one("SELECT * FROM jobs WHERE name=?", (name,))
+        return _job(row) if row else None
+
+    def add_job(self, name: str, source: str, known_at: datetime) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT OR IGNORE INTO jobs(name, source, known_at) VALUES (?,?,?)",
+                (name, source, _ts(known_at)),
+            )
+
+    def update_job(self, name: str, **values: Any) -> None:
+        """Set columns of one job. The column names are ours (jobs.py), never input."""
+        if not values:
+            return
+        columns = ", ".join(f"{column}=?" for column in values)
+        given = [_ts(v) if isinstance(v, datetime) else v for v in values.values()]
+        with self._tx() as c:
+            c.execute(f"UPDATE jobs SET {columns} WHERE name=?", (*given, name))
+
+    def delete_job(self, name: str) -> None:
+        with self._tx() as c:
+            c.execute("DELETE FROM jobs WHERE name=?", (name,))  # its runs go with it
+
+    def job_runs(self, name: str, limit: int = JOB_RUNS_KEPT) -> list[JobRun]:
+        """Newest first."""
+        rows = self._all(
+            "SELECT * FROM job_runs WHERE job=? ORDER BY id DESC LIMIT ?", (name, limit)
+        )
+        return [_job_run(r) for r in rows]
+
+    def running_since(self, name: str) -> datetime | None:
+        """When the oldest run of the job that has not ended was started."""
+        row = self._one(
+            "SELECT MIN(started_at) AS since FROM job_runs WHERE job=? AND result='running'",
+            (name,),
+        )
+        return _dt(row["since"]) if row else None
+
+    def start_job_run(self, name: str, run: str | None, when: datetime) -> None:
+        """A start. The same run id again (sent twice, or late after its end) is ignored."""
+        with self._tx() as c:
+            if (
+                run
+                and c.execute(
+                    "SELECT 1 FROM job_runs WHERE job=? AND run=?", (name, run)
+                ).fetchone()
+            ):
+                return
+            c.execute(
+                "INSERT INTO job_runs(job, run, started_at, result) VALUES (?,?,?,'running')",
+                (name, run, _ts(when)),
+            )
+            c.execute("UPDATE jobs SET pending_output='' WHERE name=?", (name,))
+            _keep_runs(c, name)
+
+    def end_job_run(
+        self,
+        name: str,
+        run: str | None,
+        when: datetime,
+        *,
+        exit_code: int | None,
+        failed: bool,
+        duration_s: float | None,
+        output: str,
+    ) -> bool:
+        """The end of a run: its row, and what the job says about its last run, in one
+        transaction. False when this run has ended already (the message was sent twice)."""
+        result = "failed" if failed else "ok"
+        with self._tx() as c:
+            if run:
+                row = c.execute(
+                    "SELECT * FROM job_runs WHERE job=? AND run=?", (name, run)
+                ).fetchone()
+                if row is not None and row["result"] in ("ok", "failed"):
+                    return False
+            else:  # a ping without an id: the newest run that has not ended
+                row = c.execute(
+                    "SELECT * FROM job_runs WHERE job=? AND result='running'"
+                    " ORDER BY id DESC LIMIT 1",
+                    (name,),
+                ).fetchone()
+            started = _dt(row["started_at"]) if row is not None else None
+            if duration_s is None and started is not None:
+                duration_s = max(0.0, (when - started).total_seconds())
+            if started is None and duration_s is not None:
+                started = when - timedelta(seconds=duration_s)
+            ended = (_ts(when), duration_s, exit_code, result)
+            if row is None:
+                c.execute(
+                    "INSERT INTO job_runs(ended_at, duration_s, exit_code, result, job, run,"
+                    " started_at) VALUES (?,?,?,?,?,?,?)",
+                    (*ended, name, run, _ts(started) if started else None),
+                )
+            else:
+                c.execute(
+                    "UPDATE job_runs SET ended_at=?, duration_s=?, exit_code=?, result=?"
+                    " WHERE id=?",
+                    (*ended, row["id"]),
+                )
+            # Runs from before this one that never ended are given up: a later one is over.
+            c.execute(
+                "UPDATE job_runs SET result='lost' WHERE job=? AND result='running'"
+                " AND started_at<?",
+                (name, _ts(started or when)),
+            )
+            job = c.execute("SELECT pending_output FROM jobs WHERE name=?", (name,)).fetchone()
+            said = output or (job["pending_output"] if job else "")
+            values: dict[str, Any] = {
+                "last_result": result,
+                "last_exit": exit_code,
+                "last_output": said,
+                "pending_output": "",
+            }
+            if failed:
+                values |= {"last_failure": _ts(when), "failure_output": said}
+            else:
+                values |= {"last_success": _ts(when), "moved_until": None}
+            columns = ", ".join(f"{column}=?" for column in values)
+            c.execute(f"UPDATE jobs SET {columns} WHERE name=?", (*values.values(), name))
+            _keep_runs(c, name)
+        return True
 
     # -- probes --------------------------------------------------------------------------
 
@@ -2131,6 +2323,44 @@ class Store:
         with self._tx() as c:
             cur = c.execute("DELETE FROM image_checks WHERE checked_at<?", (_ts(before),))
         return cur.rowcount
+
+
+def _job(r: sqlite3.Row) -> JobRow:
+    return JobRow(
+        name=r["name"],
+        source=r["source"],
+        every_s=r["every_s"],
+        grace_s=r["grace_s"],
+        max_runtime_s=r["max_runtime_s"],
+        severity=r["severity"],
+        known_at=datetime.fromisoformat(r["known_at"]),
+        last_success=_dt(r["last_success"]),
+        last_failure=_dt(r["last_failure"]),
+        last_result=r["last_result"],
+        last_exit=r["last_exit"],
+        last_output=r["last_output"],
+        failure_output=r["failure_output"],
+        pending_output=r["pending_output"],
+        moved_until=_dt(r["moved_until"]),
+    )
+
+
+def _job_run(r: sqlite3.Row) -> JobRun:
+    return JobRun(
+        started_at=_dt(r["started_at"]),
+        ended_at=_dt(r["ended_at"]),
+        duration_s=r["duration_s"],
+        exit_code=r["exit_code"],
+        result=r["result"],
+    )
+
+
+def _keep_runs(c: sqlite3.Connection, name: str) -> None:
+    c.execute(
+        "DELETE FROM job_runs WHERE job=? AND id NOT IN"
+        " (SELECT id FROM job_runs WHERE job=? ORDER BY id DESC LIMIT ?)",
+        (name, name, JOB_RUNS_KEPT),
+    )
 
 
 def _insert_notification(

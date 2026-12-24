@@ -72,7 +72,15 @@ log = logging.getLogger(__name__)
 
 # How much a symptom says about what happened; the most telling one gives the title. Only
 # sources that can belong to a service are here.
-TELLING = {"oom": 3, "container": 2, "systemd": 2, "systemd-restart": 2, "probe": 1, "journal": 0}
+TELLING = {
+    "oom": 3,
+    "job": 3,  # it knows the exit code and the output of the command
+    "container": 2,
+    "systemd": 2,
+    "systemd-restart": 2,
+    "probe": 1,
+    "journal": 0,
+}
 # Sources that report what happened and seldom or never "ok": when the service is healthy
 # again they must not keep its incident open, and they never open it again by themselves.
 FOLLOWERS = ("journal", "oom")

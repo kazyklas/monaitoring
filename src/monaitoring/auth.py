@@ -175,7 +175,7 @@ def _plain_ip(text: str) -> str | None:
     return str(ip)
 
 
-def _counted_as(address: str) -> str:
+def counted_as(address: str) -> str:
     """One IPv6 network (/64) is usually one machine with any number of addresses."""
     if ":" not in address:
         return address
@@ -294,7 +294,7 @@ class Auth:
         if trusted:
             return self._admin.matches(given)
         address = self.client_address(request)
-        key = _counted_as(address)
+        key = counted_as(address)
         if wait := self.guesses.wait(key):
             raise HTTPException(
                 429,
