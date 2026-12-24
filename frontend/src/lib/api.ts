@@ -1,5 +1,6 @@
-// Thin client for the monaitoring API. Reads are open; actions need the admin token
-// (kept in this browser only) or an identity from a trusted reverse proxy.
+// Thin client for the monaitoring API. Actions need the admin token (kept in this browser
+// only) or an identity from a trusted reverse proxy. Reads are open, or need the session
+// cookie (session.ts).
 
 const TOKEN_KEY = "monaitoring.admin-token";
 
@@ -21,10 +22,24 @@ export class ApiError extends Error {
   }
 }
 
+let needLogin = () => {};
+
+/** `fn` is called when monaitoring answers that reading needs a login. */
+export function onLoginRequired(fn: () => void) {
+  needLogin = fn;
+}
+
+export function loginRequired() {
+  needLogin();
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const token = getToken();
-  if (token && method !== "GET") headers.Authorization = `Bearer ${token}`;
+  // Not for the login: it has the token in its body, and behind a proxy with a password of
+  // its own this header would take the password's place.
+  if (token && method !== "GET" && path !== "/api/session")
+    headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const resp = await fetch(path, {
     method,
@@ -43,6 +58,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     // monaitoring says more than "admin token required" only to the user's own proxy: show that.
     // A 401 with no `detail` comes from somewhere else, such as the proxy's own login.
     if (resp.status === 401) {
+      if (detail === "login required") needLogin();
       const elsewhere = detail === resp.statusText;
       if (elsewhere && headers.Authorization)
         // The browser sends the saved token in place of the proxy's password.

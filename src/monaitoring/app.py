@@ -12,9 +12,10 @@ import socket
 import sqlite3
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import (
     AbstractAsyncContextManager,
+    aclosing,
     asynccontextmanager,
     contextmanager,
     nullcontext,
@@ -22,17 +23,18 @@ from contextlib import (
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.types import ASGIApp
 
 from . import __version__, aiuse, coverage, dashboard, listeners
 from . import digest as digest_mod
-from .auth import Auth, bearer, check_same_origin
+from .auth import SESSION_S, Auth, bearer, check_same_origin
 from .clients import Clients, app_clients
 from .config import AppConfig, Config, ProbeConfig, ServerConfig
 from .containers import ContainerClient, check_container_api, own_addresses
@@ -97,6 +99,7 @@ from .reach import Problem, name_key
 from .redact import RedactorCache
 from .references import References
 from .scrub import scrub_history, scrub_live
+from .security import ReadGate, SecurityHeaders
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
 from .settle import Settle, SettleStatus, boot_id, boot_time
 from .storage_alarm import StorageAlarm, Told
@@ -198,7 +201,7 @@ class Monitor:
         self.send_client = send_client or client
         self.ai_client = ai_client or client
         self.units = units
-        self.auth = Auth(config.auth, config.server.state_dir)
+        self.auth = Auth(config.auth, config.server.state_dir, config.server.port)
         # Always counted (it is cheap); exposed on /metrics only when metrics.enabled.
         self.metrics = Metrics(config)
         # Has every check and loop done its work lately? Fed through the metrics calls.
@@ -1276,6 +1279,10 @@ class InvestigateRequest(BaseModel):
     tier: int | None = Field(default=None, ge=1, le=2)
 
 
+# In Settings, in place of an address or a path, while nobody is logged in.
+HIDDEN = "log in to see this"
+
+
 class NotifierInfo(BaseModel):
     name: str
     type: str
@@ -1299,6 +1306,8 @@ class DashboardLinks(BaseModel):
 class Settings(BaseModel):
     """What the Settings page shows. Never secrets: no URLs, tokens or key files."""
 
+    # Nobody is logged in: addresses, paths and error texts are replaced by HIDDEN.
+    limited: bool = False
     version: str
     detectors: dict[str, Any]
     notify_rules: dict[str, Any]
@@ -1310,7 +1319,8 @@ class Settings(BaseModel):
     models: dict[str, Any]
     tier2_budget: int | None
     tier2_used_today: int
-    ai: aiuse.AiUse = aiuse.AiUse()  # the daily limit of the first AI, and what was used
+    # The daily limit of the first AI, and what was used. None while nobody is logged in.
+    ai: aiuse.AiUse | None = None
     mutes: list[MuteRecord]
     site_notes: bool
     discovered_probes: int = 0
@@ -1343,6 +1353,17 @@ class TestResult(BaseModel):
 
 class Accepted(BaseModel):
     status: str = "accepted"
+
+
+class SessionRequest(BaseModel):
+    token: str = Field(max_length=1000)  # the admin token
+
+
+class SessionInfo(BaseModel):
+    read: Literal["open", "login"]  # whether reading needs a login
+    signed_in: bool
+    actor: str | None = None  # "admin-token", or the name from the user's proxy
+    exposed: bool = False  # the network can read the dashboard and nobody decided that
 
 
 class Health(BaseModel):
@@ -1505,12 +1526,59 @@ def build_app(
 ) -> FastAPI:
     """The routes and the dashboard. `lifespan` puts the monitor they ask into
     `app.state.monitor`: the real one (create_app) or the made-up one (demo.py)."""
-    app = FastAPI(title="monaitoring", version=__version__, lifespan=lifespan)
+
+    class App(FastAPI):
+        def build_middleware_stack(self) -> ASGIApp:
+            # Around everything, the handler of unexpected errors included.
+            return SecurityHeaders(super().build_middleware_stack(), server.frame_ancestors)
+
+    # No /docs and /redoc: their pages load scripts from another server.
+    app = App(
+        title="monaitoring",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+    )
+    app.add_middleware(ReadGate)  # added first: inside the other two
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(HostMiddleware, server=server)
 
-    @app.get("/api/health")
-    async def health(monitor: MonitorDep, response: Response) -> Health:
+    @app.get("/api/session")
+    async def session(request: Request, monitor: MonitorDep) -> SessionInfo:
+        actor = monitor.auth.viewer(request)
+        return SessionInfo(
+            read=monitor.config.read_mode,
+            signed_in=actor is not None,
+            actor=actor,
+            exposed=monitor.config.exposed,
+        )
+
+    @app.post("/api/session", status_code=204)
+    async def log_in(body: SessionRequest, request: Request, monitor: MonitorDep) -> Response:
+        """A session for reading, in a cookie. Changes still need the token itself."""
+        check_same_origin(request)
+        value = monitor.auth.login(request, body.token)
+        if value is None:
+            if not monitor.auth.token_usable:
+                raise HTTPException(
+                    401,
+                    "monaitoring cannot use the file of the admin token; its log says why",
+                )
+            raise HTTPException(401, "wrong admin token")
+        response = Response(status_code=204)
+        response.set_cookie(monitor.auth.cookie, value, max_age=SESSION_S, **_cookie_flags(request))
+        return response
+
+    @app.delete("/api/session", status_code=204)
+    async def log_out(request: Request, monitor: MonitorDep) -> Response:
+        check_same_origin(request)
+        response = Response(status_code=204)
+        response.delete_cookie(monitor.auth.cookie, **_cookie_flags(request))
+        return response
+
+    @app.get("/api/health", response_model_exclude_unset=True)
+    async def health(request: Request, monitor: MonitorDep, response: Response) -> Health:
         error = monitor.store.write_error
         try:
             pending = monitor.store.pending_count()
@@ -1531,6 +1599,9 @@ def build_app(
             reasons.append(f"{failed} {what} via {', '.join(given_up)} {verb} given up on")
         if reasons:
             response.status_code = 503  # dead-man checks often look at the status code only
+        # The reasons name services: with a login for reading, only for who is logged in.
+        if monitor.config.read_mode == "login" and monitor.auth.viewer(request) is None:
+            return Health(status="degraded" if reasons else "ok", version=__version__)
         return Health(
             status="degraded" if reasons else "ok",
             reason="; ".join(reasons) or None,
@@ -1684,6 +1755,8 @@ def build_app(
     async def get_settings(request: Request, monitor: MonitorDep) -> Settings:
         problems = await request.app.state.references.current()
         cfg = monitor.config
+        # Also while reading is open: addresses and paths are for who is logged in.
+        limited = monitor.auth.viewer(request) is None
         esc = cfg.models.escalation
         address, address_from = monitor.dashboard_address()
 
@@ -1705,13 +1778,42 @@ def build_app(
                     info["context"] = {"tokens": window.size, "source": window.source}
                 if isinstance(live, ClaudeCodeProvider):
                     info["status"] = live.status()  # CLI, seed, login copy, last error
+                if limited:
+                    info["credentials"] = HIDDEN
+                    info.pop("status", None)  # paths, and error texts that may hold them
+                    if str(info["model"] or "").startswith("/"):  # a model file
+                        info["model"] = HIDDEN
                 return info
 
             return {**one(0, m), "fallbacks": [one(i + 1, f) for i, f in enumerate(m.fallbacks)]}
 
+        detectors = cfg.detectors.model_dump(mode="json")
+        links = DashboardLinks(
+            url=address,
+            source=address_from,
+            own=[
+                name
+                for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
+                if n.base_url
+            ],
+        )
+        failing = monitor.failing_notifiers()
+        checks = monitor.selfwatch.broken()
+        containers = monitor.containers.describe() if monitor.containers is not None else None
+        nixos = monitor.nixos.status() if monitor.nixos is not None else None
+        if limited:
+            detectors["resources"]["disks"] = HIDDEN
+            detectors["containers"]["sockets"] = HIDDEN
+            links = DashboardLinks(own=links.own)
+            failing = [f.model_copy(update={"error": HIDDEN}) for f in failing]
+            checks = [c.model_copy(update={"error": HIDDEN}) for c in checks]
+            containers = None if containers is None else HIDDEN
+            if nixos is not None:
+                nixos |= {k: HIDDEN for k in ("repo", "path", "error") if nixos[k]}
         return Settings(
+            limited=limited,
             version=__version__,
-            detectors=cfg.detectors.model_dump(mode="json"),
+            detectors=detectors,
             notify_rules=cfg.notify_rules.model_dump(mode="json"),
             retention=cfg.retention.model_dump(mode="json"),
             probes=[
@@ -1722,15 +1824,7 @@ def build_app(
                 NotifierInfo(name=name, type=n.type, min_severity=n.min_severity)
                 for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
             ],
-            links=DashboardLinks(
-                url=address,
-                source=address_from,
-                own=[
-                    name
-                    for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
-                    if n.base_url
-                ],
-            ),
+            links=links,
             apps=[
                 {
                     "name": a.name,
@@ -1747,18 +1841,20 @@ def build_app(
             tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(monitor.now()))
             if esc
             else 0,
-            ai=aiuse.summary(monitor.store, cfg.models.default, monitor.diagnoser, monitor.now()),
+            ai=None
+            if limited
+            else aiuse.summary(monitor.store, cfg.models.default, monitor.diagnoser, monitor.now()),
             mutes=monitor.store.list_mutes(monitor.now()),
             site_notes=cfg.site_notes is not None,
             discovered_probes=len(monitor.discovery.probes),
             discovery_errors=dict(monitor.discovery.errors),
             digest=cfg.digest.model_dump(mode="json"),
             heartbeat=bool(cfg.heartbeat.url or cfg.heartbeat.url_file),
-            failing=monitor.failing_notifiers(),
-            checks=monitor.selfwatch.broken(),
+            failing=failing,
+            checks=checks,
             tools=[t.name for t in monitor.toolbox.specs()],
-            containers=monitor.containers.describe() if monitor.containers is not None else None,
-            nixos=monitor.nixos.status() if monitor.nixos is not None else None,
+            containers=containers,
+            nixos=nixos,
             settle=cfg.settle.model_dump(mode="json"),
             pressure_available=monitor.pressure_available(),
             problems=[
@@ -1843,9 +1939,13 @@ def build_app(
         return Response(status_code=405, headers={"Allow": "POST"})
 
     @app.get("/api/stream")
-    async def stream(monitor: MonitorDep) -> StreamingResponse:
+    async def stream(request: Request, monitor: MonitorDep) -> StreamingResponse:
+        events = monitor.bus.stream()
+        cookie = request.cookies.get(monitor.auth.cookie, "")
+        if monitor.config.read_mode == "login" and monitor.auth.session_ok(cookie):
+            events = _while_signed_in(events, monitor, cookie)
         return StreamingResponse(
-            monitor.bus.stream(),
+            events,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -1987,18 +2087,48 @@ def build_app(
 
     @app.get("/themes/{name}", include_in_schema=False)
     async def theme(name: str, monitor: MonitorDep) -> Response:
-        """A theme file from server.themes_dir; an empty stylesheet when there is none."""
+        """A theme file from server.themes_dir; an empty stylesheet when there is none. Also
+        the fonts and pictures of a theme: the dashboard loads nothing from other servers."""
         folder = monitor.config.server.themes_dir
+        headers = {"Cache-Control": "no-cache"}
         if folder and re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.css", name):
             path = folder / name
             if path.is_file():
-                return FileResponse(
-                    path, media_type="text/css", headers={"Cache-Control": "no-cache"}
-                )
-        return Response("", media_type="text/css", headers={"Cache-Control": "no-cache"})
+                return FileResponse(path, media_type="text/css", headers=headers)
+        if folder and (asset := re.fullmatch(THEME_ASSET, name)):
+            try:  # only a file that really is in the folder: a link must not lead out
+                path = (folder / name).resolve(strict=True)
+                inside = path.is_file() and path.is_relative_to(folder.resolve())
+            except (OSError, RuntimeError):  # not there, not readable, a link in a circle
+                inside = False
+            if inside:
+                media_type = THEME_TYPES[asset[1].lower()]
+                return FileResponse(path, media_type=media_type, headers=headers)
+        if not name.endswith(".css"):
+            raise HTTPException(404, "not found")
+        return Response("", media_type="text/css", headers=headers)
 
     _mount_ui(app)
     return app
+
+
+def _cookie_flags(request: Request) -> dict[str, Any]:
+    # `Secure` when the browser says that it came over HTTPS; X-Forwarded-Proto is not
+    # trusted here. Lax: not sent along with a request that another site makes.
+    secure = request.headers.get("origin", "").startswith("https://")
+    return {"path": "/", "httponly": True, "samesite": "lax", "secure": secure}
+
+
+async def _while_signed_in(
+    events: AsyncGenerator[str], monitor: Monitor, cookie: str
+) -> AsyncGenerator[str]:
+    """End a live stream once its session is over: looked at before each part, and the
+    stream sends a keep-alive every 15 s, so never later than that."""
+    async with aclosing(events):
+        async for chunk in events:
+            if not monitor.auth.session_ok(cookie):
+                return
+            yield chunk
 
 
 MCP_PROTOCOL = "2025-06-18"
@@ -2043,6 +2173,20 @@ async def _mcp_handle(session: Any, msg: Any) -> dict[str, Any] | None:
 
 
 UI_DIR = Path(__file__).parent / "web"
+# What a theme may bring besides CSS, by the ending of the name.
+THEME_TYPES = {
+    "woff2": "font/woff2",
+    "woff": "font/woff",
+    "ttf": "font/ttf",
+    "otf": "font/otf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "svg": "image/svg+xml",
+}
+THEME_ASSET = rf"[A-Za-z0-9_-][A-Za-z0-9_.-]{{0,63}}\.((?i:{'|'.join(THEME_TYPES)}))"
 
 
 def _mount_ui(app: FastAPI) -> None:
@@ -2052,7 +2196,9 @@ def _mount_ui(app: FastAPI) -> None:
 
     @app.get("/{path:path}", include_in_schema=False)
     async def ui(path: str) -> Response:
-        if path.startswith(("api/", "internal/")) or path in {"api", "internal", "metrics"}:
+        # "docs" and "redoc": API pages that are turned off, not pages of the dashboard.
+        gone = {"api", "internal", "metrics", "docs", "redoc"}
+        if path.startswith(("api/", "internal/", "docs/", "redoc/")) or path in gone:
             raise HTTPException(404, "not found")
         if not index.exists():
             return Response(

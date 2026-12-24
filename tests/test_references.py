@@ -766,7 +766,8 @@ def test_as_user_with_no_files_is_refused(tmp_path: Path) -> None:
 def test_no_files_says_nothing_about_this_computer(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert check(tmp_path, "server:\n  listen: 192.0.2.1\n", "--no-files", "--strict") == 0
+    text = "server:\n  listen: 192.0.2.1\nauth:\n  read: open\n"
+    assert check(tmp_path, text, "--no-files", "--strict") == 0
     assert "192.0.2.1" not in capsys.readouterr().err
 
 
@@ -811,3 +812,29 @@ def test_effort_without_anthropic_is_reported() -> None:
     found = problems(text)
     assert found["models.default.effort"].level == "warning"
     assert [k for k in found if "effort" in k] == ["models.default.effort"]
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [
+        ("server:\n  listen: 0.0.0.0\n", ["server.listen"]),
+        ("server:\n  listen: 100.64.0.1\n", ["server.listen"]),
+        ("server:\n  listen: 0.0.0.0\nauth:\n  read: open\n", []),
+        ("server:\n  listen: 0.0.0.0\nauth:\n  read: login\n", []),
+        ("server:\n  listen: 127.0.0.1\n", []),
+        ("auth:\n  read: login\nmetrics:\n  enabled: true\n", ["metrics.enabled"]),
+        ("auth:\n  read: login\nmetrics:\n  enabled: true\n  token_file: /x/y\n", []),
+        ("metrics:\n  enabled: true\n", []),
+    ],
+)
+def test_who_can_read_the_dashboard(text: str, keys: list[str]) -> None:
+    config = parse_config(yaml.safe_load(text))
+    found = check_references(config, files=False)
+    assert [p.key for p in found if p.level == "warning"] == keys
+    if keys == ["server.listen"]:
+        [warning] = [p for p in found if p.level == "warning"]
+        assert warning.text == (
+            f"`server.listen` is {config.server.listen}, so everybody in your network can read "
+            "the dashboard (names, addresses and log lines). Set `auth.read: login`, or "
+            "`auth.read: open` if you want that."
+        )

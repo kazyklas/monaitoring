@@ -91,6 +91,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
 # A good entry for every list of single values; a new list needs one here.
 ITEMS: dict[str, Any] = {
     "allowed_hosts": "nas.lan",
+    "frame_ancestors": "http://nas.lan:7575",
     "trusted_proxies": "192.0.2.1",
     "names": "nas.lan",
     "public_resolvers": "192.0.2.1",

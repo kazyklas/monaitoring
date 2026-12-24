@@ -131,6 +131,7 @@
 ##    Where you open the dashboard. Every message then links to it; its name is answered too.
 #  public_url: https://monaitoring.example.org
 #  allowed_hosts: [other-name.lan]            # more names to answer (IPs always work)
+#  frame_ancestors: [http://myhost:7575]      # a start page that may show the dashboard in a frame
 ##    The database and tokens. Leave it out: installs set the right folder by themselves.
 #  #state_dir: /var/lib/monaitoring
 
@@ -158,7 +159,10 @@
 ## The proxy must send the secret in <state_dir>/proxy-secret as X-Monaitoring-Proxy-Secret
 ## and set the identity header itself, replacing what a client sent. Complete examples for
 ## Caddy, Authelia, nginx and Traefik: the website docs, "Behind a reverse proxy".
+##   Set `read: login` when others can reach the port: then the dashboard asks for the admin
+##   token before it shows anything. `open`: they may read, and nothing warns about it.
 #auth:
+#  read: login
 #  trusted_proxies: [127.0.0.1]
 #  identity_header: Remote-User
 

@@ -587,7 +587,10 @@ async def test_settings_and_metrics_tell_the_limit_and_the_use(tmp_path: Path, h
         await many(m, 3)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
-            ai = (await api.get("/api/settings")).json()["ai"]
+            assert (await api.get("/api/settings")).json()["ai"] is None  # not for strangers
+            token = (cfg.server.state_dir / "admin-token").read_text().strip()
+            owner = {"Authorization": f"Bearer {token}"}
+            ai = (await api.get("/api/settings", headers=owner)).json()["ai"]
             text = (await api.get("/metrics")).text
             areas = (await api.get("/api/coverage")).json()["areas"]
     assert ai["limit"]["limit"] == 1 and ai["limit"]["used"] == 1 and ai["limit"]["reached"]

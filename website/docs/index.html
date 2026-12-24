@@ -450,7 +450,9 @@ sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
           </div>
           <p>
             You should now see <code>"status":"ok"</code>, and <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>
-            shows the dashboard. To open it from another computer, see <a href="#home-network">home network</a>. If the
+            shows the dashboard. Only this computer reaches it: the container uses the network of the computer, and
+            <code>server.listen</code> is <code>127.0.0.1</code>. To open it from another computer, see <a href="#home-network">home network</a>;
+            then everybody in that network can reach it, so set <code>auth.read: login</code> there. If the
             dashboard says "Setup is not finished", do what it says.
           </p>
           <p>
@@ -866,7 +868,8 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
               <tr><td><code>state_dir</code></td><td>see description</td><td>The folder for the SQLite database and the generated tokens. Leave it out. The default is <code>$MONAITORING_STATE_DIR</code> (the container image sets <code>/data</code>), else <code>$STATE_DIRECTORY</code> (systemd sets it for <code>StateDirectory=</code>), else <code>/var/lib/monaitoring</code> (or a <a href="#cli">folder of your own</a> for a normal user who cannot use that). A value in the file wins over all of these, and <code>run --state-dir</code> over the file.</td></tr>
               <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Names the dashboard answers to, such as a reverse proxy's public name. This stops a web page of somebody else from reaching it (DNS rebinding). <code>*.example.org</code> is every name below <code>example.org</code>, <code>*</code> is any name. IP addresses, <code>localhost</code> and a name written in <code>listen</code> always work. When the list is empty and <code>listen</code> is not a loopback address, any name works.</td></tr>
               <tr><td><code>public_url</code></td><td>none</td><td>The address where you open the dashboard, for example <code>https://monaitoring.example.org</code>. <a href="#message-links">Messages link to it</a>. Its name is also answered, so you need not write it into <code>allowed_hosts</code> too. It starts with <code>http://</code> or <code>https://</code>, has no user name, password, <code>?</code> or <code>#</code>, and no path: the dashboard does not work below a path such as <code>/monaitoring/</code>. A page of the dashboard at the end (<code>/settings</code>) is left out. <code>0.0.0.0</code> and <code>[::]</code> are refused, because nobody can open them. An address under <code>example.org</code> or <code>example.com</code> gets a warning and counts as not set. <code>localhost</code> works, but such a link opens only on this computer. <a href="#check"><code>check-config</code></a> and <b>Settings</b> say so.</td></tr>
-              <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables.</td></tr>
+              <tr><td><code>themes_dir</code></td><td>none</td><td>Directory with a <code>theme.css</code> that overrides the dashboard's CSS variables, and the fonts and pictures that it uses (<a href="#themes">themes</a>).</td></tr>
+              <tr><td><code>frame_ancestors</code></td><td><code>[]</code></td><td>Only for people who show the dashboard inside another page, such as Homarr, Homepage or Home Assistant. Write the address of that page: <code>http://</code> or <code>https://</code>, the name or IPv4 address, and the port if it has one, for example <code>http://myhost:7575</code>. No path, no blanks. At most 20. Without it, only monaitoring itself may show the dashboard in a frame. With <code>auth.read: login</code>, see <a href="#frames">frames and the login</a>.</td></tr>
             </tbody>
           </table></div>
 
@@ -875,26 +878,64 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
 <div class="code"><pre data-lang="yaml">server:
   listen: 192.0.2.10                  # the address of this computer in your network
   public_url: http://192.0.2.10:9130  # so that messages link to the dashboard
-  # allowed_hosts: [myhost.lan]       # only if you also open it by another name</pre></div>
-          <p>Then open <code>http://192.0.2.10:9130</code> (with your address). If nothing answers, the firewall of the computer may block the port. Allow it for your own network only. Use the line for your system, with your network and your network card:</p>
+  # allowed_hosts: [myhost.lan]       # only if you also open it by another name
+auth:
+  read: login                         # ask for the admin token before anything is shown</pre></div>
+          <p>Then open <code>http://192.0.2.10:9130</code> (with your address). The page asks for the <a href="#login">admin token</a> once on each device. If nothing answers, the firewall of the computer may block the port. Allow it for your own network only. Use the line for your system, with your network and your network card:</p>
 <div class="code"><pre data-lang="sh">sudo ufw allow from 192.0.2.0/24 to any port 9130 proto tcp      # Ubuntu, Debian with ufw
 # Fedora and others with firewalld:
 sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="9130" protocol="tcp" accept'
 sudo firewall-cmd --reload
 # NixOS: networking.firewall.interfaces."eth0".allowedTCPPorts = [ 9130 ];</pre></div>
-          <p><b>Everybody who can reach the port can read everything, so never do this towards the internet.</b> For access from outside, use a <a href="#proxy">reverse proxy</a> with a login, or a VPN. Changing something still needs the admin token.</p>
+          <p><b>Without <code>auth.read: login</code>, everybody who can reach the port can read everything:</b> names, addresses and log lines. monaitoring warns about this in <a href="#check"><code>check-config</code></a>, in its log, under <b>Settings</b> and in a bar at the top of the dashboard. If you want it that way, write <code>auth.read: open</code>, and the warnings are gone. Changing something always needs the admin token.</p>
+          <p>This is for your own network. Do not open the port to the internet: the page is plain <code>http</code>, so the token can be read on the way. For access from outside, use a <a href="#proxy">reverse proxy</a> with HTTPS, or a VPN.</p>
 
           <h3 id="cfg-auth">auth</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>admin_token_file</code></td><td><code>&lt;state_dir&gt;/admin-token</code></td><td>Token for state-changing calls; generated on first start.</td></tr>
+              <tr><td><code>read</code></td><td>not set (as <code>open</code>)</td><td><code>login</code>: the dashboard and the API show nothing before a <a href="#login">login</a>. <code>open</code>: everybody who reaches the port can read. Not set is the same as <code>open</code>, but when <code>server.listen</code> is not a loopback address monaitoring <a href="#home-network">warns</a>.</td></tr>
+              <tr><td><code>admin_token_file</code></td><td><code>&lt;state_dir&gt;/admin-token</code></td><td>Token for state-changing calls and for the login; generated on first start.</td></tr>
               <tr><td><code>hook_token_file</code></td><td><code>&lt;state_dir&gt;/hook-token</code></td><td>Token the <code>OnFailure=</code> hook uses; generated.</td></tr>
               <tr><td><code>trusted_proxies</code></td><td><code>[]</code></td><td>IPs or CIDRs of reverse proxies allowed to assert an identity.</td></tr>
               <tr><td><code>identity_header</code></td><td>none</td><td>Header in which your proxy sends the user name, for example <code>Remote-User</code>. An empty one is no login. Needs <code>trusted_proxies</code>. See <a href="#proxy">reverse proxy</a> for complete examples.</td></tr>
               <tr><td><code>proxy_secret_file</code></td><td><code>&lt;state_dir&gt;/proxy-secret</code></td><td>Secret the proxy must send as <code>X-Monaitoring-Proxy-Secret</code>; generated when <code>identity_header</code> is set. <a href="#proxy-secret">How it gets to the proxy</a>.</td></tr>
             </tbody>
           </table></div>
+
+          <h4 id="login">The login for reading</h4>
+          <p>With <code>auth.read: login</code> every page asks for the admin token first. Where it is:</p>
+<div class="code"><pre data-lang="sh">sudo cat /var/lib/monaitoring/admin-token           # NixOS and the systemd service
+sudo docker exec monaitoring cat /data/admin-token  # container (Podman: sudo podman exec ...)</pre></div>
+          <p>The log of monaitoring also says where the file is when it starts. You type the token once in each browser. The browser keeps it for the buttons, and gets a cookie for reading.</p>
+          <ul>
+            <li><b>The cookie only opens reading.</b> To change something, the token itself is needed (or your proxy's login). A browser sends a cookie to every port of a computer, so another program on <code>http://myhost:8080</code> can see it. That is why it can do so little.</li>
+            <li><b>30 days.</b> The time counts from the login. Then the page logs in again with the token that the browser kept. <b>Sign out</b> under <b>Settings</b> forgets both in this browser.</li>
+            <li><b>End every login:</b> write a new token into the file and restart monaitoring. A restart alone ends nothing.</li>
+            <li><b>Your own proxy's login counts too</b> (<a href="#proxy">reverse proxy</a>).</li>
+            <li><b>Scripts and widgets</b> send <code>Authorization: Bearer &lt;admin token&gt;</code>.</li>
+            <li><b>What stays open:</b> the files of the dashboard and your themes (they hold no data), <code>/api/session</code> (the login), <code>/api/health</code> (only <code>status</code> and <code>version</code> without a login), <code>/api/events</code> (app tokens), the hook of failed units (its own token) and <code>/metrics</code>. <code>/metrics</code> holds names of your services, so set <a href="#metrics"><code>metrics.token_file</code></a> too; monaitoring warns when you have not.</li>
+          </ul>
+          <h4 id="frames">Frames and the login</h4>
+          <p>If another page shows the dashboard in a frame (<a href="#cfg-server"><code>frame_ancestors</code></a>) and you use <code>read: login</code>, the login is only kept when that page has the same name as monaitoring (another port is fine). From another name, the browser does not keep the cookie: the page says so. Then open the dashboard in a tab of its own, or use <code>read: open</code> in a network that you trust.</p>
+          <h4 id="wrong-tokens">Wrong tokens</h4>
+          <p>Each wrong admin token is one line in the log: <code>wrong admin token from 192.0.2.7</code>. After 10 in a minute, the address gets <code>429</code> until the minute is over, also with the right token. People who are logged in are not affected. Other tokens (apps, hook, metrics) are not counted. For IPv6, one network (<code>/64</code>) counts as one address.</p>
+          <p>Behind a reverse proxy, all requests come from the proxy's address, so one guesser can block the login for everybody for a minute. Put the proxy's address into <code>auth.trusted_proxies</code>: then the last address in <code>X-Forwarded-For</code> is counted and logged. It is never used to give anybody rights.</p>
+          <p><a href="https://github.com/fail2ban/fail2ban">fail2ban</a> can block an address for longer. For the systemd service and NixOS:</p>
+<div class="code"><pre data-lang="ini"># /etc/fail2ban/filter.d/monaitoring.conf
+[Definition]
+failregex = wrong admin token from &lt;HOST&gt;$
+journalmatch = _SYSTEMD_UNIT=monaitoring.service
+
+# /etc/fail2ban/jail.d/monaitoring.conf
+[monaitoring]
+enabled = true
+backend = systemd
+port = 9130
+maxretry = 5
+findtime = 10m
+bantime = 1h</pre></div>
+          <p>Behind a reverse proxy, the block must happen where the guesser connects, which is at the proxy, not on the port of monaitoring.</p>
 
           <h3 id="cfg-probes">probes</h3>
           <p>A list of HTTP checks. Discovered routes (see <a href="#discovery">discovery</a>) are added to these.</p>
@@ -1207,7 +1248,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>heartbeat.url</code> / <code>url_file</code></td><td>none</td><td>Dead-man's switch URL (healthchecks.io, Uptime Kuma push). A secret: prefer <code>url_file</code>.</td></tr>
               <tr><td><code>heartbeat.interval_s</code></td><td><code>60s</code></td><td>Ping interval while healthy. <code>10s</code> to <code>7d</code>.</td></tr>
               <tr><td><code>metrics.enabled</code></td><td><code>false</code></td><td>Serve Prometheus / OpenMetrics metrics on <code>GET /metrics</code> (<a href="#metrics">catalogue</a>).</td></tr>
-              <tr><td><code>metrics.token_file</code></td><td>none</td><td>Bearer token scrapers must send. Unset: as open as the read-only API.</td></tr>
+              <tr><td><code>metrics.token_file</code></td><td>none</td><td>Bearer token scrapers must send. Unset: everybody who reaches the port can read the metrics, also with <code>auth.read: login</code>.</td></tr>
               <tr><td><code>images.enabled</code></td><td><code>false</code></td><td>The <a href="#images">Images</a> page: container images through the sockets of <code>detectors.containers</code>.</td></tr>
               <tr><td><code>images.interval_s</code></td><td><code>5m</code></td><td>How often the local image list is read (at least 30s). At most <code>7d</code>.</td></tr>
               <tr><td><code>images.registry_check</code></td><td><code>false</code></td><td>Opt-in: ask each tag's registry (HEAD request) whether it has a newer image. The only part that talks to registries.</td></tr>
@@ -1468,7 +1509,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>Tier 2 has its own limit, <code>models.escalation.daily_budget</code> (20).</li>
             <li>Many problems at once are asked about two at a time, the others wait. What you ask yourself does not wait behind them.</li>
           </ul>
-          <p><b>The use.</b> <b>Settings</b> lists every model that is configured or was used in the last 30 days: runs, tokens in and out (tokens are the pieces of words a model counts), today (UTC) and for 30 days. A run here is one question to one model, so a fallback shows as a run of its own. <i>tokens not told by the server</i> means that the server sends no counts. The numbers are kept for 400 days. The <a href="#digest">daily digest</a> has one line about the last full UTC day. <code>check-config --send-test</code> and <code>monaitoring eval</code> are not counted: they write nothing into the data of the running service.</p>
+          <p><b>The use.</b> <b>Settings</b> lists, for who is <a href="#login">logged in</a>, every model that is configured or was used in the last 30 days: runs, tokens in and out (tokens are the pieces of words a model counts), today (UTC) and for 30 days. A run here is one question to one model, so a fallback shows as a run of its own. <i>tokens not told by the server</i> means that the server sends no counts. The numbers are kept for 400 days. The <a href="#digest">daily digest</a> has one line about the last full UTC day. <code>check-config --send-test</code> and <code>monaitoring eval</code> are not counted: they write nothing into the data of the running service.</p>
           <p><b>Money.</b> Only if you give the price yourself, with <code>price_per_million</code> on a provider. monaitoring has no price list, it would soon be wrong. The amount is an estimate: it is worked out when it is shown, from the prices in your config now, also for older days. It does not include tools of the provider, taxes, or requests that broke off before the provider told the count. Tokens the server did not split into in and out are priced at the higher of the two. For <code>claude-code</code> there is no amount: a subscription is not paid by the token.</p>
 
           <h3 id="changes">What was changed</h3>
@@ -2212,8 +2253,9 @@ heartbeat:
   token_file: /etc/monaitoring/metrics-token   # optional</pre></div>
           <p>
             <code>GET /metrics</code> then serves the Prometheus text format (0.0.4), or OpenMetrics 1.0 when the scraper
-            asks for it in <code>Accept</code> (Prometheus does). It lives on the API's listen address and port and is as
-            open as the rest of the read-only API (loopback by default). When monaitoring listens beyond loopback, set
+            asks for it in <code>Accept</code> (Prometheus does). It lives on the API's listen address and port. It
+            does not follow <code>auth.read</code>: it is open to everybody who reaches the port (loopback by default).
+            When monaitoring listens beyond loopback, set
             <code>token_file</code>: every scrape must then send <code>Authorization: Bearer &lt;token&gt;</code>, and an
             empty or unreadable file locks the endpoint rather than opening it. The file is read on every scrape, so
             rotation needs no restart. Prometheus can always scrape an IP address or <code>localhost</code>. A name
@@ -2357,9 +2399,11 @@ scrape_configs:
             kernel without pressure shows none.
           </p>
           <p>
-            Reading is open on the listen address. Actions (acknowledge, resolve, mute, investigate, ask, test
+            Reading is open on the listen address, unless you set <a href="#login"><code>auth.read: login</code></a>.
+            Actions (acknowledge, resolve, mute, investigate, ask, test
             notification) need the admin token: paste it once under Settings (it stays in that browser), or put
-            monaitoring behind a <a href="#proxy">trusted proxy</a>.
+            monaitoring behind a <a href="#proxy">trusted proxy</a>. <b>Settings</b> shows addresses, paths and error
+            texts only to who is logged in; others read "log in to see this".
           </p>
           <p>
             If something on a page fails, a box says <b>This part could not be shown</b>. It takes the place of one card, such as
@@ -2414,9 +2458,19 @@ scrape_configs:
   --accent-2: #f472b6;
   --bg: #0b0716;
 }</pre></div>
+          <p>
+            The dashboard loads nothing from other servers, so a theme with a font or a picture from the internet does
+            not work. Put the file into the themes folder and name it as <code>/themes/name</code>, for example
+            <code>url("/themes/inter.woff2")</code>. Served are files that end in <code>.css</code> (only
+            <code>theme.css</code> is loaded by the page), <code>.woff2</code>, <code>.woff</code>, <code>.ttf</code>,
+            <code>.otf</code>, <code>.png</code>, <code>.jpg</code>, <code>.jpeg</code>, <code>.gif</code>,
+            <code>.webp</code> and <code>.svg</code>. The name may hold letters, digits, <code>.</code>, <code>-</code>
+            and <code>_</code>. A font or picture must really be in the folder: a link that leads out of it is not
+            followed. Everybody who reaches the port can fetch these files, also with a login for reading.
+          </p>
 
           <h2 id="api">HTTP API</h2>
-          <p>Reading (<code>GET /api/...</code>) is open on the listen address, which defaults to loopback. Changing anything needs <code>Authorization: Bearer &lt;admin token&gt;</code> or a trusted proxy identity. Request bodies over 64 KB are refused before authentication.</p>
+          <p>Changing anything needs <code>Authorization: Bearer &lt;admin token&gt;</code> or a trusted proxy identity; the session cookie is not enough. In the table, <b>read</b> means: open to everybody who reaches the port, or, with <a href="#login"><code>auth.read: login</code></a>, only with a session cookie, the admin token or a proxy identity (else <code>401</code> with <code>{"detail": "login required"}</code>). <code>429</code> with <code>Retry-After</code> follows <a href="#wrong-tokens">too many wrong admin tokens</a>. Request bodies over 64 KB are refused before authentication. The listen address is loopback by default. The description of the API is at <code>/openapi.json</code> (<b>read</b>); there are no <code>/docs</code> or <code>/redoc</code> pages, because they would load scripts from another server.</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">TOKEN=$(sudo cat /var/lib/monaitoring/admin-token)
@@ -2425,31 +2479,33 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
           <div class="table-wrap"><table>
             <thead><tr><th>Method &amp; path</th><th>Auth</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>GET /api/health</code></td><td>open</td><td><code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
-              <tr><td><code>GET /api/overview</code></td><td>open</td><td>Banner, counts and vitals for the dashboard. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
-              <tr><td><code>GET /api/incidents</code></td><td>open</td><td>Incident list: the newest 200 of severity <code>info</code> and the newest 200 others.</td></tr>
-              <tr><td><code>GET /api/incidents/{id}</code></td><td>open</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
+              <tr><td><code>GET /api/session</code></td><td>open</td><td>Whether you are logged in: <code>{"read": "open"|"login", "signed_in": bool, "actor": str|null, "exposed": bool}</code>. <code>exposed</code> is <code>true</code> when the network can read the dashboard and <code>auth.read</code> is not set.</td></tr>
+              <tr><td><code>POST /api/session</code></td><td>admin token in the body</td><td>Log in: <code>{"token": "..."}</code> answers <code>204</code> with the cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, 30 days, <code>Secure</code> over HTTPS), else <code>401</code>. <code>DELETE</code> forgets the cookie.</td></tr>
+              <tr><td><code>GET /api/health</code></td><td>open; less without a login</td><td>With <code>auth.read: login</code> and no login: only <code>status</code> and <code>version</code>. Else: <code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
+              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
+              <tr><td><code>GET /api/incidents</code></td><td>read</td><td>Incident list: the newest 200 of severity <code>info</code> and the newest 200 others.</td></tr>
+              <tr><td><code>GET /api/incidents/{id}</code></td><td>read</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/ack</code></td><td>admin</td><td>Acknowledge.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/resolve</code></td><td>admin</td><td>Resolve (409 while a unit is still failed). Also resolves the alert in on-call notifiers.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident: <code>{"hours": 24}</code>. <code>{"forever": true}</code> mutes the incident's watched things with no end, also for later incidents. <code>DELETE</code> unmutes (and lifts a permanent mute set this way).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
-              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>open</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
-              <tr><td><code>GET /api/mutes</code></td><td>open</td><td>Active mutes.</td></tr>
+              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>read</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
+              <tr><td><code>GET /api/mutes</code></td><td>read</td><td>Active mutes.</td></tr>
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days), or <code>{"key": "...", "forever": true}</code>. Mutes carry <code>forever: true</code> when they have no end.</td></tr>
-              <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
-              <tr><td><code>GET /api/host-events</code></td><td>open</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
+              <tr><td><code>GET /api/settle</code></td><td>read</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
+              <tr><td><code>GET /api/host-events</code></td><td>read</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
-              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
-              <tr><td><code>GET /api/coverage</code></td><td>open</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already.</td></tr>
+              <tr><td><code>GET /api/settings</code></td><td>read</td><td>Effective settings, secrets removed. Without a login, also while reading is open: <code>limited</code> is <code>true</code>, addresses, paths and error texts read <code>log in to see this</code>, and <code>ai</code> (what the AI used) is <code>null</code>. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
+              <tr><td><code>GET /api/coverage</code></td><td>read</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already.</td></tr>
               <tr><td><code>POST /api/coverage/suggestions/{id}/hide</code>, <code>DELETE</code> the same</td><td>admin</td><td>Hide a suggestion, or show it again.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
-              <tr><td><code>GET /api/digests</code></td><td>open</td><td>Past digests.</td></tr>
+              <tr><td><code>GET /api/digests</code></td><td>read</td><td>Past digests.</td></tr>
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
-              <tr><td><code>GET /api/stream</code></td><td>open</td><td>Server-Sent Events for live updates.</td></tr>
+              <tr><td><code>GET /api/stream</code></td><td>read</td><td>Server-Sent Events for live updates.</td></tr>
               <tr><td><code>POST /api/events</code></td><td>app token</td><td>Report an event from your app (below).</td></tr>
-              <tr><td><code>GET /api/images</code></td><td>open</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code>, <code>newer</code>, <code>newer_major</code> and counts per status (<code>enabled: false</code> when <code>images.enabled</code> is off).</td></tr>
-              <tr><td><code>GET /metrics</code></td><td>open, or <code>metrics.token_file</code></td><td>Prometheus / OpenMetrics exposition, when <code>metrics.enabled</code> (<a href="#metrics">catalogue</a>).</td></tr>
+              <tr><td><code>GET /api/images</code></td><td>read</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code>, <code>newer</code>, <code>newer_major</code> and counts per status (<code>enabled: false</code> when <code>images.enabled</code> is off).</td></tr>
+              <tr><td><code>GET /metrics</code></td><td>open, or <code>metrics.token_file</code> (not <code>auth.read</code>)</td><td>Prometheus / OpenMetrics exposition, when <code>metrics.enabled</code> (<a href="#metrics">catalogue</a>).</td></tr>
             </tbody>
           </table></div>
 
@@ -2474,7 +2530,7 @@ curl -X POST http://127.0.0.1:9130/api/events \
   -d '{"subject": "bank-sync", "status": "ok"}'</pre>
           </div>
           <p><code>status</code> is <code>failing</code> (default) or <code>ok</code>; <code>message</code> up to 2000 characters, line breaks included; <code>details</code> a small JSON object. The incident title is one line made from the message: when the text starts with <code>Traceback (most recent call last)</code> it is the last non-empty line (<code>ValueError: boom</code>), otherwise the message with every run of white space and every control character folded to a single space. The full text stays in the signal and is shown on the incident page. Too many events answer 429 with <code>Retry-After</code>.</p>
-          <p><b>Do not send secrets.</b> What you send is shown on the dashboard, which needs no login to read, and goes out in pushes. monaitoring removes the <a href="#security">usual shapes</a> only (such as <code>password=...</code> or a password in a URL) from <code>message</code> and <code>details</code>. A secret with no such shape gets through, unless it is in one of the <code>redact.files</code>. <code>subject</code> is never changed, so put nothing secret in it.</p>
+          <p><b>Do not send secrets.</b> What you send is shown on the dashboard, which everybody who reaches it can read unless you set <a href="#login"><code>auth.read: login</code></a>, and goes out in pushes. monaitoring removes the <a href="#security">usual shapes</a> only (such as <code>password=...</code> or a password in a URL) from <code>message</code> and <code>details</code>. A secret with no such shape gets through, unless it is in one of the <code>redact.files</code>. <code>subject</code> is never changed, so put nothing secret in it.</p>
 
           <h2 id="proxy">Behind a reverse proxy</h2>
           <p>A reverse proxy can put monaitoring on a public name and ask for a login. monaitoring then records who acknowledged or resolved an incident, and nobody has to paste the admin token. Everybody who can log in at your proxy can do everything.</p>
@@ -2489,10 +2545,17 @@ auth:
             monaitoring believes the user name only when <b>all three</b> hold: the connection comes from an address in
             <code>trusted_proxies</code>, the request carries the proxy secret in <code>X-Monaitoring-Proxy-Secret</code>,
             and the header <code>Remote-User</code> is not empty. The secret stops other programs on the machine from
-            claiming a name. <code>X-Forwarded-For</code> is ignored. The proxy must set <code>Remote-User</code> itself,
+            claiming a name. <code>X-Forwarded-For</code> never decides who may do what (it is only used to
+            <a href="#wrong-tokens">count wrong tokens</a>). The proxy must set <code>Remote-User</code> itself,
             so that it replaces whatever the client sent. All examples below do. If your proxy runs in a container with its
             own network, monaitoring sees the container's address, and <code>server.listen</code> must be an address the
             container can reach (everybody who reaches it can read the dashboard, see <a href="#home-network">home network</a>).
+          </p>
+          <p>
+            With <a href="#login"><code>auth.read: login</code></a>, a login at the proxy with a user name counts for
+            reading too. When monaitoring listens on <code>127.0.0.1</code> and a proxy is in front, monaitoring cannot
+            know who reaches the proxy, so it warns about nothing: set <code>auth.read: login</code>, or let the proxy
+            ask for a login on every page.
           </p>
 
           <h3 id="proxy-secret">How the secret gets to your proxy</h3>
@@ -2624,7 +2687,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <h3 id="proxy-limits">What does not work</h3>
           <ul>
             <li><b>Tailscale Serve</b> cannot send an extra header, so its login cannot be used. Use the admin token instead: paste it once per browser under Settings.</li>
-            <li><b>A saved admin token together with a password at the proxy.</b> With a login at the proxy you need no token. The browser can send only one of the two, so a saved token takes the place of the password and the proxy refuses every button. Remove the token under Settings.</li>
+            <li><b>A saved admin token together with a password at the proxy.</b> With a login at the proxy you need no token. The browser can send only one of the two, so a saved token takes the place of the password and the proxy refuses every button. Remove the token under Settings. The same happens after the <a href="#login">login for reading</a>, which saves the token; with <code>identity_header</code> your proxy's login is enough and no token is needed.</li>
             <li><b>Programs that send a token</b>, such as <a href="#app-events">your apps</a>, cannot pass a password at the proxy. Let them talk to monaitoring directly.</li>
           </ul>
           <p>Set <code>server.public_url</code> to the public address, so that <a href="#message-links">messages link to the dashboard</a>. Its name is then answered without <code>allowed_hosts</code>. The proxy must serve monaitoring under a name or port of its own, not below a path.</p>
@@ -2639,7 +2702,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring demo [--listen ADDRESS] [--port N]</code></td><td>Show the dashboard with made-up data on <code>127.0.0.1:9131</code>. It reads no config, keeps everything in memory, watches and sends nothing and opens no connection. The buttons ask for the key <code>demo</code>. See <a href="#quickstart">look at it first</a>.</td></tr>
               <tr><td><code>monaitoring check-config PATH [--strict] [--as-user NAME] [--no-files | --send-test]</code></td><td>Check a config file and what it names, then exit: <code>0</code> fine, <code>1</code> something cannot work, <code>2</code> it cannot be loaded. Errors, warnings and hints go to standard error. It also warns about unknown keys, keys written twice, a config with secrets that other users can read and a <code>server.listen</code> address that this computer does not have. See <a href="#check">checking the config</a> and <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring eval CONFIG [--case NAME]... [--runs N] [--escalation] [--json] [--yes]</code></td><td>Ask the model of the config about 26 made-up problems with known answers and count how often it is right. Exit 0 after the questions, also when the model did badly; 1 when nothing or only a part could be asked; 2 for a mistake in the config or the command; 130 after Ctrl+C. See <a href="#eval">which model is good enough?</a></td></tr>
-              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
+              <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error (with <a href="#login"><code>auth.read: login</code></a> the reason is only on the dashboard). It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring install-service [--with-hook] [--dry-run] [--yes] [--uninstall]</code></td><td>Set monaitoring up as a systemd service (<a href="#install-systemd">install</a>), update it, or remove it. Needs root (not with <code>--dry-run</code>). Shows the list of steps and asks once; <code>--yes</code> does not ask, and without a terminal it is required. A second run that finds nothing to do says "nothing to do". Exit 0 fine, 1 refused, failed or no answer within 60 s. Never run by the service.</td></tr>
               <tr><td><code>monaitoring backup FILE [--config PATH] [--state-dir PATH]</code></td><td>Save the database and the key files of the data folder (<code>admin-token</code>, <code>hook-token</code>, <code>proxy-secret</code>, <code>notifier-key</code>) into one <code>.tar.gz</code>, while monaitoring runs or not. The file gets the rights 0600 and an existing file is never overwritten. <code>-</code> writes it to standard output. The config file, key files you put elsewhere and a Claude login kept in the data folder are not in it. As root, it works as the owner of the database. See <a href="/docs/guides/#backup">Back up</a>.</td></tr>
@@ -2658,7 +2721,9 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
         <section>
           <h2 id="security">Security model</h2>
           <ul>
-            <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. The names in Host headers are checked to defeat DNS rebinding (<a href="#cfg-server"><code>allowed_hosts</code></a>). Who <a href="#home-network">opens it to a network</a> lets everybody there read everything.</li>
+            <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. The names in Host headers are checked to defeat DNS rebinding (<a href="#cfg-server"><code>allowed_hosts</code></a>). Who <a href="#home-network">opens it to a network</a> should set <a href="#login"><code>auth.read: login</code></a>; without it everybody there reads everything, and monaitoring says so.</li>
+            <li><b>Protection headers on every answer.</b> A Content-Security-Policy lets the browser load scripts, styles, fonts and pictures from monaitoring only, and lets no other page put the dashboard into a frame (<a href="#cfg-server"><code>frame_ancestors</code></a>). Also <code>X-Content-Type-Options: nosniff</code> and <code>Referrer-Policy: same-origin</code>.</li>
+            <li><b>Guessing is slowed down.</b> After 10 <a href="#wrong-tokens">wrong admin tokens</a> in a minute, an address has to wait.</li>
             <li><b>No secrets in program arguments.</b> Other users of the machine can read the arguments of running programs, so the <code>claude</code> CLI gets the temporary key of its <a href="#claude-code">tools</a> in a private file.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
@@ -2798,6 +2863,12 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           </ul>
           <h4 id="probe-blocked">A website check gets HTTP 403 or 429, but the page works in your browser</h4>
           <p>A firewall or a bot protection in front of the site often blocks programs. Allow the user agent <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code> there, or <a href="#cfg-probes">check another address</a> of the app, such as <code>/healthz</code>.</p>
+          <h4 id="asks-login">The dashboard asks for a login</h4>
+          <p>The config has <code>auth.read: login</code>. Type the admin token; <a href="#login">here is where it is</a>. If it says that the token is wrong, copy the whole line of the file. If it says that the browser did not keep the login, you are inside a frame on another page (<a href="#frames">frames</a>) or cookies are turned off.</p>
+          <h4 id="too-many-tokens">"Too many wrong tokens" or HTTP 429</h4>
+          <p>Somebody at your address sent 10 wrong admin tokens in a minute. Wait a minute and try again. If it happens again, look in the log for <code>wrong admin token from</code>: an old token in a script or widget is the usual cause. Behind a proxy, see <a href="#wrong-tokens">wrong tokens</a>.</p>
+          <h4 id="framed">Nothing is shown inside my start page (Homarr, Homepage, Home Assistant)</h4>
+          <p>The browser does not let another page show the dashboard in a frame. Write the address of that page into <a href="#cfg-server"><code>server.frame_ancestors</code></a> and restart monaitoring.</p>
           <h4>Actions return 401</h4>
           <p>Without a proxy login: paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings. With a <a href="#proxy">proxy login</a>, the message says more:</p>
           <ul>

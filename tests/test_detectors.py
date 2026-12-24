@@ -802,7 +802,9 @@ async def test_settings_say_when_the_socket_may_not_be_used(tmp_path: Path, sock
         if os.access(path, os.R_OK | os.W_OK):  # running as root
             pytest.skip("root ignores file permissions")
         async with live_server(engine_config(tmp_path, path)) as live, raw_client() as c:
-            shown = (await c.get(f"{live.url}/api/settings")).json()["containers"]
+            token = {"Authorization": f"Bearer {live.token('admin-token')}"}
+            answer = await c.get(f"{live.url}/api/settings", headers=token)
+            shown = answer.json()["containers"]
     assert shown == f"no usable socket: no permission for {path} (looked at {path})"
 
 

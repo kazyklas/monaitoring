@@ -117,6 +117,22 @@ def is_loopback(listen: str) -> bool:
     return _is_ip(name) and ipaddress.ip_address(name).is_loopback
 
 
+_ORIGIN = re.compile(
+    r"https?://[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::(?P<port>[0-9]{1,5}))?", re.IGNORECASE | re.ASCII
+)
+
+
+def _origin(entry: str) -> str:
+    """One entry of `frame_ancestors`. It is written into a header, so only this shape."""
+    match = _ORIGIN.fullmatch(entry.removesuffix("/"))
+    if match is None or int(match["port"] or 1) > 65535:
+        raise ValueError(
+            "write each entry as scheme, name and port, for example http://myhost:7575 "
+            "(no path, no blanks, no IPv6 address)"
+        )
+    return match[0].lower()
+
+
 def _host_name(entry: str) -> str:
     """One entry of `allowed_hosts`, also as people paste it (`https://name:9130/path`)."""
     name = entry.strip().lower()
@@ -275,6 +291,14 @@ class ServerConfig(ServerAddress):
     # Dashboard themes: CSS-variable files; `theme.css` in here is loaded on every page
     # (/etc/monaitoring/themes on a native install, /config/themes in the container).
     themes_dir: Path | None = None
+    # Who may show the dashboard inside a frame, besides itself: a start page such as
+    # Homarr, Homepage or Home Assistant. Goes into the Content-Security-Policy header.
+    frame_ancestors: Annotated[list[str], Words] = Field(default_factory=list, max_length=20)
+
+    @field_validator("frame_ancestors")
+    @classmethod
+    def _origins(cls, entries: list[str]) -> list[str]:
+        return [_origin(entry) for entry in entries]
 
     @field_validator("allowed_hosts")
     @classmethod
@@ -307,6 +331,9 @@ class ServerConfig(ServerAddress):
 class AuthConfig(_Section):
     """State-changing actions need an admin token, or an identity header from a trusted proxy."""
 
+    # Whether reading needs a login too. Not set: see `Config.read_mode`. Written as `open`
+    # it was chosen on purpose, and nothing warns about it.
+    read: Literal["open", "login"] | None = None
     admin_token_file: Path | None = None  # default: <state_dir>/admin-token (generated)
     hook_token_file: Path | None = None  # default: <state_dir>/hook-token (generated)
     # Identity from a reverse proxy is trusted only when ALL of these hold: the TCP peer is in
@@ -1151,7 +1178,7 @@ class MetricsConfig(_Section):
 
     enabled: bool = False
     # A bearer token the scraper must send (Prometheus: `authorization.credentials_file`).
-    # Unset = as open as the rest of the read-only API (loopback by default).
+    # Unset = open to everybody who reaches the port, also with `auth.read: login`.
     token_file: Path | None = None
 
     def token(self) -> str | None:
@@ -1255,6 +1282,24 @@ class Config(_Section):
     # Dashboard links per service name (`jellyfin`, `nas.service`, a container name): one URL
     # or a list. Replaces the links found by discovery for that service; [] hides them.
     links: dict[LinkName, list[HttpUrl]] = Field(default_factory=dict)
+
+    @property
+    def read_mode(self) -> Literal["open", "login"]:
+        """Whether reading needs a login. The one line that decides what `auth.read` means
+        while it is not set; the maintainer may make it a login on a server that the network
+        can reach:
+        `return self.auth.read or ("open" if is_loopback(self.server.listen) else "login")`
+        """
+        return self.auth.read or "open"
+
+    @property
+    def exposed(self) -> bool:
+        """The network can read the dashboard, and nobody decided that."""
+        return (
+            self.auth.read is None
+            and self.read_mode == "open"
+            and not is_loopback(self.server.listen)
+        )
 
     @field_validator("links")
     @classmethod

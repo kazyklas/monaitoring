@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from typing import Any
 
 QUEUE_SIZE = 200
@@ -46,7 +46,7 @@ class EventBus:
                     queue.get_nowait()
                 queue.put_nowait(("resync", {}))
 
-    async def stream(self, heartbeat_s: float = HEARTBEAT_S) -> AsyncIterator[str]:
+    async def stream(self, heartbeat_s: float = HEARTBEAT_S) -> AsyncGenerator[str]:
         queue: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(QUEUE_SIZE)
         self._subscribers.add(queue)
         try:

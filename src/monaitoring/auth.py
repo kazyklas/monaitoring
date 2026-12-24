@@ -1,8 +1,15 @@
 """Authentication for the HTTP API.
 
-Reading is open (the API listens on loopback by default). Anything that changes state needs
-either the admin token, or an identity header set by a trusted reverse proxy. The
-`OnFailure` hook has its own token, so reachability of the port is never the credential.
+Anything that changes state needs either the admin token, or an identity header set by a
+trusted reverse proxy. The `OnFailure` hook has its own token, so reachability of the port is
+never the credential. Reading is open unless `auth.read: login` is set; then it needs one of
+the same, or the cookie of a session (security.py closes the routes).
+
+A session cookie only opens reading. A browser sends a cookie to every port of a host, so
+another program on `http://server:8080` sees it; what it could do with it must stay small.
+The cookie holds a version, an end time and a random part, signed with a key that is derived
+from the admin token. There is no list of sessions: a new admin token ends every session,
+and a restart ends none.
 
 A secret file that cannot be used does not end the program: monaitoring goes on and nobody
 gets in that way, until the file is fixed. It is tried again every RETRY_S seconds.
@@ -19,6 +26,7 @@ import logging
 import os
 import secrets
 import stat
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -26,12 +34,16 @@ from fastapi import HTTPException, Request
 
 from .config import AuthConfig
 from .files import read_secret_file
+from .limits import MAX_WRONG, WINDOW_S, WrongGuesses
 
 log = logging.getLogger(__name__)
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 RETRY_S = 15.0
+SESSION_S = 30 * 24 * 3600  # from the login; it is not extended
+_SESSION_PURPOSE = b"monaitoring session cookie, version 1"
+_CHECKED = "monaitoring.checked"  # one request is counted once, however often it is checked
 
 
 def load_or_create_token(path: Path) -> str:
@@ -78,6 +90,7 @@ class _Secret:
         self.path = path
         self._meanwhile = meanwhile  # what does not work without it, for the log
         self._digest: bytes | None = None
+        self._signing_key: bytes | None = None  # for the cookies of the admin token
         self._problem: str | None = None
         self.load()
 
@@ -104,6 +117,13 @@ class _Secret:
         if self._problem is not None:
             log.info("%s can be used now", self.path)
         self._digest = _digest(token)
+        self._signing_key = hmac.digest(token.encode(), _SESSION_PURPOSE, "sha256")
+
+    def sign(self, text: str) -> str | None:
+        """The signature of `text`, or None while the file cannot be used."""
+        if self._signing_key is None:
+            return None
+        return hmac.digest(self._signing_key, text.encode(), "sha256").hex()
 
     def matches(self, token: str) -> bool:
         if self._digest is None or not token:
@@ -138,8 +158,35 @@ def _client_ip(request: Request) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
     return ip
 
 
+def _plain_ip(text: str) -> str | None:
+    """An entry of X-Forwarded-For as an address: also with a port, never with a zone (which
+    may hold any character, and this goes into the log)."""
+    text = text.strip()
+    if text.startswith("["):
+        text = text[1:].partition("]")[0]
+    elif text.count(":") == 1:
+        text = text.partition(":")[0]
+    try:
+        ip = ipaddress.ip_address(text.partition("%")[0])
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
+def _counted_as(address: str) -> str:
+    """One IPv6 network (/64) is usually one machine with any number of addresses."""
+    if ":" not in address:
+        return address
+    return str(ipaddress.ip_network(f"{address}/64", strict=False))
+
+
 class Auth:
-    def __init__(self, cfg: AuthConfig, state_dir: Path) -> None:
+    def __init__(self, cfg: AuthConfig, state_dir: Path, port: int = 9130) -> None:
+        # The port is in the name: a browser shares cookies between the ports of a host.
+        self.cookie = f"monaitoring_{port}"
+        self.guesses = WrongGuesses()
         self._admin = _Secret(
             cfg.admin_token_file or state_dir / "admin-token", "Nobody can use the admin token"
         )
@@ -173,25 +220,120 @@ class Auth:
                 secret.load()
 
     def admin_actor(self, request: Request) -> str | None:
-        """Who is making a state-changing call, or None if they are not allowed to."""
-        if self._admin.matches(bearer(request)):
+        """Who is making a state-changing call, or None if they are not allowed to. A session
+        cookie is not enough (see the module text)."""
+        proxy = self._proxy_identity(request)
+        trusted = proxy is not None or self._has_session(request)
+        if self._admin_token(request, bearer(request), trusted=trusted):
             return "admin-token"
-        if self._identity_header and self._proxy_secret is not None:
-            # The peer address must be the real TCP peer: the server runs with proxy_headers
-            # off, so X-Forwarded-For can never stand in for it. The secret keeps other local
-            # processes from claiming an identity.
-            ip = _client_ip(request)
-            secret = request.headers.get(PROXY_SECRET_HEADER, "")
-            names = self._names(request)
-            identity = names[0] if len(names) == 1 else ""
-            if (
-                ip
-                and identity
-                and not _not_a_name(identity)
-                and any(ip in net for net in self._networks)
-                and self._proxy_secret.matches(secret)
-            ):
-                return identity[:200]
+        return proxy
+
+    def viewer(self, request: Request) -> str | None:
+        """Who may read: a proxy login, a session or the admin token. None for anybody else."""
+        if proxy := self._proxy_identity(request):
+            return proxy
+        if self._has_session(request):
+            return "admin-token"
+        if self._admin_token(request, bearer(request), trusted=False):
+            return "admin-token"
+        return None
+
+    def login(self, request: Request, given: str) -> str | None:
+        """The value of a new session cookie for the right admin token, else None."""
+        trusted = self._proxy_identity(request) is not None or self._has_session(request)
+        if not self._admin_token(request, given.strip(), trusted=trusted):
+            return None
+        return self.new_session()
+
+    @property
+    def token_usable(self) -> bool:
+        return self._admin.usable
+
+    def _has_session(self, request: Request) -> bool:
+        return self.session_ok(request.cookies.get(self.cookie, ""))
+
+    def new_session(self, now: float | None = None) -> str | None:
+        ends = int((time.time() if now is None else now) + SESSION_S)
+        text = f"v1.{ends}.{secrets.token_urlsafe(16)}"
+        signature = self._admin.sign(text)
+        return f"{text}.{signature}" if signature else None
+
+    def session_ok(self, value: str) -> bool:
+        if not value or len(value) > 200:
+            return False
+        text, _, signature = value.rpartition(".")
+        expected = self._admin.sign(text)
+        if expected is None or not hmac.compare_digest(expected.encode(), signature.encode()):
+            return False
+        version, _, rest = text.partition(".")
+        ends = rest.partition(".")[0]  # signed, so these are our own digits
+        return version == "v1" and time.time() < int(ends)
+
+    def client_address(self, request: Request) -> str:
+        """Who sends this, for counting wrong tokens and for the log. Never for rights: the
+        last entry of X-Forwarded-For counts only when a trusted proxy sent it."""
+        ip = _client_ip(request)
+        if ip is None:
+            return "unknown"
+        if any(ip in net for net in self._networks):
+            sent = ",".join(request.headers.getlist("x-forwarded-for"))
+            if behind := _plain_ip(sent.rsplit(",", 1)[-1]):
+                return behind
+        return _plain_ip(str(ip)) or "unknown"
+
+    def _admin_token(self, request: Request, given: str, *, trusted: bool) -> bool:
+        """Whether `given` is the admin token. Anybody who is not `trusted` (a session or a
+        proxy login) is slowed down after MAX_WRONG wrong ones, then also with the right
+        one, or guessing would just go on. While the file cannot be used nothing is counted:
+        the owner's right token must not look like a guess."""
+        if not given or not self._admin.usable:
+            return False
+        checked: tuple[str, bool] | None = request.scope.get(_CHECKED)
+        if checked is not None and checked[0] == given:
+            return checked[1]
+        if trusted:
+            return self._admin.matches(given)
+        address = self.client_address(request)
+        key = _counted_as(address)
+        if wait := self.guesses.wait(key):
+            raise HTTPException(
+                429,
+                f"too many wrong admin tokens; try again in {wait} seconds",
+                headers={"Retry-After": str(wait)},
+            )
+        right = self._admin.matches(given)
+        request.scope[_CHECKED] = (given, right)
+        if not right:
+            count = self.guesses.add(key)
+            # The line that fail2ban looks for (the docs have the pattern). At most
+            # MAX_WRONG of them in a window: from then on nothing is compared any more.
+            log.warning("wrong admin token from %s", address)
+            if count == MAX_WRONG:
+                log.warning(
+                    "too many wrong admin tokens from %s; refused for up to %.0f s",
+                    address,
+                    WINDOW_S,
+                )
+        return right
+
+    def _proxy_identity(self, request: Request) -> str | None:
+        if not self._identity_header or self._proxy_secret is None:
+            return None
+        # The peer address must be the real TCP peer: the server runs with proxy_headers
+        # off, so X-Forwarded-For can never stand in for it. The secret keeps other local
+        # processes from claiming an identity.
+        ip = _client_ip(request)
+        secret = request.headers.get(PROXY_SECRET_HEADER, "")
+        names = self._names(request)
+        identity = names[0] if len(names) == 1 else ""
+        if (
+            ip
+            and identity
+            and not _not_a_name(identity)
+            and any(ip in net for net in self._networks)
+            and self._proxy_secret.matches(secret)
+        ):
+            return identity[:200]
         return None
 
     def _names(self, request: Request) -> list[str]:
