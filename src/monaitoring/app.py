@@ -12,8 +12,8 @@ import socket
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -27,7 +27,7 @@ from . import __version__, dashboard
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .clients import Clients, app_clients
-from .config import AppConfig, Config, ProbeConfig
+from .config import AppConfig, Config, ProbeConfig, ServerConfig
 from .containers import ContainerClient, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
@@ -327,6 +327,17 @@ class Monitor:
                 cause_marker=f"unit:{unit}",
             )
         )
+
+    # What the routes ask about time and about this computer. The demo (demo.py) answers
+    # them with made-up values, so that nothing real shows up in it.
+    def now(self) -> datetime:
+        return utcnow()
+
+    def host_name(self) -> str:
+        return socket.gethostname()
+
+    def pressure_available(self) -> bool:
+        return read_pressure(self.vitals_reader.proc) is not None
 
     def poll_settle(self, now: datetime) -> None:
         """Look for a new boot or rebuild; tell the dashboard when the banner changes."""
@@ -1198,7 +1209,7 @@ def create_app(
     missing_config: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # A client that was handed in does all three jobs, and stays the caller's to close.
         clients = Clients(http_client, http_client, http_client) if http_client else app_clients()
         db = store or Store(config.server.state_dir / "monaitoring.db")
@@ -1272,9 +1283,17 @@ def create_app(
                 await monitor._images_client.aclose()
             db.close()
 
+    return build_app(config.server, lifespan)
+
+
+def build_app(
+    server: ServerConfig, lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]]
+) -> FastAPI:
+    """The routes and the dashboard. `lifespan` puts the monitor they ask into
+    `app.state.monitor`: the real one (create_app) or the made-up one (demo.py)."""
     app = FastAPI(title="monaitoring", version=__version__, lifespan=lifespan)
     app.add_middleware(BodyLimitMiddleware)
-    app.add_middleware(HostMiddleware, server=config.server)
+    app.add_middleware(HostMiddleware, server=server)
 
     @app.get("/api/health")
     async def health(monitor: MonitorDep, response: Response) -> Health:
@@ -1363,7 +1382,7 @@ def create_app(
         tier = body.tier if body and body.tier else (2 if 2 in diag.tiers else 1)
         if tier not in diag.tiers:
             raise HTTPException(409, f"tier {tier} is not configured")
-        if tier == 2 and diag.budget_left(utcnow()) <= 0:
+        if tier == 2 and diag.budget_left(monitor.now()) <= 0:
             raise HTTPException(429, "tier 2 daily budget used up")
         if not monitor.start_investigation(incident_id, tier=tier):
             raise HTTPException(409, "an investigation is already running")
@@ -1378,7 +1397,7 @@ def create_app(
             raise HTTPException(409, "no model configured (models.default)")
         # Redacted before it is stored, shown or sent: people paste log lines with secrets.
         text = monitor.collector.redactor()(body.text)
-        monitor.store.add_message(incident_id, "user", text, utcnow())
+        monitor.store.add_message(incident_id, "user", text, monitor.now())
         monitor.bus.publish("message", {"id": incident_id})
         monitor._spawn(monitor.ask(incident_id, text))
         return Accepted()
@@ -1387,7 +1406,7 @@ def create_app(
     async def get_overview(monitor: MonitorDep) -> Overview:
         return dashboard.overview(
             monitor.store,
-            utcnow(),
+            monitor.now(),
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             monitor.vitals,
@@ -1397,13 +1416,14 @@ def create_app(
             monitor.selfwatch.broken(),
             monitor.log_learning_until(),
             monitor.hints(),
+            host=monitor.host_name(),
         )
 
     @app.get("/api/services")
     async def list_services(monitor: MonitorDep) -> list[ServiceSummary]:
         return dashboard.services(
             monitor.store,
-            utcnow(),
+            monitor.now(),
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             _links(monitor),
@@ -1411,7 +1431,7 @@ def create_app(
 
     @app.get("/api/services/{name:path}")
     async def get_service(name: str, monitor: MonitorDep) -> ServiceDetail:
-        now = utcnow()
+        now = monitor.now()
         all_services = dashboard.services(
             monitor.store,
             now,
@@ -1496,10 +1516,10 @@ def create_app(
                 "escalation": model_info(esc, 2),
             },
             tier2_budget=esc.daily_budget if esc else None,
-            tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(utcnow()))
+            tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(monitor.now()))
             if esc
             else 0,
-            mutes=monitor.store.list_mutes(utcnow()),
+            mutes=monitor.store.list_mutes(monitor.now()),
             site_notes=cfg.site_notes is not None,
             discovered_probes=len(monitor.discovery.probes),
             discovery_errors=dict(monitor.discovery.errors),
@@ -1511,18 +1531,18 @@ def create_app(
             containers=monitor.containers.describe() if monitor.containers is not None else None,
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
             settle=cfg.settle.model_dump(mode="json"),
-            pressure_available=read_pressure(monitor.vitals_reader.proc) is not None,
+            pressure_available=monitor.pressure_available(),
         )
 
     @app.get("/api/settle")
     async def get_settle(monitor: MonitorDep) -> SettleStatus:
         """Whether notifications are held after a boot or rebuild, and until when."""
-        return monitor.settle.status(utcnow())
+        return monitor.settle.status(monitor.now())
 
     @app.get("/api/host-events")
     async def list_host_events(monitor: MonitorDep) -> list[HostEvent]:
         """Recorded boots and NixOS rebuilds, newest first (the last 30 days)."""
-        return monitor.store.host_events(utcnow() - timedelta(days=30))
+        return monitor.store.host_events(monitor.now() - timedelta(days=30))
 
     @app.post("/api/notify/test")
     async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:
@@ -1556,7 +1576,7 @@ def create_app(
     @app.post("/api/digest/send", status_code=202)
     async def digest_now(monitor: MonitorDep, actor: ActorDep) -> Accepted:
         """Build and send the digest now (to try the notifiers, or after a change)."""
-        monitor.send_digest(utcnow())
+        monitor.send_digest(monitor.now())
         return Accepted()
 
     @app.post("/internal/mcp", include_in_schema=False)
@@ -1608,7 +1628,7 @@ def create_app(
                 f"its failed state (`systemctl reset-failed {broken[0]}`) first; to stay quiet "
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
             )
-        resolved = monitor.engine.resolve_by_hand(incident_id, utcnow())
+        resolved = monitor.engine.resolve_by_hand(incident_id, monitor.now())
         # A push still waiting for its diagnosis would say "down" after this.
         monitor.outbox.drop_held(incident_id)
         # Close the page in on-call tools too; chat channels are not told.
@@ -1627,7 +1647,7 @@ def create_app(
                 monitor.store.set_mute(key, FOREVER, actor)
             monitor.store.mute_incident(incident_id, FOREVER, actor)
         else:
-            until = utcnow() + timedelta(hours=body.hours)
+            until = monitor.now() + timedelta(hours=body.hours)
             monitor.store.mute_incident(incident_id, until, actor)
         monitor.outbox.mute_held()
         monitor.bus.publish("incident", {"id": incident_id})
@@ -1644,13 +1664,13 @@ def create_app(
 
     @app.get("/api/mutes")
     async def list_mutes(monitor: MonitorDep) -> list[MuteRecord]:
-        return monitor.store.list_mutes(utcnow())
+        return monitor.store.list_mutes(monitor.now())
 
     @app.post("/api/mutes")
     async def add_mute(
         body: ServiceMuteRequest, monitor: MonitorDep, actor: ActorDep
     ) -> MuteRecord:
-        until = FOREVER if body.forever else utcnow() + timedelta(hours=body.hours)
+        until = FOREVER if body.forever else monitor.now() + timedelta(hours=body.hours)
         monitor.store.set_mute(body.key, until, actor)
         monitor.outbox.mute_held()
         monitor.bus.publish("incident", {})

@@ -45,7 +45,8 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/short_forms.py` | Turns short ways of writing a value into the long way before pydantic checks it: empty sections, one value for a list, `90%`, `5m`, `14d`. |
 | `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
-| `src/monaitoring/cli.py` | `monaitoring run`, `check-config`, `health`, `report`, `gen-token`. |
+| `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `health`, `report`, `gen-token`. |
+| `src/monaitoring/demo.py` | `monaitoring demo`: the API and dashboard on made-up data, without detectors, clients, notifiers or models. **A new field or route that a page shows also gets a value here** (`tests/test_demo.py` opens every route). |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. It keeps cookies only for the redirects of one call. |
 | `src/monaitoring/clients.py` | The only place that makes HTTP clients (`new_client()`, no stored cookies; a test enforces it). The app has three: `checks` (probes, `http_check`, discovery, registry check; no keep-alive, sends the monaitoring user agent), `send` (notifiers, heartbeat, pull requests) and `ai` (model provider). |
 | `src/monaitoring/redact.py`, `scrub.py` | Secrets are removed at the entrance (`Monitor.emit()`; text that does not pass it is redacted where it is made). `scrub.py` cleans rows of older versions, once per migration that sets its mark (add one when the rules find more). |
@@ -76,6 +77,7 @@ Read the relevant section before changing behaviour.
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
+| `scripts/screenshots.mjs` | Makes the pictures in `website/assets/` from the demo (see [Pictures](#pictures)). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, Nix checks and build, proxy examples, compose and image start tests, `all-green`), `nixos.yml` (the NixOS VM test), `newest.yml` (tests with the newest packages), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). See [Workflows](#workflows). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
@@ -226,6 +228,20 @@ files it tests, once a week and by hand. It depends on servers of others (images
 distribution packages, `uv`), so it is **not a required check**. Keep the block ids.
 `tests/test_install_docs.py` checks the commands without a container: among others, that the
 docs, the README and the landing page name one Python for the service, one that `ci.yml` tests.
+
+### Pictures
+
+The pictures on the website and in the README are made from `monaitoring demo`. Make them
+again when a change of the dashboard shows in them, look at each one, and commit them:
+
+```sh
+cd frontend && npm ci && npm run build && cd ..
+nix shell nixpkgs#nodejs_22 nixpkgs#chromium nixpkgs#libwebp -c node scripts/screenshots.mjs
+```
+
+The script uses no npm package. It gives the demo and the browser the same fixed time, so
+two runs on one machine give the same files. It fails when a picture is over 200 KB or all
+are over 1 MB.
 
 ### Website
 
@@ -462,6 +478,8 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Tests added or updated; `uv run pytest` passes.
 - [ ] Dashboard builds (`npm run build`) and `npm test` passes if anything in `frontend/` or
       the API changed.
+- [ ] A new field, page or route that the dashboard shows also has a value in the demo
+      (`src/monaitoring/demo.py`); new pictures if it shows in them.
 - [ ] `website/docs/index.html` describes the change: the feature section, the
       configuration reference, the API or CLI table, the troubleshooting list. A new
       section also gets an entry in the docs sidebar navigation. This is where details go.

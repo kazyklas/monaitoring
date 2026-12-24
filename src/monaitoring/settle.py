@@ -179,6 +179,7 @@ class SettleStatus(BaseModel):
     until: AwareDatetime | None = None
     cause: HostEvent | None = None
     notify_critical: bool = False
+    demo: bool = False  # only `monaitoring demo`: the frame says that nothing here is real
 
 
 class Settle:

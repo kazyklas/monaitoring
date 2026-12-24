@@ -1,4 +1,4 @@
-"""Command line: `monaitoring run|check-config|health|report|gen-token` and `--version`."""
+"""Command line: `monaitoring run|demo|check-config|health|report|gen-token` and `--version`."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -216,6 +217,13 @@ def _run(args: argparse.Namespace) -> int:
         print(f"monaitoring: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def _demo(args: argparse.Namespace) -> int:
+    from .demo import run  # lazy: `report` must stay light
+
+    configure_logging()
+    return run(args.listen, args.port, args.at)
 
 
 def _check_config(args: argparse.Namespace) -> int:
@@ -432,6 +440,14 @@ def _folder(text: str) -> Path:
     return Path(text)
 
 
+def _time(text: str) -> datetime:
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a time") from None
+    return when if when.tzinfo else when.replace(tzinfo=UTC)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="monaitoring")
     parser.add_argument("--version", action="version", version=f"monaitoring {__version__}")
@@ -446,6 +462,15 @@ def main(argv: list[str] | None = None) -> None:
         "--port", type=_port, default=None, help="port of the dashboard (wins over the config)"
     )
     run.set_defaults(func=_run)
+
+    demo = sub.add_parser(
+        "demo", help="show the dashboard with made-up data; watches and sends nothing"
+    )
+    demo.add_argument("--listen", default="127.0.0.1", help="address (default: 127.0.0.1)")
+    demo.add_argument("--port", type=_port, default=9131, help="port (default: 9131)")
+    # For scripts/screenshots.mjs: the clock stands at this time, and nothing new happens.
+    demo.add_argument("--at", type=_time, default=None, help=argparse.SUPPRESS)
+    demo.set_defaults(func=_demo)
 
     check = sub.add_parser("check-config", help="validate a config file and exit")
     check.add_argument("config", type=Path)

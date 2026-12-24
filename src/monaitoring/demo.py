@@ -1,0 +1,1058 @@
+"""`monaitoring demo`: the real dashboard and API on made-up data.
+
+It reads no config, writes no file (the database is in memory), watches nothing, asks no
+model, sends nothing and opens no connection. That is not done by switching parts off:
+`DemoMonitor` never builds them. It has the store, the engine and the digest of the real
+program, so that the data goes the same way as real data, and small stand-ins where the
+routes of `app.py` ask for something that would touch the computer or the network.
+
+A field that a new page shows needs a value here too (tests/test_demo.py opens them all).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import hashlib
+import hmac
+import logging
+import math
+import secrets
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from fastapi import FastAPI, Request
+
+from .app import Monitor, build_app
+from .auth import bearer
+from .config import Config, ServerConfig
+from .containers import ContainerInfo
+from .dashboard import FailingNotifier
+from .detectors.tls import CertStatus
+from .diagnosis import DiagnosisResult, quote_check
+from .discovery import Discovery
+from .disks import DiskUsage
+from .engine import Engine, Event
+from .events import EventBus
+from .host import GpuInfo, Vitals
+from .images import Images, build_rows
+from .memstat import Pressure, PressureStat, PressureValues
+from .metrics import Metrics
+from .models import FOREVER, Severity, Signal, SignalStatus, utcnow
+from .notifier_ids import notifier_names
+from .notifiers import Message, render
+from .providers import McpSessions
+from .redact import Redactor
+from .selfwatch import Selfwatch
+from .settle import SettleStatus
+from .store import Store
+from .tools import SPECS, ToolSpec
+
+log = logging.getLogger(__name__)
+
+KEY = "demo"  # what the buttons ask for; the banner says so
+HOST = "homeserver"
+PORT = 9131
+
+ANSWER = (
+    "This is the demo, so no model reads your question. With your own model, monaitoring "
+    "answers here from the evidence it collected for this incident."
+)
+
+# -- the computer ------------------------------------------------------------------------
+
+# name, the address that is checked, the link a person opens, usual latency in ms
+SERVICES = [
+    ("jellyfin", "http://127.0.0.1:8096/health", "https://jellyfin.example.org", 18),
+    ("nextcloud", "http://127.0.0.1:8081/status.php", "https://cloud.example.org", 84),
+    ("immich", "http://127.0.0.1:2283/api/server/ping", "https://photos.example.org", 31),
+    ("paperless", "http://127.0.0.1:8010/", "https://paper.example.org", 57),
+    ("vaultwarden", "http://127.0.0.1:8222/alive", "https://vault.example.org", 7),
+    ("home-assistant", "http://127.0.0.1:8123/", "https://home.example.org", 42),
+    ("gitea", "http://127.0.0.1:3000/api/healthz", "https://git.example.org", 23),
+    ("grafana", "http://127.0.0.1:3001/api/health", "https://grafana.example.org", 12),
+    ("pihole", "http://127.0.0.1:8053/admin/", "https://pihole.example.org", 9),
+    ("syncthing", "http://127.0.0.1:8384/rest/noauth/health", "https://sync.example.org", 5),
+    ("nas", "https://nas.example.org/", "https://nas.example.org", 64),
+]
+DNS_NAMES = ["example.org"]
+MUTED = "probe:syncthing"
+CERT = "nas.example.org:443"
+# Which container and website are one service, as topology.py finds out on a real computer.
+BEHIND = {("container", "paperless-db"): "paperless", ("container", "jellyfin"): "jellyfin"}
+
+# -- what happened -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Story:
+    """One incident. `ago` and `lasted` are minutes; `lasted` None: it is still open."""
+
+    source: str
+    subject: str
+    message: str
+    ago: float
+    lasted: float | None
+    summary: str
+    cause: str
+    logs: tuple[str, ...]  # the evidence; the diagnosis quotes the first two
+    fix: tuple[str, ...]
+    verify: tuple[str, ...]
+    confidence: float = 0.9
+    severity: Severity = Severity.MAJOR
+    also: tuple[tuple[str, str, str], ...] = ()  # (source, subject, message) that join
+    change: str | None = None
+    end: str = "recovered"  # or "by hand", "silent" (no more reports), "flapping"
+    seen: bool = False
+
+
+DAY = 24 * 60
+
+OPEN = [
+    Story(
+        "container",
+        "paperless-db",
+        "container exited with code 1, restarting",
+        ago=17,
+        lasted=None,
+        summary="The Paperless database does not start since its image was updated.",
+        cause=(
+            "The image of paperless-db changed from PostgreSQL 16 to 17. PostgreSQL 17 "
+            "cannot read the data directory that version 16 made, so it stops at once and "
+            "is restarted again and again. Paperless has no database and does not answer."
+        ),
+        logs=(
+            "FATAL:  database files are incompatible with server",
+            "DETAIL:  The data directory was initialized by PostgreSQL version 16, which is "
+            "not compatible with this version 17.4.",
+            "LOG:  database system is shut down",
+        ),
+        fix=(
+            "In compose.yaml set the image of paperless-db back to postgres:16",
+            "podman compose up -d paperless-db",
+            "To move to 17 later: dump with pg_dumpall while 16 runs, start 17 with an empty "
+            "data volume and load the dump",
+        ),
+        verify=(
+            "podman compose exec paperless-db pg_isready",
+            "curl -I http://127.0.0.1:8010/",
+        ),
+        confidence=0.95,
+        severity=Severity.CRITICAL,
+        also=(("probe", "paperless", "HTTP 500"),),
+        change="image postgres:17 pulled 3 minutes before the first failure",
+    ),
+    Story(
+        "disk",
+        "/srv/backup",
+        "disk /srv/backup is 97% full",
+        ago=3 * 60 + 12,
+        lasted=None,
+        summary="The backup disk is almost full: old backups are not removed any more.",
+        cause=(
+            "The nightly job makes a backup and then removes old ones. A stale lock is left "
+            "in the restic repository, so the removing step fails every night while new "
+            "backups are still added."
+        ),
+        logs=(
+            "unable to create lock in backend: repository is already locked by PID 4121 on "
+            "homeserver by root (UID 0, GID 0)",
+            "restic forget: exit status 11, old snapshots were kept",
+        ),
+        fix=(
+            "pgrep -a restic   # go on only if no restic is running",
+            "sudo restic -r /srv/backup/restic unlock",
+            "sudo restic -r /srv/backup/restic forget --keep-daily 7 --keep-weekly 4 "
+            "--keep-monthly 6 --prune",
+        ),
+        verify=("df -h /srv/backup", "sudo restic -r /srv/backup/restic list locks"),
+        confidence=0.88,
+    ),
+    Story(
+        "tls",
+        CERT,
+        "certificate expires in 6 days",
+        ago=26 * 60,
+        lasted=None,
+        summary="The certificate of nas.example.org is not renewed: the certbot timer is off.",
+        cause=(
+            "certbot renews certificates 30 days before they end, when its timer runs it. "
+            "certbot.timer is disabled, so nothing has tried to renew this one."
+        ),
+        logs=(
+            "certbot.timer: Active: inactive (dead)",
+            "Loaded: loaded (/usr/lib/systemd/system/certbot.timer; disabled)",
+        ),
+        fix=(
+            "sudo certbot renew --deploy-hook 'systemctl reload nginx'",
+            "sudo systemctl enable --now certbot.timer",
+        ),
+        verify=("systemctl list-timers certbot.timer", "sudo certbot certificates"),
+        confidence=0.9,
+        severity=Severity.MINOR,
+        seen=True,
+    ),
+]
+
+OLD = [
+    Story(
+        "probe",
+        "nextcloud",
+        "HTTP 503",
+        ago=28 * DAY + 190,
+        lasted=47,
+        summary="Nextcloud was left in maintenance mode after an update.",
+        cause="The update stopped half way, and maintenance mode stayed on.",
+        logs=("Nextcloud is in maintenance mode - no apps have been loaded", "GET 503"),
+        fix=(
+            "podman exec -u www-data nextcloud php occ upgrade",
+            "podman exec -u www-data nextcloud php occ maintenance:mode --off",
+        ),
+        verify=("curl -s http://127.0.0.1:8081/status.php",),
+        end="by hand",
+        seen=True,
+    ),
+    Story(
+        "disk",
+        "/",
+        "disk / is 91% full",
+        ago=23 * DAY + 400,
+        lasted=130,
+        summary="The system journal had grown to 8 GB.",
+        cause="The journal had no size limit, and one service logged every request.",
+        logs=("Archived and active journals take up 8.1G in the file system.", "/ 91% used"),
+        fix=("sudo journalctl --vacuum-size=500M",),
+        verify=("journalctl --disk-usage", "df -h /"),
+    ),
+    Story(
+        "systemd",
+        "restic-backup.service",
+        "unit is failed",
+        ago=20 * DAY + 300,
+        lasted=24 * 60,
+        summary="The backup could not reach the other computer, which was off.",
+        cause="The target of the off-site copy did not answer on port 22.",
+        logs=(
+            "ssh: connect to host 192.0.2.20 port 22: No route to host",
+            "Fatal: unable to open repository",
+        ),
+        fix=("Switch the other computer on", "sudo systemctl start restic-backup.service"),
+        verify=("systemctl status restic-backup.service",),
+    ),
+    Story(
+        "probe",
+        "home-assistant",
+        "no answer within 10 s",
+        ago=16 * DAY + 100,
+        lasted=6,
+        summary="Home Assistant was busy cleaning a large history database.",
+        cause="The nightly cleanup of the recorder blocked it for a few minutes.",
+        logs=("Purging the database took 372 seconds", "Setup of http is taking over 10 s"),
+        fix=("Set purge_keep_days: 7 under recorder: in configuration.yaml",),
+        verify=("curl -I http://127.0.0.1:8123/",),
+        confidence=0.7,
+        severity=Severity.MINOR,
+    ),
+    Story(
+        "probe",
+        "gitea",
+        "connection refused",
+        ago=13 * DAY + 700,
+        lasted=3,
+        summary="Gitea was restarted several times in a row by automatic updates.",
+        cause="The container was replaced three times within a few minutes.",
+        logs=("Stopping container gitea for update", "Server listening on :3000"),
+        fix=("systemctl list-timers podman-auto-update.timer",),
+        verify=("curl -s http://127.0.0.1:3000/api/healthz",),
+        confidence=0.72,
+        severity=Severity.MINOR,
+        end="flapping",
+    ),
+    Story(
+        "app:photo-sync",
+        "upload",
+        "upload to the cloud failed: quota exceeded",
+        ago=10 * DAY + 50,
+        lasted=60,
+        summary="The cloud storage for the photo copy is full.",
+        cause="The provider refused new files because the paid space is used up.",
+        logs=("Failed to copy: quota exceeded", "Transferred: 0 B / 3.2 GiB"),
+        fix=("rclone about photos:", "Remove old files there, or buy more space"),
+        verify=("rclone about photos:",),
+        end="silent",
+    ),
+    Story(
+        "dns",
+        "example.org",
+        "no answer from the resolver",
+        ago=8 * DAY + 900,
+        lasted=4,
+        summary="Names could not be looked up while the router restarted.",
+        cause="The only DNS server of this computer is the router.",
+        logs=("Using degraded feature set UDP instead of UDP+EDNS0", "link enp3s0: down"),
+        fix=("Give the computer a second DNS server in the router's DHCP settings",),
+        verify=("resolvectl status", "resolvectl query example.org"),
+        confidence=0.75,
+    ),
+    Story(
+        "gpu",
+        "NVIDIA GeForce RTX 3060",
+        "GPU at 89 °C",
+        ago=6 * DAY + 200,
+        lasted=22,
+        summary="The graphics card got hot during a long video conversion.",
+        cause="Several conversions ran at once and the case fan turned slowly.",
+        logs=("GPU temperature 89 C, fan 38 %", "ffmpeg: 3 transcode sessions active"),
+        fix=("Clean the fans and check the fan curve", "Allow fewer conversions at once"),
+        verify=("nvidia-smi --query-gpu=temperature.gpu,fan.speed --format=csv",),
+        confidence=0.65,
+    ),
+    Story(
+        "probe",
+        "jellyfin",
+        "HTTP 502",
+        ago=4 * DAY + 600,
+        lasted=9,
+        summary="Jellyfin was still changing its database after an update.",
+        cause="The new version converts the library before it answers requests.",
+        logs=("Migrating the database, this may take a while", "upstream connect error"),
+        fix=("podman logs --tail 50 jellyfin", "Wait until the migration is done"),
+        verify=("curl -fsS http://127.0.0.1:8096/health",),
+        seen=True,
+    ),
+    Story(
+        "memory",
+        "ram",
+        "memory 94% used",
+        ago=2 * DAY + 80,
+        lasted=35,
+        summary="A large language model stayed in memory after it was used.",
+        cause="Ollama was set to keep models loaded for ever.",
+        logs=("OLLAMA_KEEP_ALIVE=-1", "model loaded: 19.8 GiB in system memory"),
+        fix=(
+            "sudo systemctl edit ollama   # [Service] Environment=OLLAMA_KEEP_ALIVE=5m",
+            "sudo systemctl restart ollama",
+        ),
+        verify=("ollama ps", "free -h"),
+        confidence=0.82,
+    ),
+]
+
+# It begins while somebody looks at the demo.
+LIVE = Story(
+    "container",
+    "jellyfin",
+    "container exited with code 137 (out of memory)",
+    ago=0,
+    lasted=None,
+    summary="Jellyfin was stopped because it reached its memory limit.",
+    cause=(
+        "A video was converted and the container needed more than the 2 GB it is allowed. "
+        "The kernel stopped it; its restart policy starts it again."
+    ),
+    logs=(
+        "Memory cgroup out of memory: Killed process 51877 (ffmpeg)",
+        "memory: usage 2097152kB, limit 2097152kB, failcnt 812",
+    ),
+    fix=(
+        "In compose.yaml set mem_limit: 4g for jellyfin",
+        "podman compose up -d jellyfin",
+    ),
+    verify=("podman stats --no-stream jellyfin",),
+    confidence=0.92,
+    also=(("probe", "jellyfin", "connection refused"),),
+)
+
+# -- container images --------------------------------------------------------------------
+
+# container, image, age in days, size in MB, what is special
+IMAGES = [
+    ("jellyfin", "docker.io/jellyfin/jellyfin:latest", 34, 1210, "update"),
+    ("nextcloud", "docker.io/library/nextcloud:30-apache", 12, 1340, "recreate"),
+    ("immich-server", "ghcr.io/immich-app/immich-server:release", 8, 1900, ""),
+    ("paperless", "ghcr.io/paperless-ngx/paperless-ngx:latest", 20, 1650, ""),
+    ("paperless-db", "docker.io/library/postgres:17", 1, 445, ""),
+    ("vaultwarden", "docker.io/vaultwarden/server:1.32.0", 75, 260, "1.32.5"),
+    ("gitea", "docker.io/gitea/gitea:1.22", 41, 180, ""),
+    ("grafana", "docker.io/grafana/grafana:11.2.0", 66, 480, ""),
+]
+
+
+@dataclass(frozen=True)
+class Timing:
+    """The live part, in seconds: when it begins, when the explanation comes, how long it
+    lasts after that."""
+
+    begins_s: float = 30
+    explained_s: float = 10
+    over_s: float = 120
+
+
+def config(server: ServerConfig) -> Config:
+    """What Settings shows. Built here, never read; the addresses are never used."""
+    cfg = Config.model_validate(
+        {
+            "probes": [{"name": n, "url": u, "link": link} for n, u, link, _ in SERVICES],
+            "detectors": {
+                "dns": {"names": DNS_NAMES},
+                "resources": {"disks": ["/", "/srv/backup"]},
+            },
+            "notify": [
+                {"name": "phone", "type": "ntfy", "url": "https://ntfy.test/homeserver"},
+                {
+                    "name": "mail",
+                    "type": "email",
+                    "smtp_host": "smtp.test",
+                    "from_address": "monaitoring@example.org",
+                    "to": ["admin@example.org"],
+                    "min_severity": "major",
+                },
+            ],
+            "apps": [
+                {"name": "photo-sync", "token": secrets.token_hex(16), "expire_after_s": 3600}
+            ],
+            "models": {
+                "default": {
+                    "provider": "openai",
+                    "url": "http://127.0.0.1:11434/v1",
+                    "model": "qwen3:14b",
+                },
+                "escalation": {
+                    "provider": "anthropic",
+                    "model": "claude-opus-5-5",
+                    "api_key_file": "/etc/monaitoring/anthropic-key",
+                },
+            },
+            "digest": {"enabled": True, "at": "07:00"},
+            "images": {"enabled": True, "registry_check": True, "majors": True},
+        }
+    )
+    cfg.server = server
+    return cfg
+
+
+# -- stand-ins -----------------------------------------------------------------------------
+
+
+class DemoStore(Store):
+    """The real store in memory. Visitors can press the buttons for ever, so what a button
+    adds is limited."""
+
+    def __init__(self) -> None:
+        super().__init__(":memory:")
+
+    def _keep(self, table: str, newest: int, where: str = "1", *params: Any) -> None:
+        with self._tx() as c:
+            c.execute(
+                f"DELETE FROM {table} WHERE {where} AND rowid NOT IN"
+                f" (SELECT rowid FROM {table} WHERE {where} ORDER BY rowid DESC LIMIT ?)",
+                (*params, *params, newest),
+            )
+
+    def add_message(self, incident_id: int, role: str, text: str, when: datetime) -> int:
+        row = super().add_message(incident_id, role, text, when)
+        self._keep("messages", 20, "incident_id=?", incident_id)
+        return row
+
+    def start_diagnosis(
+        self,
+        incident_id: int,
+        tier: int,
+        provider: str,
+        model: str,
+        when: datetime,
+        *,
+        fallback: bool = False,
+    ) -> int:
+        row = super().start_diagnosis(incident_id, tier, provider, model, when, fallback=fallback)
+        self._keep("diagnoses", 5, "incident_id=?", incident_id)
+        return row
+
+    def add_digest(self, ts: datetime, title: str, body: str, data: dict[str, Any]) -> int:
+        row = super().add_digest(ts, title, body, data)
+        self._keep("digests", 10)
+        return row
+
+    def set_mute(self, key: str, until: datetime, by: str | None = None) -> None:
+        super().set_mute(key, until, by)
+        self._keep("mutes", 100)
+
+
+class _Auth:
+    """The key of the demo is a word, not a file. auth.py is not involved."""
+
+    def admin_actor(self, request: Request) -> str | None:
+        return "demo" if hmac.compare_digest(bearer(request).encode(), KEY.encode()) else None
+
+    def proxy_refusal(self, request: Request, redact: object) -> str | None:
+        return None
+
+    def hook_ok(self, request: Request) -> bool:
+        return False
+
+
+class _Sends:
+    """A channel for "Send test": it says yes and does nothing."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    async def send(self, message: Message) -> None:
+        return None
+
+
+class _Outbox:
+    def __init__(self, names: list[str]) -> None:
+        self.notifiers = {name: _Sends(name) for name in names}
+
+    def failing(self, now: datetime) -> list[FailingNotifier]:
+        return []
+
+    def note_success(self, name: str) -> None:
+        pass
+
+    def drop_held(self, incident_id: int) -> None:
+        pass
+
+    def mute_held(self) -> None:
+        pass
+
+    def enqueue_resolved(self, incident: object, actor: str) -> int:
+        return 0
+
+    def enqueue_message(self, **message: object) -> None:
+        pass
+
+
+class _Diagnoser:
+    enabled = True
+    tiers = {1: None, 2: None}
+
+    def __init__(self, monitor: DemoMonitor) -> None:
+        self.monitor = monitor
+
+    def chain(self, tier: int) -> list[Any]:
+        return []
+
+    def budget_left(self, now: datetime) -> int:
+        esc = self.monitor.config.models.escalation
+        assert esc is not None
+        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return max(0, esc.daily_budget - self.monitor.store.diagnoses_since(2, day))
+
+
+class _Collector:
+    def redactor(self) -> Redactor:
+        return Redactor()
+
+
+class _Journal:
+    available = True
+
+    def __init__(self, monitor: DemoMonitor) -> None:
+        self.monitor = monitor
+
+    async def read(self, *, unit: str, since: datetime, lines: int) -> list[str]:
+        told = [s for s in (*OPEN, *OLD) if s.subject == unit]
+        when = self.monitor.now() - timedelta(minutes=told[0].ago if told else 90)
+        said = told[0].logs if told else ("Started.", "Finished successfully.")
+        return [f"{when:%b %d %H:%M:%S} {HOST} {unit}: {line}" for line in said]
+
+
+class _Containers:
+    available = True
+
+    def describe(self) -> str:
+        return "Podman at /run/podman/podman.sock"
+
+
+class _Toolbox:
+    def specs(self) -> list[ToolSpec]:
+        return list(SPECS)
+
+
+class _Tls:
+    def __init__(self, now: datetime) -> None:
+        self.status = {
+            CERT: CertStatus(CERT, now + timedelta(days=6, hours=3), None),
+            "cloud.example.org:443": CertStatus(
+                "cloud.example.org:443", now + timedelta(days=71), None
+            ),
+        }
+
+
+class _Settle:
+    def status(self, now: datetime) -> SettleStatus:
+        return SettleStatus(enabled=True, active=False, demo=True)
+
+
+# -- the monitor ---------------------------------------------------------------------------
+
+
+class DemoMonitor(Monitor):
+    """What the routes of app.py ask. `Monitor.__init__` is not called on purpose: no
+    detector, client, notifier, model or file of the real program exists here."""
+
+    def __init__(self, cfg: Config, store: Store, at: datetime | None = None) -> None:
+        self.config = cfg
+        self.store = store
+        self.at = at  # a clock that stands still, for pictures
+        self.auth = _Auth()  # type: ignore[assignment]
+        self.metrics = Metrics(cfg)
+        self.selfwatch = Selfwatch()
+        self.engine = Engine(
+            store,
+            cfg.notify_rules,
+            service_of=lambda source, subject: BEHIND.get(
+                (source, subject), subject if source == "probe" else None
+            ),
+        )
+        self.outbox = _Outbox(notifier_names(cfg.notify))  # type: ignore[assignment]
+        self.redaction = Redactor  # type: ignore[assignment]
+        self.bus = EventBus()
+        self.diagnoser = _Diagnoser(self)  # type: ignore[assignment]
+        self.collector = _Collector()  # type: ignore[assignment]
+        self.journal = _Journal(self)  # type: ignore[assignment]
+        self.containers = _Containers()  # type: ignore[assignment]
+        self.toolbox = _Toolbox()  # type: ignore[assignment]
+        self.discovery = Discovery(cfg.discovery, None)  # type: ignore[arg-type]  # off
+        self.settle = _Settle()  # type: ignore[assignment]
+        self.mcp = McpSessions()
+        self.tls = _Tls(self.now())  # type: ignore[assignment]
+        self.detectors = []
+        self.units = None
+        self.unit_scan = None
+        self.unit_reports = None
+        self.nixos = None
+        self.probe_detector = None
+        self._running = set()
+        self._tasks = set()
+        self._app_tokens = {}
+        self._app_hits = {}
+        self.started = self.now()
+        # Websites that do not answer now, and what the check says.
+        self._down = {"paperless": "HTTP 500"}
+        self.vitals = self._vitals()
+        self._seed()
+        self.images = self._images()
+
+    def now(self) -> datetime:
+        return self.at or utcnow()
+
+    def host_name(self) -> str:
+        return HOST
+
+    def pressure_available(self) -> bool:
+        return True
+
+    def hints(self) -> list[str]:
+        return []  # everything is set up
+
+    # -- what the buttons do ---------------------------------------------------------------
+
+    def start_investigation(self, incident_id: int, *, tier: int | None = None) -> bool:
+        story = self._story_of(incident_id)
+        if story is None or incident_id in self._running:
+            return False
+        self._explain(incident_id, story, self.now(), tier or 2)
+        self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
+        return True
+
+    async def ask(self, incident_id: int, question: str) -> None:
+        self.store.add_message(incident_id, "assistant", ANSWER, self.now())
+        self.bus.publish("message", {"id": incident_id})
+
+    # -- the data --------------------------------------------------------------------------
+
+    def _story_of(self, incident_id: int) -> Story | None:
+        keys = [key for key, _, _ in self.store.subjects_of(incident_id)]
+        first = keys[0] if keys else ""
+        return next((s for s in (*OPEN, LIVE, *OLD) if f"{s.source}:{s.subject}" == first), None)
+
+    def _signal(
+        self, source: str, subject: str, message: str, when: datetime, story: Story, ok: bool
+    ) -> Signal:
+        return Signal(
+            source=source,
+            subject=subject,
+            status=SignalStatus.OK if ok else SignalStatus.FAILING,
+            message=message,
+            severity=story.severity,
+            ts=when,
+        )
+
+    def _fail(self, story: Story, when: datetime) -> int:
+        symptoms = [(story.source, story.subject, story.message), *story.also]
+        for source, subject, message in symptoms:
+            for event in self.engine.process(
+                self._signal(source, subject, message, when, story, ok=False)
+            ):
+                self._record(event, when)
+        incident = self.store.find_active_by_key(f"{story.source}:{story.subject}")
+        assert incident is not None
+        return incident.id
+
+    def _recover(self, story: Story, when: datetime) -> None:
+        for source, subject, _ in [(story.source, story.subject, ""), *story.also]:
+            for event in self.engine.process(
+                self._signal(source, subject, "healthy again", when, story, ok=True)
+            ):
+                self._record(event, when)
+
+    def _sweep(self, when: datetime) -> None:
+        for event in self.engine.sweep(when):
+            self._record(event, when)
+
+    def _record(self, event: Event, when: datetime) -> None:
+        """The history of an incident shows its messages. Nothing is sent."""
+        if event.notify:
+            title, body, priority = render(event)
+            for notifier in self.config.notify:
+                if event.incident.severity.rank < notifier.min_severity.rank:
+                    continue
+                assert notifier.name is not None
+                row = self.store.enqueue_notification(
+                    incident_id=event.incident.id,
+                    ts=when,
+                    kind=event.kind.value,
+                    priority=priority,
+                    notifier=notifier.name,
+                    title=title,
+                    body=body,
+                    payload={},
+                )
+                self.store.mark_sent(row, when)
+        self.bus.publish("incident", {"id": event.incident.id, "kind": event.kind.value})
+
+    def _explain(self, incident_id: int, story: Story, when: datetime, tier: int = 1) -> None:
+        """A diagnosis as a model would give it, checked like one."""
+        model = self.config.models.default if tier == 1 else self.config.models.escalation
+        assert model is not None and model.model is not None
+        source = "containers" if story.source == "container" else "unit_logs"
+        parts = {
+            "signals": "\n".join(
+                f"{s.ts:%H:%M} {s.message}" for s in self.store.signals_for(incident_id)
+            ),
+            source: "\n".join(story.logs),
+            "recent_changes": story.change or "no package or configuration changes found",
+        }
+        result = DiagnosisResult(
+            summary=story.summary,
+            probable_cause=story.cause,
+            confidence=story.confidence,
+            severity=story.severity,
+            evidence=[{"source": source, "quote": q} for q in story.logs[:2]],
+            related_change=story.change,
+            suggested_fix=list(story.fix),
+            verify=list(story.verify),
+            affected=[story.subject, *(s for _, s, _ in story.also)],
+        )
+        self.store.save_evidence(incident_id, parts, when)
+        checked = quote_check(result, parts)
+        row = self.store.start_diagnosis(incident_id, tier, model.provider, model.model, when)
+        self.store.finish_diagnosis(
+            row,
+            status="done",
+            duration_ms=8400,
+            tokens=3180,
+            result=result.model_dump(mode="json"),
+            quote_check=checked,
+        )
+        self.store.mark_diagnosed(incident_id)
+
+    def _history(self, story: Story) -> list[tuple[datetime, int, Any]]:
+        """What to do when, to make this incident; the steps of all are done in the order
+        of time, as they would have happened."""
+        begin = self.started - timedelta(minutes=story.ago)
+        ident: list[int] = []
+
+        def open_() -> None:
+            ident.append(self._fail(story, begin))
+
+        def explain() -> None:
+            self._explain(ident[0], story, begin + timedelta(seconds=40))
+            if story.seen:
+                self.store.set_ack(ident[0], "admin-token")
+
+        steps: list[tuple[datetime, Any]] = [(begin, open_), (begin, explain)]
+        if story.lasted is not None:
+            over = begin + timedelta(minutes=story.lasted)
+            if story.end == "by hand":
+                steps.append((over, lambda: self.engine.resolve_by_hand(ident[0], over)))
+            elif story.end == "silent":
+                key = f"{story.source}:{story.subject}"
+                steps.append(
+                    (
+                        over,
+                        lambda: self.engine.close_without_recovery(
+                            ident[0],
+                            key,
+                            story.subject,
+                            "no reports for 3600 s, closed without a recovery",
+                            over,
+                        ),
+                    )
+                )
+            else:
+                if story.end == "flapping":
+                    for n in range(1, 4):
+                        down = begin + timedelta(minutes=4 * n)
+                        up = down - timedelta(minutes=2)
+                        steps.append((up, functools.partial(self._recover, story, up)))
+                        steps.append((down, functools.partial(self._fail, story, down)))
+                    over = begin + timedelta(minutes=16)
+                steps.append((over, functools.partial(self._recover, story, over)))
+                # The "Recovered" message waits a while, and later the incident is closed.
+                for after in (timedelta(minutes=16), timedelta(hours=2)):
+                    steps.append((over + after, functools.partial(self._sweep, over + after)))
+        # The number keeps the order of steps that happen at the same moment.
+        return [(when, n, step) for n, (when, step) in enumerate(steps) if when <= self.started]
+
+    def _seed(self) -> None:
+        self._probe_results()
+        self.store.prune(self.started, probe_days=2, probe_hourly_days=90, incident_days=365)
+        steps = [step for story in (*OPEN, *OLD) for step in self._history(story)]
+        # A digest at 07:00 of the last days, each built from what was known then.
+        seven = self.started.astimezone().replace(hour=7, minute=0, second=0, microsecond=0)
+        for days in range(5):
+            when = seven - timedelta(days=days)
+            if when <= self.started:
+                steps.append((when, -1, functools.partial(self._digest, when)))
+        for _, _, step in sorted(steps, key=lambda s: (s[0], s[1])):
+            step()
+        self.store.set_mute(MUTED, FOREVER, "admin-token")
+
+    def _digest(self, when: datetime) -> None:
+        # The backup disk filled up today: the digests of earlier days did not see it full.
+        now = self.vitals
+        assert now is not None
+        if when < self.started - timedelta(hours=8):
+            disks = [now.disks[0], now.disks[1].model_copy(update={"percent": 74.0})]
+            self.vitals = now.model_copy(update={"disks": disks})
+        self.send_digest(when)
+        self.vitals = now
+
+    def _probe(self, name: str, base: int, when: datetime, error: str | None = None) -> None:
+        # The same curve at every start: it only depends on the name and the time.
+        shift = hashlib.sha256(name.encode()).digest()[0]
+        wave = math.sin(when.timestamp() / 5400 + shift) * 0.16
+        ripple = math.sin(when.timestamp() / 700 + 2 * shift) * 0.07
+        ok = error is None
+        status = int(error.removeprefix("HTTP ")) if error and error.startswith("HTTP ") else None
+        self.store.add_probe_result(
+            name,
+            when,
+            ok,
+            round(base * (1 + wave + ripple), 1) if ok else None,
+            200 if ok else status,
+            error,
+        )
+
+    def _probe_results(self) -> None:
+        """30 days: every hour, and every 10 minutes in the last 2 days. A website is down
+        while one of its incidents says so."""
+        down: dict[str, list[tuple[float, float, str]]] = {}
+        for story in (*OPEN, *OLD):
+            for source, subject, message in [
+                (story.source, story.subject, story.message),
+                *story.also,
+            ]:
+                if source == "probe":
+                    end = story.ago - story.lasted if story.lasted is not None else -1.0
+                    down.setdefault(subject, []).append((story.ago, end, message))
+        minutes = [*range(30 * DAY, 2 * DAY, -60), *range(2 * DAY, -1, -10)]
+        for name, _, _, base in SERVICES:
+            for ago in minutes:
+                error = next((m for b, e, m in down.get(name, []) if b >= ago >= e), None)
+                self._probe(name, base, self.started - timedelta(minutes=ago), error)
+
+    def _vitals(self) -> Vitals:
+        now = self.now()
+        wave = math.sin((now - self.started).total_seconds() / 40)
+        gib = 1024**3
+
+        def disk(path: str, size: int, percent: float) -> DiskUsage:
+            total = size * gib
+            used = int(total * percent / 100)
+            return DiskUsage(path=path, total_bytes=total, used_bytes=used, percent=percent)
+
+        def stall(value: float) -> PressureStat:
+            return PressureStat(some=PressureValues(avg10=value, avg60=value, avg300=value))
+
+        return Vitals(
+            ts=now,
+            cpu_percent=round(14 + 5 * wave, 1),
+            load=(round(0.9 + 0.3 * wave, 2), 1.02, 0.88),
+            cpu_count=8,
+            memory_total_bytes=32 * gib,
+            memory_used_bytes=int(13.4 * gib + 0.3 * gib * wave),
+            memory_percent=round(41.9 + wave, 1),
+            disks=[disk("/", 480, 58.0), disk("/srv/backup", 3700, 97.1)],
+            gpus=[
+                GpuInfo(
+                    name="NVIDIA GeForce RTX 3060",
+                    temperature_c=52,
+                    memory_used_mb=4120,
+                    memory_total_mb=12288,
+                    utilization_percent=18,
+                )
+            ],
+            uptime_s=23 * 86400 + 4 * 3600,
+            last_switch=None,
+            swap_total_bytes=8 * gib,
+            swap_used_bytes=int(0.4 * gib),
+            swap_in_per_s=0,
+            swap_out_per_s=0,
+            swap_devices=["zram"],
+            pressure=Pressure(memory=stall(0.0), io=stall(1.3), cpu=stall(0.8)),
+        )
+
+    def _images(self) -> Images:
+        """The real report of the Images page, on a made-up list of images."""
+        raw: list[dict[str, Any]] = []
+        containers: list[ContainerInfo] = []
+        now = self.started
+
+        def made_up(text: str) -> str:
+            return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+        for name, image, age, size, special in IMAGES:
+            repository, tag = image.rsplit(":", 1)
+            image_id, digest = made_up(image), made_up("digest " + image)
+            raw.append(
+                {
+                    "Id": image_id,
+                    "RepoTags": [image],
+                    "RepoDigests": [f"{repository}@{digest}"],
+                    "Created": int((now - timedelta(days=age)).timestamp()),
+                    "Size": size * 1_000_000,
+                }
+            )
+            runs = made_up("old " + image) if special == "recreate" else image_id
+            containers.append(
+                ContainerInfo(made_up(name)[7:19], name, image, "running", "Up", None, runs)
+            )
+            self.store.save_image_check(
+                image,
+                now - timedelta(hours=2),
+                made_up("newer") if special == "update" else digest,
+                None,
+                newer=special if special[:1].isdigit() else None,
+                newer_major="18" if tag == "17" else None,
+            )
+        images = Images(
+            self.config.images,
+            _Containers(),  # type: ignore[arg-type]
+            None,  # type: ignore[arg-type]  # no registry is ever asked
+            self.store,
+        )
+        images.rows = build_rows(raw, containers)
+        images.refreshed_at = now
+        return images
+
+    # -- the live part -----------------------------------------------------------------------
+
+    async def live(self, timing: Timing) -> None:
+        """Once: a new problem, its explanation, and its end."""
+        await asyncio.sleep(timing.begins_s)
+        self._down["jellyfin"] = LIVE.also[0][2]
+        self._probe("jellyfin", 18, self.now(), self._down["jellyfin"])
+        incident_id = self._fail(LIVE, self.now())
+        self._running.add(incident_id)
+        self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": 1})
+        try:
+            await asyncio.sleep(timing.explained_s)
+            self._explain(incident_id, LIVE, self.now())
+        finally:
+            self._running.discard(incident_id)
+        self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
+        await asyncio.sleep(timing.over_s)
+        del self._down["jellyfin"]
+        self._probe("jellyfin", 18, self.now())
+        self._recover(LIVE, self.now())
+
+    async def tick(self) -> None:
+        """What keeps the pages alive: checks, vitals, the "Recovered" messages."""
+        count = 0
+        while True:
+            await asyncio.sleep(15)
+            count += 1
+            now = self.now()
+            self.vitals = self._vitals()
+            self.bus.publish("vitals", {})
+            if count % 2 == 0:
+                for name, _, _, base in SERVICES:
+                    self._probe(name, base, now, self._down.get(name))
+                self.bus.publish("signal", {})
+            self._sweep(now)
+            if count % 240 == 0:  # once an hour, or the checks of days pile up in memory
+                self.store.prune(now, probe_days=2, probe_hourly_days=90, incident_days=365)
+
+
+def _say_failure(task: asyncio.Task[None]) -> None:
+    if not task.cancelled() and (failure := task.exception()) is not None:
+        log.error("a part of the demo stopped; the pages stay as they are", exc_info=failure)
+
+
+def create_demo_app(
+    server: ServerConfig, *, at: datetime | None = None, timing: Timing | None = None
+) -> FastAPI:
+    """The app of the demo. With `at` the clock stands there and nothing new happens."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        store = DemoStore()
+        monitor = DemoMonitor(config(server), store, at)
+        app.state.monitor = monitor
+        tasks: list[asyncio.Task[None]] = []
+        if at is None:
+            tasks = [
+                asyncio.create_task(monitor.live(timing or Timing())),
+                asyncio.create_task(monitor.tick()),
+            ]
+            for task in tasks:
+                task.add_done_callback(_say_failure)
+        try:
+            yield
+        finally:
+            tasks += list(monitor._tasks)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            store.close()
+
+    return build_app(server, lifespan)
+
+
+def run(listen: str, port: int, at: datetime | None = None) -> int:
+    import uvicorn
+
+    from . import listener
+    from .cli import _serve, server_config
+
+    server = ServerConfig(listen=listen, port=port)
+    try:
+        sockets = listener.open_sockets(server)
+        try:
+            listener.start_listening(sockets)
+            app = create_demo_app(server, at=at)
+            settings = server_config(app, config(server))
+            # Every request on the terminal would hide the two lines below. uvicorn has set
+            # its loggers up by now, so they are changed here.
+            for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+                logging.getLogger(name).setLevel(logging.WARNING)
+            print(
+                f"monaitoring demo: {' and '.join(listener.urls(sockets))}\n"
+                f"Nothing here is real. The buttons ask for a key: {KEY}. Ctrl+C stops it.",
+                flush=True,
+            )
+            return _serve(uvicorn.Server(settings), app, sockets)
+        finally:
+            listener.close(sockets)
+    except listener.ListenError as exc:
+        print(f"monaitoring: {exc}. The demo takes --listen and --port.", file=sys.stderr)
+        return 1
