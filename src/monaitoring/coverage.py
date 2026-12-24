@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from .aiuse import next_day
 from .gpu import words
 from .host import in_image
+from .mounts import NETWORK_DRIVE, REMOVABLE_DRIVE
 from .store import is_storage_error
 
 if TYPE_CHECKING:
@@ -410,7 +411,40 @@ def _disks(m: Monitor) -> dict[str, Any]:
         )
     if not last.disks:
         return _is("starting")
-    return _is("watching", _names([d.path for d in last.disks], "disk"))
+    detail = _names([d.path for d in last.disks], "disk")
+    if last.disks_hidden:
+        hidden = _names(last.disks_hidden, "disk")
+        it = "it" if len(last.disks_hidden) == 1 else "them"
+        return _is(
+            "watching",
+            detail,
+            f"monaitoring cannot see {hidden}: the settings of its service hide {it}.",
+            "Set ProtectHome=read-only in the settings of the service and restart it.",
+        )
+    if m.disk_list.container_only:
+        only = len(last.disks) == 1 and last.disks[0].path == "/"
+        return _is(
+            "watching",
+            detail,
+            "Only the disk of the containers is watched."
+            if only
+            else "Only the disks that are mounted into the container are watched.",
+            "To watch all disks, add the line /:/host:ro,rslave to the volumes of monaitoring "
+            "in compose.yaml and create the container again.",
+        )
+    for why, said in (
+        (NETWORK_DRIVE, "Network drives are not watched by themselves"),
+        (REMOVABLE_DRIVE, "Removable drives that are not in /etc/fstab are not watched"),
+    ):
+        if names := [name for name, reason in last.disks_left_out.items() if reason == why]:
+            path = names[0] if _WITH_NAMES.get() else "/path"
+            return _is(
+                "watching",
+                detail,
+                f"{said}: {_names(names, 'drive')}.",
+                f'To watch it too: detectors.resources.disks: [auto, "{path}"] in the config.',
+            )
+    return _is("watching", detail)
 
 
 def _memory(m: Monitor) -> dict[str, Any]:

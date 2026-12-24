@@ -77,6 +77,8 @@ CAUSES = {
     "name or service not known": "dns",
     "temporary failure in name resolution": "dns",
     "out of memory": "oom",
+    "read-only file system": "disk-read-only",
+    "no space left on device": "disk-full",
 }
 OWN = ("monaitoring.service", "monaitoring-report@*.service")
 # Nothing that nobody has heard of yet is over right after the first `quiet_s` of a run: the

@@ -72,7 +72,11 @@ class FakeReader:
             memory_percent=self.mem,
             disks=[
                 DiskUsage(
-                    path="/", total_bytes=100, used_bytes=int(self.percent), percent=self.percent
+                    path="/",
+                    total_bytes=100,
+                    used_bytes=int(self.percent),
+                    free_bytes=100 - int(self.percent),
+                    percent=self.percent,
                 )
             ],
             gpus=[],

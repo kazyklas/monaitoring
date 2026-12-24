@@ -31,8 +31,11 @@ from pathlib import Path
 import httpx
 
 from .containers import ContainerClient
+from .disks import DiskList
 from .host import NIX_PROFILES, in_image, nixos_generations
 from .journaloutput import run_bounded
+from .mounts import HOST, printable, read_mounts, within
+from .mounts import above as mounts_above
 from .usage import in_thread, size
 
 log = logging.getLogger(__name__)
@@ -73,6 +76,7 @@ class Walk:
     failed: str = ""  # the disk itself could not be read
     done: bool = False
     deadline: float = 0.0
+    strip: str = ""  # where the computer's "/" is mounted in a container: never shown
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def copy(self) -> Walk:
@@ -90,49 +94,11 @@ class Walk:
 # -- what is mounted where --------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Mount:
-    point: str
-    device: str
-    root: str  # the folder of the file system that is shown there
-    kind: str  # "ext4", "btrfs", "overlay" ...
-    source: str
-
-
-def _mounts(mountinfo: str) -> dict[str, Mount]:
-    """By mount point. Where several are on top of each other the last one is what is seen."""
-    mounts: dict[str, Mount] = {}
-    try:
-        with open(mountinfo, encoding="utf-8", errors="surrogateescape") as f:
-            for line in f:
-                before, _, after = line.rstrip("\n").partition(" - ")
-                parts, more = before.split(" "), after.split(" ")
-                if len(parts) > 4:
-                    root, point = (
-                        re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p) for p in parts[3:5]
-                    )
-                    source = more[1] if len(more) > 1 else ""
-                    mounts[point] = Mount(point, parts[2], root, more[0], source)
-    except OSError:
-        return {}
-    return mounts
-
-
-def _within(path: str, folder: str) -> bool:
-    return path == folder or path.startswith(folder.rstrip("/") + "/")
-
-
-def _above(path: str, mounts: dict[str, Mount]) -> list[Mount]:
-    """The mounts that a path is on, the nearest first."""
-    found = [m for m in mounts.values() if _within(path, m.point)]
-    return sorted(found, key=lambda m: len(m.point), reverse=True)
-
-
 def disk_root(path: str, mountinfo: str = MOUNTINFO) -> str:
     """Where the file system of a watched path is mounted: the walk starts there, as a watched
     folder alone does not say what fills its disk. Read from the list of mounts: asking the
     disk itself could hang."""
-    above = _above(os.path.abspath(path), _mounts(mountinfo))
+    above = mounts_above(os.path.abspath(path), read_mounts(mountinfo))
     if not above:
         return path
     root = above[0]
@@ -147,8 +113,8 @@ def disk_root(path: str, mountinfo: str = MOUNTINFO) -> str:
 def holds_containers(path: str, mountinfo: str = MOUNTINFO) -> bool:
     """Asked inside a container, where the folder of Docker or Podman cannot be seen: whether it
     is on the disk of `path`. The container's own files and the volumes are in that folder."""
-    mounts = _mounts(mountinfo)
-    above = _above(os.path.abspath(path), mounts)
+    mounts = read_mounts(mountinfo)
+    above = mounts_above(os.path.abspath(path), mounts)
     if not above:
         return False
     if above[0].kind == "overlay":
@@ -169,15 +135,15 @@ class _Below:
 
 def _below(path: str, mountinfo: str) -> _Below:
     out = _Below()
-    mounts = _mounts(mountinfo)
+    mounts = read_mounts(mountinfo)
     start = os.path.abspath(path)
-    above = _above(start, mounts)
+    above = mounts_above(start, mounts)
     if not above:
         return out
     top = above[0]
     out.btrfs = top.kind == "btrfs"
     shown = [top]
-    below = [m for m in mounts.values() if m.point != start and _within(m.point, start)]
+    below = [m for m in mounts.values() if m.point != start and within(m.point, start)]
     for mount in sorted(below, key=lambda m: (len(m.root), m.point)):
         if mount.device != top.device:
             # /proc, a tmpfs or a snap package take nothing of a disk.
@@ -186,11 +152,11 @@ def _below(path: str, mountinfo: str) -> _Below:
         places = [
             os.path.normpath(os.path.join(s.point, os.path.relpath(mount.root, s.root)))
             for s in shown
-            if _within(mount.root, s.root)
+            if within(mount.root, s.root)
         ]
         if mount.point in places:
             continue  # the same folder in its own place, such as a read-only /nix/store
-        if any(_within(place, start) for place in places):
+        if any(within(place, start) for place in places):
             out.again.add(mount.point)
         else:
             out.more.add(mount.point)
@@ -362,18 +328,21 @@ class _Walker:
 # -- the answer -----------------------------------------------------------------------------------
 
 
-def _printable(text: str) -> str:
-    return "".join(c if c.isprintable() else "?" for c in text)
+def _without(path: str, strip: str) -> str:
+    """`path` as the computer has it: a container can see it below /host."""
+    if strip and within(path, strip):
+        return path[len(strip) :] or "/"
+    return path
 
 
-def _some(names: list[str], count: int) -> str:
-    shown = ", ".join(map(_printable, names))
+def _some(names: list[str], count: int, strip: str = "") -> str:
+    shown = ", ".join(printable(_without(n, strip)) for n in names)
     return shown + (f" and {count - len(names)} more" if count > len(names) else "")
 
 
 def describe_walk(state: Walk, extras: list[str]) -> list[str]:
     """Lines, the most telling first: a reader that takes only the start loses the least."""
-    path = _printable(state.path)
+    path = printable(_without(state.path, state.strip))
     if state.failed:
         return [f"disk {path} could not be read: {state.failed}. Check that it is mounted."]
     partial = bool(state.stopped) or not state.done
@@ -387,7 +356,7 @@ def describe_walk(state: Walk, extras: list[str]) -> list[str]:
     if state.used:
         head += f", {size(state.used)} in use"
     out = [head + (f" ({'; '.join(notes)})" if notes else "")]
-    if in_image():
+    if in_image() and not state.strip:
         out.append(
             "monaitoring runs in a container: of this disk it sees only what is mounted into it"
         )
@@ -398,23 +367,23 @@ def describe_walk(state: Walk, extras: list[str]) -> list[str]:
         )
     if state.unfinished:
         folders = [os.path.join(state.path, name) for name in state.unfinished]
-        out.append(f"not finished: {_some(folders[:NAMED], len(folders))}")
+        out.append(f"not finished: {_some(folders[:NAMED], len(folders), state.strip)}")
     out += extras
     out.append("biggest folders (each with everything in it):")
     biggest = heapq.nsmallest(TOP, state.sizes.items(), key=lambda item: (-item[1], item[0]))
     for parts, bytes_ in biggest:
-        folder = _printable(os.path.join(state.path, *parts))
+        folder = printable(_without(os.path.join(state.path, *parts), state.strip))
         whole = state.unfinished and parts[0] not in state.unfinished
         out.append(f"  {folder}: {'' if whole else least}{size(bytes_)}")
     if not biggest:
         out.append("  (none counted)")
     if state.elsewhere:
-        out.append(f"not counted, another disk: {_some(state.elsewhere, 0)}")
+        out.append(f"not counted, another disk: {_some(state.elsewhere, 0, state.strip)}")
     if state.snapshots:
-        names = _some(state.snapshot_names, state.snapshots)
+        names = _some(state.snapshot_names, state.snapshots, state.strip)
         out.append(f"not counted, snapshots or subvolumes of Btrfs: {names}")
     if state.unreadable:
-        names = _some(state.unreadable_names, 0)
+        names = _some(state.unreadable_names, 0, state.strip)
         out.append(f"could not be read (without root that is normal), for example: {names}")
     if partial or state.unreadable:
         out.append(
@@ -432,7 +401,7 @@ class DiskWalker:
 
     def __init__(
         self,
-        paths: list[str],
+        disks: list[str] | DiskList,
         containers: ContainerClient | None = None,
         *,
         nix_profiles: Path = NIX_PROFILES,
@@ -442,7 +411,7 @@ class DiskWalker:
         root: Callable[[str], str] = disk_root,
     ) -> None:
         self.root = root
-        self.paths = paths
+        self.disks = disks
         self.containers = containers
         self.nix_profiles = nix_profiles
         self.journalctl = journalctl or shutil.which("journalctl")
@@ -451,15 +420,34 @@ class DiskWalker:
         self._done: dict[str, tuple[float, list[str]]] = {}  # path -> (when, the answer)
         self._walks: dict[str, tuple[Walk, asyncio.Future[None]]] = {}  # that run or hang
 
-    async def describe(self, path: str) -> list[str]:
-        """The answer about one of `paths`, within about ten seconds."""
-        if path not in self.paths:
-            raise ValueError(path)
-        root = self.root(path)
-        head = [] if root == path else [f"{path} is on the disk mounted at {root}:"]
-        return head + await self._describe(root)
+    def _watched(self) -> dict[str, str]:
+        """The name of each watched disk, and where it is looked at."""
+        if not isinstance(self.disks, DiskList):
+            return {path: path for path in self.disks}
+        entries = self.disks.current().entries
+        return {p.name: p.path for e in entries for p in e.parts if p.named}
 
-    async def _describe(self, path: str) -> list[str]:
+    @property
+    def paths(self) -> list[str]:
+        return list(self._watched())
+
+    def root_of(self, name: str) -> str:
+        """Where the walk about one of `paths` starts."""
+        return self.root(self._watched()[name])
+
+    async def describe(self, name: str) -> list[str]:
+        """The answer about one of `paths`, within about ten seconds."""
+        path = self._watched().get(name)
+        if path is None:
+            raise ValueError(name)
+        root = self.root(path)
+        # A container sees the computer's "/srv" at "/host/srv".
+        strip = HOST if within(path, HOST) and not within(name, HOST) else ""
+        shown = _without(root, strip)
+        head = [] if shown == name else [f"{name} is on the disk mounted at {shown}:"]
+        return head + await self._describe(root, strip)
+
+    async def _describe(self, path: str, strip: str = "") -> list[str]:
         if (known := self._done.get(path)) and self.clock() - known[0] < GOOD_FOR_S:
             return known[1]
         running = self._walks.get(path)
@@ -472,7 +460,7 @@ class DiskWalker:
             ]
             if busy:
                 return [f"another disk ({busy[0]}) is being looked at; ask again in a moment."]
-            running = self._start(path)
+            running = self._start(path, strip)
         state, call = running
         extras = asyncio.create_task(self._extras(path))
         try:
@@ -488,8 +476,8 @@ class DiskWalker:
             log.error("walking %s failed", path, exc_info=call.exception())
         return lines
 
-    def _start(self, path: str) -> tuple[Walk, asyncio.Future[None]]:
-        state = Walk(path, deadline=self.clock() + WALK_S)
+    def _start(self, path: str, strip: str = "") -> tuple[Walk, asyncio.Future[None]]:
+        state = Walk(path, strip=strip, deadline=self.clock() + WALK_S)
 
         def work() -> None:
             with suppress(OSError):  # the lowest priority, for this thread only

@@ -421,9 +421,16 @@ class ResourcesDetector(_Section):
 
     enabled: bool = True
     interval_s: float = Field(default=60, ge=1, le=_WEEK)
-    # Mount points to watch; the state directory is always added.
-    disks: list[str] = Field(default_factory=lambda: ["/"])
+    # "auto": every disk of this computer. A list: only these mount points (or folders, for
+    # the disk they are on); with "auto" in it, these too, such as a network drive. The disk
+    # of the state directory is always watched.
+    disks: Literal["auto"] | list[str] = "auto"
+    # With "auto": mount points that are not wanted, as shell patterns.
+    disks_ignore: list[str] = Field(default_factory=list)
+    # A disk is full when more than this share is in use and less than disk_free_gb is free
+    # (0: the share alone decides).
     disk_percent: float = Field(default=90, gt=0, le=100)
+    disk_free_gb: float = Field(default=100, ge=0, le=1_000_000)
     memory_percent: float = Field(default=95, gt=0, le=100)
     gpu_temp_c: float = Field(default=85, gt=0, le=200)
     oom: bool = True  # report OOM kills from the kernel journal

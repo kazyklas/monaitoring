@@ -97,6 +97,7 @@ ITEMS: dict[str, Any] = {
     "public_resolvers": "192.0.2.1",
     "ignore_units": "a*.service",
     "disks": "/srv",
+    "disks_ignore": "/mnt/scratch*",
     "vpn_interfaces": "wg0",
     "patterns": "disk, full",
     "sockets": "/run/a.sock",

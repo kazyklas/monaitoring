@@ -6,6 +6,7 @@ import asyncio
 import functools
 import hashlib
 import hmac
+import json
 import logging
 import re
 import socket
@@ -60,6 +61,7 @@ from .detectors.systemd import (
 from .detectors.tls import TlsDetector
 from .diagnosis import Diagnoser
 from .discovery import AddressSource, Discovery, dashboard_address
+from .disks import DiskList, DiskReader
 from .diskusage import DiskWalker
 from .engine import Engine, Event, EventKind
 from .events import EventBus
@@ -67,7 +69,7 @@ from .evidence import Collector
 from .fetch import fetch
 from .files import read_secret_file
 from .gpu import GpuReader
-from .host import Journal, JournalError, Vitals, VitalsReader
+from .host import Journal, JournalError, Vitals, VitalsReader, in_image
 from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
 from .limits import BodyLimitMiddleware
@@ -123,6 +125,7 @@ LIST_AFTER_S = 60
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
+READ_ONLY_DISKS = "disks_read_only"  # in `meta`: disks made read-only after errors
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 LISTENERS_EVERY_S = 300  # which service listens on which port
 EVIDENCE_AT_ONCE = 4  # so many incidents have their evidence collected at the same time
@@ -153,6 +156,14 @@ def _storage_may_fail(what: str) -> Iterator[None]:
         if not is_storage_error(exc):
             raise
         log.error("could not %s: %s", what, exc)
+
+
+def _names_in(text: str | None) -> set[str]:
+    """A list of names from `meta`. A damaged one counts as empty: we must start."""
+    try:
+        return {str(name) for name in json.loads(text or "[]")}
+    except (ValueError, TypeError, RecursionError):
+        return set()
 
 
 def _cached_addresses() -> Callable[[], list[str]]:
@@ -268,11 +279,30 @@ class Monitor:
         self.journal = Journal()
         # How far the system log was read: the detectors go on there after a stop.
         self.log_position = LogPosition(store, boot=boot_id(), booted=boot_time(), now=utcnow())
-        self.disk_paths = list(
-            dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
+        resources = config.detectors.resources
+        failed: set[str] = set()
+        with _storage_may_fail("read which disks are read-only"):
+            failed = _names_in(store.meta(READ_ONLY_DISKS))
+
+        def remember(names: set[str]) -> None:
+            with _storage_may_fail("remember which disks are read-only"):
+                store.set_meta(READ_ONLY_DISKS, json.dumps(sorted(names)))
+
+        self.disk_list = DiskList(
+            resources.disks,
+            resources.disks_ignore,
+            str(config.server.state_dir),
+            container=in_image(),
+            failed=failed,
+            remember=remember,
         )
         self.gpu_reader = GpuReader(redact=self.redact)  # one for the whole program
-        self.vitals_reader = VitalsReader(self.disk_paths, gpu=self.gpu_reader)
+        self.vitals_reader = VitalsReader(
+            disks=DiskReader(
+                self.disk_list, percent=resources.disk_percent, free_gb=resources.disk_free_gb
+            ),
+            gpu=self.gpu_reader,
+        )
         self.vitals: Vitals | None = None
         cont = config.detectors.containers
         self.containers: ContainerClient | None = (
@@ -307,7 +337,7 @@ class Monitor:
             else None
         )
         self.usage = UsageReader(self.containers)
-        self.disk_walker = DiskWalker(self.disk_paths, self.containers)
+        self.disk_walker = DiskWalker(self.disk_list, self.containers)
         self.collector = Collector(
             config,
             store,
@@ -556,7 +586,10 @@ class Monitor:
             self.detectors.append(
                 ResourcesDetector(
                     det.resources,
-                    self.disk_paths,
+                    [],
+                    store=self.store,
+                    close=self._close_quietly,
+                    state_dir=str(self.config.server.state_dir),
                     # Its own CPU samples, but the dashboard's disks.
                     reader=VitalsReader(
                         disks=self.vitals_reader.disks, gpu=self.gpu_reader, gpu_wait_s=0
@@ -782,15 +815,17 @@ class Monitor:
             if name in broken:
                 continue
             if name not in self.selfwatch.names():
-                for event in self.engine.close_without_recovery(
-                    incident_id, key, subject, "this check is switched off now", utcnow()
-                ):
-                    self.dispatch(event)
-                self.bus.publish("incident", {"id": incident_id})
+                self._close_quietly(incident_id, key, subject, "this check is switched off now")
             elif self.selfwatch.healthy(name):
                 signals.append(self._check_signal(name, SignalStatus.OK))
         incidents = {incident_id for incident_id, _key, _subject in reported.values()}
         await self._emit(signals, functools.partial(self._title_checks, incidents))
+
+    def _close_quietly(self, incident_id: int, key: str, subject: str, note: str) -> None:
+        """For something that is not watched any more. Nobody hears "Recovered"."""
+        for event in self.engine.close_without_recovery(incident_id, key, subject, note, utcnow()):
+            self.dispatch(event)
+        self.bus.publish("incident", {"id": incident_id})
 
     def _check_signal(
         self, name: str, status: SignalStatus, check: BrokenCheck | None = None
@@ -1108,6 +1143,7 @@ class Monitor:
             certs=self.tls.status if self.tls else {},
             cert_warn_days=cfg.detectors.tls.warn_days,
             disk_warn_percent=cfg.detectors.resources.disk_percent,
+            disk_free_gb=cfg.detectors.resources.disk_free_gb,
             redact=self.redact,
             ai_line=aiuse.digest_line(self.store, aiuse.configured_models(self.diagnoser), now),
         )
@@ -1844,6 +1880,7 @@ def build_app(
         nixos = monitor.nixos.status() if monitor.nixos is not None else None
         if limited:
             detectors["resources"]["disks"] = HIDDEN
+            detectors["resources"]["disks_ignore"] = HIDDEN
             detectors["containers"]["sockets"] = HIDDEN
             links = DashboardLinks(own=links.own)
             failing = [f.model_copy(update={"error": HIDDEN}) for f in failing]

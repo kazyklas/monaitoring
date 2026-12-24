@@ -54,8 +54,10 @@ services:
       # the settle period notice rebuilds (boots are seen through /proc without a mount);
       # /run/current-system cannot be mounted as a link, so the `system` profile stands in.
       # - /nix/var/nix/profiles:/nix/var/nix/profiles:ro
-      # Disks of the host: the container sees only the disk its own files are on. Mount the
-      # other one and name it in config.yaml (detectors: resources: disks).
+      # All disks of the computer. With this line monaitoring can read every file of the
+      # computer that every user may read, so it is a decision of the owner.
+      # - /:/host:ro,rslave
+      # Or one disk only: it is found by itself, nothing to write into config.yaml.
       # - /mnt/data:/mnt/data:ro
       # Certificates of your own (a home authority): the list of the computer. On RHEL 9 and its
       # relatives it is /etc/pki/tls/certs/ca-bundle.crt, on openSUSE /etc/ssl/ca-bundle.pem.

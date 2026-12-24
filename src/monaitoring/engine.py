@@ -7,7 +7,8 @@ they were last told (`user_state`); the notifier layer only delivers.
 Rules, in one place:
 - An open incident is found by the watched thing (`source:subject`), never by message text.
 - A symptom with a cause marker joins any incident with that marker that saw a signal in
-  the last `cause_window_s`.
+  the last `cause_window_s`. Two full disks are two problems, and so are two disks that
+  became read-only at different times.
 - A symptom of a service (`service_of`, see topology.py) joins the incident of that service
   that saw a signal in the last `cause_window_s`: an incident that is only about it, or one
   in which the service already fails with something at least as telling. Never a muted one,
@@ -47,6 +48,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from .config import NotifyRules
+from .disks import FULL_MARKER
 from .models import (
     HostEvent,
     Incident,
@@ -192,6 +194,8 @@ class Engine:
             incident = self.store.find_active_by_marker(
                 signal.cause_marker, since, info=None if info else False
             )
+            if incident is not None and self._another_disk(incident, signal):
+                incident = None
         quiet = self._quiet(signal.severity, now)
         recovered = None
         joinable = False
@@ -436,6 +440,17 @@ class Engine:
     def _hold_for_summary(self, incident_id: int) -> None:
         if incident_id not in self._baseline:
             self._baseline.append(incident_id)
+
+    def _another_disk(self, incident: Incident, signal: Signal) -> bool:
+        """A full disk explains nothing about a second one, and it can stay full for weeks:
+        nobody would hear of the second. Disks that fail in the same moment (one cable, one
+        controller) are one problem."""
+        if signal.source != "disk" or not any(
+            key.startswith("disk:") for key in self.store.failing_keys(incident.id)
+        ):
+            return False
+        young = signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
+        return signal.cause_marker == FULL_MARKER or not young
 
     def _join(self, incident: Incident, signal: Signal, resumed: bool = False) -> list[Event]:
         # Asked before this subject is added: is it the first of its source here?

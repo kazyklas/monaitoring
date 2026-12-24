@@ -32,6 +32,7 @@ from monaitoring.coverage import collect
 from monaitoring.disks import DiskProblem, DiskUsage
 from monaitoring.host import GpuInfo, Vitals
 from monaitoring.listener import close, open_sockets
+from monaitoring.mounts import NETWORK_DRIVE, REMOVABLE_DRIVE
 from monaitoring.service_install import Host, Result
 from monaitoring.store import Store
 
@@ -830,13 +831,23 @@ async def test_no_name_is_in_what_the_service_says_for_doctor(
         last = resources.last  # type: ignore[attr-defined]
         resources.last = last.model_copy(  # type: ignore[attr-defined]
             update={
-                "disks": [DiskUsage(path="/zqdisk", total_bytes=1, used_bytes=0, percent=0)],
+                "disks": [
+                    DiskUsage(path="/zqdisk", total_bytes=1, used_bytes=0, free_bytes=1, percent=0)
+                ],
                 "gpus": [gpu],
                 "disk_problems": [],
             }
         )
         assert isinstance(resources.last, Vitals)  # type: ignore[attr-defined]
         look(monitor)
+        for more in (
+            {"disks_hidden": ["/zqhome"]},
+            {"disks_hidden": [], "disks_left_out": {"/zqnas": NETWORK_DRIVE}},
+            {"disks_left_out": {"/zqusb": REMOVABLE_DRIVE, "/zqstick": REMOVABLE_DRIVE}},
+            {"disks_left_out": {}},
+        ):
+            resources.last = resources.last.model_copy(update=more)  # type: ignore[attr-defined]
+            look(monitor)
         for reason, kind in (
             ("does not answer", "no-answer"),
             ("cannot be read: Permission denied zq", "error"),

@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin
 
 from pydantic import BaseModel
 
@@ -75,7 +75,11 @@ def _holds_entries(annotation: Any) -> bool:
 
 
 def _shaped(annotation: Any, value: Any, words: bool) -> Any:
-    for kind in plain_types(annotation):
+    kinds = plain_types(annotation)
+    # A word of its own beside a list ("auto") is not a list with one entry.
+    if any(get_origin(k) is Literal and value in get_args(k) for k in kinds):
+        return value
+    for kind in kinds:
         if get_origin(kind) is list and not isinstance(value, list):
             item = get_args(kind)[0]
             if is_model(plain_types(item)[0]):

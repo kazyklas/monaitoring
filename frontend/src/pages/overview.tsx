@@ -2,6 +2,7 @@ import { CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type 
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
+import { byUrgency, Disks } from "@/components/disks";
 import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
 import { WatchingLine } from "@/components/coverage";
@@ -162,6 +163,7 @@ function Hero({ data }: { data: Overview }) {
     </div>
   );
 
+  const firstDisk = v ? byUrgency(v.disks)[0] : undefined;
   return (
     <Card className="relative overflow-hidden">
       <div
@@ -221,11 +223,13 @@ function Hero({ data }: { data: Overview }) {
               value={v.memory_percent}
               sub={v.memory_used_bytes != null ? bytes(v.memory_used_bytes) : undefined}
             />
-            {v.disks[0] && (
+            {firstDisk && (
               <RadialGauge
                 label="Disk"
-                value={v.disks[0].percent}
-                sub={`${bytes(v.disks[0].total_bytes - v.disks[0].used_bytes)} free · ${v.disks[0].path}`}
+                value={firstDisk.percent}
+                // Room for one line: when something is wrong, which disk it is matters most.
+                sub={firstDisk.problem ? firstDisk.path : `${bytes(firstDisk.free_bytes)} free · ${firstDisk.path}`}
+                problem={!!firstDisk.problem}
               />
             )}
           </div>
@@ -385,14 +389,9 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
             <Part>
               <UsageList />
             </Part>
-            {vitals.disks.map((d) => (
-              <Meter
-                key={d.path}
-                label={`Disk ${d.path}`}
-                value={d.percent}
-                sub={`${bytes(d.used_bytes)} of ${bytes(d.total_bytes)}`}
-              />
-            ))}
+            <Part>
+              <Disks disks={vitals.disks} />
+            </Part>
             {(vitals.disk_problems ?? []).map((p) => (
               <div key={p.path} className="min-w-0 text-xs break-words text-fg-2">
                 <div>Disk {p.path}</div>
