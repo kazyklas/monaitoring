@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -142,7 +143,7 @@ def kill(proc: asyncio.subprocess.Process) -> None:
             proc.kill()
 
 
-async def reap_killed(proc: asyncio.subprocess.Process, name: str = "journalctl") -> None:
+async def reap_killed(proc: asyncio.subprocess.Process, name: str) -> None:
     """Wait for a child that has ended or been killed, but not for ever: a process stuck on a
     dead disk cannot be killed."""
 
@@ -159,7 +160,12 @@ async def reap_killed(proc: asyncio.subprocess.Process, name: str = "journalctl"
 
 
 async def run_bounded(
-    argv: list[str], *, timeout_s: float, max_line: int, max_lines: int
+    argv: list[str],
+    *,
+    timeout_s: float,
+    max_line: int,
+    max_lines: int,
+    env: dict[str, str] | None = None,
 ) -> Output:
     """Run a fixed read-only command (never through a shell) and keep at most `max_lines`
     lines and `MAX_OUTPUT_BYTES`. Raises OSError; TimeoutError is one. The child is gone
@@ -169,6 +175,7 @@ async def run_bounded(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.DEVNULL,
+        env=env,
     )
     assert proc.stdout is not None and proc.stderr is not None
     out = Output()
@@ -183,5 +190,5 @@ async def run_bounded(
         kill(proc)  # before anything is awaited: a second cancel must not leave it running
         errors.cancel()
         await asyncio.wait([errors])
-        await reap_killed(proc)
+        await reap_killed(proc, os.path.basename(argv[0]))
     return out

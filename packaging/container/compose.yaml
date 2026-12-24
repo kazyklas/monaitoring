@@ -33,7 +33,8 @@ services:
       - proxy:/run/proxy:ro                      # the socket proxy's socket file
       # The folders, not what is in them: they are there on every system, also where the log
       # is kept only in memory (no /var/log/journal). The file rights still protect the rest
-      # of /var/log, and the history of apt and dnf (recorded changes) comes with it.
+      # of /var/log, and the package history (apt, dnf, pacman) comes with it. Not on openSUSE:
+      # its zypp history is for root only.
       - /var/log:/var/log:ro
       - /run/log:/run/log:ro
       - type: bind                               # never make a folder in its place
@@ -45,7 +46,7 @@ services:
       # The folder also survives a restart of D-Bus. Debian and Ubuntu answer only a user that
       # they know: the setup in the docs creates it (monaitoring-container, 9130).
       - /run/dbus:/run/dbus:ro
-      # Recorded changes: whichever your distribution has. On NixOS the profiles also let
+      # Recorded changes: the package logs are in /var/log above. On NixOS the profiles also let
       # the settle period notice rebuilds (boots are seen through /proc without a mount);
       # /run/current-system cannot be mounted as a link, so the `system` profile stands in.
       # - /nix/var/nix/profiles:/nix/var/nix/profiles:ro

@@ -1,0 +1,9 @@
+2026-12-24 08:58:56|command|root@myhost|'zypper' '-n' 'in' 'tree' 'less'|
+2026-12-24 08:58:56|install|less|668-160100.2.1|x86_64|root@myhost|openSUSE:repo-oss|ea874fd045504518e6dbb0adbd3fb653bffaebee03331cbd153e8ed4672beb3cd718a740b8b5b324f4a23a59f11a06125363fdbac9fe0408e52d8ecacf9a0d5e|
+2026-12-24 08:58:56|install|tree|2.2.1-160100.2.1|x86_64|root@myhost|openSUSE:repo-oss|647c1dcacf55bc30a52cbfa6a372a0b91f5b63e383bda0c1b2162838b52c64dbf1cf10fdeebd7d94cf34854205760322a4c964ebe8050c26c3c7c059d509bbfa|
+2026-12-24 08:58:57|command|root@myhost|'zypper' '-n' 'in' '-f' 'tree'|
+2026-12-24 08:58:57|install|tree|2.2.1-160100.2.1|x86_64|root@myhost|openSUSE:repo-oss|647c1dcacf55bc30a52cbfa6a372a0b91f5b63e383bda0c1b2162838b52c64dbf1cf10fdeebd7d94cf34854205760322a4c964ebe8050c26c3c7c059d509bbfa|
+2026-12-24 08:58:58|command|root@myhost|'zypper' '-n' 'up'|
+2026-12-24 08:58:58|install|krb5|1.22.3-160100.1.1|x86_64||openSUSE:repo-oss|7dae3c3f4cbfec2fa1c3df148d379d0bed22bb55a8ef4ecce59821f9a40e7dbe3548661f7db9081c7cecd1496bfb5d470b9bf8633f97f9619d32d1801dd8ec52|
+2026-12-24 08:58:58|command|root@myhost|'zypper' '-n' 'rm' 'tree'|
+2026-12-24 08:58:58|remove |tree|2.2.1-160100.2.1|x86_64|root@myhost|

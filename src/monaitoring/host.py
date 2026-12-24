@@ -8,16 +8,24 @@ unit names), which works with the `systemd-journal` group and needs no native bi
 from __future__ import annotations
 
 import asyncio
+import errno
+import gzip
+import ipaddress
 import json
 import logging
+import lzma
 import os
 import re
 import shutil
+import stat
 import time
+import zlib
+from collections.abc import Callable, Iterator
 from contextlib import suppress
-from datetime import UTC, datetime
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO, Any, cast
 
 from pydantic import BaseModel
 
@@ -537,79 +545,681 @@ def describe(obj: Any) -> str:
 PACKAGE_LOGS = {
     "apt": Path("/var/log/apt/history.log"),
     "dnf": Path("/var/log/dnf.rpm.log"),
+    "dnf5": Path("/var/log/dnf5.log"),
     "pacman": Path("/var/log/pacman.log"),
+    "zypp": Path("/var/log/zypp/history"),
 }
-_LOG_TAIL_BYTES = 512 * 1024
-_PACMAN_TS = re.compile(r"^\[(?P<ts>\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{4}|Z)?)\]")
-_DNF_TS = re.compile(r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:?\d{2}|Z)?)\s")
+OSTREE_BOOTED = Path("/run/ostree-booted")
+_SOURCE_NAMES = {"dnf": "dnf 4", "dnf5": "dnf 5"}
+_RPM_LOGS = ("dnf", "dnf5", "zypp")
+_RPM_DATABASE = "RPM database"
+_RPM_TIMEOUT_S = 10.0
+_READ_BYTES = 16 * 1024 * 1024  # of one file, unpacked
+_STEP_BYTES = 512 * 1024
+_PEEK_BYTES = 64 * 1024
+_LONGEST_LINE = 4 * 1024 * 1024  # apt writes a whole upgrade as one line
+_ROTATED_FILES = 3  # of one source
+_GROUP_GAP = timedelta(minutes=10)  # longer between two lines: another transaction
+_RPM_GAP = timedelta(seconds=60)
+_FULL_ITEMS = 40  # of one transaction, named with versions
+_LINE_CHARS = 3000
+_FIELD_CHARS = 200
+# The time at the start of a line: apt's "Start-Date:", pacman's "[...]", or bare.
+_TS = re.compile(
+    r"^(?:Start-Date:\s*|\[)?(\d{4}-\d{2}-\d{2})(?:T|\s+)(\d{2}:\d{2}(?::\d{2})?)"
+    r"([+-]\d{2}:?\d{2}|Z)?"
+)
+# Only from the start of a word, or a long word without "(" takes quadratic time.
+_APT_PACKAGE = re.compile(r"(?<![^\s,()])([^\s,()]+) \(([^()]*)\)")
+_APT_ACTIONS = {
+    "Install": "installed",
+    "Upgrade": "updated",
+    "Downgrade": "downgraded",
+    "Reinstall": "reinstalled",
+    "Remove": "removed",
+    "Purge": "removed",
+}
+# name-[epoch:]version-release.arch
+_NEVRA = re.compile(
+    r"^(?P<name>.+)-(?:(?P<epoch>\d+):)?(?P<version>[^-:]+-[^-]+)\.(?P<arch>[^.-]+)$"
+)
+_DNF4_LINE = re.compile(r" SUBDEBUG (\w+): (\S+)\s*$")
+_DNF4_ACTIONS = {  # word in the log: (role, verb)
+    "Install": ("new", "installed"),
+    "Installed": ("new", "installed"),
+    "Upgrade": ("new", "updated"),
+    "Upgraded": ("old", ""),
+    "Downgrade": ("new", "downgraded"),
+    "Downgraded": ("old", ""),
+    "Reinstall": ("new", "reinstalled"),
+    "Reinstalled": ("old", ""),
+    "Erase": ("removed", "removed"),
+    "Obsoleting": ("new", "installed"),
+    "Obsoleted": ("removed", "removed"),
+}
+_DNF5_LINE = re.compile(
+    r'\[(\d+)\] \w+ RPM callback (?:(verify start)|(u?n?install) stop "([^"]+)")'
+)
+_PACMAN_LINE = re.compile(
+    r"\[ALPM\] (installed|upgraded|downgraded|removed|reinstalled) (\S+) \((.*)\)"
+)
 
 
-def _tail(path: Path) -> str:
-    try:
-        with path.open("rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - _LOG_TAIL_BYTES))
-            return f.read().decode(errors="replace")
-    except OSError:
-        return ""
+@dataclass(frozen=True)
+class _Change:
+    verb: str  # installed, updated, downgraded, reinstalled, removed, installed or updated
+    name: str
+    old: str = ""
+    new: str = ""
 
 
-def _parse_ts(text: str) -> datetime | None:
-    text = text.replace(" ", "T", 1)
-    if re.search(r"[+-]\d{4}$", text):
-        text = text[:-2] + ":" + text[-2:]
-    try:
-        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+@dataclass(frozen=True)
+class _Event:
+    """One side of a change, before the old and the new version are put together."""
+
+    role: str  # new, old, removed
+    verb: str
+    name: str
+    arch: str
+    version: str
+
+
+_Transaction = tuple[datetime, list[_Change]]
+
+
+@dataclass
+class Changes:
+    """What was changed on the host, and what was looked at to find that out."""
+
+    lines: list[str] = field(default_factory=list)  # oldest first
+    looked: list[str] = field(default_factory=list)  # sources that were read
+    unreadable: list[str] = field(default_factory=list)  # "what (why)"
+    image_based: bool = False  # updated as a whole image (rpm-ostree)
+
+    def text(self, hours: int, most: int) -> str:
+        """For the evidence and the tool. An empty list alone would read as "nothing was
+        changed", so the case is always named."""
+        lines = self.lines[-most:]
+        if len(self.lines) > most:
+            lines = [f"[{len(self.lines) - most} older lines omitted]", *lines]
+        if self.unreadable:
+            part = "part of " if lines or self.looked else ""
+            found = ""
+            if not lines and self.looked:
+                found = f" Nothing was found in: {', '.join(self.looked)}."
+            lines.append(
+                f"{part}the history of updates cannot be read: {'; '.join(self.unreadable)}. "
+                f"Look at the history on the host.{found}"
+            )
+        elif not lines and self.image_based:
+            lines.append(
+                "this system is updated as an image (rpm-ostree), and monaitoring does not "
+                "read that history yet; an update is still possible"
+            )
+        elif not lines and self.looked:
+            lines.append(
+                f"no updates in the last {hours} hours (looked at: {', '.join(self.looked)})"
+            )
+        elif not lines:
+            lines.append(
+                "this system keeps no history of updates that monaitoring can read; "
+                "an update is still possible"
+            )
+        if _RPM_DATABASE in self.looked:
+            lines.append("(the RPM database does not show removed packages or old versions)")
+        if self.image_based and self.lines:
+            lines.append("(updates of the system image, rpm-ostree, are not read)")
+        return "\n".join(lines)
+
+
+def _parse_ts(line: str) -> datetime | None:
+    m = _TS.match(line)
+    if not m:
         return None
-    return value if value.tzinfo else value.astimezone()  # naive = host local time
+    day, clock, zone = m.groups()
+    zone = (zone or "").replace("Z", "+00:00")
+    if len(zone) == 5:
+        zone = zone[:3] + ":" + zone[3:]
+    try:
+        value = datetime.fromisoformat(f"{day}T{clock}{zone}")
+        return value if value.tzinfo else value.astimezone()  # naive = host local time
+    except (ValueError, OverflowError):
+        return None
 
 
-def package_changes(since: datetime, logs: dict[str, Path] | None = None) -> list[str]:
-    """Package manager history since `since`: one line per transaction or package action."""
-    out: list[str] = []
-    for kind, path in (logs or PACKAGE_LOGS).items():
-        text = _tail(path)
-        if not text:
+class _TooLarge(Exception):
+    pass
+
+
+def _open(path: Path) -> IO[bytes]:
+    """A regular file only: a named pipe in this place would block for ever."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a file")
+    return os.fdopen(fd, "rb")
+
+
+def _pieces(stream: IO[bytes], limit: int) -> Iterator[bytes]:
+    """The lines of at most `limit` bytes. Raises _TooLarge when there is more."""
+    rest = b""
+    skipping = False  # inside a line that is too long
+    while chunk := stream.read(min(1024 * 1024, limit + 1)):
+        limit -= len(chunk)
+        if limit < 0:
+            raise _TooLarge
+        lines = (rest + chunk).split(b"\n")
+        rest = lines.pop()
+        if skipping and lines:
+            del lines[0]  # the end of that line
+            skipping = False
+        if skipping or len(rest) > _LONGEST_LINE:
+            rest, skipping = b"", True
+        yield from lines
+    if rest:
+        yield rest
+
+
+def _window_start(f: IO[bytes], size: int, since: datetime) -> tuple[int, bool]:
+    """Where to start reading so that everything since `since` is included, going back from
+    the end in steps. True: the limit was reached before that time."""
+    floor = max(0, size - _READ_BYTES)
+    pos = size
+    while pos > floor:
+        pos = max(floor, pos - _STEP_BYTES)
+        f.seek(pos)
+        head = f.read(_PEEK_BYTES).split(b"\n")[1 if pos else 0 :]
+        times = (_parse_ts(ln[:64].decode(errors="replace")) for ln in head)
+        first = next((t for t in times if t is not None), None)
+        if first is not None and first < since:
+            return pos, False
+    return pos, pos > 0
+
+
+def _read_current(path: Path, since: datetime | None, keep: str) -> tuple[list[str], bool]:
+    """(the lines that match `keep`, whether older ones in the window were left out).
+    `since` None: the whole file, as far as the limit allows."""
+    with _open(path) as f:
+        size = os.fstat(f.fileno()).st_size
+        if since is None:
+            pos, cut = max(0, size - _READ_BYTES), size > _READ_BYTES
+        else:
+            pos, cut = _window_start(f, size, since)
+        f.seek(pos)
+        lines = _pieces(f, _READ_BYTES + _STEP_BYTES)  # a little more: the file may grow
+        if pos:
+            next(lines, None)  # half a line
+        return _matching(lines, keep), cut
+
+
+def _read_rotated(path: Path, keep: str) -> list[str]:
+    opener: Callable[[IO[bytes]], IO[bytes]] | None = {
+        ".gz": lambda f: cast(IO[bytes], gzip.GzipFile(fileobj=f)),
+        ".xz": lambda f: cast(IO[bytes], lzma.LZMAFile(f)),
+    }.get(path.suffix)
+    with _open(path) as f:
+        if opener is None:
+            return _matching(_pieces(f, _READ_BYTES), keep)
+        with opener(f) as unpacked:
+            return _matching(_pieces(unpacked, _READ_BYTES), keep)
+
+
+def _matching(lines: Iterator[bytes], keep: str) -> list[str]:
+    wanted = re.compile(keep.encode())
+    return [ln.decode(errors="replace").rstrip("\r") for ln in lines if wanted.search(ln)]
+
+
+def _rotated(path: Path, since: datetime) -> list[Path]:
+    """Rotated files of this log that were written to inside the window, oldest first."""
+    name = re.compile(re.escape(path.name) + r"[.-]\d+(\.gz|\.xz)?")
+    found: list[tuple[float, Path]] = []
+    try:
+        with os.scandir(path.parent) as entries:
+            for entry in entries:
+                if name.fullmatch(entry.name):
+                    with suppress(OSError):
+                        mtime = entry.stat().st_mtime
+                        if mtime >= since.timestamp():
+                            found.append((mtime, Path(entry.path)))
+    except OSError:  # the read of the log itself says why
+        return []
+    return [p for _, p in sorted(found)]
+
+
+def _why(exc: OSError) -> str:
+    if isinstance(exc, PermissionError):
+        return "no permission"
+    return exc.strerror or type(exc).__name__
+
+
+def _denied(path: Path, exc: OSError) -> str:
+    # A folder that may not be entered: name the folder, as nothing is known about the file.
+    if isinstance(exc, PermissionError) and not os.access(path.parent, os.X_OK):
+        path = path.parent
+    return f"{path} ({_why(exc)})"
+
+
+_KEEP = {
+    "apt": "",
+    "dnf": r" SUBDEBUG |logging initialized",
+    "dnf5": r'RPM callback (verify start|u?n?install stop ")',
+    "pacman": r"\[ALPM\] |\] \[PACMAN\]",
+    "zypp": r"^[^#|]+\|",
+}
+
+
+def _read_source(kind: str, path: Path, since: datetime, out: Changes) -> list[str] | None:
+    """The lines of one history, rotated files first. None: nothing could be read."""
+    lines: list[str] = []
+    read = False
+    rotated = _rotated(path, since)
+    if len(rotated) > _ROTATED_FILES:
+        out.unreadable.append(f"older rotated files of {path} (only {_ROTATED_FILES} are read)")
+    for old in rotated[-_ROTATED_FILES:]:
+        try:
+            lines += _read_rotated(old, _KEEP[kind])
+            read = True
+        except _TooLarge:
+            out.unreadable.append(f"{old} (more than {_READ_BYTES >> 20} MB unpacked)")
+        except PermissionError as exc:
+            out.unreadable.append(_denied(old, exc))
+        except (OSError, EOFError, lzma.LZMAError, zlib.error) as exc:
+            log.debug("skipped %s (%s)", old, type(exc).__name__)  # broken or half written
+    try:
+        # zypp names no old version: earlier lines of the file say what was there before.
+        current, cut = _read_current(path, None if kind == "zypp" else since, _KEEP[kind])
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        out.unreadable.append(_denied(path, exc))
+    else:
+        lines += current
+        read = True
+        # zypp's file is read whole for the old versions: missing only if the window is cut.
+        first = next(filter(None, map(_parse_ts, current)), None) if kind == "zypp" else None
+        if cut and (kind != "zypp" or (first is not None and first >= since)):
+            out.unreadable.append(f"{path} before its last {_READ_BYTES >> 20} MB (too large)")
+    return lines if read else None
+
+
+def _order(version: str) -> list[tuple[int, int, str]]:
+    """A sort key that is right for the versions seen in practice (not all of rpmvercmp)."""
+    return [
+        (1, int(part), "") if part.isdigit() and len(part) < 100 else (0, 0, part[:100])
+        for part in re.findall(r"\d+|[A-Za-z]+|~", version)
+    ]
+
+
+def _pair(events: list[_Event]) -> list[_Change]:
+    """Put the old and the new version of one package together."""
+    before: dict[tuple[str, str], list[_Event]] = {}
+    for e in events:
+        if e.role != "new":
+            before.setdefault((e.name, e.arch), []).append(e)
+    paired: set[int] = set()
+    changes: list[_Change] = []
+    seen: set[_Event] = set()
+    for e in events:
+        if e.role != "new" or e in seen:
             continue
-        if kind == "apt":
-            for block in text.split("\n\n"):
-                fields = dict(ln.split(": ", 1) for ln in block.strip().splitlines() if ": " in ln)
-                when = _parse_ts(re.sub(r"\s+", " ", fields.get("Start-Date", "")).strip())
-                if when is None or when < since:
-                    continue
-                for action in ("Install", "Upgrade", "Remove", "Purge"):
-                    if action in fields:
-                        pkgs = fields[action]
-                        out.append(f"apt {when.isoformat(timespec='seconds')} {action}: {pkgs}")
+        seen.add(e)
+        others = before.get((e.name, e.arch))
+        if not others:
+            changes.append(_Change(e.verb, e.name, new=e.version))
             continue
-        pattern = _PACMAN_TS if kind == "pacman" else _DNF_TS
-        for line in text.splitlines():
-            m = pattern.match(line)
-            if not m:
-                continue
-            when = _parse_ts(m.group("ts"))
-            if when is None or when < since:
-                continue
-            rest = line[m.end() :].strip()
-            if kind == "pacman" and not rest.startswith("[ALPM]"):
-                continue
-            if kind == "dnf" and not re.search(
-                r"\b(Upgrade|Upgraded|Install|Erase|Reinstall|Downgrade)\b", rest
-            ):
-                continue
-            out.append(f"{kind} {when.isoformat(timespec='seconds')} {rest}")
+        old = others.pop(0)
+        paired.add(id(old))
+        verb = e.verb
+        if verb == "installed":  # this log does not say which kind of change it was
+            a, b = old.version, e.version
+            epoch_a, _, rest_a = a.rpartition(":")
+            epoch_b, _, rest_b = b.rpartition(":")
+            key_a = (_order(epoch_a or "0"), _order(rest_a))
+            key_b = (_order(epoch_b or "0"), _order(rest_b))
+            verb = "reinstalled" if a == b else "downgraded" if key_b < key_a else "updated"
+        changes.append(_Change(verb, e.name, old=old.version, new=e.version))
+    changes += [
+        _Change("removed", e.name, old=e.version)
+        for e in events
+        if e.role == "removed" and id(e) not in paired
+    ]
+    return changes
+
+
+def _nevra(role: str, verb: str, text: str) -> _Event:
+    m = _NEVRA.match(text) if len(text) < 500 else None
+    if not m:
+        return _Event(role, verb, text, "", "")
+    epoch = m["epoch"]
+    version = f"{epoch}:{m['version']}" if epoch and int(epoch) else m["version"]
+    return _Event(role, verb, m["name"], m["arch"], version)
+
+
+def _apt_transactions(lines: list[str]) -> list[_Transaction]:
+    out: list[_Transaction] = []
+    fields: dict[str, str] = {}
+    for line in [*lines, ""]:
+        if line.strip() and not (line.startswith("Start-Date: ") and fields):
+            key, sep, value = line.partition(": ")
+            if sep:
+                fields[key] = value
+            continue
+        when = _parse_ts("Start-Date: " + fields.get("End-Date", fields.get("Start-Date", "")))
+        changes: list[_Change] = []
+        for action, verb in _APT_ACTIONS.items():
+            for name, versions in _APT_PACKAGE.findall(fields.get(action, "")):
+                parts = [p.strip() for p in versions.split(",")]
+                name = name.partition(":")[0]
+                if verb in ("updated", "downgraded") and len(parts) > 1:
+                    changes.append(_Change(verb, name, parts[0], parts[1]))
+                elif verb == "removed":
+                    changes.append(_Change(verb, name, old=parts[0]))
+                else:
+                    changes.append(_Change(verb, name, new=parts[0]))
+        if when is not None and changes:
+            out.append((when, changes))
+        fields = {line.partition(": ")[0]: line.partition(": ")[2]} if line.strip() else {}
     return out
 
 
-def recent_changes(
-    since: datetime, profiles: Path = NIX_PROFILES, logs: dict[str, Path] | None = None
-) -> list[str]:
-    """NixOS switches and package manager history since `since`, oldest first per source."""
-    lines = [
-        f"NixOS generation {n} switched at {t.isoformat(timespec='seconds')} -> {p}"
-        for n, t, p in nixos_generations(profiles)
-        if t >= since
-    ]
-    return lines + package_changes(since, logs)
+def _dnf4_transactions(lines: list[str]) -> list[_Transaction]:
+    groups: list[tuple[datetime, list[_Event]]] = []
+    fresh = True
+    for line in lines:
+        m = _DNF4_LINE.search(line)
+        if not m or m[1] not in _DNF4_ACTIONS:
+            fresh = fresh or "logging initialized" in line
+            continue
+        when = _parse_ts(line)
+        if when is None:
+            continue
+        events = [] if fresh or not groups or when - groups[-1][0] > _GROUP_GAP else groups.pop()[1]
+        groups.append((when, [*events, _nevra(*_DNF4_ACTIONS[m[1]], m[2])]))
+        fresh = False
+    return [(when, _pair(events)) for when, events in groups]
+
+
+def _dnf5_transactions(lines: list[str]) -> list[_Transaction]:
+    groups: list[tuple[datetime, list[_Event]]] = []
+    process = ""
+    verified = False  # packages are checked before a transaction: the next one begins
+    for line in lines:
+        m = _DNF5_LINE.search(line)
+        if not m:
+            continue
+        number, verify, action, package = m.groups()
+        if verify:
+            verified = True
+            continue
+        when = _parse_ts(line)
+        if when is None:
+            continue
+        if verified or number != process or not groups or when - groups[-1][0] > _GROUP_GAP:
+            groups.append((when, []))
+        process, verified = number, False
+        role, verb = ("new", "installed") if action == "install" else ("removed", "removed")
+        groups[-1] = (when, groups[-1][1])
+        groups[-1][1].append(_nevra(role, verb, package))
+    return [(when, _pair(events)) for when, events in groups]
+
+
+def _pacman_transactions(lines: list[str]) -> list[_Transaction]:
+    out: list[_Transaction] = []
+    fresh = True
+    for line in lines:
+        m = _PACMAN_LINE.search(line)
+        if not m:
+            fresh = fresh or "transaction started" in line or "[PACMAN]" in line
+            continue
+        when = _parse_ts(line)
+        if when is None:
+            continue
+        verb, name, versions = m.groups()
+        old, arrow, new = versions.partition(" -> ")
+        if verb == "removed":
+            change = _Change(verb, name, old=old)
+        elif arrow:
+            change = _Change("updated" if verb == "upgraded" else verb, name, old, new)
+        else:
+            change = _Change(verb, name, new=old)
+        changes = [] if fresh or not out or when - out[-1][0] > _GROUP_GAP else out.pop()[1]
+        out.append((when, [*changes, change]))
+        fresh = False
+    return out
+
+
+def _zypp_transactions(lines: list[str]) -> list[_Transaction]:
+    out: list[_Transaction] = []
+    known: dict[tuple[str, str], str] = {}
+    fresh = True
+    for line in lines:
+        fields = line.split("|")
+        action = fields[1].strip() if len(fields) > 1 else ""
+        if action == "command":
+            fresh = True
+        if action not in ("install", "remove") or len(fields) < 5:
+            continue
+        when = _parse_ts(line)
+        if when is None:
+            continue
+        name, version, key = fields[2], fields[3], (fields[2], fields[4])
+        if action == "remove":
+            known.pop(key, None)
+            change = _Change("removed", name, old=version)
+        else:
+            old = known.get(key)
+            known[key] = version
+            if old is None:
+                change = _Change("installed", name, new=version)
+            else:
+                pair = [
+                    _Event("removed", "", name, "", old),
+                    _Event("new", "installed", name, "", version),
+                ]
+                change = _pair(pair)[0]
+        if fresh or not out or when - out[-1][0] > _GROUP_GAP:
+            out.append((when, [change]))
+        else:
+            out[-1] = (when, [*out[-1][1], change])
+        fresh = False
+    return out
+
+
+_PARSERS = {
+    "apt": _apt_transactions,
+    "dnf": _dnf4_transactions,
+    "dnf5": _dnf5_transactions,
+    "pacman": _pacman_transactions,
+    "zypp": _zypp_transactions,
+}
+
+
+def _item(change: _Change, versions: bool) -> str:
+    name = change.name[:_FIELD_CHARS]
+    old, new = change.old[:_FIELD_CHARS], change.new[:_FIELD_CHARS]
+    text = f"{change.verb} {name}"
+    if not versions:
+        return text
+    if old and new and old != new:
+        return f"{text} {old} -> {new}"
+    return f"{text} {new or old}".rstrip()
+
+
+def _render(when: datetime, source: str, changes: list[_Change]) -> str:
+    line = f"{when.astimezone().isoformat(timespec='seconds')} {source}: "
+    items: list[str] = []
+    length = len(line)
+    for i, change in enumerate(changes):
+        item = _item(change, i < _FULL_ITEMS)
+        if items and length + len(item) + 2 > _LINE_CHARS:
+            items.append(f"and {len(changes) - i} more")
+            break
+        items.append(item)
+        length += len(item) + 2
+    return line + "; ".join(items)
+
+
+def _logged_changes(
+    since: datetime, profiles: Path, logs: dict[str, Path], out: Changes
+) -> list[tuple[datetime, str]]:
+    """NixOS switches and the package logs, as (time, line)."""
+    found: list[tuple[datetime, str]] = []
+    generations = nixos_generations(profiles)
+    if generations:
+        out.looked.append("NixOS generations")
+    for number, when, target in generations:
+        if when >= since:
+            shown = when.astimezone().isoformat(timespec="seconds")
+            found.append((when, f"{shown} NixOS generation {number} switched -> {target}"))
+    for kind, path in logs.items():
+        lines = _read_source(kind, path, since, out)
+        if lines is None:
+            continue
+        out.looked.append(_SOURCE_NAMES.get(kind, kind))
+        source = "dnf" if kind == "dnf5" else kind
+        found += [
+            (when, _render(when, source, changes))
+            for when, changes in _PARSERS[kind](lines)
+            if changes and when >= since
+        ]
+    return found
+
+
+async def _rpm_changes(
+    exe: str, since: datetime, out: Changes
+) -> list[tuple[datetime, str]] | None:
+    """The time of installation of every package, for systems whose log cannot be read.
+    None: the database has no package at all, as where `rpm` is only a tool (Debian)."""
+    argv = [exe, "-qa", "--qf", r"%{INSTALLTIME}|%{NAME}|%{VERSION}-%{RELEASE}\n"]
+    try:
+        got = await run_bounded(
+            argv, timeout_s=_RPM_TIMEOUT_S, max_line=4096, max_lines=200_000, env={"LC_ALL": "C"}
+        )
+    except TimeoutError:
+        out.unreadable.append(f"the RPM database (no answer in {_RPM_TIMEOUT_S:g} s)")
+        return []
+    except OSError as exc:
+        out.unreadable.append(f"the RPM database (cannot run rpm: {_why(exc)})")
+        return []
+    if got.returncode != 0 or got.truncated:
+        said = "too much output" if got.truncated else f"rpm returned {got.returncode}"
+        out.unreadable.append(f"the RPM database ({said})")
+        return []
+    if not got.lines:
+        return None
+    return await asyncio.to_thread(_rpm_lines, got.lines, since)
+
+
+def _rpm_lines(raw: list[bytes | LongLine], since: datetime) -> list[tuple[datetime, str]]:
+    installed: list[tuple[float, str, str]] = []
+    for line in raw:
+        if isinstance(line, LongLine):
+            continue
+        fields = line.decode(errors="replace").split("|")
+        if len(fields) != 3 or fields[1] == "gpg-pubkey" or not fields[0].isdigit():
+            continue
+        if since.timestamp() <= int(fields[0]) < 2**33:
+            installed.append((int(fields[0]), fields[1], fields[2]))
+    groups: list[tuple[datetime, list[_Change]]] = []
+    for seconds, name, version in sorted(installed):
+        when = datetime.fromtimestamp(seconds, UTC)
+        changes = [] if not groups or when - groups[-1][0] > _RPM_GAP else groups.pop()[1]
+        changes.append(_Change("installed or updated", name, new=version))
+        groups.append((when, changes))
+    return [(when, _render(when, "rpm", changes)) for when, changes in groups]
+
+
+async def recent_changes(
+    since: datetime,
+    profiles: Path = NIX_PROFILES,
+    logs: dict[str, Path] | None = None,
+    ostree: Path = OSTREE_BOOTED,
+) -> Changes:
+    """NixOS switches and package manager history since `since`, oldest first, and what was
+    looked at. Files are read in a thread."""
+    out = Changes(image_based=await asyncio.to_thread(os.path.exists, ostree))
+    logs = PACKAGE_LOGS if logs is None else logs
+    found = await asyncio.to_thread(_logged_changes, since, profiles, logs, out)
+    # On a system made from an image the times in the database are those of the build.
+    read = {_SOURCE_NAMES.get(kind, kind) for kind in _RPM_LOGS}
+    if not out.image_based and not read & set(out.looked) and (exe := shutil.which("rpm")):
+        unread = len(out.unreadable)
+        installed = await _rpm_changes(exe, since, out)
+        found += installed or []
+        if installed is not None and len(out.unreadable) == unread:
+            out.looked.append(_RPM_DATABASE)
+            # The database stands in for the logs of these systems that may not be read.
+            covered = {str(p) for k, p in logs.items() if k in _RPM_LOGS}
+            covered |= {str(Path(p).parent) for p in covered}
+            out.unreadable = [u for u in out.unreadable if u.split(" (")[0] not in covered]
+    out.lines = [line for _, line in sorted(found, key=lambda item: item[0])]
+    return out
+
+
+# -- default routes ---------------------------------------------------------------------
+
+_RTF_UP = 0x0001
+_RTF_REJECT = 0x0200
+
+
+@dataclass(frozen=True)
+class Route:
+    family: int  # 4 or 6
+    gateway: str | None
+    interface: str
+    metric: int
+
+
+def _usable(flags: str, interface: str) -> bool:
+    value = int(flags, 16)
+    return interface != "lo" and bool(value & _RTF_UP) and not value & _RTF_REJECT
+
+
+def _ipv4_route(f: list[str]) -> tuple[bool, Route] | None:
+    """(whether the mask is empty too, route) for a row that leads to 0.0.0.0."""
+    if len(f) < 3 or f[1] != "00000000" or not _usable(f[3] if len(f) > 3 else "1", f[0]):
+        return None
+    gateway = None
+    if f[2] != "00000000":
+        gateway = ".".join(str(int(f[2][i : i + 2], 16)) for i in (6, 4, 2, 0))
+    metric = int(f[6]) if len(f) > 6 else 0
+    return (len(f) <= 7 or f[7] == "00000000"), Route(4, gateway, f[0], metric)
+
+
+def _ipv6_route(f: list[str]) -> Route | None:
+    if len(f) < 10 or f[0] != "0" * 32 or f[1] != "00" or not _usable(f[8], f[9]):
+        return None
+    gateway = None
+    if f[4] != "0" * 32:
+        gateway = str(ipaddress.IPv6Address(bytes.fromhex(f[4])))
+    return Route(6, gateway, f[9], int(f[5], 16))
+
+
+def default_routes(proc: Path = Path("/proc")) -> list[Route] | None:
+    """The default routes of both families, lowest metric first. None: no table can be read."""
+    whole: list[Route] = []
+    halves: list[Route] = []  # 0.0.0.0/1 of a VPN: counts only when there is no other
+    six: list[Route] = []
+    readable = False
+    try:
+        with (proc / "net" / "route").open(errors="replace") as f:
+            next(f, None)
+            for row in f:
+                with suppress(ValueError):
+                    if found := _ipv4_route(row.split()):
+                        (whole if found[0] else halves).append(found[1])
+        readable = True
+    except OSError:
+        pass
+    try:
+        with (proc / "net" / "ipv6_route").open(errors="replace") as f:
+            for row in f:
+                with suppress(ValueError):
+                    if route := _ipv6_route(row.split()):
+                        six.append(route)
+        readable = True
+    except OSError:
+        pass
+    if not readable:
+        return None
+    return sorted(dict.fromkeys([*(whole or halves), *six]), key=lambda r: (r.family, r.metric))

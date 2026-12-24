@@ -488,7 +488,7 @@ sudo docker compose restart monaitoring</pre>
           <h4 id="container-about">What the compose file does</h4>
           <ul>
             <li>monaitoring runs with <b>host networking</b>, so that DNS checks use the host's resolver and probes reach services on <code>127.0.0.1</code>. Its file system is read-only, it runs as a normal user and has no capabilities. The database is in the <code>/data</code> volume, so you set no state folder.</li>
-            <li>It reads the log from <code>/var/log</code> and <code>/run/log</code>, mounted read-only. These folders exist on every system, also where the log is kept only in memory (RHEL and its clones, Raspberry Pi OS), and no folder is made on the host. Files in <code>/var/log</code> that only root may read stay closed. The history of <code>apt</code> and <code>dnf</code> in there is used to say what changed.</li>
+            <li>It reads the log from <code>/var/log</code> and <code>/run/log</code>, mounted read-only. These folders exist on every system, also where the log is kept only in memory (RHEL and its clones, Raspberry Pi OS), and no folder is made on the host. Files in <code>/var/log</code> that only root may read stay closed. The package history in there says <a href="#changes">what was changed</a>. It works for Debian, Ubuntu, Arch, Fedora, RHEL, Alma and Rocky. It does not work for openSUSE and SLES: only root may read their history, and the image has no <code>rpm</code>. apt and zypp write the local time without a time zone, and the container runs on UTC, so on a computer in another time zone their times are off by the difference.</li>
             <li>It talks to systemd through <code>/run/dbus</code>. The D-Bus of Debian, Ubuntu and Raspberry Pi OS refuses a user number that the computer does not know, so step 3 creates the user <code>monaitoring-container</code> with the number of the image's user, 9130. Other systems do not need it, and it does no harm there. To remove it: <code>sudo userdel monaitoring-container</code>.</li>
             <li>Two protections of the system are switched off for it, because it could not do its work with them: <code>label=disable</code> (SELinux on Fedora and RHEL; also for the socket proxy) and <code>apparmor=unconfined</code> (AppArmor on Ubuntu and Debian, which forbids D-Bus in Docker containers). Nothing on the host is relabelled.</li>
             <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>. With no <code>config.yaml</code> in it, monaitoring runs with its defaults (it sends nothing) and the overview page says so. A file with a mistake is an error. If Docker made the folder, it belongs to root: use <code>sudo</code> to put the file there. After a change run <code>sudo docker compose restart monaitoring</code>.</li>
@@ -1172,7 +1172,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>resources</code></td><td>a disk over 90 %, or one that does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), memory over 95 %, a GPU over 85 °C, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again (OOM: after 30 min)</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
-              <tr><td><code>network</code></td><td>no default route, or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
+              <tr><td><code>network</code></td><td>no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count), or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
             </tbody>
           </table></div>
           <ul>
@@ -1353,7 +1353,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h2 id="ai">AI diagnosis</h2>
           <p>With <code>models.default</code> set, every new incident gets a diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
           <ul>
-            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network, resources, NixOS switches in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the bundle exactly as the model saw it.</li>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the bundle exactly as the model saw it.</li>
             <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
             <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
             <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s, at most a day) for the diagnosis and carries it. If the model fails, the plain alert goes out at once; if it is slow, after the wait. News about the incident (it recovers, gets worse or comes back) also sends the plain alert at once, so order is kept. Seeing the same failure again does not. What joins the incident during the wait is named in the alert.</li>
@@ -1362,6 +1362,28 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Tier 2</b> (<code>models.escalation</code>, off by default) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
             <li><b>Follow-up chat.</b> Ask questions on the incident page; the answers use the same evidence and the tools of the tier that diagnosed.</li>
             <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="#nixos-repo">linked NixOS repository</a>, either tier may open a pull request for you to review.</li>
+          </ul>
+
+          <h3 id="changes">What was changed</h3>
+          <p>The AI is told which packages were installed, updated or removed, and when NixOS was switched, in the last 24 hours. Each update is one line, with the old and the new version where the system records them. A big update names the first 40 packages with versions, then only names, and ends with "and N more". Times are local, with the offset.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>System</th><th>Where the history comes from</th><th>What is missing</th></tr></thead>
+            <tbody>
+              <tr><td>Debian, Ubuntu</td><td><code>/var/log/apt/history.log</code></td><td></td></tr>
+              <tr><td>Arch</td><td><code>/var/log/pacman.log</code></td><td></td></tr>
+              <tr><td>RHEL 8 and 9, Alma, Rocky (dnf 4)</td><td><code>/var/log/dnf.rpm.log</code></td><td></td></tr>
+              <tr><td>Fedora (dnf 5)</td><td><code>/var/log/dnf5.log</code></td><td></td></tr>
+              <tr><td>openSUSE, SLES, run as root</td><td><code>/var/log/zypp/history</code></td><td>The old version, if the history does not have the earlier installation.</td></tr>
+              <tr><td>openSUSE, SLES, as a normal service</td><td>the RPM database (<code>rpm -qa</code>), as only root may read the zypp history</td><td>Removed packages and old versions.</td></tr>
+              <tr><td>NixOS</td><td>the system generations in <code>/nix/var/nix/profiles</code></td><td>Which packages changed.</td></tr>
+              <tr><td>Silverblue, CoreOS, Bazzite (rpm-ostree)</td><td>not read yet</td><td>Updates of the system.</td></tr>
+              <tr><td>Snap, Flatpak</td><td>not read yet</td><td>Their updates.</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li>The RPM database is only asked when none of the dnf or zypp files can be read. monaitoring waits at most 10 s for it.</li>
+            <li>Rotated files (for example <code>history.log.1.gz</code>) are read when they were written to in the time window: at most 3 per log, plain, <code>.gz</code> or <code>.xz</code>. A broken file is skipped. At most 16 MB of one file are read (unpacked); if that is not enough, the evidence says so.</li>
+            <li>An empty list is never shown. The evidence says which case it is: no updates (and where monaitoring looked), a history that cannot be read (and why), or a system with no history that monaitoring can read.</li>
           </ul>
 
           <h3 id="tools">Read-only tools</h3>
@@ -1375,7 +1397,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only hosts monaitoring already probes, or loopback; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
               <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies.</td></tr>
               <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>
-              <tr><td><code>recent_changes</code></td><td>Recorded system changes: NixOS generation switches and package manager history (up to 7 days).</td></tr>
+              <tr><td><code>recent_changes</code></td><td><a href="#changes">What was changed</a>: NixOS generation switches and package history (up to 7 days).</td></tr>
               <tr><td><code>resource_snapshot</code></td><td>Current CPU, load, memory, disk and GPU usage.</td></tr>
             </tbody>
           </table></div>

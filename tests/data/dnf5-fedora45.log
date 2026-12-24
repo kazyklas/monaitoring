@@ -1,0 +1,38 @@
+2026-12-24T08:58:43+0000 [2] INFO --- DNF5 launched with arguments: "dnf5 -y install less nano" ---
+2026-12-24T08:59:04+0000 [2] INFO RPM callback verify start, total 11
+2026-12-24T08:59:04+0000 [2] INFO RPM callback verify start, total 11
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "expat-0:2.11.0-1.fc45.x86_64" amount 383748 total 383748
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "python-pip-wheel-0:26.1.2-5.fc45.noarch" amount 1306972 total 1306972
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "mpdecimal-0:4.0.1-4.fc45.x86_64" amount 228056 total 228056
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "python3-libs-0:3.15.3-1.fc45.x86_64" amount 51133252 total 51133252
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "python3-0:3.15.3-1.fc45.x86_64" amount 31168 total 31168
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "python3-html2text-0:2025.4.15-8.fc45.noarch" amount 306392 total 306392
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "python-unversioned-command-0:3.15.3-1.fc45.noarch" amount 424 total 424
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "7zip-0:26.06-1.fc45.x86_64" amount 3502528 total 3502528
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "unzip-0:6.0-71.fc45.x86_64" amount 456036 total 456036
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install start "less-0:710-2.fc45.x86_64" total 503820
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "less-0:710-2.fc45.x86_64" amount 503820 total 503820
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install start "nano-0:9.2-1.fc45.x86_64" total 3025920
+2026-12-24T08:59:04+0000 [2] INFO RPM callback install stop "nano-0:9.2-1.fc45.x86_64" amount 3025920 total 3025920
+2026-12-24T08:59:04+0000 [2] INFO DNF5 finished
+2026-12-24T08:59:04+0000 [31] INFO --- DNF5 launched with arguments: "dnf5 -y downgrade less" ---
+2026-12-24T08:59:06+0000 [31] INFO RPM callback verify start, total 1
+2026-12-24T08:59:06+0000 [31] INFO RPM callback verify start, total 1
+2026-12-24T08:59:06+0000 [31] INFO RPM callback install start "less-0:704-4.fc45.x86_64" total 498960
+2026-12-24T08:59:06+0000 [31] INFO RPM callback install stop "less-0:704-4.fc45.x86_64" amount 498960 total 498960
+2026-12-24T08:59:06+0000 [31] INFO RPM callback uninstall stop "less-0:710-2.fc45.x86_64" amount 23 total 23
+2026-12-24T08:59:06+0000 [31] INFO DNF5 finished
+2026-12-24T08:59:06+0000 [42] INFO --- DNF5 launched with arguments: "dnf5 -y downgrade nano" ---
+2026-12-24T08:59:06+0000 [42] WARNING The lowest available version of the "nano.x86_64" package is already installed, cannot downgrade it.
+2026-12-24T08:59:06+0000 [46] INFO --- DNF5 launched with arguments: "dnf5 -y reinstall tree less" ---
+2026-12-24T08:59:06+0000 [46] ERROR Packages for argument 'tree' available, but not installed.
+2026-12-24T08:59:06+0000 [49] INFO --- DNF5 launched with arguments: "dnf5 -y upgrade" ---
+2026-12-24T08:59:08+0000 [49] INFO RPM callback verify start, total 1
+2026-12-24T08:59:08+0000 [49] INFO RPM callback verify start, total 1
+2026-12-24T08:59:08+0000 [49] INFO RPM callback install start "less-0:710-2.fc45.x86_64" total 503820
+2026-12-24T08:59:08+0000 [49] INFO RPM callback install stop "less-0:710-2.fc45.x86_64" amount 503820 total 503820
+2026-12-24T08:59:08+0000 [49] INFO RPM callback uninstall stop "less-0:704-4.fc45.x86_64" amount 26 total 26
+2026-12-24T08:59:08+0000 [49] INFO DNF5 finished
+2026-12-24T08:59:08+0000 [60] INFO --- DNF5 launched with arguments: "dnf5 -y remove nano" ---
+2026-12-24T08:59:08+0000 [60] INFO RPM callback uninstall stop "nano-0:9.2-1.fc45.x86_64" amount 107 total 107
+2026-12-24T08:59:08+0000 [60] INFO DNF5 finished

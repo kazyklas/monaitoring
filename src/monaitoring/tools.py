@@ -526,8 +526,8 @@ class ToolBox:
 
     async def _t_recent_changes(self, args: dict[str, Any]) -> str:
         hours = self._int(args, "hours", 24, 1, 168)
-        lines = recent_changes(utcnow() - timedelta(hours=hours), self.nix_profiles)
-        return "\n".join(lines[-200:]) or f"(no recorded changes in {hours} h)"
+        found = await recent_changes(utcnow() - timedelta(hours=hours), self.nix_profiles)
+        return found.text(hours, 200)
 
     async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:
         return format_vitals(await self.vitals.read())

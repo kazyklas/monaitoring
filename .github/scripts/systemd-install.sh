@@ -80,6 +80,8 @@ RUN if command -v apt-get >/dev/null; then \\
       dnf install -y systemd dbus sudo util-linux shadow-utils python3 && \\
       { command -v curl >/dev/null || dnf install -y curl; }; \\
     fi
+# An update of its own, which monaitoring has to find further down.
+RUN if command -v apt-get >/dev/null; then apt-get install -y tree; else dnf install -y tree; fi
 RUN useradd --create-home --shell /bin/bash tester && \\
     echo 'tester ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/tester && chmod 0440 /etc/sudoers.d/tester
 CMD ["/sbin/init"]
@@ -169,6 +171,39 @@ grep -qx 'no channel to test: notify is empty' <<<"$output" || die "no line abou
 grep -qx 'config ok' <<<"$output" || die "check-config --send-test did not say 'config ok'"
 step="checking the process"
 check_process
+
+# The updates of this system as the AI gets them: from the real log, and as if that could
+# not be read (then from the RPM database), by the service's user, inside the unit's limits.
+step="the updates of the system"
+cat >"$work/updates.py" <<'PY'
+import asyncio, os, pathlib
+from datetime import UTC, datetime, timedelta
+
+from monaitoring import host
+
+text = ""
+for title, logs in (("logs", None), ("without logs", {})):
+    found = asyncio.run(host.recent_changes(datetime.now(UTC) - timedelta(hours=24), logs=logs))
+    text += f"--- {title}, uid {os.getuid()}: looked at {found.looked}\n{found.text(24, 50)}\n"
+pathlib.Path(os.environ["STATE_DIRECTORY"], "updates.txt").write_text(text)
+PY
+chmod a+r "$work/updates.py"
+"${podman[@]}" cp "$work/updates.py" "$name:/opt/monaitoring/updates.py"
+extra=/etc/systemd/system/monaitoring.service.d
+inside mkdir -p "$extra" # the guide above has a file of its own in there
+inside sh -c "printf '[Service]\nExecStartPost=%s -I /opt/monaitoring/updates.py\n' \
+  /opt/monaitoring/tool/monaitoring/bin/python >$extra/ci.conf"
+inside systemctl daemon-reload
+inside systemctl restart monaitoring
+updates=$(inside cat /var/lib/monaitoring/updates.txt)
+echo "$updates"
+inside rm "$extra/ci.conf" /opt/monaitoring/updates.py /var/lib/monaitoring/updates.txt
+inside systemctl daemon-reload
+expected=1
+if inside sh -c 'command -v rpm' >/dev/null; then expected=2; fi
+[ "$(grep -cE 'installed (or updated )?tree ' <<<"$updates")" -ge "$expected" ] ||
+  die "the installed package is not in the list of updates"
+grep -q ", uid $(inside id -u monaitoring):" <<<"$updates" || die "not read as the service's user"
 
 run hook
 # What a user expects from the hook: a unit fails, monaitoring is told and opens an incident.
