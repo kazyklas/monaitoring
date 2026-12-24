@@ -515,6 +515,7 @@ class Outbox:
         # By notifier: the list of open problems as it was last tried (after it got through:
         # in the form that was accepted), and the incidents it listed.
         self._listed: dict[str, tuple[OutboxRow, list[int]]] = {}
+        self._closing = False  # monaitoring is stopping: begin no message
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -876,6 +877,8 @@ class Outbox:
             # succeeds exposes the next one, a row that fails moves into the future or is
             # closed.
             for _ in range(200):
+                if self._closing:
+                    break
                 now = clock()
                 since = None
                 if state.resting(now):
@@ -889,6 +892,8 @@ class Outbox:
                     break
                 blocked = False
                 for row in rows:
+                    if self._closing:
+                        break
                     # A long queue for a slow service is work, not a loop that stopped.
                     if self.metrics is not None:
                         self.metrics.loop_alive("outbox", name)
@@ -955,6 +960,27 @@ class Outbox:
             if state.resting(clock()):
                 self._expire(state, clock())
         return sent
+
+    async def close(self, wait_s: float) -> None:
+        """For the stop of the program: no message is begun from now on, and those on their
+        way get up to `wait_s` to finish and to be written down. What takes longer stays
+        waiting and is sent after the next start (better twice than never)."""
+        self._closing = True
+        # A pass holds its channel's lock, and the only thing it waits for in there is a
+        # send. So a held lock is a message on its way, and a free one has written it down.
+        busy = {name: s.lock for name, s in self._channels.items() if s.lock.locked()}
+        try:
+            async with asyncio.timeout(wait_s):
+                for lock in busy.values():
+                    async with lock:
+                        pass
+        except TimeoutError:
+            log.warning(
+                "a message was still on its way via %s after %g s; it stays waiting and is "
+                "sent after the next start, so it may arrive twice; there is nothing to do",
+                ", ".join(sorted(name for name, lock in busy.items() if lock.locked())),
+                wait_s,
+            )
 
     def _count_refusal(self, row_id: int) -> None:
         # Rows that were replaced or expired leave their count behind, so the oldest goes.
