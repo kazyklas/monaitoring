@@ -1072,7 +1072,12 @@ class _Section:
         return "\n".join([*([self.head] if self.head else []), *body])
 
     def trimmed(self, room: int) -> str:
-        """At most `room` characters."""
+        """At most `room` characters; all of it when that is enough."""
+        # `_share()` gives a short section exactly what it needs. The counts below add a line
+        # break for every line, also for the last one, and would leave out lines that fit.
+        full = self.full()
+        if len(full) <= room:
+            return full
         most = max(0, room)
         head = self.head[: most // 2]
         room -= len(head) + 1 if head else 0
