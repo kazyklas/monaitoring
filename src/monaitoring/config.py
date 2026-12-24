@@ -32,6 +32,7 @@ from pydantic import (
 
 from . import config_errors
 from .config_errors import ConfigError, unknown_keys
+from .files import read_secret_file
 from .models import Severity
 from .short_forms import Words, written_out
 
@@ -478,7 +479,7 @@ _PLACEHOLDER_DOMAINS = ("example.org", "example.com")
 MIN_NTFY_SH_TOPIC = 16  # `monaitoring gen-token --topic` makes one this long
 
 
-def _is_placeholder(url: str) -> bool:
+def is_placeholder(url: str) -> bool:
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").rstrip(".")
@@ -492,12 +493,29 @@ def _is_placeholder(url: str) -> bool:
     return bool(names & (_PLACEHOLDERS | _PUBLIC_PLACEHOLDERS if public else _PLACEHOLDERS))
 
 
+SHORT_TOPIC = (
+    f"an ntfy.sh topic is shorter than {MIN_NTFY_SH_TOPIC} characters: others can guess "
+    "it and read your alerts; `monaitoring gen-token --topic` makes a safe one"
+)
+
+
+def short_topic(channel: str, url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return False  # a broken address fails at send time
+    topic = parts.path.strip("/").rpartition("/")[2]
+    # No topic at all is an error, which references.py reports.
+    return channel == "ntfy" and host == "ntfy.sh" and 0 < len(topic) < MIN_NTFY_SH_TOPIC
+
+
 def _read_secret(value: str | None, path: Path | None) -> str | None:
     """`*_file` wins over the inline value; read on every send, so rotation needs no restart."""
     if path is not None:
         try:
-            return path.read_text().strip() or None
-        except OSError:
+            return read_secret_file(path) or None
+        except (OSError, UnicodeError):
             return None
     return value
 
@@ -612,7 +630,7 @@ class NotifierConfig(_Section):
         if self.smtp_host is not None:
             urls.append(f"smtp://{self.smtp_host}")
         for url in urls:
-            if not _is_placeholder(url):
+            if not is_placeholder(url):
                 continue
             if self.type == "ntfy" or url.startswith(("ntfy://", "ntfys://")):
                 raise ValueError("this is the address from the example, put your own topic here")
@@ -621,26 +639,11 @@ class NotifierConfig(_Section):
 
     @model_validator(mode="after")
     def _warn_about_url(self) -> NotifierConfig:
-        """Warnings, not errors: a `url_file` may be filled in later, and existing setups with
-        a short topic must keep starting. Neither message names the address (it is a secret)."""
-        url = self.secret_url()
-        if url is None:
-            return self
-        if _is_placeholder(url):  # only from url_file: inline ones were refused above
-            log.warning("config: a url_file still holds the address from an example")
-            return self
-        try:
-            parts = urlsplit(url)
-            host = parts.hostname
-        except ValueError:
-            return self  # a broken url_file fails at send time, not at start
-        topic = parts.path.strip("/").rpartition("/")[2]
-        if self.type == "ntfy" and host == "ntfy.sh" and len(topic) < MIN_NTFY_SH_TOPIC:
-            log.warning(
-                "config: an ntfy.sh topic is shorter than %d characters: others can guess "
-                "it and read your alerts; `monaitoring gen-token --topic` makes a safe one",
-                MIN_NTFY_SH_TOPIC,
-            )
+        """A warning, not an error: existing setups with a short topic must keep starting. The
+        address is not named (it is a secret). Loading opens no file that the config names:
+        what a `url_file` holds is looked at by references.py, which it wins over `url`."""
+        if self.url_file is None and self.url is not None and short_topic(self.type, str(self.url)):
+            log.warning("config: %s", SHORT_TOPIC)
         return self
 
     def secret_token(self) -> str | None:
@@ -1023,8 +1026,8 @@ class MetricsConfig(_Section):
         if self.token_file is None:
             return None
         try:
-            return self.token_file.read_text().strip()
-        except OSError:
+            return read_secret_file(self.token_file)
+        except (OSError, UnicodeError):
             return ""
 
 
@@ -1237,9 +1240,17 @@ def load_server_address(path: Path) -> ServerAddress:
         ) from None
 
 
-def load_config(path: Path | None) -> Config:
+def load_config(path: Path | None, *, check_rights: bool = True) -> Config:
+    return load_config_document(path, check_rights=check_rights)[0]
+
+
+def load_config_document(
+    path: Path | None, *, check_rights: bool = True
+) -> tuple[Config, config_errors.Document | None]:
+    """The config and the file as it was parsed, for the lines. Read once: a config that
+    comes from a pipe cannot be read a second time."""
     if path is None:
-        return Config()
+        return Config(), None
     document = config_errors.load_document(path, Config, config_errors.read_text(path))
     data = document.data
     try:
@@ -1247,10 +1258,11 @@ def load_config(path: Path | None) -> Config:
     except OSError:  # gone since it was read
         mode = 0
     secrets = ("apps", "notify", "heartbeat")
-    if isinstance(data, dict) and any(data.get(k) for k in secrets) and mode & 0o007:
+    holds = isinstance(data, dict) and any(data.get(k) for k in secrets)
+    if check_rights and holds and mode & 0o007:
         log.warning(
             "config %s is readable by other users but holds secrets (app tokens, notifier "
             "URLs); run: chmod 0640 and give the service's group read access",
             path,
         )
-    return _parse(data, document)
+    return _parse(data, document), document

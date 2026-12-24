@@ -16,6 +16,7 @@ from monaitoring.config import (
 )
 from monaitoring.hosts import HostMiddleware
 from monaitoring.notifier_ids import notifier_names
+from monaitoring.references import check_references
 
 DESIGN_DOC_MINIMAL = """
 models:
@@ -588,17 +589,19 @@ def test_an_app_token_from_the_docs_is_refused(token: str) -> None:
     assert token not in str(exc.value)
 
 
-def test_a_url_file_with_an_example_address_warns_but_starts(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def said_about(entry: dict[str, str]) -> str:
+    """What the check of the config says; loading itself opens no `url_file`."""
+    config = parse_config({"notify": [entry]})
+    return " ".join(p.text for p in check_references(config) if p.level == "warning")
+
+
+def test_a_url_file_with_an_example_address_warns_but_starts(tmp_path: Path) -> None:
     url_file = tmp_path / "url"
     for kind, url in (("ntfy", "https://ntfy.sh/your-topic"), ("slack", "https://example.org/x")):
         url_file.write_text(url + "\n")
-        caplog.clear()
-        with caplog.at_level(logging.WARNING):
-            parse_config({"notify": [{"type": kind, "url_file": str(url_file)}]})
-        assert "still holds the address from an example" in caplog.text
-        assert url not in caplog.text and "shorter than" not in caplog.text
+        said = said_about({"type": kind, "url_file": str(url_file)})
+        assert "still holds the address from an example" in said
+        assert url not in said and "shorter than" not in said
 
 
 def test_a_short_ntfy_sh_topic_warns_without_naming_it(
@@ -606,11 +609,11 @@ def test_a_short_ntfy_sh_topic_warns_without_naming_it(
 ) -> None:
     url_file = tmp_path / "url"
     url_file.write_text("https://ntfy.sh/homelab\n")
-    for entry in ({"url": "https://ntfy.sh/homelab"}, {"url_file": str(url_file)}):
-        caplog.clear()
-        with caplog.at_level(logging.WARNING):
-            parse_config({"notify": [{"type": "ntfy", **entry}]})
-        assert "others can guess it" in caplog.text and "homelab" not in caplog.text
+    said = said_about({"type": "ntfy", "url_file": str(url_file)})
+    assert "others can guess it" in said and "homelab" not in said
+    with caplog.at_level(logging.WARNING):
+        parse_config({"notify": [{"type": "ntfy", "url": "https://ntfy.sh/homelab"}]})
+    assert "others can guess it" in caplog.text and "homelab" not in caplog.text
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         parse_config(

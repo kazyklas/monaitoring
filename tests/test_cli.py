@@ -338,7 +338,7 @@ def test_check_config_says_what_a_redact_file_removes(
         "not removed, shorter than 6 characters: PORT"
     ) in out
     assert "not-a-real-value" not in out + err
-    assert "cannot be read" in err
+    assert "redact.files[1]" in err and "does not exist" in err
 
 
 # -- the container image starts without a config --------------------------------------------

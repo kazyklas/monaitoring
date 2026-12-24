@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import NixosConfig
+from .files import read_secret_file
 from .forges import ForgeApi, ForgeError, PullRequest, forge_for
 from .models import utcnow
 from .tools import ToolError
@@ -126,8 +127,8 @@ class NixosRepo:
         if self.cfg.token_file is None:
             return None
         try:
-            return self.cfg.token_file.read_text().strip() or None
-        except OSError as exc:
+            return read_secret_file(self.cfg.token_file) or None
+        except (OSError, UnicodeError) as exc:
             raise RepoError(f"cannot read token_file ({type(exc).__name__})") from None
 
     def _scrub(self, text: str, token: str | None) -> str:

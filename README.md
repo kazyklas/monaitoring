@@ -49,6 +49,9 @@ services.monaitoring.enable = true;                                 # sends noth
 # services.monaitoring.settings.notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
 ```
 
+After the switch, send a real test message under **Settings** in the dashboard, or with
+[`check-config --send-test`](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#check).
+
 **Container** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-container))
 
 ```sh
@@ -57,6 +60,8 @@ mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
 echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" > .env
 sudo systemd-sysusers --inline 'u monaitoring-container 9130'
 sudo docker compose up -d    # Podman needs two more settings: see the docs
+# send a real test message; it also finds missing files
+sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml
 ```
 
 **Python package and systemd** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-systemd))
@@ -71,11 +76,12 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitor
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
 # install the units from packaging/systemd and /etc/monaitoring/config.yaml (see the docs),
 # then edit the config before you start the service
-sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml
 sudo systemctl enable --now monaitoring
+# last: check the files with the service's rights and send a real test message
+sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml
 ```
 
-Then open <http://127.0.0.1:9130> and send a test message under **Settings**.
+Then open <http://127.0.0.1:9130>.
 
 ## Minimal config
 

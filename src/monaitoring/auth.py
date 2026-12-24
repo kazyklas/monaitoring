@@ -25,6 +25,7 @@ from pathlib import Path
 from fastapi import HTTPException, Request
 
 from .config import AuthConfig
+from .files import read_secret_file
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ def load_or_create_token(path: Path) -> str:
             raise IsADirectoryError(errno.EISDIR, "it is a folder, not a file", str(path))
         if not stat.S_ISREG(mode):  # reading a pipe would wait for ever
             raise OSError(errno.EINVAL, "it is not a regular file", str(path))
-        token = path.read_text().strip()
+        token = read_secret_file(path)
         if token:
             return token
     except FileNotFoundError:

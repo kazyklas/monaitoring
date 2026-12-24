@@ -45,6 +45,7 @@ import httpx
 from . import model_errors
 from .config import ProviderConfig, ServerConfig
 from .fetch import INCOMPLETE, fetch
+from .files import read_secret_file
 from .notifiers.base import parse_retry_after
 from .redact import Redactor
 from .tools import ToolSession
@@ -94,8 +95,8 @@ def _read_key(cfg: ProviderConfig) -> str | None:
             raise ProviderError(f"environment variable {cfg.api_key_env} is not set")
         return key
     try:
-        return cfg.api_key_file.read_text().strip() or None
-    except OSError as exc:
+        return read_secret_file(cfg.api_key_file) or None
+    except (OSError, UnicodeError) as exc:
         raise ProviderError(f"cannot read api_key_file ({type(exc).__name__})") from None
 
 
@@ -626,7 +627,7 @@ def _write_private(path: Path, data: bytes) -> None:
 
 SEED_MAX_BYTES = 64 * 1024  # a login is about 0.5 KiB; anything far bigger is not one
 # systemd hands credentials over under this path; they may be links into its own store.
-_SYSTEMD_CREDENTIALS = "/run/credentials/"
+SYSTEMD_CREDENTIALS = "/run/credentials/"
 
 
 def _read_seed(seed: Path) -> bytes:
@@ -636,8 +637,8 @@ def _read_seed(seed: Path) -> bytes:
     def refuse(why: str) -> ProviderError:
         return ProviderError(f"claude-code: credentials_seed_file {why}")
 
-    flags = os.O_RDONLY
-    if not str(seed).startswith(_SYSTEMD_CREDENTIALS):
+    flags = os.O_RDONLY | os.O_NONBLOCK  # a pipe must not be waited for
+    if not str(seed).startswith(SYSTEMD_CREDENTIALS):
         flags |= os.O_NOFOLLOW
     try:
         fd = os.open(seed, flags)

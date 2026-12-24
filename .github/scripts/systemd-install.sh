@@ -162,8 +162,11 @@ run service
 step="waiting for the service"
 healthy
 run test
-echo # curl ends its answer without a line break
-[ "$output" = "[]" ] || die "the test message did not answer []"
+# Run as root, so this also shows that check-config can give up root on a real system.
+grep -qx 'checking the files with the rights of the user monaitoring' <<<"$output" ||
+  die "check-config did not check as the service's user"
+grep -qx 'no channel to test: notify is empty' <<<"$output" || die "no line about the test message"
+grep -qx 'config ok' <<<"$output" || die "check-config --send-test did not say 'config ok'"
 step="checking the process"
 check_process
 

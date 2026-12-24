@@ -47,6 +47,7 @@ from .notifier_ids import notifier_names
 from .notifiers import Message, render
 from .providers import McpSessions
 from .redact import Redactor
+from .references import Problem
 from .selfwatch import Selfwatch
 from .settle import SettleStatus
 from .store import Store
@@ -590,6 +591,11 @@ class _Settle:
         return SettleStatus(enabled=True, active=False, demo=True)
 
 
+class _References:
+    async def current(self) -> list[Problem]:
+        return []  # all files that a config can name are there
+
+
 # -- the monitor ---------------------------------------------------------------------------
 
 
@@ -1008,6 +1014,7 @@ def create_demo_app(
         store = DemoStore()
         monitor = DemoMonitor(config(server), store, at)
         app.state.monitor = monitor
+        app.state.references = _References()
         tasks: list[asyncio.Task[None]] = []
         if at is None:
             tasks = [

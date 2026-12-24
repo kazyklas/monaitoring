@@ -112,9 +112,23 @@ let
   # that into the assertion below, with a message that says what to do.
   claudeEvaluates = cfg.claudePackage != null && (builtins.tryEval cfg.claudePackage.outPath).success;
 
-  generated = yaml.generate "monaitoring.yaml" (
+  unchecked = yaml.generate "monaitoring.yaml" (
     lib.recursiveUpdate (lib.recursiveUpdate { server.state_dir = stateDir; } repoSettings) settings
   );
+  # A config that cannot be loaded never reaches the computer: exit code 2. With 1 it loads,
+  # so monaitoring starts and the build goes on; the lines say what cannot work. --no-files:
+  # the secrets are not there while the system is built. Left out when the computer that
+  # builds cannot run programs of the one the system is for.
+  generated =
+    if pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform then
+      pkgs.runCommand "monaitoring.yaml" { } ''
+        rc=0
+        ${exe} check-config --no-files ${unchecked} || rc=$?
+        if [ "$rc" -gt 1 ]; then exit "$rc"; fi
+        cp ${unchecked} $out
+      ''
+    else
+      unchecked;
   # Whose login claudeCredentialsFile is: set, or derived from /home/<user>/... or /root/...
   claudeOwner =
     let
@@ -226,7 +240,9 @@ in
         }
       '';
       description = ''
-        monaitoring configuration (see examples/monaitoring.yaml). Written to the Nix store,
+        monaitoring configuration (see examples/monaitoring.yaml). It is checked while the
+        system is built (`check-config --no-files`): a mistake that would keep monaitoring
+        from loading it fails the build, anything else is only printed. Written to the Nix store,
         which is world-readable: keep secrets out (use `token_file`, `url_file`,
         `api_key_file`, `api_key_env` with `environmentFile`, or `configFile`).
         `server.state_dir` is fixed to ${stateDir}.

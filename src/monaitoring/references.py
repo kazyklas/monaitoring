@@ -1,0 +1,778 @@
+"""What the config names outside itself: files, folders, programs and optional packages.
+
+A config can be well written and still not able to send a single message. `check_references`
+finds that: `check-config` prints it, `run` logs it once and Settings shows it until it is
+fixed. It only looks: it writes nothing, sends nothing and asks no server.
+
+A problem's `text` never holds a value of the config, so the dashboard can show it. The path
+is kept apart, for the terminal and the log. The content of a file is never printed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import grp
+import importlib.util
+import logging
+import os
+import pwd
+import shutil
+import stat
+import threading
+import time
+from collections.abc import Collection
+from concurrent.futures import Future
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import unquote, urlsplit
+
+from pydantic import HttpUrl, TypeAdapter, ValidationError
+
+from .config import (
+    SHORT_TOPIC,
+    Config,
+    ConfigError,
+    NotifierConfig,
+    ProviderConfig,
+    chosen_by_environment,
+    is_placeholder,
+    short_topic,
+)
+from .config_errors import Document, _user
+from .files import MAX_SECRET_BYTES
+from .models import Severity
+from .providers import SEED_MAX_BYTES, SYSTEMD_CREDENTIALS
+from .redact import MAX_FILE_BYTES
+
+log = logging.getLogger(__name__)
+
+Level = Literal["error", "warning", "hint"]
+_ORDER = {"error": 0, "warning": 1, "hint": 2}
+SERVICE_USER = "monaitoring"  # packaging/systemd, the NixOS module, the image
+SERVICE_GROUPS = ("systemd-journal",)  # `SupplementaryGroups=` of the unit
+AGAIN_S = 10.0  # Settings looks at the files again after this long
+WAIT_S = 1.0  # and waits this long for the answer; a hung disk must not hang the page
+_HEAD = MAX_SECRET_BYTES  # of a file is read, to see that it is text
+NO_TOPIC = (
+    "the ntfy address has no topic; put the name of your topic at its end "
+    "(`monaitoring gen-token --topic` makes a safe one)."
+)
+
+_NOTIFIER_KEYS_UNUSED = {
+    "url_file": {"apprise", "email", "pushover"},
+    "token_file": {"apprise", "email", "webhook", "slack", "discord", "teams", "splunk_oncall"},
+}
+_NOTIFIER_KEYS_ONLY = {"user_key_file": "pushover", "password_file": "email"}
+
+
+@dataclass(frozen=True)
+class Problem:
+    level: Level
+    key: str  # `notify[0].url_file`
+    text: str  # what is wrong and what to do; never a value from the config
+    path: str = ""  # the file, folder or program; for the terminal and the log only
+    line: int | None = None  # in the config file
+    loc: tuple[str | int, ...] = ()
+
+    def shown(self, config_file: Path | None) -> str:
+        """For the terminal and the log: with the place in the file and the path."""
+        if self.level == "hint":
+            return self.text
+        where = [str(config_file)] if config_file else []
+        if self.line is not None:
+            where.append(f"line {self.line}")
+        where.append(self.key)
+        what = f"{self.path}: {self.text}" if self.path else self.text
+        return f"{', '.join(where)}: {what}"
+
+
+# -- looking at files -----------------------------------------------------------------------
+
+State = Literal["ok", "missing", "folder", "special", "denied", "failed"]
+
+
+@dataclass
+class _Found:
+    state: State
+    size: int = 0
+    head: bytes = b""
+    why: str = ""
+
+
+def _look(path: Path, *, read: bool = True) -> _Found:
+    """What is at `path`. Only a regular file is opened: a pipe would wait for ever."""
+    try:
+        info = os.stat(path)
+        if stat.S_ISDIR(info.st_mode):
+            return _Found("folder")
+        if not stat.S_ISREG(info.st_mode):
+            return _Found("special")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            head = os.read(fd, _HEAD) if read else b""
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, NotADirectoryError):
+        return _Found("missing")
+    except PermissionError:
+        return _Found("denied")
+    except (OSError, ValueError) as exc:  # ValueError: a NUL character in the path
+        return _Found("failed", why=getattr(exc, "strerror", None) or type(exc).__name__)
+    return _Found("ok", info.st_size, head)
+
+
+def _is_text(head: bytes) -> bool:
+    try:  # not final: the cut may be in the middle of a character
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
+    except UnicodeError:
+        return False
+    return b"\0" not in head
+
+
+def _creatable(folder: Path) -> Literal["yes", "denied", "blocked"]:
+    """Whether a folder that is not there can be made."""
+    for above in folder.absolute().parents:
+        try:
+            mode = os.stat(above).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return "denied"
+        if not stat.S_ISDIR(mode):
+            return "blocked"
+        return "yes" if os.access(above, os.W_OK | os.X_OK) else "denied"
+    return "blocked"
+
+
+def _installed(module: str) -> bool:
+    try:
+        return importlib.util.find_spec(module) is not None
+    except ValueError:  # already imported in an odd way: it is there
+        return True
+
+
+def _address(text: str) -> bool:
+    """A full address, as the notifiers need it."""
+    if not text.startswith(("https://", "http://")) or any(c.isspace() for c in text):
+        return False
+    try:
+        TypeAdapter(HttpUrl).validate_python(text)
+        # pydantic reads `https:///x` as the host `x`; the notifiers do not.
+        return bool(urlsplit(text).hostname)
+    except (ValueError, ValidationError):
+        return False
+
+
+class _Check:
+    def __init__(self, config: Config, service: bool) -> None:
+        self.config = config
+        self.service = service  # run by the service itself, with its PATH
+        self.found: list[Problem] = []
+
+    def add(self, level: Level, loc: tuple[str | int, ...], text: str, path: object = "") -> None:
+        key = ""
+        for part in loc:
+            key += f"[{part}]" if isinstance(part, int) else f".{part}" if key else part
+        self.found.append(Problem(level, key, text, str(path), loc=loc))
+
+    # -- the kinds of things ----------------------------------------------------------------
+
+    def _relative(self, loc: tuple[str | int, ...], path: Path) -> None:
+        if not path.is_absolute():
+            self.add(
+                "warning",
+                loc,
+                "this is a relative path, so it depends on the folder monaitoring is started "
+                "in; write the full path.",
+                path,
+            )
+
+    def _denied(self, loc: tuple[str | int, ...], path: object, what: str = "read") -> None:
+        self.add(
+            "warning",
+            loc,
+            f"the user {_user()} may not {what} it; if monaitoring runs as this user, change "
+            "the owner or the rights of it and of the folders above it.",
+            path,
+        )
+
+    def file(
+        self, loc: tuple[str | int, ...], path: Path, *, empty: Level | None = "error"
+    ) -> _Found | None:
+        """A file that must be there, hold text and be readable. None when it is not so."""
+        self._relative(loc, path)
+        found = _look(path)
+        if found.state == "missing":
+            if str(path).startswith(SYSTEMD_CREDENTIALS) and not os.environ.get(
+                "CREDENTIALS_DIRECTORY"
+            ):
+                self.add(
+                    "warning",
+                    loc,
+                    "systemd hands this file only to the running service, so it cannot be "
+                    "checked here; look at Settings in the dashboard.",
+                    path,
+                )
+            else:
+                self.add(
+                    "error", loc, "this file does not exist; create it or correct the path.", path
+                )
+        elif found.state in ("folder", "special"):
+            what = "a folder" if found.state == "folder" else "a pipe or a device"
+            self.add("error", loc, f"this is {what}, not a file; write the path of a file.", path)
+        elif found.state == "denied":
+            self._denied(loc, path)
+        elif found.state == "failed":
+            self.add("error", loc, f"cannot read it ({found.why}); check the path.", path)
+        elif not found.head and empty is not None:
+            self.add(empty, loc, "this file is empty; write its content into it.", path)
+        else:
+            return found
+        return None
+
+    def text_file(self, loc: tuple[str | int, ...], path: Path) -> str | None:
+        """The content of a small text file, stripped. It is never shown."""
+        found = self.file(loc, path)
+        if found is None:
+            return None
+        if found.size > MAX_SECRET_BYTES:  # read_secret_file refuses it
+            self.add(
+                "error",
+                loc,
+                f"this is larger than {MAX_SECRET_BYTES // 1024} KiB, so it cannot be read; "
+                "correct the path.",
+                path,
+            )
+            return None
+        if not _is_text(found.head):
+            self.add("error", loc, "this is not a text file; check the path.", path)
+            return None
+        value = found.head.decode(errors="replace").strip()
+        if not value:
+            self.add("error", loc, "this file is empty; write its content into it.", path)
+            return None
+        return value
+
+    def folder(self, loc: tuple[str | int, ...], path: Path, missing: Level = "error") -> bool:
+        self._relative(loc, path)
+        found = _look(path, read=False)
+        if found.state == "folder":
+            if os.access(path, os.R_OK | os.X_OK):
+                return True
+            self._denied(loc, path)
+        elif found.state == "missing":
+            self.add(
+                missing, loc, "this folder does not exist; create it or correct the path.", path
+            )
+        elif found.state == "denied":
+            self._denied(loc, path)
+        elif found.state == "failed":
+            self.add("error", loc, f"cannot open it ({found.why}); check the path.", path)
+        else:
+            self.add("error", loc, "this is not a folder; write the path of a folder.", path)
+        return False
+
+    def own_folder(self, loc: tuple[str | int, ...], path: Path) -> None:
+        """A folder monaitoring writes into and creates when it is not there."""
+        found = _look(path, read=False)
+        if found.state == "folder":
+            if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+                self._denied(loc, path, "read and write")
+        elif found.state == "missing" and not os.path.islink(path):
+            can = _creatable(path)
+            if can == "denied":
+                self._denied(loc, path, "create")
+            elif can == "blocked":
+                self.add(
+                    "error",
+                    loc,
+                    "this folder cannot be created, because a file is in the way; correct the "
+                    "path.",
+                    path,
+                )
+        elif found.state == "denied":
+            self._denied(loc, path)
+        else:
+            self.add("error", loc, "this is not a folder; write the path of a folder.", path)
+
+    # -- the sections -----------------------------------------------------------------------
+
+    def server(self) -> None:
+        server = self.config.server
+        folder = server.state_dir
+        chosen = "state_dir" in server.model_fields_set or bool(chosen_by_environment())
+        # The default folder is made by systemd for the service: while it is not there
+        # nothing is wrong, and others than the service say nothing about it.
+        if chosen or (_user() == SERVICE_USER and os.path.exists(folder)):
+            loc = ("server", "state_dir")
+            self._relative(loc, folder)
+            self.own_folder(loc, folder)
+            database = folder / "monaitoring.db"
+            if os.path.exists(database) and not os.access(database, os.R_OK | os.W_OK):
+                self._denied(loc, database, "read and write")
+        if server.themes_dir is not None:
+            self.folder(("server", "themes_dir"), server.themes_dir)
+
+    def auth(self) -> None:
+        auth = self.config.auth
+        for field in type(auth).model_fields:
+            if not field.endswith("_file"):
+                continue
+            path: Path | None = getattr(auth, field)
+            unused = field.startswith("proxy_") and not auth.identity_header
+            if path is None or unused:
+                continue
+            loc = ("auth", field)
+            self._relative(loc, path)
+            found = _look(path)
+            if found.state == "missing":  # monaitoring writes it at its start
+                self.own_folder(loc, path.parent)
+            elif found.state in ("folder", "special"):
+                self.add("error", loc, "this is not a file; write the path of a file.", path)
+            elif found.state == "denied":
+                self._denied(loc, path)
+            elif found.state == "failed":
+                self.add("error", loc, f"cannot read it ({found.why}); check the path.", path)
+            elif not _is_text(found.head):
+                self.add("error", loc, "this is not a text file; check the path.", path)
+
+    def notifiers(self) -> None:
+        for i, entry in enumerate(self.config.notify):
+            self.notifier(i, entry)
+        if any(n.type == "apprise" for n in self.config.notify) and not _installed("apprise"):
+            i = next(i for i, n in enumerate(self.config.notify) if n.type == "apprise")
+            self.add(
+                "error",
+                ("notify", i, "type"),
+                "the package apprise is not installed; install monaitoring[apprise].",
+            )
+
+    def notifier(self, i: int, entry: NotifierConfig) -> None:
+        for field in type(entry).model_fields:
+            if not field.endswith("_file"):
+                continue
+            path: Path | None = getattr(entry, field)
+            if path is None:
+                continue
+            loc = ("notify", i, field)
+            only = _NOTIFIER_KEYS_ONLY.get(field)
+            if entry.type in _NOTIFIER_KEYS_UNUSED.get(field, ()) or only not in (None, entry.type):
+                self.add(
+                    "warning", loc, f"a `{entry.type}` channel does not use this; remove the line."
+                )
+                continue
+            value = self.text_file(loc, path)
+            if value is not None and field == "url_file":
+                if self.address(loc, path, value, ntfy=entry.type == "ntfy"):
+                    self.weak_address(loc, path, value, entry.type)
+
+    def weak_address(
+        self, loc: tuple[str | int, ...], path: Path, value: str, channel: str
+    ) -> None:
+        """What config.py says about an inline `url`, for the address in a file."""
+        if is_placeholder(value):
+            self.add(
+                "warning",
+                loc,
+                "this file still holds the address from an example; put your own into it.",
+                path,
+            )
+        elif short_topic(channel, value):
+            self.add("warning", loc, f"{SHORT_TOPIC}.", path)
+
+    def topics(self) -> None:
+        """An ntfy address without a topic, written in the config itself. An error here and
+        not at load: a config that started before must still start."""
+        for i, entry in enumerate(self.config.notify):
+            if entry.type == "ntfy" and entry.url_file is None and entry.url is not None:
+                if not (entry.url.path or "").strip("/"):
+                    self.add("error", ("notify", i, "url"), NO_TOPIC)
+
+    def address(
+        self, loc: tuple[str | int, ...], path: Path, value: str, *, ntfy: bool = False
+    ) -> bool:
+        """Whether the channel can send to it."""
+        if not _address(value):
+            self.add(
+                "error",
+                loc,
+                "this file must hold one full address that starts with https:// or http://, "
+                "and nothing else; correct it.",
+                path,
+            )
+        elif ntfy and not urlsplit(value).path.strip("/"):
+            self.add("error", loc, NO_TOPIC, path)
+        else:
+            return True
+        return False
+
+    def heartbeat(self) -> None:
+        heartbeat = self.config.heartbeat
+        for field in type(heartbeat).model_fields:
+            if field.endswith("_file") and (path := getattr(heartbeat, field)) is not None:
+                loc = ("heartbeat", field)
+                if (value := self.text_file(loc, path)) is not None:
+                    self.address(loc, path, value)
+
+    def models(self) -> None:
+        tiers = (("default", self.config.models.default),)
+        for tier, model in (*tiers, ("escalation", self.config.models.escalation)):
+            if model is None:
+                continue
+            self.provider(("models", tier), model)
+            for i, fallback in enumerate(model.fallbacks):
+                self.provider(("models", tier, "fallbacks", i), fallback)
+
+    def provider(self, at: tuple[str | int, ...], cfg: ProviderConfig) -> None:
+        for field in type(cfg).model_fields:
+            # The seed has its own rules; see `seed()`.
+            if field.endswith("_file") and not field.endswith("seed_file"):
+                if (path := getattr(cfg, field)) is not None:
+                    self.text_file((*at, field), path)
+        if cfg.provider == "anthropic" and not _installed("anthropic"):
+            self.add(
+                "error",
+                (*at, "provider"),
+                "the package anthropic is not installed; install monaitoring[anthropic].",
+            )
+        if cfg.provider != "claude-code":
+            return
+        self.command(at, cfg.command or "claude")
+        seeded = cfg.credentials_seed_file is not None
+        if cfg.credentials_seed_file is not None:
+            self.seed((*at, "credentials_seed_file"), cfg.credentials_seed_file)
+        if cfg.config_dir is not None:
+            self.config_dir((*at, "config_dir"), cfg.config_dir, seeded)
+
+    def command(self, at: tuple[str | int, ...], command: str) -> None:
+        loc = (*at, "command")
+        if shutil.which(command) is not None:
+            return
+        if os.sep in command:
+            if _look(Path(command), read=False).state == "denied":
+                self._denied(loc, command, "run")
+            else:
+                self.add(
+                    "error",
+                    loc,
+                    "there is no program here that can be run; install the `claude` CLI or "
+                    "correct the path.",
+                    command,
+                )
+        else:
+            # The service can have another PATH than the shell of this check.
+            self.add(
+                "error" if self.service else "warning",
+                loc,
+                "the `claude` CLI is not on the PATH here; install it where monaitoring runs, "
+                "or write its full path into `command`.",
+                command,
+            )
+
+    def seed(self, loc: tuple[str | int, ...], path: Path) -> None:
+        if os.path.islink(path) and not str(path).startswith(SYSTEMD_CREDENTIALS):
+            self.add("error", loc, "this is a link, which is refused; write the real file.", path)
+            return
+        found = self.file(loc, path)
+        if found is not None and found.size > SEED_MAX_BYTES:
+            self.add(
+                "error",
+                loc,
+                f"this is larger than {SEED_MAX_BYTES // 1024} KiB, so it is not a login; "
+                "correct the path.",
+                path,
+            )
+
+    def config_dir(self, loc: tuple[str | int, ...], path: Path, seeded: bool) -> None:
+        found = _look(path, read=False)
+        login = "run `claude auth login` with CLAUDE_CONFIG_DIR set to this folder."
+        if found.state == "missing":
+            if not seeded:
+                self.add("error", loc, f"this folder does not exist; create it and {login}", path)
+            elif os.path.isdir(path.parent):
+                self.own_folder(loc, path)
+            return
+        if found.state == "denied":
+            self._denied(loc, path)
+        elif found.state != "folder":
+            self.add("error", loc, "this is not a folder; write the path of a folder.", path)
+        elif not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+            self._denied(loc, path, "read and write")
+        elif not seeded:
+            credentials = path / ".credentials.json"
+            if os.path.islink(credentials):
+                self.add(
+                    "error", loc, f"the login in it is a link, which is refused; {login}", path
+                )
+            elif not os.path.isfile(credentials):
+                self.add("error", loc, f"there is no login in it; {login}", path)
+
+    def redact(self) -> None:
+        nixos = self.config.nixos
+        for i, path in enumerate(self.config.redact.files):
+            loc: tuple[str | int, ...] = ("redact", "files", i)
+            # config.py adds the repository's file to this list.
+            if path == nixos.token_file:
+                if nixos.enabled:
+                    continue  # looked at there
+                loc = ("nixos", "token_file")
+            before = len(self.found)
+            found = self.file(loc, path, empty=None)
+            if found is None:
+                # A warning, not an error: the rest works, this file just hides nothing.
+                self.found[before:] = [replace(p, level="warning") for p in self.found[before:]]
+                continue
+            if found.size > MAX_FILE_BYTES:
+                self.add(
+                    "warning",
+                    loc,
+                    f"this is larger than {MAX_FILE_BYTES // 1024} KiB, so it is skipped; "
+                    "list smaller files.",
+                    path,
+                )
+            elif not found.head:
+                self.add("warning", loc, "this file is empty, so it removes nothing.", path)
+
+    def other(self) -> None:
+        config = self.config
+        if config.site_notes is not None:
+            found = self.file(("site_notes",), config.site_notes)
+            if found is not None and not _is_text(found.head):
+                self.add(
+                    "error",
+                    ("site_notes",),
+                    "this is not a text file in UTF-8; save it as text.",
+                    config.site_notes,
+                )
+        if config.metrics.enabled:
+            for field in type(config.metrics).model_fields:
+                if field.endswith("_file") and (path := getattr(config.metrics, field)):
+                    self.text_file(("metrics", field), path)
+        nixos = config.nixos
+        if nixos.enabled:
+            for field in type(nixos).model_fields:
+                if field.endswith("_file") and (path := getattr(nixos, field)) is not None:
+                    self.text_file(("nixos", field), path)
+            repo = urlsplit(nixos.repo or "")
+            if repo.scheme == "file":
+                self.folder(("nixos", "repo"), Path(unquote(repo.path)))
+        resources = config.detectors.resources
+        if resources.enabled and "disks" in resources.model_fields_set:
+            for i, disk in enumerate(resources.disks):
+                self.folder(("detectors", "resources", "disks", i), Path(disk), "warning")
+        self.sockets()
+
+    def sockets(self) -> None:
+        containers = self.config.detectors.containers
+        used = containers.enabled or self.config.images.enabled
+        # The default list names sockets that most hosts do not have.
+        if not used or "sockets" not in containers.model_fields_set or not containers.sockets:
+            return
+        for entry in containers.sockets:
+            if entry.startswith(("http://", "https://")) or os.path.exists(entry):
+                return
+        self.add(
+            "warning",
+            ("detectors", "containers", "sockets"),
+            "none of these sockets is there now; start the container engine, or correct the list.",
+            ", ".join(containers.sockets),
+        )
+
+    def hints(self) -> None:
+        config = self.config
+        if not config.notify:
+            self.add(
+                "hint",
+                ("notify",),
+                "no `notify`: problems are only shown on the dashboard; add a channel to get "
+                "messages.",
+            )
+        elif all(n.min_severity.rank >= Severity.MAJOR.rank for n in config.notify):
+            self.add(
+                "hint",
+                ("notify",),
+                "every channel starts at `major` or above: smaller problems are only shown on "
+                "the dashboard; set `min_severity: minor` on a channel to get them too.",
+            )
+        if config.models.default is None:
+            self.add(
+                "hint",
+                ("models", "default"),
+                "no `models.default`: no explanations by AI; add a model to get them.",
+            )
+        if config.heartbeat.url is None and config.heartbeat.url_file is None:
+            self.add(
+                "hint",
+                ("heartbeat",),
+                "no `heartbeat`: nobody notices when this computer is off; add one to be told.",
+            )
+
+
+def check_references(
+    config: Config,
+    *,
+    files: bool = True,
+    service: bool = False,
+    document: Document | None = None,
+    skip: Collection[str] = (),
+) -> list[Problem]:
+    """Errors, warnings and hints, in this order. Never raises.
+
+    `files=False` leaves out everything about files, folders, programs and packages.
+    `service`: called by the running monaitoring, whose PATH is the one that counts.
+    `document` gives the lines in the config file. `skip`: keys not to report."""
+    check = _Check(config, service)
+    parts = [check.hints, check.topics]  # these two need no file
+    if files:
+        parts += [
+            check.server,
+            check.auth,
+            check.notifiers,
+            check.heartbeat,
+            check.models,
+            check.redact,
+            check.other,
+        ]
+    for part in parts:
+        try:
+            part()
+        except Exception:  # a bug of ours: said in the log, and the others still look
+            log.exception("a check of the config failed")
+            check.add(
+                "warning",
+                (part.__name__,),
+                "this part could not be checked because of a bug; please report it.",
+            )
+    found = [p for p in check.found if p.key not in skip]
+    if document is not None:
+        found = [replace(p, line=document.line(p.loc)) for p in found]
+    return sorted(found, key=lambda p: (_ORDER[p.level], p.line or 0))
+
+
+class References:
+    """The problems of the running monitor's config, looked at again when somebody asks.
+
+    Each look has a thread of its own: a disk that does not answer must not stop the event
+    loop, fill the shared threads or hold up the end of the program."""
+
+    def __init__(
+        self,
+        config: Config,
+        config_file: Path | None = None,
+        document: Document | None = None,
+        skip: Collection[str] = (),
+    ) -> None:
+        self.config = config
+        self.config_file = config_file
+        self.document = document
+        self.skip = skip
+        self.problems: list[Problem] = []
+        self._running: Future[None] | None = None
+        self._looked: float | None = None
+
+    def start(self, *, tell: bool = False) -> None:
+        """Look in the background. `tell`: log the errors and warnings when done."""
+        running: Future[None] = Future()
+        self._running = running
+        self._looked = time.monotonic()
+
+        def look() -> None:
+            try:
+                self.problems = check_references(
+                    self.config, service=True, document=self.document, skip=self.skip
+                )
+                if tell:
+                    self._log()
+            finally:
+                running.set_result(None)
+
+        threading.Thread(target=look, name="check-config", daemon=True).start()
+
+    def _log(self) -> None:
+        for problem in self.problems:
+            if problem.level == "error":
+                log.error("config: %s", problem.shown(self.config_file))
+            elif problem.level == "warning":
+                log.warning("config: %s", problem.shown(self.config_file))
+
+    async def current(self, wait_s: float = WAIT_S) -> list[Problem]:
+        """The newest answer: looked for again after AGAIN_S, never twice at once."""
+        busy = self._running is not None and not self._running.done()
+        if not busy and (self._looked is None or time.monotonic() - self._looked >= AGAIN_S):
+            self.start()
+        end = time.monotonic() + wait_s
+        # Asked from the outside, not awaited: a thread that never ends must leave nothing
+        # behind that the end of the event loop would trip over.
+        while self._running is not None and not self._running.done() and time.monotonic() < end:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        return self.problems
+
+
+# -- the user whose rights count ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class User:
+    name: str
+    uid: int
+    gid: int
+    home: str
+    more_groups: tuple[int, ...] = ()  # besides those the system gives this user
+
+
+def user_to_check_as(
+    asked: str | None, *, os_mod: Any = os, pwd_mod: Any = pwd, grp_mod: Any = grp
+) -> User | None:
+    """Whom `check-config` has to become to see the files as monaitoring does: the user
+    `asked` for (`--as-user`), else, for root, the service's user. None: stay who we are."""
+    me = os_mod.geteuid()
+    if asked is None and me != 0:
+        return None
+    try:
+        entry = pwd_mod.getpwnam(asked or SERVICE_USER)
+    except KeyError:
+        if asked is None:
+            return None
+        raise ConfigError(
+            f"--as-user {asked}: there is no user with this name; write the user that "
+            "monaitoring runs as."
+        ) from None
+    if entry.pw_uid == me:
+        return None
+    if me != 0:
+        raise ConfigError(
+            f"--as-user {entry.pw_name}: only root can check as another user; run this with sudo."
+        )
+    more = []
+    if entry.pw_name == SERVICE_USER:
+        for name in SERVICE_GROUPS:
+            try:
+                more.append(grp_mod.getgrnam(name).gr_gid)
+            except KeyError:
+                pass  # no such group here: the unit would not get it either
+    return User(entry.pw_name, entry.pw_uid, entry.pw_gid, entry.pw_dir, tuple(more))
+
+
+class StillRoot(ConfigError):
+    """This root may not become another user (in a container, for example). Nothing changed."""
+
+
+def become(user: User, *, os_mod: Any = os) -> None:
+    """Give up root for good: the groups first, the user last, or the rest is not allowed."""
+    error: type[ConfigError] = StillRoot
+    try:
+        os_mod.initgroups(user.name, user.gid)
+        error = ConfigError  # from here on neither root nor that user
+        if user.more_groups:
+            os_mod.setgroups(sorted({*os_mod.getgroups(), *user.more_groups}))
+        os_mod.setgid(user.gid)
+        os_mod.setuid(user.uid)
+    except OSError as exc:
+        raise error(
+            f"cannot check as the user {user.name} ({exc.strerror or type(exc).__name__}), so "
+            "nothing was checked; run check-config as that user, or with --as-user root."
+        ) from None
+    if os_mod.getuid() != user.uid or os_mod.geteuid() != user.uid:
+        raise ConfigError(f"cannot check as the user {user.name}, so nothing was checked.")
