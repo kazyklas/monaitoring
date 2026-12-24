@@ -591,7 +591,7 @@ def validation_error(
     for error in exc.errors(include_input=False, include_url=False):
         loc, value, entry = _in_file(data, error["loc"], error["type"])
         grouped.setdefault(loc, []).append(
-            (_reason(error, loc, value, entry, sections), error, value)
+            (_reason(error, loc, value, entry, sections, _field_limits(root, loc)), error, value)
         )
     found: list[tuple[int, str]] = []
     for loc, errors in grouped.items():
@@ -637,7 +637,78 @@ def _span(seconds: float) -> str:
     return f"{seconds:g} second{'' if seconds == 1 else 's'}"
 
 
-def _reason(error: Any, loc: Loc, value: Any, entry: Any, sections: set[str]) -> str:
+def _field_limits(root: type[BaseModel], loc: Loc) -> tuple[float | None, float | None]:
+    """The lowest and highest number the field at `loc` allows, as far as it has such limits."""
+    kind: Any = root
+    metadata: list[Any] = []
+    for part in loc:
+        kinds = plain_types(kind)
+        if isinstance(part, int):
+            kind = next((get_args(k)[0] for k in kinds if get_origin(k) is list), None)
+            continue
+        model = next((k for k in kinds if is_model(k)), None)
+        if model is None or part not in model.model_fields:
+            return None, None
+        kind, metadata = model.model_fields[part].annotation, model.model_fields[part].metadata
+    low = next((m.ge for m in metadata if hasattr(m, "ge")), None)
+    high = next((m.le for m in metadata if hasattr(m, "le")), None)
+    return low, high
+
+
+def _plain(number: float) -> str:
+    """A limit as people write it: 200, not 200.0."""
+    return str(int(number) if number == int(number) else number)
+
+
+def _allowed(key: str, low: float | None, high: float | None, above_zero: bool) -> str:
+    """The whole range, behind the sentence about the one limit that was passed."""
+    if high is None:
+        return ""
+    if key.endswith("_s"):
+        if above_zero:
+            return f" Allowed: more than 0, at most {_span(high)}."
+        if low is None:
+            return ""
+        return f" Allowed: {_span(low) if low else '0'} to {_span(high)}."
+    if above_zero:
+        return f" Allowed: more than 0, at most {_plain(high)}."
+    if low is None:
+        return ""
+    unit = " days" if key.endswith("_days") else ""
+    return f" Allowed: {_plain(low)} to {_plain(high)}{unit}."
+
+
+def _out_of_range(
+    kind: str, key: str, limits: Any, bounds: tuple[float | None, float | None]
+) -> str:
+    low, high = bounds
+    allowed = _allowed(key, low, high, above_zero=low is None)
+    if key.endswith("_s"):
+        if kind == "less_than_equal":
+            text = f"write at most {_span(limits['le'])}."
+        elif kind == "greater_than":
+            text = "write a time longer than 0, for example 10s."
+        else:
+            text = f"write at least {_span(limits['ge'])}." if limits["ge"] else "write 0 or more."
+    elif kind == "less_than_equal":
+        text = f"the largest number allowed is {_plain(limits['le'])}. Write a smaller one."
+    elif kind == "greater_than":
+        text = f"the number must be larger than {_plain(limits['gt'])}. Write a larger one."
+    else:
+        text = f"the smallest number allowed is {_plain(limits['ge'])}. Write a larger one."
+    if key == "expire_after_s":
+        allowed += " Or write null: then the report never closes on its own."
+    return text + allowed
+
+
+def _reason(
+    error: Any,
+    loc: Loc,
+    value: Any,
+    entry: Any,
+    sections: set[str],
+    bounds: tuple[float | None, float | None],
+) -> str:
     """What is wrong and what to do, never with the value itself."""
     kind, message, limits = error["type"], error["msg"], error.get("ctx") or {}
     key = loc[-1] if loc and isinstance(loc[-1], str) else ""
@@ -689,7 +760,8 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any, sections: set[str]) ->
         if key.endswith("_s"):
             return "write seconds, or for example 5m, 2h or 1d."
         if key.endswith("_days"):
-            return "write a number of days, for example 14 or 14d."
+            forever = ", or forever" if loc[0] == "retention" else ""
+            return f"write a number of days, for example 14 or 14d{forever}."
         return "this must be a number. Write only the number, without %, units or letters."
     if kind == "int_from_float":
         if key.endswith("_s"):
@@ -711,18 +783,13 @@ def _reason(error: Any, loc: Loc, value: Any, entry: Any, sections: set[str]) ->
         return "this must be text. Put the value in quotes."
     if kind == "path_type":
         return "this must be the path of a file or folder. Write it in quotes."
-    if key.endswith("_s") and kind in ("greater_than_equal", "greater_than", "less_than_equal"):
-        if kind == "less_than_equal":
-            return f"write at most {_span(limits['le'])}."
-        if kind == "greater_than":
-            return "write a time longer than 0, for example 10s."
-        return f"write at least {_span(limits['ge'])}." if limits["ge"] else "write 0 or more."
-    if kind == "greater_than_equal":
-        return f"the smallest number allowed is {limits['ge']}. Write a larger one."
-    if kind == "greater_than":
-        return f"the number must be larger than {limits['gt']}. Write a larger one."
-    if kind == "less_than_equal":
-        return f"the largest number allowed is {limits['le']}. Write a smaller one."
+    if kind in ("greater_than_equal", "greater_than", "less_than_equal"):
+        if loc[0] == "retention":
+            return (
+                f"write a number of days from {bounds[0]} to {bounds[1]}, or use `forever` to "
+                "keep everything."
+            )
+        return _out_of_range(kind, key, limits, bounds)
     if kind == "string_too_short":
         more = " `monaitoring gen-token` makes a token." if key == "token" else ""
         return f"write at least {limits['min_length']} characters.{more}"

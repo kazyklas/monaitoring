@@ -639,8 +639,8 @@ async def test_muting_a_waiting_reopen_still_closes_the_page(tmp_path: Path, hit
     await client.aclose()
 
 
-async def test_a_wait_without_end_still_queues_the_alert(tmp_path: Path, hits: Hits) -> None:
-    async with start(tmp_path, hits, wait=float("inf")) as app:
+async def test_the_longest_wait_still_queues_the_alert(tmp_path: Path, hits: Hits) -> None:
+    async with start(tmp_path, hits, wait=24 * 3600) as app:
         m = mon(app)
         slow = FakeProvider("openai", [json.dumps(GOOD)], delay=60)
         m.diagnoser.tiers[1] = slow
