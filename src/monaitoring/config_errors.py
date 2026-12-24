@@ -8,6 +8,7 @@ like it could be a secret is not named.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 import pwd
 import re
@@ -40,11 +41,13 @@ _ODD_SPACE_TEXT = (
 class ConfigError(Exception):
     """Invalid configuration, with a message that is safe to print (no input values).
 
-    `short` is the same in one line, for the failure hook and `health`."""
+    `short` is the same in one line, for the failure hook and `health`. `public` has no path,
+    no user and no word of the file, one line for each mistake: what `doctor` may print."""
 
-    def __init__(self, message: str, short: str | None = None) -> None:
+    def __init__(self, message: str, short: str | None = None, public: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.short = short or message
+        self.public = list(public) or ["the config cannot be used."]
 
 
 # -- the types of the config classes --------------------------------------------------------
@@ -181,6 +184,36 @@ def _section_lists(root: type[BaseModel]) -> set[str]:
     }
 
 
+def public_path(root: type[BaseModel], loc: Loc) -> str:
+    """`loc` with only the names of our own keys: what the owner chose (a name in a map, a
+    mistyped key) becomes `...`."""
+    kind: Any = root
+    out = ""
+    for part in loc:
+        kinds = plain_types(kind)
+        if isinstance(part, int):
+            out += f"[{part}]"
+            kind = next((get_args(k)[0] for k in kinds if get_origin(k) is list), None)
+            continue
+        model = next((k for k in kinds if is_model(k)), None)
+        known = known_keys(model) if model else {}
+        if part in known:
+            name, kind = str(part), known[part]
+        else:
+            name = "..."
+            kind = next((get_args(k)[1] for k in kinds if get_origin(k) is dict), None)
+        out += f".{name}" if out else name
+    return out
+
+
+def public_place(line: int | None, path: str, text: str) -> str:
+    """One line of `ConfigError.public`."""
+    where = [f"line {line}"] if line is not None else []
+    if path:
+        where.append(path)
+    return f"{', '.join(where)}: {text}" if where else text
+
+
 def unknown_keys(model: type[BaseModel], data: Any) -> list[str]:
     """Dotted paths in `data` that `model` does not know."""
     keys = _all_keys(model)
@@ -195,18 +228,23 @@ def read_text(path: Path) -> str:
         return path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         why = "there is no such file. Check the path, or create the file."
+        said = why
     except IsADirectoryError:
         why = "this is a folder, not a file. Give the path of the file inside it."
+        said = why
     except PermissionError:
+        said = "the user of monaitoring is not allowed to read it. Change its owner or rights."
         why = (
             f"the user {_user()} is not allowed to read it (PermissionError). Change the owner "
             "or the permissions of the file, or of its folder, so that this user can read it."
         )
     except UnicodeError:
         why = "this is not a text file in UTF-8. Check the path, or save the file as UTF-8."
+        said = why
     except OSError as exc:
         why = f"{exc.strerror or type(exc).__name__}. Check the path and the disk."
-    raise ConfigError(f"{path}: cannot read this file: {why}")
+        said = why
+    raise ConfigError(f"{path}: cannot read this file: {why}", public=[f"cannot read it: {said}"])
 
 
 def _user() -> str:
@@ -235,8 +273,15 @@ class _Loader(yaml.SafeLoader):
         return value
 
 
+def checksum(text: str) -> str:
+    """Of the text that `read_text` gave, to see later whether the file changed."""
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 class Document:
     """A parsed file: its data, and the line of every key and list entry."""
+
+    digest: str | None = None  # of the text, for a regular file
 
     def __init__(self, path: Path, data: Any, node: yaml.Node | None) -> None:
         self.path = path
@@ -347,7 +392,8 @@ def load_data(path: Path, text: str) -> Any:
 
 
 def _too_deep(path: Path) -> ConfigError:
-    return ConfigError(f"{path}: too many levels inside each other. Check that this is the file.")
+    text = "too many levels inside each other. Check that this is the file."
+    return ConfigError(f"{path}: {text}", public=[text])
 
 
 # -- YAML mistakes --------------------------------------------------------------------------
@@ -378,7 +424,8 @@ def _yaml_error(path: Path, text: str, exc: yaml.YAMLError, keys: set[str]) -> C
     width = len(str(index + 1))
     shown = [f"  {i + 1:>{width}} | {_mask(lines[i], keys)}" for i in range(first, index + 1)]
     shown.append(f"  {'':>{width}} | {' ' * min(column, len(_mask(lines[index], keys)))}^")
-    return ConfigError("\n".join([short, "", *shown]), short)
+    public = [public_place(index + 1, "", what)]
+    return ConfigError("\n".join([short, "", *shown]), short, public)
 
 
 def _mask(line: str, keys: set[str]) -> str:
@@ -582,6 +629,19 @@ def _hint(root: type[BaseModel], model: type[BaseModel], loc: Loc) -> str:
     return f"Remove it, or compare it with {_DOCS}."
 
 
+def public_warnings(root: type[BaseModel], document: Document, reserved: set[str]) -> list[str]:
+    """What `warnings` says, without a word of the file."""
+    found: list[tuple[int, str]] = []
+    for loc, _ in _walk(root, document.data, (), reserved):
+        line = document.line(loc)
+        text = public_place(line, public_path(root, loc), "unknown key, ignored.")
+        found.append((line or 0, text))
+    for loc, first, line in document.twice:
+        text = f"written twice (first on line {first}). Only the one on this line counts."
+        found.append((line, public_place(line, public_path(root, loc), text)))
+    return _limited(found)
+
+
 def validation_error(
     root: type[BaseModel], data: Any, exc: ValidationError, document: Document | None
 ) -> ConfigError:
@@ -594,6 +654,7 @@ def validation_error(
             (_reason(error, loc, value, entry, sections, _field_limits(root, loc)), error, value)
         )
     found: list[tuple[int, str]] = []
+    public: list[tuple[int, str]] = []
     for loc, errors in grouped.items():
         texts = list(dict.fromkeys(text for text, _, _ in errors))
         kinds = {error["type"] for _, error, _ in errors}
@@ -601,10 +662,20 @@ def validation_error(
             texts = ["write true, false or auto."]
         line = document.line(loc) if document else None
         found.append((line or 0, _prefix(document, line, _dotted(loc, keys)) + " Or: ".join(texts)))
+        # Our own checks and pydantic's general texts can quote what the file says.
+        safe = [
+            "this value is not allowed."
+            if error["type"] == "value_error" or text.startswith(str(error["msg"]))
+            else text
+            for text, error, _ in errors
+        ]
+        said = " Or: ".join(dict.fromkeys(safe))
+        public.append((line or 0, public_place(line, public_path(root, loc), said)))
     listed = _limited(found)
+    shown = _limited(public)
     if document is None:
-        return ConfigError("invalid config:\n  " + "\n  ".join(listed))
-    return ConfigError("\n".join(listed))
+        return ConfigError("invalid config:\n  " + "\n  ".join(listed), public=shown)
+    return ConfigError("\n".join(listed), public=shown)
 
 
 def _in_file(data: Any, loc: Loc, kind: str) -> tuple[Loc, Any, Any]:

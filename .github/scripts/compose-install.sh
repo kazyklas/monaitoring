@@ -198,6 +198,11 @@ wait_for "two more checks of the containers" checks_done $((seen + 1))
 sudo "$engine" stop -t 1 "$victim" >/dev/null
 wait_for "an incident for the stopped container" says /api/incidents "$victim"
 
+step="doctor in the container"
+output=$(sudo "$engine" exec monaitoring monaitoring doctor) || die "doctor failed: $output"
+echo "$output"
+grep -qF 'ok    dashboard: answers' <<<"$output" || die "doctor does not see the dashboard"
+
 # Docker lists no ports for a stopped container, so monaitoring reads them from the details
 # (containers.py). If the list ever has them, that code is not needed: fail and tell us.
 if [ "$engine" = docker ]; then

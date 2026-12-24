@@ -32,11 +32,12 @@ body:
         - Python package and systemd
         - From source
         - In another way
-  - type: input
-    id: version
+  - type: textarea
+    id: doctor
     attributes:
-      label: Version of monaitoring
-      description: "`monaitoring --version` prints it."
+      label: Output of monaitoring doctor
+      description: "`sudo /usr/local/bin/monaitoring doctor` (NixOS: `sudo monaitoring doctor`; container: `sudo docker exec monaitoring monaitoring doctor`). It names no service, address or secret."
+      render: shell
   - type: textarea
     id: log
     attributes:

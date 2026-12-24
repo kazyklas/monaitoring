@@ -204,6 +204,31 @@ grep -qx 'config ok' <<<"$output" || die "check-config --send-test did not say '
 step="checking the process"
 check_process
 
+# doctor on a real system, as root: it gives up root, asks systemd and the service.
+# doctor CODE: run it, expect this exit code; the output stays in $output.
+doctor() {
+  local code=0
+  output=$(inside /usr/local/bin/monaitoring doctor) || code=$?
+  echo "$output"
+  [ "$code" = "$1" ] || die "doctor ended with $code, not $1"
+  if grep -qF -- "$(inside uname -n)" <<<"$output"; then die "doctor names the host"; fi
+}
+step="doctor after the install"
+doctor 0
+grep -qF 'ok    service: runs, and starts with the computer' <<<"$output" || die "no line about the service"
+step="doctor with a stopped service"
+inside systemctl stop monaitoring
+doctor 1
+grep -qF 'FAIL  service: is installed, but stopped' <<<"$output" || die "doctor did not see the stop"
+inside systemctl start monaitoring
+healthy
+step="doctor after a change of the config"
+inside cp -p /etc/monaitoring/config.yaml /tmp/config.before
+inside sh -c "echo '# changed' >>/etc/monaitoring/config.yaml"
+doctor 0
+grep -qF 'warn  config: changed after the start' <<<"$output" || die "doctor did not see the change"
+inside cp -p /tmp/config.before /etc/monaitoring/config.yaml
+
 # The updates of this system as the AI gets them: from the real log, and as if that could
 # not be read (then from the RPM database), by the service's user, inside the unit's limits.
 step="the updates of the system"

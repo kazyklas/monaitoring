@@ -24,7 +24,7 @@ import sqlite3
 import struct
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -65,6 +65,7 @@ class Socket:
     port: int
     cgroup: int  # 0: the kernel did not say
     v6only: bool = False
+    uid: int = field(default=-1, compare=False)  # who opened it; -1: not known
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,7 @@ def _socket(body: bytes) -> Socket:
     address = ipaddress.ip_address(raw)
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         address = address.ipv4_mapped
+    uid = struct.unpack_from("=I", body, 64)[0]  # idiag_uid: who opened the socket
     cgroup, v6only, at = 0, False, _MESSAGE
     while at + 4 <= len(body):
         length, kind = struct.unpack_from("=HH", body, at)
@@ -123,7 +125,7 @@ def _socket(body: bytes) -> Socket:
         elif kind == _INET_DIAG_SKV6ONLY and value:
             v6only = bool(value[0])
         at += (length + 3) & ~3
-    return Socket(str(address), port, cgroup, v6only)
+    return Socket(str(address), port, cgroup, v6only, uid)
 
 
 def ask_kernel() -> list[Socket]:

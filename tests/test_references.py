@@ -834,7 +834,8 @@ def test_who_can_read_the_dashboard(text: str, keys: list[str]) -> None:
     if keys == ["server.listen"]:
         [warning] = [p for p in found if p.level == "warning"]
         assert warning.text == (
-            f"`server.listen` is {config.server.listen}, so everybody in your network can read "
-            "the dashboard (names, addresses and log lines). Set `auth.read: login`, or "
+            "`server.listen` is not an address of this computer alone, so everybody in your "
+            "network can read the dashboard (names, addresses and log lines). Set "
+            "`auth.read: login`, or "
             "`auth.read: open` if you want that."
         )

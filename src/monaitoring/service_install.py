@@ -160,6 +160,18 @@ class Host:
     def at(self, path: str) -> Path:
         return self.root / path.lstrip("/")
 
+    def os_release(self) -> dict[str, str]:
+        for path in ("/etc/os-release", "/usr/lib/os-release"):
+            with contextlib.suppress(OSError, UnicodeError):
+                lines = self.at(path).read_text().splitlines()
+                pairs = (line.partition("=") for line in lines)
+                return {key: value.strip("\"'") for key, _, value in pairs}
+        return {}
+
+    def is_nixos(self) -> bool:
+        # Not only /etc/NIXOS: there are NixOS systems without that file.
+        return self.at("/etc/NIXOS").exists() or self.os_release().get("ID") == "nixos"
+
 
 @dataclass
 class Step:
@@ -182,7 +194,7 @@ class Plan:
 
 def check_host(host: Host, *, need_root: bool, again: str) -> None:
     """Refuse where the command cannot work. `again` is the line that runs it as root."""
-    if host.at("/etc/NIXOS").exists():
+    if host.is_nixos():
         raise InstallError(
             "this is NixOS, so this command would be undone by the next rebuild; use the "
             f"module instead: {DOCS}#install-nixos"
@@ -825,6 +837,7 @@ def command(host: Host, *, with_hook: bool, dry_run: bool, yes: bool, uninstall:
         f"Dashboard: {base_url(host)} (from another computer: {DOCS}#home-network)\n"
         f"Admin key: sudo cat {_admin_key(host)}\n"
         f"Test message: sudo {host.program} check-config --send-test {CONFIG}\n"
-        f"Config: {CONFIG}; after a change: sudo systemctl restart monaitoring"
+        f"Config: {CONFIG}; after a change: sudo systemctl restart monaitoring\n"
+        f"Check it at any time: sudo {host.program} doctor"
     )
     return 0
