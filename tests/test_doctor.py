@@ -278,8 +278,14 @@ def test_a_service_that_does_not_run(
     ],
 )
 async def test_a_service_that_runs(
-    system: System, changes: dict[str, str], level: str, words: str
+    system: System,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, str],
+    level: str,
+    words: str,
 ) -> None:
+    # "Long ago" is the start of the computer here, and that may be only a minute ago.
+    monkeypatch.setattr(doctor, "_RECENT_S", time.monotonic() / 2)
     if changes.get("ActiveEnterTimestampMonotonic") == "now":
         changes["ActiveEnterTimestampMonotonic"] = str(int(time.monotonic() * 1e6))
     system.service(**changes)
