@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .disks import WAIT_S, DiskProblem, DiskReader, DiskUsage
 from .gpu import GpuInfo, GpuReader
@@ -84,6 +84,12 @@ class Vitals(BaseModel):
     swap_devices: list[str] = []  # "zram" or the device or file
     pressure: Pressure | None = None  # None: the kernel reports none (no PSI)
     disk_problems: list[DiskProblem] = []  # watched paths that are not in `disks`
+    # For the check and the coverage page, not for the API: every name that is watched (None:
+    # the list of disks could not be made), the disks that the service cannot see, and those
+    # that are left out, with the reason.
+    disks_watched: list[str] | None = Field(default=None, exclude=True)
+    disks_hidden: list[str] = Field(default_factory=list, exclude=True)
+    disks_left_out: dict[str, str] = Field(default_factory=dict, exclude=True)
 
 
 class VitalsReader:
@@ -134,7 +140,7 @@ class VitalsReader:
         return total, total - avail
 
     async def read(self, disk_wait_s: float = WAIT_S, gpu_wait_s: float | None = None) -> Vitals:
-        disks, disk_problems = await self.disks.read(disk_wait_s)
+        reading = await self.disks.read(disk_wait_s)
         total, used = self._memory()
         try:
             load = os.getloadavg()
@@ -160,8 +166,11 @@ class VitalsReader:
             memory_total_bytes=total,
             memory_used_bytes=used,
             memory_percent=round(100 * used / total, 1) if total and used is not None else None,
-            disks=disks,
-            disk_problems=disk_problems,
+            disks=reading.disks,
+            disk_problems=reading.problems,
+            disks_watched=reading.watched,
+            disks_hidden=reading.hidden,
+            disks_left_out=reading.left_out,
             gpus=list(
                 (await self.gpu.read(self.gpu_wait_s if gpu_wait_s is None else gpu_wait_s)).cards
             ),

@@ -7,6 +7,8 @@ read, or when the time of the kill is too old to be read at all.
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from functools import partial
@@ -14,7 +16,7 @@ from pathlib import Path
 
 from ..config import ResourcesDetector as ResourcesSettings
 from ..containers import ContainerClient
-from ..disks import DiskProblem
+from ..disks import FULL_MARKER, STATE_NOTE, DiskProblem, DiskUsage, judge, words
 from ..host import Journal, Vitals, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
@@ -27,9 +29,12 @@ from ..oomkills import (
     parse_context,
     why,
 )
+from ..store import Store, is_storage_error
 from ..usage import container_names, label, owner_of
 from .journalwatch import LogPosition, LogRead, logged_at
 from .pressure import MEMORY_MARKER
+
+log = logging.getLogger(__name__)
 
 OOM_SOURCE = "oom"
 OOM_TTL_S = 1800  # an OOM kill is an event: its incident closes quietly after 30 min
@@ -54,6 +59,32 @@ def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
     ]
 
 
+def _state_of_disk(d: DiskUsage, cfg: ResourcesSettings, now: datetime) -> Signal:
+    """One subject for each disk: the worst problem names it, the others stand behind."""
+    found = judge(d, percent=cfg.disk_percent, free_gb=cfg.disk_free_gb)
+    details: dict[str, object] = {"total_bytes": d.total_bytes, "free_bytes": d.free_bytes}
+    # "percent" is what says that there is something to find on a full disk (evidence.py).
+    if not found or any(f.marker == FULL_MARKER for f in found):
+        details["percent"] = d.percent
+    if d.inodes_percent is not None:
+        details["inodes_percent"] = d.inodes_percent
+    if found:
+        details["what_to_do"] = found[0].advice
+        if d.state:
+            details["note"] = STATE_NOTE
+    return Signal(
+        source="disk",
+        subject=d.path,
+        status=SignalStatus.FAILING if found else SignalStatus.OK,
+        message=words(d.path, found) if found else f"{d.percent:.0f}% used",
+        severity=found[0].severity if found else Severity.MAJOR,
+        ts=now,
+        cause_marker=found[0].marker if found else None,
+        details=details,
+        retitle=True,
+    )
+
+
 class ResourcesDetector:
     name = "resources"
 
@@ -70,8 +101,14 @@ class ResourcesDetector:
         health: list[LogRead] | None = None,
         position: LogPosition | None = None,
         containers: ContainerClient | None = None,
+        store: Store | None = None,
+        state_dir: str = "",
+        close: Callable[[int, str, str, str], None] | None = None,
     ) -> None:
         self.containers = containers
+        self.store = store  # for disks that are not watched any more, and their mutes
+        self.close = close  # ends the incident of a subject without "recovered"
+        self.state_dir = state_dir
         self._contexts: dict[int, Context] = {}  # pid -> what the kernel said before its kill
         self.redact = redact
         self.cfg = cfg
@@ -96,24 +133,9 @@ class ResourcesDetector:
     async def check(self) -> list[Signal]:
         now = utcnow()
         v = self.last = await self.reader.read()
-        out: list[Signal] = []
-        for d in v.disks:
-            full = d.percent > self.cfg.disk_percent
-            out.append(
-                Signal(
-                    source="disk",
-                    subject=d.path,
-                    status=SignalStatus.FAILING if full else SignalStatus.OK,
-                    message=f"disk {d.path} is {d.percent:.0f}% full"
-                    if full
-                    else f"{d.percent:.0f}% used",
-                    severity=Severity.CRITICAL if d.percent >= 98 else Severity.MAJOR,
-                    ts=now,
-                    cause_marker="disk-full" if full else None,
-                    details={"percent": d.percent, "total_bytes": d.total_bytes},
-                    retitle=True,
-                )
-            )
+        self._gone(v)
+        self._move_mute(v, now)
+        out = [_state_of_disk(d, self.cfg, now) for d in v.disks]
         out += _disk_problems(v.disk_problems, now)
         if v.memory_percent is not None:
             high = v.memory_percent > self.cfg.memory_percent
@@ -136,6 +158,41 @@ class ResourcesDetector:
             )
         out += await self._oom(now)
         return out
+
+    def _gone(self, v: Vitals) -> None:
+        """Ends the incidents of disks that are not in the list any more: an old name, a
+        changed config, a drive that was taken out. Nothing recovered, so nobody is told so."""
+        if self.store is None or self.close is None or v.disks_watched is None:
+            return
+        watched = set(v.disks_watched)
+        for incident_id, key, subject in self.store.active_failing_keys("disk:"):
+            if subject not in watched:
+                self.close(incident_id, key, subject, f"disk {subject} is not watched any more")
+
+    def _move_mute(self, v: Vitals, now: datetime) -> None:
+        """The disk of the state folder was once listed under the folder's own path. A mute
+        of that name goes to the name of the disk."""
+        # Not while a disk has not answered: in a container its name can still change.
+        if self.store is None or not self.state_dir or v.disks_watched is None:
+            return
+        if any(p.kind == "waiting" for p in v.disk_problems):
+            return
+        name = next((d.path for d in v.disks if d.state), None)
+        old = f"disk:{self.state_dir}"
+        if name is None:
+            return
+        mutes = {m.key: m for m in self.store.list_mutes(now)}
+        if old not in mutes or self.state_dir in v.disks_watched:
+            return
+        new = f"disk:{name}"
+        try:
+            if new not in mutes:
+                self.store.set_mute(new, mutes[old].until, mutes[old].by)
+            self.store.clear_mute(old)
+        except sqlite3.DatabaseError as exc:  # a full disk must still be reported
+            if not is_storage_error(exc):
+                raise
+            log.debug("the mute of %s is moved later: %s", old, exc)
 
     @property
     def names_kills(self) -> bool:

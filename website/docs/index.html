@@ -507,14 +507,16 @@ sudo docker compose restart monaitoring</pre>
             <li>The container socket is <b>never</b> mounted into monaitoring: a small proxy stands in front of it. It opens no port and has no network. It answers on a socket file that only the two containers see, and lets through five reads: the container list, one container's details, its log, the image list, and the disk use of images, containers and volumes. Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>. monaitoring finds it without any setting.</li>
             <li><code>CONTAINER_SOCKET</code> in <code>.env</code> is the socket the proxy reads. The default is Docker's, <code>/var/run/docker.sock</code>. Podman run by root: <code>/run/podman/podman.sock</code>.</li>
           </ul>
-          <h4 id="container-disks">Watch another disk</h4>
-          <p>The container sees only the disk on which its own files are. For another disk, add a mount to the <code>volumes</code> of <code>monaitoring</code> in <code>compose.yaml</code>:</p>
-<div class="code"><pre data-lang="yaml">      - /mnt/data:/mnt/data:ro</pre></div>
-          <p>and name it in <code>config/config.yaml</code>:</p>
-<div class="code"><pre data-lang="yaml">detectors:
-  resources:
-    disks: ["/", "/mnt/data"]</pre></div>
-          <p>Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
+          <h4 id="container-disks">Watch the disks of the computer</h4>
+          <p>The container sees only what is mounted into it. Without a line of your own, monaitoring watches the disk on which its own files are, and the other disks that happen to be mounted into it. <a href="#watching">What is watched</a> says so.</p>
+          <p><b>All disks:</b> add this line to the <code>volumes</code> of <code>monaitoring</code> in <code>compose.yaml</code> (it is there, as a comment):</p>
+<div class="code"><pre data-lang="yaml">      - /:/host:ro,rslave</pre></div>
+          <p>Each disk is then listed under its name on the computer, without <code>/host</code>. A disk that is mounted later shows up by itself (that is what <code>rslave</code> does). Know what this allows: monaitoring can then <b>read every file of the computer that every user may read</b>. It can change nothing. It is your decision.</p>
+          <p><b>One disk:</b> add one line for each, either to the same path or below <code>/host</code>:</p>
+<div class="code"><pre data-lang="yaml">      - /mnt/data:/host/mnt/data:ro
+      - /mnt/photos:/mnt/photos:ro</pre></div>
+          <p>Both are found by themselves; nothing needs to be written into the config. Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
+          <p>In a container a disk is mounted read-only on purpose. monaitoring therefore says that a disk became read-only only when the system says so (<code>emergency_ro</code>), or when it could be written before. If you switch a disk to read-only yourself, for example a disk for backups, that looks the same from inside a container: <b>mute</b> that disk.</p>
           <h4 id="container-more">More</h4>
           <ul>
             <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up and restore</a>, <a href="/docs/guides/#remove">remove</a>: see the guides.</li>
@@ -1037,8 +1039,10 @@ links:
               <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td>Crash-loop window, <code>1m</code> to <code>1d</code>. Make it longer than <code>interval_s</code> (<code>60s</code>), or restarts cannot be counted.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Container names to skip (fnmatch patterns).</td></tr>
               <tr><td colspan="3"><b>detectors.resources</b></td></tr>
-              <tr><td><code>disks</code></td><td><code>["/"]</code></td><td>Mount points to watch; the state directory is always added. A path that is not there, cannot be read, or does not answer for 60 s opens an incident (major). The check needs <code>detectors.resources.enabled</code>.</td></tr>
-              <tr><td><code>disk_percent</code></td><td><code>90</code></td><td>Disk use that opens an incident. Above 0, at most 100.</td></tr>
+              <tr><td><code>disks</code></td><td><code>auto</code></td><td><code>auto</code>: every disk of this computer, found by itself (<a href="#disks">which disks</a>). Or a list of mount points or folders, such as <code>["/", "/srv"]</code>: only the disks they are on. <code>[auto, "/mnt/nas"]</code>: every disk, and this one too, such as a network drive. Two paths on the same disk are one entry, and the first path gives the name. The disk of the state directory is always watched too. A path of the list that is not there, cannot be read, or does not answer for 60 s opens an incident (major). The check needs <code>detectors.resources.enabled</code>.</td></tr>
+              <tr><td><code>disks_ignore</code></td><td><code>[]</code></td><td>Only with <code>auto</code>: mount points that are not wanted, as shell patterns, such as <code>["/mnt/scratch*"]</code>. <code>/</code> and the disk of the state directory are always watched.</td></tr>
+              <tr><td><code>disk_percent</code></td><td><code>90</code></td><td>Share of a disk in use that is too much, for space and for file entries (inodes). Above 0, at most 100.</td></tr>
+              <tr><td><code>disk_free_gb</code></td><td><code>100</code></td><td>A disk over <code>disk_percent</code> is only full when also less than this many GiB are free: 90 % of a 4 TB disk still leaves 400 GB. <code>0</code>: the share alone decides. 0 to 1000000.</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>95</code></td><td>Memory use that opens an incident. Above 0, at most 100.</td></tr>
               <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>Temperature of an NVIDIA <a href="#graphics-card">graphics card</a> that opens an incident (needs <code>nvidia-smi</code>). Above 0, at most 200.</td></tr>
               <tr><td><code>oom</code></td><td><code>true</code></td><td>Report OOM kills: by the kernel, <code>systemd-oomd</code> and <code>earlyoom</code>. A kernel kill says which <a href="#ai-usage">service or container</a> the program belonged to.</td></tr>
@@ -1063,7 +1067,7 @@ links:
   dns:        { names: [example.com, github.com] }
   systemd:    { ignore_units: ["sshd-keygen@*.service"] }
   journal:    { errors_to_open: 10, window_s: 5m, ignore_units: ["noisy.service"] }
-  resources:  { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
+  resources:  { disks_ignore: ["/mnt/scratch*"], disk_percent: 90, gpu_temp_c: 85 }
   pressure:   { memory_percent: 20, swap: true }
   network:    { vpn_interfaces: [tailscale0] }
   containers: { sockets: ["/run/podman/podman.sock"], ignore: ["*-backup"] }
@@ -1303,13 +1307,39 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>journal</code> and <code>resources</code>: the system log</td><td>reading the log failed 3 times in a row (major, "monaitoring cannot read the system log")</td><td>3 good reads in a row</td></tr>
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>containers</code>: the engine</td><td>Docker or Podman answered before and now fails 3 checks in a row (critical, source <code>container-engine</code>)</td><td>it answers again</td></tr>
-              <tr><td><code>resources</code></td><td>a disk over 90 %, or one that does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), memory over 95 %, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again (OOM: after 30 min)</td></tr>
+              <tr><td><code>resources</code></td><td>a <a href="#disks">disk</a> is full or was switched to read-only, or does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), memory over 95 %, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again, can be written again, or is not watched any more (OOM: after 30 min)</td></tr>
               <tr><td><code>gpu</code></td><td>an NVIDIA graphics card is over 85 °C, or a card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error (see <a href="#graphics-card">Graphics cards</a>)</td><td>the card answers and is cool again; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
               <tr><td><code>network</code></td><td>no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count), or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
             </tbody>
           </table></div>
+          <h3 id="disks">Disks</h3>
+          <p>
+            With <code>disks: auto</code> (the default) every disk of the computer is watched. The list is read again every
+            15 s, so a disk that you mount later shows up without a restart. It is read from the mount table of the system
+            (<code>/proc/1/mountinfo</code>), which also works when the settings of the service hide parts of the computer.
+          </p>
+          <ul>
+            <li><b>Taken:</b> ext2, ext3, ext4, xfs, btrfs, zfs, f2fs, bcachefs, jfs, reiserfs, nilfs2, vfat, exfat, ntfs3 and FUSE disks (<code>fuseblk</code>). <code>/</code> is always listed, and so is the disk of the state directory, whatever kind they are. The dashboard says of that one "monaitoring keeps its data here".</li>
+            <li><b>Once each:</b> every file system is one entry, named after its shortest mount point. Bind mounts and Btrfs subvolumes do not add entries. A ZFS pool is one entry (used space of all its mounted datasets, and the free space of the pool); a dataset with a quota has its own.</li>
+            <li><b>Not taken:</b> network drives; loop devices; mounts below <code>/run</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/tmp</code>, <code>/snap</code>, <code>/var/snap</code>, <code>/var/lib/docker</code>, <code>/var/lib/containers</code>, <code>/var/lib/containerd</code> and <code>/var/lib/kubelet</code>; automounts; removable and USB drives that are not in <code>/etc/fstab</code>. At most 64 disks. To watch one of these as well, name it next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code>. <a href="#watching">What is watched</a> lists the network and removable drives that are left out.</li>
+          </ul>
+          <p>A disk is a problem in these cases. One disk is one incident, with the worst problem first. Two full disks are two alerts; disks that become read-only within 5 minutes are one:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Problem</th><th>When</th><th>Severity</th></tr></thead>
+            <tbody>
+              <tr><td>Full</td><td>over <code>disk_percent</code> (90 %) in use <b>and</b> less than <code>disk_free_gb</code> (100 GiB) free</td><td>major; critical from 98 % when less than 10 GiB is free</td></tr>
+              <tr><td>Full boot partition</td><td>the same rule, on <code>/boot</code> (and below it) and <code>/efi</code>; the next update of the system may fail</td><td>minor</td></tr>
+              <tr><td>File entries (inodes)</td><td>more than <code>disk_percent</code> of them in use: nothing new can be saved although there is room. Not for ZFS, and not where the system counts none (such as btrfs and vfat)</td><td>major (boot: minor)</td></tr>
+              <tr><td>Read-only</td><td>the disk became read-only, which the system does after an error. A disk that you mounted read-only yourself is never a problem, also when it is full. XFS does not show in the mount table that it shut down, so that cannot be seen there</td><td>critical</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            When a disk leaves the list (a changed config, a drive that was pulled out, a new name after an update),
+            its open incident closes with the note "is not watched any more" and without a message, because nothing
+            recovered. A disk that is missing is not reported yet.
+          </p>
           <ul>
             <li id="graphics-card"><b>Graphics cards.</b> NVIDIA only. monaitoring asks <code>nvidia-smi</code>, at most once every 30 s. It remembers each card that answered. A card that never answered is never reported as broken. When a card that did answer stops, the alert comes after 3 checks in a row (about 3 minutes with the default <code>60s</code>) and says what to do: restart after a driver update, check the power cable of a card that fell off the bus, and so on. When the whole driver fails, all cards are one alert. Two things are no alert. A card that the kernel switched off to save power, as laptops do, is not woken for a check; monaitoring looks at it again when a program uses it. And a card that you gave to a virtual machine (driver <code>vfio-pci</code>) belongs to that machine. A card is named by its model; when two cards have the same model, each also gets its address, for example <code>NVIDIA GeForce RTX 3090 (01:00.0)</code>. The driver also writes errors with a number (<code>NVRM: Xid</code>) to the kernel log. monaitoring reads them and names the program if the line names one. The numbers 48, 62, 63, 64, 74, 79, 94, 95, 119 and 120 are major, all others minor; 13, 31, 43 and 45 are usually a fault of the program that used the card. <a href="https://docs.nvidia.com/deploy/xid-errors/">NVIDIA's list</a> says what each number means. There is no section in the config for this: <code>detectors.resources.enabled</code> switches it off and <code>detectors.resources.gpu_temp_c</code> sets the limit. <code>journal</code> leaves these lines out, so there is no second alert.</li>
             <li><b>A slow log.</b> A read of the system log that fails (no answer in 15 s, or an error) is done again with the next check, so no line is skipped. When a long stretch is too slow to read at once, it is read in smaller pieces. monaitoring goes back at most 1 hour (or two check intervals, if that is longer). Older lines, or a piece that cannot be read while newer lines can, are left out, and the service log says so.</li>
@@ -2257,8 +2287,8 @@ Wrong answers:
 heartbeat:
   url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
           <p>
-            The digest lists the last 24 h of incidents, the services that <a href="#self-restart">restarted by themselves</a> (most restarts first, at most 10 names; this is not a warning, and with <code>when_quiet: false</code> restarts alone send nothing), what is still open, disk use, the next certificate expiry and
-            warnings (a nearly full disk, a certificate under 28 days, dropped notifications). All incidents of severity <code>info</code> from the log are one line, for example <code>Known log errors: 5 bursts from 3 sources</code>, and a day with nothing else is a quiet day. It goes to every notifier
+            The digest lists the last 24 h of incidents, the services that <a href="#self-restart">restarted by themselves</a> (most restarts first, at most 10 names; this is not a warning, and with <code>when_quiet: false</code> restarts alone send nothing), what is still open, disk use (the 10 fullest disks), the next certificate expiry and
+            warnings (a disk within 10 points of being <a href="#disks">full</a>, a read-only one, a certificate under 28 days, dropped notifications). All incidents of severity <code>info</code> from the log are one line, for example <code>Known log errors: 5 bursts from 3 sources</code>, and a day with nothing else is a quiet day. It goes to every notifier
             except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
             down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
             (<code>when_quiet: false</code> skips it).
@@ -2426,6 +2456,11 @@ scrape_configs:
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
           </p>
           <p>
+            The <b>Host</b> card lists the <a href="#disks">disks</a>: those with a problem first, then the fullest first. More
+            than 6 are folded behind <b>Show all</b>. A disk with a problem is marked "problem" and says what is wrong. The
+            gauge at the top shows the first disk of this list.
+          </p>
+          <p>
             The <b>Host</b> card shows a <b>Swap</b> meter below Memory when the machine has swap, with <code>zram</code> or the
             device name and how much is moving in and out (after two readings, about 15 s). Below it are three
             <a href="#pressure">pressure</a> values (memory, drives, processor); hover or tap one to read what it means. A
@@ -2463,7 +2498,9 @@ scrape_configs:
             computer is not looked at. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, memory,
             pressure and swap, the graphics card, and who is told (AI explanations, messages, heartbeat). It says what
-            exactly is watched, and for everything else why, and what to do. What needs you comes first.
+            exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
+            says when the settings of the service hide one, when a container sees only its own disks, and which network
+            and removable drives are left out.
           </p>
           <div class="table-wrap"><table>
             <thead><tr><th>State</th><th>What it means</th></tr></thead>
@@ -2521,7 +2558,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/session</code></td><td>open</td><td>Whether you are logged in: <code>{"read": "open"|"login", "signed_in": bool, "actor": str|null, "exposed": bool}</code>. <code>exposed</code> is <code>true</code> when the network can read the dashboard and <code>auth.read</code> is not set.</td></tr>
               <tr><td><code>POST /api/session</code></td><td>admin token in the body</td><td>Log in: <code>{"token": "..."}</code> answers <code>204</code> with the cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, 30 days, <code>Secure</code> over HTTPS), else <code>401</code>. <code>DELETE</code> forgets the cookie.</td></tr>
               <tr><td><code>GET /api/health</code></td><td>open; less without a login</td><td>With <code>auth.read: login</code> and no login: only <code>status</code> and <code>version</code>. Else: <code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
-              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
+              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. Each entry of <code>vitals.disks</code> has <code>path</code>, <code>total_bytes</code>, <code>used_bytes</code>, <code>free_bytes</code>, <code>percent</code>, <code>inodes_percent</code> (or <code>null</code>), <code>read_only</code>, <code>failed</code> (it became read-only and could be written before), <code>state</code> (monaitoring keeps its data here) and <code>problem</code> (what is wrong, in words, or <code>null</code>). The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
               <tr><td><code>GET /api/usage</code></td><td>read</td><td>What each service and container uses: <code>memory</code> and <code>cache</code>, <code>swap</code>, <code>limit</code> and <code>peak</code> in bytes, <code>cpu</code> in processors, <code>read_bps</code> and <code>write_bps</code> in bytes per second, <code>processes</code>, <code>oom_kills</code> (<code>null</code> = not known). Also <code>at</code>, <code>processors</code> and, when the list is empty, <code>reason</code>. At most the 30 biggest of memory, processor, disk traffic and swap each. One reading is shared and kept for 10 s; it takes about 1 s.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>read</td><td>Incident list: the newest 200 of severity <code>info</code> and the newest 200 others.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>read</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
@@ -2914,7 +2951,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>The state directory was created by another development version. Until the first release, delete it. monaitoring <a href="#cannot-start">waits for that</a> and then starts.</p>
           <h4 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h4>
           <p><b>Does not answer:</b> monaitoring asked for the free space and got nothing back for 60 s. Usually it is a network drive (NFS, SMB, sshfs) whose server is off or unreachable. Everything else keeps running. The incident closes by itself when the drive answers. A NAS that only needs a few seconds to wake its drives causes no alert. The dashboard keeps showing the last values for the first 60 s, then "does not answer".</p>
-          <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="#settle">quiet time</a>. If you remove a path from the list, restart monaitoring and press <b>Resolve</b> on its incident.</p>
+          <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="#settle">quiet time</a>. If you remove a path from the list, restart monaitoring: its incident closes by itself.</p>
           <p>An empty mount point that exists but has nothing mounted on it shows the disk below it. monaitoring cannot tell that apart.</p>
           <p>With some FUSE file systems, a hung drive can hold on to a program that asked it something. monaitoring still shuts down within seconds, but its process may stay in the process list, and <code>systemctl stop</code> may take long, until the drive answers, the FUSE program ends, or you run <code>umount -f</code> on the drive as root.</p>
           <h4 id="no-graphics-card">The graphics card is not shown</h4>
@@ -2925,6 +2962,16 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             <li>After an update from an older version of the systemd service, run <code>sudo /usr/local/bin/monaitoring install-service</code> again, so that the new unit is written. If you changed the unit yourself, add the <code>BindPaths</code> and <code>DeviceAllow</code> lines of <a href="#security">the security section</a>.</li>
             <li>In a container, see <a href="#install-container">the container section</a>: the card has to be given to the container.</li>
           </ol>
+          <h4 id="disk-not-listed">A disk is not in the list</h4>
+          <ul>
+            <li><b>It is a network drive</b> (NFS, SMB, sshfs): name it in <code>detectors.resources.disks</code>, next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code>. A list without <code>auto</code> watches only what it names.</li>
+            <li><b>It is a removable or USB drive</b> and not in <code>/etc/fstab</code>: add it there, or name it in the same way.</li>
+            <li><b>It is mounted below</b> <code>/run</code>, <code>/tmp</code>, <code>/dev</code>, <code>/snap</code> or a container folder, or it is a loop device or an automount: name it in the same way.</li>
+            <li><b>The same disk is listed under another name:</b> each disk appears once.</li>
+            <li><b>The settings of the service hide it</b> (<code>ProtectHome=yes</code>): <a href="#watching">What is watched</a> says which one. Set <code>ProtectHome=read-only</code> (the shipped unit does) and restart.</li>
+            <li><b>A container:</b> see <a href="#container-disks">Watch the disks of the computer</a>.</li>
+            <li><b>It matches <code>disks_ignore</code></b>, or there are more than 64 disks. The log of monaitoring names the network and removable drives, the hidden disks and those over 64 that it left out.</li>
+          </ul>
           <h4 id="two-alerts">One service still sends two alerts</h4>
           <p>monaitoring puts things into one incident only when it can see that they belong together:</p>
           <ul>

@@ -49,6 +49,7 @@ from .config_errors import Document, _user, read_text
 from .config_errors import checksum as checksum_of
 from .files import MAX_SECRET_BYTES, MAX_SITE_NOTES_BYTES
 from .models import Severity
+from .mounts import AUTO
 from .providers import SEED_MAX_BYTES, SYSTEMD_CREDENTIALS
 from .redact import MAX_FILE_BYTES
 
@@ -601,9 +602,10 @@ class _Check:
             if repo.scheme == "file":
                 self.folder(("nixos", "repo"), Path(unquote(repo.path)))
         resources = config.detectors.resources
-        if resources.enabled and "disks" in resources.model_fields_set:
+        if resources.enabled and not isinstance(resources.disks, str):
             for i, disk in enumerate(resources.disks):
-                self.folder(("detectors", "resources", "disks", i), Path(disk), "warning")
+                if disk != AUTO:
+                    self.folder(("detectors", "resources", "disks", i), Path(disk), "warning")
         self.sockets()
 
     def sockets(self) -> None:

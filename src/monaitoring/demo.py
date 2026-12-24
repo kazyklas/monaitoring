@@ -38,7 +38,7 @@ from .dashboard import FailingNotifier
 from .detectors.tls import CertStatus
 from .diagnosis import DiagnosisResult, quote_check
 from .discovery import AddressSource, Discovery
-from .disks import DiskUsage
+from .disks import DiskUsage, judge, words
 from .engine import Engine, Event
 from .events import EventBus
 from .gpu import GpuInfo
@@ -412,7 +412,7 @@ def config(server: ServerConfig) -> Config:
             "probes": [{"name": n, "url": u, "link": link} for n, u, link, _ in SERVICES],
             "detectors": {
                 "dns": {"names": DNS_NAMES},
-                "resources": {"disks": ["/", "/srv/backup"]},
+                "resources": {"disks": ["/", "/srv/backup", "/srv/photos"]},
             },
             "notify": [
                 {"name": "phone", "type": "ntfy", "url": "https://ntfy.test/homeserver"},
@@ -750,7 +750,7 @@ class DemoMonitor(Monitor):
             "certificates": "2 certificates",
             "dns": f"1 name: {DNS_NAMES[0]}",
             "network": "the default route",
-            "disks": "/, /srv/backup",
+            "disks": "/, /srv/backup, /srv/photos",
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
             "gpu": f"temperature of {GPU}",
@@ -1023,10 +1023,21 @@ class DemoMonitor(Monitor):
         wave = math.sin((now - self.started).total_seconds() / 40)
         gib = 1024**3
 
-        def disk(path: str, size: int, percent: float) -> DiskUsage:
+        def disk(path: str, size: int, percent: float, state: bool = False) -> DiskUsage:
             total = size * gib
             used = int(total * percent / 100)
-            return DiskUsage(path=path, total_bytes=total, used_bytes=used, percent=percent)
+            found = DiskUsage(
+                path=path,
+                total_bytes=total,
+                used_bytes=used,
+                percent=percent,
+                free_bytes=total - used,
+                inodes_percent=round(percent / 8, 1),
+                state=state,
+            )
+            wrong = judge(found, percent=90, free_gb=100)
+            found.problem = words(path, wrong) if wrong else None
+            return found
 
         def stall(value: float) -> PressureStat:
             return PressureStat(some=PressureValues(avg10=value, avg60=value, avg300=value))
@@ -1039,7 +1050,11 @@ class DemoMonitor(Monitor):
             memory_total_bytes=32 * gib,
             memory_used_bytes=int(13.4 * gib + 0.3 * gib * wave),
             memory_percent=round(41.9 + wave, 1),
-            disks=[disk("/", 480, 58.0), disk("/srv/backup", 3700, 97.1)],
+            disks=[
+                disk("/", 480, 58.0, state=True),
+                disk("/srv/backup", 3700, 97.4),
+                disk("/srv/photos", 1850, 71.0),
+            ],
             gpus=[
                 GpuInfo(
                     name=GPU,

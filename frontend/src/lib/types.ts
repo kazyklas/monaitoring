@@ -86,6 +86,16 @@ export interface Disk {
   total_bytes: number;
   used_bytes: number;
   percent: number;
+  free_bytes: number;
+  /** File entries (inodes) in use; null where they are not counted. */
+  inodes_percent: number | null;
+  read_only: boolean;
+  /** It could be written before: made read-only, usually after an error. */
+  failed: boolean;
+  /** monaitoring keeps its data here. */
+  state: boolean;
+  /** What is wrong, in words. */
+  problem: string | null;
 }
 
 export interface Gpu {

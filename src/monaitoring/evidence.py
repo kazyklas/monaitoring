@@ -33,6 +33,7 @@ import httpx
 from . import websites
 from .config import Config, ProbeConfig
 from .containers import ContainerClient, describe_container
+from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
 from .files import MAX_SITE_NOTES_BYTES, read_start
@@ -84,6 +85,7 @@ NEIGHBOURS = 20
 MOST_MEMORY = 8  # services and containers in `resources`
 MOST_CPU = 5
 MOST_OTHER = 3  # swap and disk traffic
+MOST_DISKS = 20
 SWAP_WORTH = 100 * 2**20
 TRAFFIC_WORTH = 2**20  # bytes per second
 DISK_LINES = 15
@@ -177,8 +179,19 @@ def format_vitals(v: Vitals) -> str:
         )
     lines += _format_swap(v)
     lines += _format_pressure(v)
-    for d in v.disks:
-        lines.append(f"disk {d.path}: {d.percent}% used of {d.total_bytes / 2**30:.0f} GiB")
+    # Those with a problem first: a computer can have 60 disks.
+    disks = sorted(v.disks, key=lambda d: (d.problem is None, -d.percent))
+    for d in disks[:MOST_DISKS]:
+        lines.append(
+            f"disk {d.path}: {d.percent}% used of {d.total_bytes / 2**30:.0f} GiB, "
+            f"{d.free_bytes / 2**30:.0f} GiB free"
+            + (", read-only" if d.read_only else "")
+            + (f" ({STATE_NOTE})" if d.state else "")
+        )
+        if d.problem:
+            lines.append(f"  {d.problem}")
+    if len(disks) > MOST_DISKS:
+        lines.append(f"and {len(disks) - MOST_DISKS} more disks")
     lines += [f"disk {p.path}: {p.reason}" for p in v.disk_problems]
     for g in v.gpus:
         lines.append(
@@ -862,7 +875,7 @@ class Collector:
         )
         out: list[str] = []
         # Two watched folders on one disk are told once.
-        paths = {walker.root(p): p for p in full if p in walker.paths}
+        paths = {walker.root_of(p): p for p in full if p in walker.paths}
         try:
             async with asyncio.timeout(DISKS_S):
                 for path in paths.values():

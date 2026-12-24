@@ -105,6 +105,13 @@ function summary(buckets: UptimeBucket[]): string {
  * A single-value meter. Blue while normal; the fill only turns to a status colour
  * past a threshold, and then the value carries a word too.
  */
+type Level = "none" | "ok" | "warn" | "bad";
+
+function levelOf(v: number | null, warn: number, bad: number, problem?: boolean): Level {
+  if (problem !== undefined) return problem ? "bad" : v == null ? "none" : "ok";
+  return v == null ? "none" : v >= bad ? "bad" : v >= warn ? "warn" : "ok";
+}
+
 export function Meter({
   label,
   value,
@@ -112,6 +119,7 @@ export function Meter({
   sub,
   warn = 80,
   bad = 90,
+  problem,
 }: {
   label: string;
   value: number | null;
@@ -119,9 +127,11 @@ export function Meter({
   sub?: string;
   warn?: number;
   bad?: number;
+  /** Set where the server says whether it is a problem: then the number does not. */
+  problem?: boolean;
 }) {
   const v = value == null ? null : Math.max(0, Math.min(100, value));
-  const level = v == null ? "none" : v >= bad ? "bad" : v >= warn ? "warn" : "ok";
+  const level = levelOf(v, warn, bad, problem);
   const fill = {
     none: "bg-none",
     ok: "bg-gradient-to-r from-accent-2 to-accent",
@@ -134,7 +144,7 @@ export function Meter({
         <span className="min-w-0 text-xs break-words text-fg-2">{label}</span>
         <span className="num shrink-0 text-sm text-fg">
           {display ?? pct(v)}
-          {level === "bad" && <span className="ml-1 text-xs text-bad">high</span>}
+          {level === "bad" && <span className="ml-1 text-xs text-bad">{problem ? "problem" : "high"}</span>}
           {level === "warn" && <span className="ml-1 text-xs text-warn">elevated</span>}
         </span>
       </div>
@@ -169,6 +179,7 @@ export function RadialGauge({
   warn = 80,
   bad = 90,
   size = 112,
+  problem,
 }: {
   label: string;
   value: number | null;
@@ -177,10 +188,11 @@ export function RadialGauge({
   warn?: number;
   bad?: number;
   size?: number;
+  problem?: boolean;
 }) {
   const gid = useId();
   const v = value == null ? null : Math.max(0, Math.min(100, value));
-  const level = v == null ? "none" : v >= bad ? "bad" : v >= warn ? "warn" : "ok";
+  const level = levelOf(v, warn, bad, problem);
   const stroke = 9;
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
@@ -240,7 +252,11 @@ export function RadialGauge({
         </div>
       </div>
       <div className="max-w-full text-center text-xs text-fg-2 max-sm:line-clamp-3 sm:h-4 sm:max-w-[140px] sm:truncate" title={sub}>
-        {level === "bad" ? (
+        {level === "bad" && problem ? (
+          <>
+            <span className="text-bad">problem</span> · {sub}
+          </>
+        ) : level === "bad" ? (
           <span className="text-bad">high</span>
         ) : level === "warn" ? (
           <span className="text-warn">elevated</span>

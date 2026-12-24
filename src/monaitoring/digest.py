@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .detectors.tls import CertStatus
+from .disks import judge, words
 from .host import Vitals
 from .models import Incident, IncidentState, Severity
 from .settle import describe as describe_host_event
@@ -69,6 +70,7 @@ def build(
     certs: dict[str, CertStatus],
     cert_warn_days: int,
     disk_warn_percent: float,
+    disk_free_gb: float = 100,
     redact: Callable[[str], str] = str,
     ai_line: str = "",  # what the AI used (aiuse.digest_line)
 ) -> tuple[str, str, dict[str, Any]]:
@@ -118,9 +120,16 @@ def build(
     if vitals is not None:
         for d in vitals.disks:
             disks.append({"path": d.path, "percent": d.percent})
-            if d.percent > disk_warn_percent - 10:
-                warnings.append(f"disk {d.path} is {d.percent:.0f}% full")
-        states = [f"{d.path} {d.percent:.0f}%" for d in vitals.disks]
+            # The rule of the incidents, 10 points earlier.
+            wrong = judge(d, percent=disk_warn_percent, free_gb=disk_free_gb, margin=10)
+            if wrong:
+                warnings.append(words(d.path, wrong))
+        # A computer can have 60 disks, and the warnings stand below this line.
+        fullest = sorted(vitals.disks, key=lambda d: -d.percent)
+        shown = {d.path for d in fullest[:LISTED]}
+        states = [f"{d.path} {d.percent:.0f}%" for d in vitals.disks if d.path in shown]
+        if len(vitals.disks) > LISTED:
+            states.append(f"and {len(vitals.disks) - LISTED} more")
         for p in vitals.disk_problems:
             states.append(f"{p.path} {p.reason}")
             if p.kind != "waiting":
