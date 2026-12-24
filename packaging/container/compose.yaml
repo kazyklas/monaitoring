@@ -63,7 +63,19 @@ services:
       # Claude subscription (claude-code provider): the image does not bundle the proprietary
       # `claude` CLI. Mount the native installer's binary and set `command` (see below).
       # - /home/me/.local/bin/claude:/usr/local/bin/claude:ro
-    # GPU metrics (optional): --gpus all with Docker, or a CDI device with Podman.
+    # NVIDIA graphics card (optional): remove the # of the block for your engine. It gives the
+    # container the card for nvidia-smi only, not for computing. Docker needs the NVIDIA
+    # Container Toolkit; Podman needs it to write its device list (nvidia-ctk cdi generate).
+    # Docker:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [utility]
+    # Podman:
+    # devices: ["nvidia.com/gpu=all"]
     # Model API keys read through `api_key_env` (e.g. OPENAI_API_KEY=...), kept out of
     # config.yaml; or mount key files and use `api_key_file`.
     # env_file: ./monaitoring.env

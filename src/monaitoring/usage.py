@@ -15,7 +15,6 @@ import asyncio
 import logging
 import os
 import re
-import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +26,7 @@ from pathlib import Path
 import httpx
 
 from .containers import ContainerClient
+from .gpu import find_smi
 from .host import _run as run
 from .host import in_image
 
@@ -534,7 +534,7 @@ async def gpu_processes(
 ) -> list[str]:
     """Who uses the memory of the graphics card, the biggest first. Empty when nothing does,
     or `nvidia-smi` cannot say."""
-    exe = shutil.which("nvidia-smi")
+    exe = find_smi()
     if exe is None:
         return []
     out = await run(

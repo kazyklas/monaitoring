@@ -17,7 +17,8 @@ known, or became known since it began; the database says which, also after a res
 `info` incident is over after `quiet_s` without any burst.
 
 Kills for lack of memory are left out of both reads while the resources detector reports them by
-name (`oomkills.is_reported_kill`).
+name (`oomkills.is_reported_kill`), and the graphics driver's Xid errors while the gpu detector
+reports them (`gpu.parse_xid`).
 
 Lines from containers are the exception: Podman's and Docker's journald log drivers give
 everything a container prints on stderr priority err, and many programs log INFO lines and
@@ -47,6 +48,7 @@ from datetime import datetime, timedelta
 from functools import partial
 
 from ..config import JournalDetector as JournalSettings
+from ..gpu import parse_xid
 from ..host import Journal
 from ..logpatterns import pattern_hash
 from ..logsources import source_name
@@ -171,9 +173,11 @@ class JournalDetector:
         redact: Callable[[str], str] = str,
         health: list[LogRead] | None = None,
         kills_reported_elsewhere: bool = False,
+        xids_reported_elsewhere: bool = False,
         position: LogPosition | None = None,
     ) -> None:
         self.kills_reported_elsewhere = kills_reported_elsewhere
+        self.xids_reported_elsewhere = xids_reported_elsewhere
         self.redact = redact
         self.cfg = cfg
         self.interval_s = cfg.interval_s
@@ -224,6 +228,8 @@ class JournalDetector:
         )
 
     def _left_out(self, entry: dict[str, str]) -> bool:
+        if self.xids_reported_elsewhere and parse_xid(entry):
+            return True
         return self.kills_reported_elsewhere and is_reported_kill(entry)
 
     def _counts(self, entry: dict[str, str]) -> bool:

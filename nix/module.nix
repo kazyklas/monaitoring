@@ -291,8 +291,8 @@ in
     path = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
-      example = lib.literalExpression "[ pkgs.claude-code config.hardware.nvidia.package.bin ]";
-      description = "Extra programs on the service's PATH (claude-code, nvidia-smi).";
+      example = lib.literalExpression "[ pkgs.claude-code ]";
+      description = "Extra programs on the service's PATH, e.g. claude-code. nvidia-smi is found without this.";
     };
 
     claudeConfigDir = lib.mkOption {
@@ -542,6 +542,7 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [
         "network-online.target"
+        "nvidia-persistenced.service"
       ]
       ++ lib.optional (cfg.claudeCredentialsFile != null) "monaitoring-claude-seed.service";
       wants = [
@@ -568,6 +569,16 @@ in
           NotifyAccess = "main";
           # No core file when the watchdog ends it: it would hold keys and tokens.
           LimitCORE = 0;
+          # The files of an NVIDIA card, and nothing else of /dev (PrivateDevices stays).
+          # "-": there may be none.
+          BindPaths = map (name: "-/dev/${name}") (
+            [
+              "nvidiactl"
+              "nvidia-caps"
+            ]
+            ++ map (i: "nvidia${toString i}") (lib.range 0 7)
+          );
+          DeviceAllow = [ "char-nvidia* rw" ];
           User = "monaitoring";
           Group = "monaitoring";
           StateDirectory = "monaitoring";

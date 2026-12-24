@@ -62,6 +62,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/logsources.py`, `logpatterns.py` | For the journal detector: the name of what wrote a log line, and which lines count as the same kind of line. |
 | `src/monaitoring/memstat.py`, `memusers.py`, `oomkills.py` | Memory facts without root: swap and pressure (PSI) from `/proc`, the biggest users as words for a message, and the lines about kills in the journal (with the kernel's `oom-kill:` line and table of processes). Every reader takes the folder as an argument, so tests use a fake `/proc`. |
 | `src/monaitoring/usage.py`, `diskusage.py` | Who uses memory, processor and disk (one walk of `/sys/fs/cgroup`, read only on demand, never a process's command line), and what takes the space on a watched disk. Tests in `tests/test_usage*.py` and `tests/test_diskusage.py`. |
+| `src/monaitoring/gpu.py` | NVIDIA cards: finding `nvidia-smi` (PATH, then NixOS's profile), the one shared `GpuReader` and its states, the words for each failure, the Xid line. `detectors/gpu.py` alerts. Tests in `tests/test_gpu.py`. |
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. `channel.py`: the rest of a failing channel and the limit around a send. `thread.py`: the one thread of a blocking sender. |
 | `src/monaitoring/notifier_ids.py` | Notifier names, the keyed fingerprint of an entry, and matching the entries of the last run to the config, so that stored messages follow their notifier (`Store.sync_notifiers`). |
 | `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `openai_shapes.py`, `context_window.py`, `model_errors.py`, `tools.py`, `reach.py` | AI diagnosis: evidence bundle and what of it fits a model, quote check, model providers and their context window, read-only tools and what `http_check` and `dns_check` may reach. |
@@ -201,7 +202,8 @@ nix flake check                                  # all checks
 - Programs monaitoring itself runs (git, for `nixos:`) go into `makeWrapperArgs` in
   `nix/package.nix` (and the `Containerfile`), not onto the unit's PATH by module option:
   the module cannot see what a `configFile` holds. Optional host tools the user brings
-  (claude-code, nvidia-smi) stay on `services.monaitoring.path`.
+  (claude-code) stay on `services.monaitoring.path`. `nvidia-smi` needs no entry: it is
+  found in `/run/current-system/sw/bin`, which always fits the running driver.
 - `nix/package.nix` lists the Python dependencies by hand. A new dependency in
   `pyproject.toml` must be added there too (`dependencies` or `optional-dependencies`).
 - The package's source is a fileset of `pyproject.toml`, `README.md`, `LICENSE` and `src/`.

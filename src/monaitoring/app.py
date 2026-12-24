@@ -42,6 +42,7 @@ from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, Ser
 from .detectors import Detector, run_periodic
 from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
+from .detectors.gpu import GpuDetector
 from .detectors.http_probe import HttpProbeDetector
 from .detectors.journal import JournalDetector
 from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
@@ -65,6 +66,7 @@ from .events import EventBus
 from .evidence import Collector
 from .fetch import fetch
 from .files import read_secret_file
+from .gpu import GpuReader
 from .host import Journal, JournalError, Vitals, VitalsReader
 from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
@@ -269,7 +271,8 @@ class Monitor:
         self.disk_paths = list(
             dict.fromkeys([str(config.server.state_dir), *config.detectors.resources.disks])
         )
-        self.vitals_reader = VitalsReader(self.disk_paths)
+        self.gpu_reader = GpuReader(redact=self.redact)  # one for the whole program
+        self.vitals_reader = VitalsReader(self.disk_paths, gpu=self.gpu_reader)
         self.vitals: Vitals | None = None
         cont = config.detectors.containers
         self.containers: ContainerClient | None = (
@@ -310,7 +313,7 @@ class Monitor:
             store,
             usage=self.usage,
             disks=self.disk_walker,
-            gpu=lambda: gpu_processes(self.containers),
+            gpu=self._graphics_users,
             journal=self.journal,
             units=unit_props,  # type: ignore[arg-type]
             vitals=self.vitals_reader,
@@ -518,6 +521,12 @@ class Monitor:
             except Exception:
                 log.exception("discovery failed")
 
+    async def _graphics_users(self) -> list[str]:
+        """For the evidence. Only while the card answers: when its driver hangs, every question
+        would leave one more process behind, and a card that sleeps is not woken."""
+        state = await self.gpu_reader.read(wait_s=0)
+        return await gpu_processes(self.containers) if state.state == "ok" else []
+
     def _build_detectors(self) -> None:
         det = self.config.detectors
         if det.probes.enabled and (self.config.probes or self.discovery.enabled):
@@ -549,7 +558,9 @@ class Monitor:
                     det.resources,
                     self.disk_paths,
                     # Its own CPU samples, but the dashboard's disks.
-                    reader=VitalsReader(disks=self.vitals_reader.disks),
+                    reader=VitalsReader(
+                        disks=self.vitals_reader.disks, gpu=self.gpu_reader, gpu_wait_s=0
+                    ),
                     journal=self.journal,
                     memory_users=lambda: describe_memory_users(containers=self.containers),
                     containers=self.containers,
@@ -559,6 +570,19 @@ class Monitor:
                 )
             )
             self.engine.ttl[f"{OOM_SOURCE}:"] = OOM_TTL_S
+            self.detectors.append(
+                GpuDetector(
+                    det.resources,
+                    self.gpu_reader,
+                    self.store,
+                    ttl_keys=self.engine.ttl_keys,
+                    journal=self.journal,
+                    redact=self.redact,
+                    boot=boot_id(),
+                    health=self.log_reads,
+                    position=self.log_position,
+                )
+            )
         if det.pressure.enabled:
             self.detectors.append(
                 PressureDetector(det.pressure, self.store, containers=self.containers)
@@ -574,13 +598,14 @@ class Monitor:
                     redact=self.redact,
                     health=self.log_reads,
                     kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
+                    xids_reported_elsewhere=det.resources.enabled,
                     position=self.log_position,
                 )
             )
         # "Cannot read the system log" is reported again on every check while true. If nothing
         # reads any more (journalctl gone, the detectors switched off), it closes quietly.
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
-        reads_log = det.journal.enabled or (det.resources.enabled and det.resources.oom)
+        reads_log = det.journal.enabled or det.resources.enabled
         if reads_log and self.journal.available:
             self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
@@ -1066,7 +1091,7 @@ class Monitor:
         while True:
             try:
                 # The dashboard shows the last values rather than wait for a slow disk.
-                self.vitals = await self.vitals_reader.read(disk_wait_s=0.5)
+                self.vitals = await self.vitals_reader.read(disk_wait_s=0.5, gpu_wait_s=0.5)
                 self.bus.publish("vitals", {})
                 self.metrics.loop_done("vitals")
             except Exception as exc:
@@ -1523,6 +1548,7 @@ def create_app(
             if isinstance(source, DbusUnits):
                 source.close()
             await monitor.usage.aclose()
+            await monitor.gpu_reader.aclose()
             if monitor.containers is not None:
                 await monitor.containers.aclose()
             if monitor._images_client is not None:

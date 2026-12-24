@@ -41,6 +41,7 @@ CANNOT = {
     "tls": "check the TLS certificates",
     "dns": "check name resolution",
     "resources": "check disks and memory",
+    "gpu": "watch the graphics card",
     "pressure": "check swap and system pressure",
     "network": "check the network",
     "journal": "check the system log for errors",
