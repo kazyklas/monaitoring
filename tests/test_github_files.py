@@ -18,6 +18,8 @@ import yaml
 ROOT = Path(__file__).parents[1]
 TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
 FORMS = sorted(p for p in TEMPLATES.glob("*.y*ml") if p.stem != "config")
+# The name of the file is the short name of the category in Discussions.
+QUESTION = ROOT / ".github" / "DISCUSSION_TEMPLATE" / "q-a.yml"
 # GitHub's standard labels: a form that names a label nobody made sets none.
 LABELS = {"bug", "documentation", "enhancement", "good first issue", "help wanted", "question"}
 
@@ -27,18 +29,21 @@ def read(path: Path) -> Any:
 
 
 def test_there_is_a_form_for_each_kind_of_report() -> None:
-    assert [p.name for p in FORMS] == ["1-bug.yml", "2-missed.yml", "3-idea.yml", "4-question.yml"]
+    assert [p.name for p in FORMS] == ["1-bug.yml", "2-missed.yml", "3-idea.yml"]
     names = [read(p)["name"] for p in FORMS]
     assert len(set(names)) == len(names)
 
 
-@pytest.mark.parametrize("path", FORMS, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", [*FORMS, QUESTION], ids=lambda p: p.name)
 def test_github_can_show_the_form(path: Path) -> None:
     form = read(path)
-    assert set(form) <= {"name", "description", "title", "labels", "body"}
-    for key in ("name", "description"):
-        assert isinstance(form[key], str) and form[key].strip(), key
-    assert set(form["labels"]) <= LABELS
+    if path == QUESTION:  # a form for Discussions has no name of its own
+        assert set(form) <= {"title", "labels", "body"}
+    else:
+        assert set(form) <= {"name", "description", "title", "labels", "body"}
+        for key in ("name", "description"):
+            assert isinstance(form[key], str) and form[key].strip(), key
+        assert set(form["labels"]) <= LABELS
     body = form["body"]
     assert {item["type"] for item in body} <= {
         "markdown",
@@ -71,6 +76,9 @@ def test_the_chooser_keeps_blank_issues_and_points_to_the_private_form() -> None
         assert set(link) == {"name", "url", "about"} and all(link.values())
         assert link["url"].startswith("https://")
     assert any(x["url"].endswith("/security/advisories/new") for x in config["contact_links"])
+    category = f"/discussions/new?category={QUESTION.stem}"
+    assert QUESTION.is_file()
+    assert any(x["url"].endswith(category) for x in config["contact_links"])
 
 
 def test_the_release_notes_list_every_pull_request_once_dependencies_last() -> None:

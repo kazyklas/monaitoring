@@ -86,8 +86,8 @@ Read the relevant section before changing behaviour.
 | `.github/workflows/` | `ci.yml` (tests, dashboard, Nix checks and build, proxy examples, compose and image start tests, `all-green`), `nixos.yml` (the NixOS VM test), `newest.yml` (tests with the newest packages), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). See [Workflows](#workflows). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
-| `CONTRIBUTING.md` | One page for people: report a problem, run from source, send a change. Details stay here. |
-| `.github/ISSUE_TEMPLATE/` | Issue forms and the links beside them. GitHub shows an invalid form as nothing, so `tests/test_github_files.py` checks them. |
+| `CONTRIBUTING.md` | One page for people: report a problem, ask a question, run from source, send a change. Details stay here. |
+| `.github/ISSUE_TEMPLATE/`, `.github/DISCUSSION_TEMPLATE/` | Issue forms and the links beside them; the form for a question in Discussions (its file is named after the category, `q-a`). GitHub shows an invalid form as nothing, so `tests/test_github_files.py` checks them. |
 | `.github/pull_request_template.md`, `.github/release.yml` | What a pull request is asked, and how the release page sorts pull requests by label. |
 | `SECURITY.md` | How to report a security problem and what counts as one. At most 25 lines. |
 | `.github/dependabot.yml` | Monthly updates of dependencies, see [Dependabot](#dependabot). |

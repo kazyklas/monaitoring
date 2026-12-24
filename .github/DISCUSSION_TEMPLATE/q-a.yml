@@ -1,6 +1,3 @@
-name: Question
-description: You want to know how something works, or how to set it up.
-labels: [question]
 body:
   - type: markdown
     attributes:
