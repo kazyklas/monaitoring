@@ -112,6 +112,10 @@ MAX_HOLD_S = 24 * 3600
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 SELFCHECK_INTERVAL_S = 15
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
+# For a message that is on its way at the stop. Part of STOP_WAIT_S, not on top of it: the
+# whole stop must stay below the 10 s after which `docker stop` kills.
+OUTBOX_WAIT_S = 3
+OUTBOX_TASK = "outbox"
 # The subject of an incident about monaitoring itself is "check <name>": it must not start
 # like "journal" or "systemd", whose incidents expire (engine.ttl).
 CHECK_SUBJECT = "check "
@@ -673,7 +677,7 @@ class Monitor:
         tasks: list[asyncio.Task[None]] = []
 
         def loop(name: str, run: Callable[[], Awaitable[object]]) -> None:
-            tasks.append(asyncio.create_task(supervise(self.selfwatch, name, run)))
+            tasks.append(asyncio.create_task(supervise(self.selfwatch, name, run), name=name))
 
         def passing(name: str, run: Callable[[], Awaitable[object]], interval_s: float) -> None:
             self.selfwatch.watch(name, interval_s=interval_s)
@@ -694,7 +698,7 @@ class Monitor:
             )
         for channel in ("", *self.outbox.notifiers):
             self.selfwatch.watch("outbox", part=channel)
-        loop("outbox", self.outbox.run_forever)
+        loop(OUTBOX_TASK, self.outbox.run_forever)
         passing("sweep", self.sweep_forever, SWEEP_INTERVAL_S)
         passing("vitals", self.vitals_forever, 15)
         passing("selfcheck", self.selfcheck_forever, SELFCHECK_INTERVAL_S)
@@ -1284,12 +1288,23 @@ def create_app(
             if watchdog is not None:
                 watchdog.disarm()
             tasks += list(monitor._tasks)
+            deadline = asyncio.get_running_loop().time() + STOP_WAIT_S
+            # The outbox goes on for a moment: a message that is cut off now would arrive
+            # and be sent again after the start. The others end meanwhile.
             for t in tasks:
-                t.cancel()
+                if t.get_name() != OUTBOX_TASK:
+                    t.cancel()
+            try:
+                await monitor.outbox.close(OUTBOX_WAIT_S)
+            finally:
+                for t in tasks:
+                    if t.get_name() == OUTBOX_TASK:
+                        t.cancel()
             if tasks:
                 # A task that failed earlier must not keep the clients and the database
                 # from being closed, and one that does not end must not hold up the stop.
-                done, hanging = await asyncio.wait(tasks, timeout=STOP_WAIT_S)
+                left = max(0, deadline - asyncio.get_running_loop().time())
+                done, hanging = await asyncio.wait(tasks, timeout=left)
                 for t in done:
                     if not t.cancelled() and (failure := t.exception()) is not None:
                         log.error("a background task had failed", exc_info=failure)

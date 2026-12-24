@@ -4,7 +4,8 @@ import os
 import sqlite3
 import subprocess
 import sys
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -727,3 +728,107 @@ async def test_what_was_given_up_is_named(tmp_path: Path, caplog: pytest.LogCapt
         monitor.send_digest(utcnow())
         [digest] = monitor.store.list_digests()
         assert "3 notifications via ntfy, phone could not be delivered" in digest["body"]
+
+
+# -- a stop while a message is on its way (issue #171) ----------------------------------
+
+
+def quiet_config(tmp_path: Path, url: str) -> Config:
+    """No detectors: only the loops of monaitoring itself run, and a webhook."""
+    off = {
+        name: {"enabled": False}
+        for name in ("probes", "tls", "dns", "systemd", "resources", "pressure", "journal")
+    }
+    return Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "detectors": off | {"containers": {"enabled": False}, "network": {"enabled": False}},
+            "settle": {"enabled": False},
+            "notify": [{"type": "webhook", "url": url}],
+        }
+    )
+
+
+def put_in_queue(tmp_path: Path, config: Config, subject: str) -> None:
+    store = Store(tmp_path / "monaitoring.db")
+    box = Outbox(store, build_notifiers(config.notify, httpx.AsyncClient()), config.notify_rules)
+    box.enqueue(opened(store, subject))
+    store.close()
+
+
+def queued_states(tmp_path: Path) -> list[str]:
+    store = Store(tmp_path / "monaitoring.db")
+    got = [r["state"] for r in store._all("SELECT state FROM notifications ORDER BY id")]
+    store.close()
+    return got
+
+
+@asynccontextmanager
+async def monaitoring(tmp_path: Path, config: Config) -> AsyncIterator[None]:
+    """The program from its start to its stop, as far as the outbox is concerned."""
+    app = create_app(config, store=Store(tmp_path / "monaitoring.db"))
+    async with app.router.lifespan_context(app):
+        yield
+
+
+async def until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(30):  # only so that a broken test ends
+        while not condition():  # noqa: ASYNC110 (what is waited for has no event)
+            await asyncio.sleep(0.01)
+
+
+async def test_a_stop_waits_for_the_message_that_is_on_its_way(
+    tmp_path: Path, web_server, caplog: pytest.LogCaptureFixture
+) -> None:
+    arrived: list[str] = []
+    first = asyncio.Event()
+
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        arrived.append(path)
+        first.set()
+        await asyncio.sleep(1)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+
+    async with web_server(handle) as url:
+        config = quiet_config(tmp_path, url)
+        put_in_queue(tmp_path, config, "finance")
+        async with monaitoring(tmp_path, config):
+            await asyncio.wait_for(first.wait(), 10)
+        assert queued_states(tmp_path) == ["sent"]
+        # The next message shows that the outbox has had its turn after the start.
+        put_in_queue(tmp_path, config, "wiki")
+        async with monaitoring(tmp_path, config):
+            await until(lambda: len(arrived) >= 2)
+        assert len(arrived) == 2
+    assert queued_states(tmp_path) == ["sent", "sent"]
+    assert "loop outbox stopped" not in caplog.text
+
+
+async def test_a_stop_does_not_wait_long_and_the_message_is_sent_again(
+    tmp_path: Path, web_server, caplog: pytest.LogCaptureFixture
+) -> None:
+    arrived: list[str] = []
+
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        arrived.append(path)
+        await asyncio.Event().wait()  # never answers
+
+    async with web_server(handle) as url:
+        config = quiet_config(tmp_path, url)
+        put_in_queue(tmp_path, config, "finance")
+        async with monaitoring(tmp_path, config):
+            await until(lambda: len(arrived) == 1)
+            began = time.monotonic()
+        assert 2.5 < time.monotonic() - began < 8  # 3 s; the rest is room for a busy machine
+        assert queued_states(tmp_path) == ["pending"]
+        assert "still on its way via webhook" in caplog.text
+        async with monaitoring(tmp_path, config):
+            await until(lambda: len(arrived) == 2)
+
+
+async def test_a_stop_with_nothing_on_its_way_does_not_wait(tmp_path: Path) -> None:
+    config = quiet_config(tmp_path, "http://ntfy.test/hook")
+    async with monaitoring(tmp_path, config):
+        began = time.monotonic()
+    assert time.monotonic() - began < 2.5
