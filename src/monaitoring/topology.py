@@ -151,6 +151,21 @@ class Topology:
             return self._probe(subject)
         return None
 
+    def published(self, services: set[str]) -> list[tuple[str, int]]:
+        """(address, port) where the containers of these services publish. A port that
+        another service's container had since is not theirs any more."""
+        out: list[tuple[str, int]] = []
+        for port, found in self._publishing.items():
+            for address in {on for on, c in found if c.service in services}:
+                there = [
+                    c
+                    for on, c in found
+                    if on == address or on in _ANY_ADDRESS or address in _ANY_ADDRESS
+                ]
+                if all(c.service in services for c in _ran_last(there)):
+                    out.append((address, port))
+        return sorted(out, key=lambda p: (p[1], p[0]))
+
     def _container(self, name: str) -> str:
         known = self._containers.get(name)
         return known.service if known is not None else f"container:{name}"

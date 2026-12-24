@@ -706,3 +706,13 @@ def test_redact_keys_default_and_typos_warn(caplog: pytest.LogCaptureFixture) ->
     assert config.redact.values_from_all_keys is False and config.redact.emails is None
     typo = {"redact": {"values_from_all_key": True}}
     assert unknown_keys(Config, typo) == ["redact.values_from_all_key"]
+
+
+def test_what_http_check_may_open(tmp_path: Path) -> None:
+    assert Config().diagnosis.http_check == "probes"
+    path = tmp_path / "monaitoring.yaml"
+    for written, mode in (("off", "off"), ('"off"', "off"), ("loopback", "loopback")):
+        path.write_text(f"diagnosis:\n  http_check: {written}\n")  # a bare off is false to YAML
+        assert load_config(path).diagnosis.http_check == mode
+    with pytest.raises(ConfigError, match="probes, loopback, off"):
+        parse_config({"diagnosis": {"http_check": True}})

@@ -941,6 +941,14 @@ class ModelsConfig(_Section):
 class DiagnosisConfig(_Section):
     # Hold the "opened" push this long for the diagnosis, then send it plain. At most a day.
     notify_wait_s: float = Field(default=90, ge=0, le=_DAY)
+    # What the model may open with http_check: watched websites and the ports of the problem
+    # ("probes"), those and every address on loopback ("loopback"), or nothing ("off").
+    http_check: Literal["probes", "loopback", "off"] = "probes"
+
+    @field_validator("http_check", mode="before")
+    @classmethod
+    def _yaml_off(cls, value: Any) -> Any:
+        return "off" if value is False else value  # YAML reads a bare `off` as false
 
 
 class RedactConfig(_Section):

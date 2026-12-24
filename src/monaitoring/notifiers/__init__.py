@@ -42,6 +42,8 @@ from .base import (
 )
 from .channel import MAX_BACKOFF_S, ChannelState, send_within
 from .chat import (
+    PUSHOVER_API,
+    TELEGRAM_API,
     DiscordNotifier,
     MatrixNotifier,
     PushoverNotifier,
@@ -50,6 +52,8 @@ from .chat import (
     TelegramNotifier,
 )
 from .oncall import (
+    JSM_URL,
+    PAGERDUTY_URL,
     IncidentIoNotifier,
     JsmNotifier,
     PagerDutyNotifier,
@@ -61,7 +65,16 @@ from .thread import OneThread
 if TYPE_CHECKING:
     from ..metrics import Metrics
 
+# Where the types that need no `url` send to.
+DEFAULT_APIS = {
+    "pagerduty": PAGERDUTY_URL,
+    "jsm": JSM_URL,
+    "telegram": TELEGRAM_API,
+    "pushover": PUSHOVER_API,
+}
+
 __all__ = [
+    "DEFAULT_APIS",
     "Message",
     "Notifier",
     "NotifierError",

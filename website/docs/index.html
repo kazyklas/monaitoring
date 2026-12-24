@@ -1083,6 +1083,14 @@ links:
               <tr><td><code>daily_budget</code></td><td><code>20</code></td><td>Tier 2 runs per UTC day. A run counts once, however many fallbacks it took. 0 to 1000000.</td></tr>
             </tbody>
           </table></div>
+          <p>The <code>diagnosis</code> keys:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>diagnosis.notify_wait_s</code></td><td><code>90</code></td><td>Hold the "opened" push this long for the diagnosis, then send it without. 0 to <code>1d</code>.</td></tr>
+              <tr><td><code>diagnosis.http_check</code></td><td><code>probes</code></td><td>What the model may open with <code>http_check</code>: <code>probes</code> (watched websites and the ports of the problem), <code>loopback</code> (those and every address on loopback) or <code>off</code> (no such tool). See <a href="#ai-reach">What the AI may open and look up</a>.</td></tr>
+            </tbody>
+          </table></div>
 <div class="code"><pre data-lang="yaml">models:
   default:
     provider: openai
@@ -1101,6 +1109,7 @@ links:
 
 diagnosis:
   notify_wait_s: 90    # hold the "opened" push this long for the diagnosis (0 to 1d)
+  http_check: probes   # or loopback (every local port too), or off
 
 site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with every incident (the first 4 KiB)</pre></div>
 
@@ -1449,8 +1458,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>unit_status</code></td><td>State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, ExecStart). Only units on this host.</td></tr>
               <tr><td><code>unit_logs</code></td><td>Journal of one unit, newest lines last, repeated lines folded.</td></tr>
               <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit. The matches are in time order, newest last. The newest 200 are kept (of at most 1,000 read); the result says how many older ones were left out.</td></tr>
-              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only hosts monaitoring already probes, or loopback; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
-              <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies.</td></tr>
+              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only <a href="#ai-reach">addresses of what is watched or of this problem</a>; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
+              <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies. Only <a href="#ai-reach">names that are already known</a>.</td></tr>
               <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>
               <tr><td><code>recent_changes</code></td><td><a href="#changes">What was changed</a>: NixOS generation switches and package history (up to 7 days).</td></tr>
               <tr><td><code>resource_snapshot</code></td><td>Current CPU, load, memory, disk and GPU usage.</td></tr>
@@ -1473,6 +1482,23 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <code>tools: false</code> always means no tools; config validation warns if that leaves a tier in
             <code>nixos.pr_tiers</code> unable to propose. Follow-up questions use the tools of the tier that diagnosed.
           </p>
+
+          <h4 id="ai-reach">What the AI may open and look up</h4>
+          <p>A log line can be written by a stranger, and a model may do what it says. A web request or a name lookup could then carry your data out, or start something on a local port that asks for no login. So monaitoring checks both in code, for every provider, <code>claude-code</code> too.</p>
+          <p><b><code>http_check</code></b> opens an address only if it is one of these:</p>
+          <ul>
+            <li>A watched website (a <code>probes</code> entry or one found in your reverse proxy): the same scheme, host and port, with the path of the probe or a health path: <code>/</code>, <code>/health</code>, <code>/healthz</code>, <code>/ready</code>, <code>/readyz</code>, <code>/livez</code>, <code>/api/health</code>, <code>/ping</code>, <code>/status</code>. A query (the part after <code>?</code>) is allowed only exactly as the probe has it, or left out.</li>
+            <li>A port that a container of this problem's service publishes, with a health path.</li>
+            <li>The address behind your reverse proxy of a website of this problem, with a health path.</li>
+          </ul>
+          <p><code>localhost</code>, <code>127.0.0.1</code> and <code>::1</code> count as the same host; the host that is watched is the one that is asked. Unusual spellings, such as <code>127.1</code>, are refused. monaitoring's own port on this machine is never opened. A refusal names up to 15 allowed addresses, without their queries.</p>
+          <p><code>diagnosis.http_check: loopback</code> also allows every port and path on loopback (<code>localhost</code>, <code>127.x.x.x</code>, <code>::1</code>). <code>off</code> takes the tool away. Set <code>loopback</code> if the AI should check a local service that nothing watches. Better: add a <code>probes</code> entry for it.</p>
+          <p><b><code>dns_check</code></b> looks up a name only if one of these is true:</p>
+          <ul>
+            <li>monaitoring asks for it anyway: the host of a watched website, <code>detectors.dns.names</code>, a watched certificate, the server of a configured model or notifier (not of <code>apprise</code>), or <code>server.public_url</code>.</li>
+            <li>The model was given it: it stands as a whole in the evidence it got, in the result of an earlier tool call, or in a question you typed in the chat.</li>
+          </ul>
+          <p>Parts do not count: <code>a.b.example.org</code> in a log does not allow <code>b.example.org</code>. What the model wrote itself does not count either: its answers, an earlier diagnosis, and what it put into a tool call, also when a result repeats it. Any other name is refused before a resolver is asked. Capital letters and a dot at the end make no difference, and the name is asked in small letters.</p>
 
           <h3 id="providers">Model providers</h3>
           <div class="table-wrap"><table>
@@ -2561,7 +2587,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
-            <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
+            <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. <code>http_check</code> opens only what is watched or belongs to the problem, and <code>dns_check</code> looks up only names that are already known, so that text from a stranger cannot make the model send your data somewhere (<a href="#ai-reach">the rules</a>). The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
             <li><b>Secrets are removed at the entrance.</b> Programs write passwords into their logs. So every signal (from a detector, a log line or an app) is cleaned before it is saved, shown or sent. That covers the message and all details. Probe errors, certificate errors in the digest, error texts of notifiers and everything given to a model are cleaned too.</li>
             <li><b>What a message quotes.</b> A message about <a href="#log-errors">new log errors</a> quotes one line of the log, with secrets removed. Of all other lines monaitoring keeps no text for this, only a short hash of the kind of line. (An incident's evidence and a pattern match keep lines, cleaned the same way.)</li>
             <li><b>What is removed.</b> Secrets in the files you list in <code>redact.files</code>, wherever they appear, and text with a usual shape. The table below says which. A secret with no such shape that is in no file is <b>not</b> found, so list your secret files.</li>

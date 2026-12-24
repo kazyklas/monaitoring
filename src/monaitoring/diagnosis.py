@@ -21,7 +21,6 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
@@ -568,6 +567,9 @@ class Diagnoser:
         names = {s.name for s in session.specs()} if session else set()
         if session is not None and not session.nixos_only:
             out += CHAT_TOOLS_ADDENDUM if chat else TOOLS_ADDENDUM
+            if "http_check" not in names:  # diagnosis.http_check: off
+                out = out.replace("an HTTP or DNS check", "a DNS check")
+                out = out.replace("HTTP and DNS checks", "DNS checks")
         if "nixos_read_file" in names and self.toolbox and self.toolbox.nixos is not None:
             path = self.toolbox.nixos.cfg.path
             out += NIXOS_ADDENDUM.format(
@@ -660,7 +662,12 @@ class Diagnoser:
         # `build` runs in a thread: what the event loop may change meanwhile is copied.
         incident = incident.model_copy(deep=True)
 
-        build = partial(diagnosis_messages, incident, parts, redact)
+        def build(room: int) -> tuple[list[dict[str, str]], Fitted]:
+            messages, fitted = diagnosis_messages(incident, parts, redact, room)
+            if session is not None:
+                session.given.sent(messages[0]["content"].removesuffix(DONE))
+            return messages, fitted
+
         try:
             completion, fitted, short = await ask_fitted(
                 provider, cfg, system, build, json_output=True, session=session
@@ -783,6 +790,10 @@ class Diagnoser:
             fixed += len(earlier)
             fitted = fit(parts, max(MIN_ROOM, room - fixed))
             context = build_user_prompt(incident, fitted.parts, redact).removesuffix(DONE)
+            if session is not None:
+                # The evidence and what a person typed; not what a model wrote before.
+                typed = [m["content"] for m in kept if m["role"] == "user"]
+                session.given.sent("\n".join([context, *typed]))
             messages = [
                 {"role": "user", "content": context + earlier},
                 {"role": "assistant", "content": ack},

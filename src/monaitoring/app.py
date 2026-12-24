@@ -17,6 +17,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -77,7 +78,7 @@ from .models import (
 )
 from .nixos_repo import NixosRepo
 from .notifier_ids import known_notifiers, notifier_names
-from .notifiers import Outbox, build_notifiers
+from .notifiers import DEFAULT_APIS, Outbox, build_notifiers
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
@@ -86,6 +87,7 @@ from .providers import (
     build_provider,
     credential_source,
 )
+from .reach import Problem, name_key
 from .redact import RedactorCache
 from .references import References
 from .scrub import scrub_history, scrub_live
@@ -150,6 +152,17 @@ def _cached_addresses() -> Callable[[], list[str]]:
         return found
 
     return get
+
+
+def _site(url: str) -> tuple[str, int]:
+    """The website of an address: its host and port."""
+    try:
+        parts = urlsplit(url)
+        return name_key(parts.hostname or ""), parts.port or (
+            443 if parts.scheme == "https" else 80
+        )
+    except ValueError:
+        return url, 0
 
 
 def _hash(token: str) -> str:
@@ -291,6 +304,11 @@ class Monitor:
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
             nixos=self.nixos,
+            http_mode=config.diagnosis.http_check,
+            server=config.server,
+            addresses=self.addresses,
+            problem=self.problem_reach,
+            known_names=self.known_names,
         )
         models = config.models
 
@@ -370,6 +388,57 @@ class Monitor:
     async def _unit_names(self) -> list[str]:
         assert self.units is not None
         return [u.name for u in await self.units.list_services()]
+
+    def problem_reach(self, incident_id: int) -> Problem:
+        """The websites, container ports and proxied addresses of an incident, for the
+        tools of its diagnosis."""
+        subjects = self.store.subjects_of(incident_id)
+        # A key is "source:subject".
+        found = [(key[: len(key) - len(s) - 1], s) for key, s, _ in subjects]
+        services = {
+            service
+            for source, subject in found
+            if (service := self.topology.service_of(source, subject))
+        }
+        named = {subject for source, subject in found if source == "probe"}
+        probes = [
+            p
+            for p in self.all_probes()
+            if p.name in named or self.topology.service_of("probe", p.name) in services
+        ]
+        sites = {_site(str(p.url)) for p in probes}
+        upstreams = [
+            upstream
+            for upstream, links in self.discovery.links.items()
+            if any(_site(link.url) in sites for link in links)
+        ]
+        return Problem(
+            probe_urls=tuple(str(p.url) for p in probes),
+            ports=tuple(self.topology.published(services)),
+            upstreams=tuple(upstreams),
+        )
+
+    def known_names(self) -> list[str]:
+        """Names that dns_check may look up besides the hosts of the probes: those that
+        monaitoring is set up to ask for anyway."""
+        config = self.config
+        urls = [config.server.public_url or ""]
+        names = [*config.detectors.dns.names, *self.discovery.hosts]  # hosts: certificates
+        for tier in (config.models.default, config.models.escalation):
+            for model in tier.chain() if tier else []:
+                hosted = "https://api.anthropic.com" if model.provider != "openai" else ""
+                urls.append(str(model.url or hosted))
+        for notifier in config.notify:
+            if notifier.type == "apprise":
+                continue  # its "URLs" hold tokens where a host would be
+            names.append(notifier.smtp_host or "")
+            urls.append(notifier.secret_url() or DEFAULT_APIS.get(notifier.type, ""))
+        for url in urls:
+            try:
+                names.append(urlsplit(url).hostname or "")
+            except ValueError:
+                continue
+        return [name for name in names if name]
 
     def all_probes(self) -> list[ProbeConfig]:
         """Probes from the config, then those discovered from a reverse proxy."""
