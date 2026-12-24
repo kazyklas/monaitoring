@@ -80,6 +80,9 @@ Read the relevant section before changing behaviour.
 | `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
+| `CONTRIBUTING.md` | One page for people: report a problem, run from source, send a change. Details stay here. |
+| `.github/ISSUE_TEMPLATE/` | Issue forms and the links beside them. GitHub shows an invalid form as nothing, so `tests/test_github_files.py` checks them. |
+| `.github/pull_request_template.md`, `.github/release.yml` | What a pull request is asked, and how the release page sorts pull requests by label. |
 | `SECURITY.md` | How to report a security problem and what counts as one. At most 25 lines. |
 | `.github/dependabot.yml` | Monthly updates of dependencies, see [Dependabot](#dependabot). |
 | `.gitleaksignore` | Made-up values in old commits that the search for secrets may pass, see [Secrets](#secrets). |
@@ -269,8 +272,9 @@ Once, by the owner, **before the first tag**:
 - After the first push, set the container package `monaitoring` to *public* (it starts
   private, and `podman pull` answers "denied").
 
-There is no CHANGELOG file. The release page lists the merged pull requests. Describe
-user-visible changes in the pull request; do not create a changelog unless asked.
+There is no CHANGELOG file. The release page lists the merged pull requests, sorted by label
+(`.github/release.yml`). Describe user-visible changes in the pull request; do not create a
+changelog unless asked.
 
 ## Secrets
 
@@ -418,6 +422,8 @@ Observed in the code; follow them.
 ### Git
 
 - Branch from `main`; open a pull request; CI must be green.
+- Give the pull request one of the labels `enhancement` (New), `bug` (Fixed) or
+  `documentation`, so the release page sorts it. Without one it is under "Other changes".
 - Commit subjects are short, imperative and say what changed
   ("Don't crash startup on unreachable container sockets or CA bundles").
 - Never commit `src/monaitoring/web/`, `state/`, `*.db`, `.venv/`, `node_modules/` or

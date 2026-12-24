@@ -2433,6 +2433,8 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
 
           <h2 id="contributing">Contributing</h2>
           <p>monaitoring is open source under the <a href="https://github.com/kazyklas/monaitoring/blob/main/LICENSE">Apache-2.0 license</a>. Issues and pull requests are welcome: a failure it missed, a detector or notifier you need, or a fix to these docs.</p>
+          <p>You do not need to write code. <a href="https://github.com/kazyklas/monaitoring/issues/new/choose">Open an issue</a> and pick a form. The most welcome report is a problem that monaitoring did not notice. <a href="https://github.com/kazyklas/monaitoring/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> says on one page how to report, how to run it from source and how to send a change. Report a security problem privately, as <a href="https://github.com/kazyklas/monaitoring/blob/main/SECURITY.md">SECURITY.md</a> says.</p>
+          <p>For a change to the code:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">uv sync
@@ -2445,7 +2447,7 @@ npm test                                  # dashboard tests
 npm run dev                               # hot reload; proxies /api to :9130</pre>
           </div>
           <ul>
-            <li>Read <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a> first: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key updates these docs, the landing page and the example config in the same pull request; the README only changes when its quick start, feature list, docs links or status change.</li>
+            <li>The details are in <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md">AGENTS.md</a>: the repository map, the build and test commands, and the checklist every change must pass. A new feature or config key updates these docs, the landing page and the example config in the same pull request; the README only changes when its quick start, feature list, docs links or status change.</li>
             <li>The design and its reasoning are in the <a href="https://github.com/kazyklas/monaitoring/blob/main/docs/design.md">design doc</a>.</li>
             <li>This website lives in <code>website/</code> (plain HTML/CSS/JS, no build step; preview with <code>uv run python -m http.server -d website</code>) and deploys to Azure Static Web Apps on every push to <code>main</code> that touches <code>website/</code>; pull requests get a preview URL.</li>
             <li>Releases: a <code>v*</code> tag first runs all tests, then builds the package and the image and starts them. Only then are they published, in this order: PyPI, the container image (GHCR), a page under <a href="https://github.com/kazyklas/monaitoring/releases">Releases</a>. The steps are in <a href="https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md#release">AGENTS.md</a>.</li>

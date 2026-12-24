@@ -1,0 +1,45 @@
+name: monaitoring did not notice a problem
+description: Something broke and you got no message. These reports help the most.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        These are the most welcome reports: each one shows what monaitoring should watch next.
+
+        **This page is public:** take passwords, tokens, secret addresses and private names out of everything you paste.
+  - type: textarea
+    id: broke
+    attributes:
+      label: What broke?
+      description: What stopped working, and how did you find out?
+    validations:
+      required: true
+  - type: textarea
+    id: signs
+    attributes:
+      label: How could you have seen it?
+      description: A line in a log, a command and what it printed, a number that was too high. "I do not know" is a fine answer.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install monaitoring?
+      options:
+        - NixOS
+        - Container (Podman or Docker)
+        - Python package and systemd
+        - From source
+        - In another way
+  - type: input
+    id: version
+    attributes:
+      label: Version of monaitoring
+      description: "`monaitoring --version` prints it."
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines from that time
+      description: From the program that broke, or from monaitoring. Take out names, addresses and passwords first.
+      render: shell

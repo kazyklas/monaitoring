@@ -127,14 +127,9 @@ Report a security problem privately, as
 
 ## Contributing
 
-Issues and pull requests are welcome. Read
-[AGENTS.md](https://github.com/kazyklas/monaitoring/blob/main/AGENTS.md) first: it maps the
-repository, lists the build and test commands, and has the checklist every change must pass.
-
-```sh
-uv sync && uv run pytest
-cd frontend && npm ci && npm run build      # the dashboard
-```
+Reports and pull requests are welcome, most of all a problem that monaitoring did not
+notice. [CONTRIBUTING.md](https://github.com/kazyklas/monaitoring/blob/main/CONTRIBUTING.md)
+says how to report one, how to run it from source and how to send a change.
 
 ## License
 
