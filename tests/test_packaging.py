@@ -37,3 +37,26 @@ def test_the_compose_file_needs_no_setting_and_never_blocks_monaitoring() -> Non
         "${CONTAINER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro"
         in (compose["services"]["socket-proxy"]["volumes"])
     )
+
+
+def test_the_documented_steps_need_no_edit_of_the_compose_file() -> None:
+    compose = yaml.safe_load((CONTAINER / "compose.yaml").read_text())
+    monitor = compose["services"]["monaitoring"]
+    # A folder that not every system has stops Podman, and Docker creates it.
+    sources = [v.split(":")[0] if isinstance(v, str) else v["source"] for v in monitor["volumes"]]
+    assert "/var/log" in sources and "/run/log" in sources and "/run/dbus" in sources
+    assert not any(s.startswith(("/var/log/", "/run/log/", "/run/dbus/")) for s in sources)
+    assert monitor["container_name"] == "monaitoring"
+    assert monitor["group_add"][0].startswith("${JOURNAL_GID:?")
+    assert "label=disable" in monitor["security_opt"]
+    assert "label=disable" in compose["services"]["socket-proxy"]["security_opt"]
+    assert "no-new-privileges:true" in monitor["security_opt"]
+
+
+def test_a_local_build_leaves_out_what_git_leaves_out() -> None:
+    root = CONTAINER.parents[1]
+    ignored = (root / ".dockerignore").read_text().split()
+    for line in (root / ".gitignore").read_text().splitlines():
+        if line and not line.startswith("#"):
+            name = line.rstrip("/")
+            assert name in ignored or f"**/{name}" in ignored, name

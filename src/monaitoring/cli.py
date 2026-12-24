@@ -99,6 +99,22 @@ def _own_folder(config: Path | None) -> Path | None:
     return folder if _can_use(folder) else None
 
 
+def missing_image_config(path: Path | None) -> bool:
+    """Whether `path` is the config of the container image and nobody has written it: the
+    image starts with the defaults then. Any other path, and a config that is there but
+    cannot be used, is an error as ever."""
+    expected = os.environ.get("MONAITORING_IMAGE_CONFIG")
+    if path is None or not expected or path != Path(expected):
+        return False
+    try:
+        path.lstat()  # not stat: a link to nothing is a mistake of somebody
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _load_for_run(args: argparse.Namespace) -> Config:
     options = ServerOptions(
         state_dir=args.state_dir, port=args.port, fallback_state_dir=_own_folder(args.config)
@@ -166,6 +182,14 @@ def _run(args: argparse.Namespace) -> int:
     from .storage_alarm import open_store
 
     configure_logging()
+    missing = args.config if missing_image_config(args.config) else None
+    if missing is not None:
+        log.warning(
+            "there is no config file %s; starting with the defaults, which send no messages. "
+            "Put config.yaml into the mounted folder and restart the container",
+            missing,
+        )
+        args.config = None
     config = _load_for_run(args)
     try:
         # Before the database and the monitor: a port that is taken ends the start at once.
@@ -182,7 +206,9 @@ def _run(args: argparse.Namespace) -> int:
                 store.close()
                 raise
             log.info("dashboard and API: %s", " and ".join(listener.urls(sockets)))
-            app = create_app(config, store=store, told=told, watchdog=watchdog)
+            app = create_app(
+                config, store=store, told=told, watchdog=watchdog, missing_config=missing
+            )
             return _serve(uvicorn.Server(server_config(app, config)), app, sockets)
         finally:
             listener.close(sockets)
@@ -285,6 +311,8 @@ def _base_url(args: argparse.Namespace) -> str:
 
 def _config_url(path: Path, command: str) -> str:
     """The local address of the monitor that runs with this config."""
+    if missing_image_config(path):
+        return DEFAULT_URL
     try:
         server = load_server_address(path)
     except ConfigError as exc:

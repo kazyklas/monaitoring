@@ -169,6 +169,8 @@ export interface Overview {
   quiet_log_sources?: number;
   /** Until then no burst of log errors sends a message; null when that time is over. */
   log_learning_until?: string | null;
+  /** What is left to set up, as sentences. */
+  hints?: string[];
 }
 
 export interface EvidenceItem {

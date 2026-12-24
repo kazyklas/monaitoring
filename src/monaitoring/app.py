@@ -160,10 +160,12 @@ class Monitor:
         units: UnitSource | None = None,
         told: dict[str, Told] | None = None,
         *,
+        missing_config: Path | None = None,
         send_client: httpx.AsyncClient | None = None,
         ai_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.config = config
+        self.missing_config = missing_config  # the image runs with the defaults
         self.store = store
         self.client = client  # for checks
         # Their own pools in the app (`clients.py`); one client does it all in most tests.
@@ -246,6 +248,7 @@ class Monitor:
             )
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
+        self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
@@ -389,7 +392,6 @@ class Monitor:
             self.detectors.append(self.tls)
         if det.dns.enabled and det.dns.names:
             self.detectors.append(DnsDetector(det.dns))
-        log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         if det.resources.enabled:
             self.detectors.append(
                 ResourcesDetector(
@@ -400,7 +402,7 @@ class Monitor:
                     journal=self.journal,
                     memory_users=lambda: describe_memory_users(containers=self.containers),
                     redact=self.redact,
-                    health=log_reads,
+                    health=self.log_reads,
                     position=self.log_position,
                 )
             )
@@ -418,7 +420,7 @@ class Monitor:
                     self.journal,
                     self.store,
                     redact=self.redact,
-                    health=log_reads,
+                    health=self.log_reads,
                     kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
                     position=self.log_position,
                 )
@@ -428,7 +430,7 @@ class Monitor:
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
         reads_log = det.journal.enabled or (det.resources.enabled and det.resources.oom)
         if reads_log and self.journal.available:
-            self.detectors.append(JournalWatchDetector(log_reads))
+            self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(
@@ -453,6 +455,21 @@ class Monitor:
             # Without D-Bus we cannot see a unit come back, so let reports expire.
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
+
+    def hints(self) -> list[str]:
+        """What is left to set up, for the overview page."""
+        hints = []
+        if self.missing_config is not None:
+            hints.append(
+                f"There is no config file {self.missing_config}, so monaitoring runs with its "
+                "defaults: it watches this host but sends no messages. Put a file config.yaml "
+                f"into the folder that is mounted at {self.missing_config.parent} (with "
+                "compose.yaml: the folder config next to it), then restart the container."
+            )
+        advice = next((r.advice for r in self.log_reads if r.advice), "")
+        if advice:
+            hints.append(f"monaitoring cannot read the system log. {advice}")
+        return hints
 
     def log_learning_until(self) -> datetime | None:
         """While the journal detector learns what is usual here, when that ends."""
@@ -1176,6 +1193,7 @@ def create_app(
     units: UnitSource | None = None,
     told: dict[str, Told] | None = None,
     watchdog: Watchdog | None = None,
+    missing_config: Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
@@ -1191,6 +1209,7 @@ def create_app(
             clients.checks,
             source,
             told,
+            missing_config=missing_config,
             send_client=clients.send,
             ai_client=clients.ai,
         )
@@ -1375,6 +1394,7 @@ def create_app(
             monitor.failing_notifiers(),
             monitor.selfwatch.broken(),
             monitor.log_learning_until(),
+            monitor.hints(),
         )
 
     @app.get("/api/services")

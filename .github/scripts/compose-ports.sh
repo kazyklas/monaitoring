@@ -5,6 +5,7 @@
 # Needs Docker with the compose plugin, and ss. Run from the repository root.
 set -euo pipefail
 
+export JOURNAL_GID=0 # the compose file asks for it; monaitoring itself is not started
 compose=(docker compose -p monaitoring-ports -f packaging/container/compose.yaml)
 curl_image=docker.io/curlimages/curl:8.11.1
 

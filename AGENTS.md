@@ -73,7 +73,7 @@ Read the relevant section before changing behaviour.
 | `tests/` | pytest suite. `conftest.py` runs the app under a real uvicorn server. |
 | `examples/monaitoring.yaml` | The annotated example config. Doubles as the dev config. Safe unchanged: nothing that sends or probes is active (`##` explains, `#` is a setting; removing that `#` keeps the YAML valid, which `tests/test_config.py` checks). |
 | `packaging/systemd/` | Hardened units, the `OnFailure=` drop-in with its masks, sysusers file. |
-| `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml` and `start-test.sh`. |
+| `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
@@ -108,8 +108,11 @@ uv sync
 ## Build, run and test
 
 Run all of these before you push. CI (`.github/workflows/ci.yml`) runs the same checks on
-Python 3.12 to 3.15, builds the dashboard, builds the Nix package, and starts the compose
-file's socket proxy to check it opens no port (`.github/scripts/compose-ports.sh`).
+Python 3.12 to 3.15, builds the dashboard, builds the Nix package, starts the compose
+file's socket proxy to check it opens no port (`.github/scripts/compose-ports.sh`), and
+runs the container steps of the docs with Docker and with Podman
+(`.github/scripts/compose-install.sh`; the `<pre id="container-...">` blocks are run as
+they are).
 
 ### Backend
 
@@ -177,7 +180,8 @@ nix flake check                                  # all checks
 ```sh
 podman build -t monaitoring -f Containerfile .
 DOCKER=podman packaging/container/start-test.sh monaitoring   # starts it and checks it
-podman compose -f packaging/container/compose.yaml up -d
+# compose asks for the group of the log, once, in packaging/container/.env (docs):
+sudo podman compose -f packaging/container/compose.yaml up -d
 ```
 
 The start test runs the image read-only, without capabilities or network, and calls
@@ -307,11 +311,12 @@ CI must be green. Then, by kind:
   (`tests/test_release.py` checks it); Dependabot changes both. A dry run of `release.yml`
   does not try the actions of the publishing jobs, and CI does not try the deploy of
   `website.yml` (no secret for Dependabot). Read the release notes.
-- **Images**: the `image` job builds and starts the `Containerfile`, the `compose` job tries
-  the socket proxy. Python and Node are changed by hand, together in `Containerfile`,
+- **Images**: the `image` job builds and starts the `Containerfile` and installs it with the
+  steps of the docs, the `compose` job tries the socket proxy. Python and Node are changed by
+  hand, together in `Containerfile`,
   `ci.yml` and `flake.nix`, and so is the minor version of HAProxy (3.4 and 3.6 get fixes
   for years, 3.5 does not). Dependabot does not see the `curl` image in
-  `.github/scripts/compose-ports.sh`.
+  `.github/scripts/compose-ports.sh`, nor `podman-compose` in `ci.yml`.
 
 ## Coding conventions
 

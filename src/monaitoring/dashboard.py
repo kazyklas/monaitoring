@@ -150,6 +150,7 @@ class Overview(BaseModel):
     # Log sources with an open `info` incident; `info` is in none of the numbers above.
     quiet_log_sources: int = 0
     log_learning_until: datetime | None = None  # until then no log burst sends a message
+    hints: list[str] = []  # what is left to set up (no config, a log that may not be read)
 
 
 class ServiceDetail(BaseModel):
@@ -320,6 +321,7 @@ def overview(
     failing: list[FailingNotifier] | None = None,
     checks: list[BrokenCheck] | None = None,
     log_learning_until: datetime | None = None,
+    hints: list[str] | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100, info=False)]
     muted = store.muted_keys(now)
@@ -348,6 +350,7 @@ def overview(
         checks=checks or [],
         quiet_log_sources=len(quiet),
         log_learning_until=log_learning_until,
+        hints=hints or [],
     )
 
 

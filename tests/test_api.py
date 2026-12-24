@@ -23,6 +23,7 @@ from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import TlsDetector as TlsSettings
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.journal import JournalDetector
+from monaitoring.detectors.journalwatch import LogRead
 from monaitoring.detectors.systemd import UnitInfo
 from monaitoring.detectors.tls import CertStatus, TlsDetector
 from monaitoring.models import Severity, Signal, SignalStatus
@@ -896,3 +897,19 @@ async def test_41_health_overview_and_settings_name_a_broken_check(tmp_path: Pat
     assert check["check"] == "containers" and check["since"]
     assert check["error"] == "RuntimeError: no socket at [address]"
     assert overview["checks"] == settings["checks"] == body["checks"]
+
+
+async def test_the_overview_says_what_is_left_to_set_up(tmp_path: Path) -> None:
+    config = Config.model_validate({"server": {"state_dir": str(tmp_path)}})
+    async with live_server(config, missing_config=Path("/config/config.yaml")) as live:
+        async with httpx.AsyncClient(base_url=live.url) as client:
+            (hint,) = (await client.get("/api/overview")).json()["hints"]
+            assert "/config/config.yaml" in hint and "restart" in hint
+            read = LogRead("errors", 30)
+            read.advice = "Do the thing."
+            live.app.state.monitor.log_reads.append(read)
+            hints = (await client.get("/api/overview")).json()["hints"]
+            assert "cannot read the system log. Do the thing." in hints[1]
+    async with live_server(config) as live:
+        async with httpx.AsyncClient(base_url=live.url) as client:
+            assert (await client.get("/api/overview")).json()["hints"] == []

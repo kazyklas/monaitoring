@@ -1,0 +1,20 @@
+# What a local image build must not pick up: your own build output, data and secrets.
+.git
+**/.venv
+**/__pycache__
+**/*.egg-info
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/state
+**/.env
+src/monaitoring/web
+**/node_modules
+**/frontend/node_modules
+frontend/*.tsbuildinfo
+**/result
+**/result-*
+packaging/container/config

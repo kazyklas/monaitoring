@@ -1171,3 +1171,60 @@ async def test_only_what_the_engine_took_is_confirmed(monkeypatch: pytest.Monkey
 
     assert await run(taken) == 1
     assert await run(refused) == 0
+
+
+# -- the log may not be read: say what to do -------------------------------------------------
+
+
+def denied_journalctl(tmp_path: Path) -> str:
+    exe = tmp_path / "journalctl"
+    exe.write_text(
+        "#!/bin/sh\n"
+        "echo 'No journal files were opened due to insufficient permissions.' >&2\nexit 1\n"
+    )
+    exe.chmod(0o755)
+    return str(exe)
+
+
+@pytest.mark.parametrize("in_image", [True, False])
+async def test_a_denied_read_names_the_group_of_the_journal_folder(
+    in_image: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "log" / "abc"
+    folder.mkdir(parents=True)
+    (tmp_path / "machine-id").write_text("abc\n")
+    monkeypatch.setattr(host, "JOURNAL_DIRS", (tmp_path / "log",))
+    monkeypatch.setattr(host, "MACHINE_ID", tmp_path / "machine-id")
+    monkeypatch.setattr(host.os, "getgroups", lambda: [])
+    monkeypatch.setattr(host.os, "getegid", lambda: -1)
+    if in_image:
+        monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
+    else:
+        monkeypatch.delenv("MONAITORING_IMAGE_CONFIG", raising=False)
+    gid = folder.stat().st_gid
+    journal = Journal(exe=denied_journalctl(tmp_path))
+    with pytest.raises(JournalError) as caught:
+        await journal.entries(since=datetime.now(UTC))
+    advice = caught.value.advice
+    assert str(gid) in advice
+    assert (f"JOURNAL_GID={gid}" in advice) is in_image
+
+
+async def test_no_advice_when_monaitoring_has_the_group_already(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "log").mkdir()
+    monkeypatch.setattr(host, "JOURNAL_DIRS", (tmp_path / "log",))
+    monkeypatch.setattr(host.os, "getgroups", lambda: [(tmp_path / "log").stat().st_gid])
+    assert host.journal_advice() == ""
+
+
+def test_an_unmapped_group_in_the_image_means_no_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "log").mkdir()
+    monkeypatch.setattr(host, "JOURNAL_DIRS", (tmp_path / "log",))
+    monkeypatch.setattr(host, "OVERFLOW_GID", (tmp_path / "log").stat().st_gid)
+    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
+    assert "sudo" in host.journal_advice()
+    assert "JOURNAL_GID" not in host.journal_advice()

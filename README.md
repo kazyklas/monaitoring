@@ -49,10 +49,8 @@ services.monaitoring.enable = true;                                 # sends noth
 ```sh
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
-export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-export CONTAINER_SOCKET=/run/podman/podman.sock   # only with Podman
-$EDITOR config/config.yaml   # first: where alerts go, what to check (optional)
-podman compose up -d
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" > .env
+sudo docker compose up -d    # Podman needs two more settings: see the docs
 ```
 
 **Python package and systemd** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-systemd))

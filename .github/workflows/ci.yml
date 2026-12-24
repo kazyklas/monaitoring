@@ -92,3 +92,15 @@ jobs:
           persist-credentials: false
       - run: docker build -t monaitoring -f Containerfile .
       - run: packaging/container/start-test.sh monaitoring
+      # The steps of the docs, unchanged, with this image under the name of compose.yaml:
+      # with Docker, then with Podman as root (#113).
+      - run: docker tag monaitoring ghcr.io/kazyklas/monaitoring:latest
+      - run: .github/scripts/compose-install.sh docker
+      # As on a fresh Fedora: `podman compose` with podman-compose, not Docker's program.
+      - run: |
+          sudo PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install podman-compose==1.5.0
+          sudo mkdir -p /etc/containers/containers.conf.d
+          printf '[engine]\ncompose_providers = ["/usr/local/bin/podman-compose"]\n' |
+            sudo tee /etc/containers/containers.conf.d/zz-ci.conf
+          docker save ghcr.io/kazyklas/monaitoring:latest | sudo podman load
+      - run: .github/scripts/compose-install.sh podman

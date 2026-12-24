@@ -47,6 +47,11 @@ MATCH_FIELDS = frozenset(
 NIX_PROFILES = Path("/nix/var/nix/profiles")
 MAX_TEXT_OUTPUT_LINES = 20_000  # journalctl counts entries, one entry can have many lines
 OLDER_OMITTED = "[older lines omitted: the read reached its size limit]"
+# Where journalctl reads: kept on disk, or only in memory (/run).
+JOURNAL_DIRS = (Path("/var/log/journal"), Path("/run/log/journal"))
+MACHINE_ID = Path("/etc/machine-id")
+DENIED = "insufficient permissions"  # in journalctl's "No journal files were opened due to ..."
+OVERFLOW_GID = 65534  # a group of the host that a container without root cannot see
 
 
 class GpuInfo(BaseModel):
@@ -266,7 +271,45 @@ def group_lines(lines: list[str]) -> list[str]:
 
 
 class JournalError(Exception):
-    """The journal could not be read. Not the same as: there is nothing in it."""
+    """The journal could not be read. Not the same as: there is nothing in it.
+
+    `advice` is one sentence on what to do about it, or empty."""
+
+    def __init__(self, message: str, advice: str = "") -> None:
+        super().__init__(message)
+        self.advice = advice
+
+
+def journal_advice() -> str:
+    """What to do when journalctl may not open the files: which group is missing, taken from
+    the folder that holds them. Empty when that cannot be told."""
+    try:
+        machine = MACHINE_ID.read_text().strip()
+    except (OSError, UnicodeError):
+        machine = ""
+    for folder in [*(d / machine for d in JOURNAL_DIRS if machine), *JOURNAL_DIRS]:
+        try:
+            gid = folder.stat().st_gid
+        except OSError:
+            continue
+        break
+    else:
+        return ""
+    in_image = bool(os.environ.get("MONAITORING_IMAGE_CONFIG"))
+    if in_image and gid == OVERFLOW_GID:
+        return "The container seems to run without root: start it with sudo."
+    if gid in (0, os.getegid(), *os.getgroups()):
+        return ""  # not a missing group: nothing that we could name
+    if in_image:
+        return (
+            f"Give the container the group {gid}: with compose.yaml, write JOURNAL_GID={gid} "
+            "into the file .env next to it, then run sudo docker compose up -d --force-recreate "
+            "(with Podman: sudo podman compose up -d --force-recreate)."
+        )
+    return (
+        f"Add the user that runs monaitoring to the group with the id {gid} (usually "
+        "systemd-journal), then restart monaitoring."
+    )
 
 
 class Journal:
@@ -398,7 +441,8 @@ class Journal:
         # prints. A damaged file that it skips ("..., ignoring") is no failure.
         errors = [ln for ln in out.errors.splitlines() if ln.strip() and "ignoring" not in ln]
         if out.returncode not in (0, 1) or (out.returncode == 1 and errors):
-            raise JournalError(errors[0] if errors else f"journalctl returned {out.returncode}")
+            said = errors[0] if errors else f"journalctl returned {out.returncode}"
+            raise JournalError(said, journal_advice() if DENIED in said else "")
         return out
 
     def _say_once(self, kind: str, text: str) -> None:
