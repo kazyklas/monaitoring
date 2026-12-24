@@ -1,0 +1,26 @@
+name: Idea
+description: Something monaitoring should do, or do better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public:** do not write passwords or private names.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should monaitoring do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Which problem would that solve for you?
+      description: A real case helps more than a general one.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: How you do it today, or a program that already does it well.

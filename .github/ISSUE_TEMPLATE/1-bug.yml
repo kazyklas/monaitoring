@@ -1,0 +1,60 @@
+name: Something does not work
+description: monaitoring does something wrong, or does not start or install.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. **This page is public:** take passwords, tokens, secret addresses and private names out of everything you paste.
+
+        A security problem? Do not write it here. Use the [private report form](https://github.com/kazyklas/monaitoring/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install it?
+      options:
+        - NixOS
+        - Container (Podman or Docker)
+        - Python package and systemd
+        - From source
+        - It is not installed, or in another way
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of monaitoring
+      description: "`monaitoring --version` prints it. Container: `sudo docker exec monaitoring monaitoring --version` (or `sudo podman`). From source: `uv run monaitoring --version`."
+  - type: input
+    id: system
+    attributes:
+      label: Your system
+      placeholder: Debian 13, a Raspberry Pi
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of check-config
+      description: |
+        It checks your config file. Look through the output for private names before you send it.
+        - Python package and systemd: `sudo -u monaitoring /usr/local/bin/monaitoring check-config /etc/monaitoring/config.yaml`
+        - NixOS: `systemctl cat monaitoring` shows the path of your config after `--config`. Then `sudo monaitoring check-config` and that path.
+        - Container: `sudo docker exec monaitoring monaitoring check-config /config/config.yaml` (or `sudo podman`)
+        - From source: `uv run monaitoring check-config` and the path of your file
+      render: shell
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        The last 100 lines. **Take out names, addresses and passwords first.**
+        - NixOS or systemd: `sudo journalctl -u monaitoring -n 100`
+        - Container: `sudo docker logs --tail 100 monaitoring` (or `sudo podman`)
+        - From source: what the terminal shows
+      render: shell

@@ -1,6 +1,15 @@
 ## What and why
 
-<!-- What changes for users, and why. Link the issue: "Closes #123". -->
+<!-- First, three easy sentences for people: what was wrong or missing, and what is better now.
+Link the issue: "Closes #123". -->
+
+## After the update
+
+<!-- What somebody has to do after updating, or "Nothing". -->
+
+---
+
+<!-- The technical part: what changed and how you checked it. -->
 
 ## Checklist
 

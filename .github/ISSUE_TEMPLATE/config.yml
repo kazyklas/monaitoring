@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/kazyklas/monaitoring/security/advisories/new
+    about: Report it privately, not as an issue. SECURITY.md says what counts.
+  - name: Documentation
+    url: https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/
+    about: Installation, settings and troubleshooting.

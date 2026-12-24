@@ -1,0 +1,16 @@
+# How GitHub sorts merged pull requests into the text of a release (`--generate-notes` in
+# workflows/release.yml). A pull request goes into the first category that fits its labels.
+changelog:
+  categories:
+    - title: New
+      labels: [enhancement]
+    - title: Fixed
+      labels: [bug]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]
+      exclude:
+        labels: [dependencies]
+    - title: Dependencies
+      labels: [dependencies] # Dependabot sets it
