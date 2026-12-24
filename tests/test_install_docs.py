@@ -87,7 +87,8 @@ def test_sudo_gets_the_full_path(page: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["uv", "monaitoring", "setup", "service", "test", "update", "remove"]
+    "name",
+    ["uv", "monaitoring", "service", "test", "hook", "update", "remove", "remove-program"],
 )
 def test_the_blocks_that_ci_runs_are_there(name: str) -> None:
     assert f'<pre id="install-{name}"' in (ROOT / "website/docs/index.html").read_text()

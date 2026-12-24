@@ -19,6 +19,8 @@ WORKDIR /src
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --frozen --no-dev --no-install-project --extra anthropic --extra apprise
 COPY src/ src/
+# src/monaitoring/data/monaitoring.yaml is a link to this file, so that there is one copy.
+COPY examples/monaitoring.yaml examples/monaitoring.yaml
 COPY --from=dashboard /dashboard src/monaitoring/web
 RUN uv sync --frozen --no-dev --no-editable --extra anthropic --extra apprise
 

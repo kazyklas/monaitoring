@@ -46,7 +46,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/short_forms.py` | Turns short ways of writing a value into the long way before pydantic checks it: empty sections, one value for a list, `90%`, `5m`, `14d`. |
 | `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
-| `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `eval`, `health`, `report`, `backup`, `restore`, `gen-token`. |
+| `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `eval`, `health`, `report`, `backup`, `restore`, `gen-token`, `install-service`. |
 | `src/monaitoring/demo.py` | `monaitoring demo`: the API and dashboard on made-up data, without detectors, clients, notifiers or models. **A new field or route that a page shows also gets a value here** (`tests/test_demo.py` opens every route). |
 | `src/monaitoring/references.py` | What the config names outside itself (files, folders, programs, extras): `check_references()` for `check-config`, `run` and Settings, and giving up root for `check-config`. A problem's `text` never holds a config value. |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. It keeps cookies only for the redirects of one call. |
@@ -78,7 +78,8 @@ Read the relevant section before changing behaviour.
 | `frontend/tests/` | Dashboard tests (Vitest, Testing Library, jsdom). `support.tsx` runs the real routes against a fake API. |
 | `tests/` | pytest suite. `conftest.py` runs the app under a real uvicorn server. |
 | `examples/monaitoring.yaml` | The annotated example config. Doubles as the dev config. Safe unchanged: nothing that sends or probes is active (`##` explains, `#` is a setting; removing that `#` keeps the YAML valid, which `tests/test_config.py` checks). |
-| `packaging/systemd/` | Hardened units, the `OnFailure=` drop-in with its masks, sysusers file. |
+| `src/monaitoring/data/` | Files that the program installs: `systemd/` (hardened units, the `OnFailure=` drop-in, sysusers file; the masks are made by the code) and `monaitoring.yaml`, a link to `examples/monaitoring.yaml`, so that there is one copy. |
+| `src/monaitoring/service_install.py` | `monaitoring install-service`, the only code that writes outside of the data folder; run by a person as root, never by the service. Tests in `tests/test_service_install.py`. |
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
@@ -228,7 +229,8 @@ ship in the image must be added to both `uv sync` lines in the `Containerfile`.
 `.github/scripts/systemd-install.sh IMAGE WHEEL` runs the commands of the docs (the
 `<pre id="install-...">` blocks of `#install-systemd` and `#onfailure`) as a normal user
 with sudo, in a container where systemd is PID 1. Only the package name is replaced by the
-wheel. It needs rootful podman, so it usually only runs in `install.yml`: on changes to the
+wheel, and `install-service` gets `--yes` (there is no terminal). The block whose last
+line is `install-service` must end with it: the question would read the lines after it. It needs rootful podman, so it usually only runs in `install.yml`: on changes to the
 files it tests, once a week and by hand. It depends on servers of others (images,
 distribution packages, `uv`), so it is **not a required check**. Keep the block ids.
 `tests/test_install_docs.py` checks the commands without a container: among others, that the
@@ -404,6 +406,9 @@ Observed in the code; follow them.
   must never crash the monitor.
 - Everything is read-only towards the host. The model never gets a shell; tools are fixed
   operations with every argument checked in code. Never add anything that acts on the host.
+  One command writes to the system, `monaitoring install-service` (`service_install.py`):
+  a person runs it once, by hand, as root. The service never imports or calls it (a test
+  checks this); keep it so.
   The `claude` CLI runs with `ISOLATION_FLAGS` (`providers.py`: no settings files, hooks,
   plugins, slash commands, CLAUDE.md or memory) in an empty working directory; keep them,
   and re-check them with a hostile config folder when the CLI changes. No secret is ever a
@@ -528,7 +533,7 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Docs `#detectors` table and `#cfg-detectors`; landing page "Detects failures out of
       the box" card; example config line; the README **What it does** bullet if the list
       of sources there changes.
-- [ ] Host access it needs, in every install method: `packaging/systemd/*.service`
+- [ ] Host access it needs, in every install method: `src/monaitoring/data/systemd/*.service`
       (hardening, `SupplementaryGroups`), `nix/module.nix` (the shared `hardening` set,
       `extraGroups`, `path`), `packaging/container/compose.yaml` (read-only mounts) and
       the `Containerfile` (runtime packages). Keep the systemd unit and the Nix module in

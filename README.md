@@ -77,14 +77,13 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python 
 sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
   UV_TOOL_BIN_DIR=/usr/local/bin \
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-# install the units from packaging/systemd and /etc/monaitoring/config.yaml (see the docs),
-# then edit the config before you start the service
-sudo systemctl enable --now monaitoring
-# last: check the files with the service's rights and send a real test message
-sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml
+# The user, the settings file and the service. It shows the list and asks first.
+sudo /usr/local/bin/monaitoring install-service
 ```
 
-Then open <http://127.0.0.1:9130>.
+Then open <http://127.0.0.1:9130>. To get alerts, fill in `/etc/monaitoring/config.yaml`, restart
+with `sudo systemctl restart monaitoring`, and send a test message with
+`sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml`.
 
 ## Minimal config
 

@@ -22,6 +22,6 @@ Tick what applies; say why anything relevant was skipped.
 - [ ] Website docs (`website/docs/index.html`) updated, including the config reference, API/CLI tables and sidebar (details go here)
 - [ ] `README.md` only if its feature bullets, quick start, minimal config, docs links or status changed (keep it short; links absolute)
 - [ ] Landing page (`website/index.html`) still accurate (feature cards, install tabs, example config)
-- [ ] Packaging: `nix/package.nix` (deps, `npmDepsHash`), `nix/module.nix` + VM test, `packaging/systemd`, `packaging/container`, `Containerfile`
+- [ ] Packaging: `nix/package.nix` (deps, `npmDepsHash`), `nix/module.nix` + VM test, `src/monaitoring/data/systemd`, `packaging/container`, `Containerfile`
 - [ ] Design doc (`docs/design.md`) updated if a decision, requirement or milestone changed
 - [ ] `AGENTS.md` updated if layout, commands, conventions or this checklist changed

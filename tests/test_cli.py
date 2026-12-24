@@ -185,17 +185,18 @@ def test_6_report_takes_address_and_port_from_the_config(
 def test_r2_10_every_unit_that_must_not_recurse_masks_the_top_level_dropin_by_name() -> None:
     """Drop-ins sort by file name across directories, so a differently named 'reset' file
     only works by accident of sort order. The mask must have the SAME name as the top-level
-    drop-in and point to /dev/null (systemd.unit(5))."""
-    root = Path(__file__).parent.parent / "packaging" / "systemd"
-    top_level = [p.name for p in (root / "service.d").glob("*.conf")]
-    assert top_level, "no top-level OnFailure drop-in found"
-    for guarded in ("monaitoring-report@.service.d", "monaitoring.service.d"):
-        for name in top_level:
-            mask = root / guarded / name
-            assert mask.is_symlink(), f"{guarded}/{name} must be a symlink to /dev/null"
-            assert str(mask.readlink()) == "/dev/null"
-        stray = {p.name for p in (root / guarded).iterdir()} - set(top_level)
-        assert not stray, f"{guarded} has files that do not mask anything: {stray}"
+    drop-in and point to /dev/null (systemd.unit(5)); install-service makes the link."""
+    from monaitoring import service_install
+
+    data = Path(service_install.__file__).parent / "data" / "systemd"
+    assert [p.name for p in (data / "service.d").glob("*.conf")] == ["10-monaitoring.conf"]
+    name = Path(service_install.DROPIN).name
+    assert name == "10-monaitoring.conf"
+    for mask, unit in (
+        (service_install.MASK, "monaitoring.service.d"),
+        (service_install.REPORT_MASK, "monaitoring-report@.service.d"),
+    ):
+        assert mask == f"{service_install.UNITS}/{unit}/{name}"
 
 
 async def health_exit(config: Path) -> int:
