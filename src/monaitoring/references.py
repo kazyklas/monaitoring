@@ -722,6 +722,21 @@ class _Check:
                 "no `models.default`: no explanations by AI; add a model to get them.",
                 covered=True,
             )
+        for tier, model in (
+            ("default", config.models.default),
+            ("escalation", config.models.escalation),
+        ):
+            for i, cfg in enumerate(model.chain() if model else []):
+                if cfg.provider == "claude-code" and cfg.price_per_million is not None:
+                    at: tuple[str | int, ...] = ("models", tier)
+                    if i:
+                        at = (*at, "fallbacks", i - 1)
+                    self.add(
+                        "hint",
+                        (*at, "price_per_million"),
+                        "`price_per_million` is not used for claude-code: a subscription is "
+                        "not paid by the token; remove it.",
+                    )
         if config.heartbeat.url is None and config.heartbeat.url_file is None:
             self.add(
                 "hint",

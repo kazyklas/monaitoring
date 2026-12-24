@@ -181,6 +181,8 @@ export interface EvidenceItem {
 }
 
 export interface DiagnosisResult {
+  /** Only in a row of status "limit": the daily limit that was used up. */
+  limit?: number;
   summary: string;
   probable_cause: string;
   confidence: number;
@@ -243,8 +245,10 @@ export interface Diagnosis {
   started_at: string;
   duration_ms: number | null;
   tokens: number | null;
-  status: "running" | "done" | "failed";
+  /** "limit": no model was asked because of the daily limit. */
+  status: "running" | "done" | "failed" | "limit";
   error: string | null;
+  /** With status "limit" it holds only `limit`. */
   result: DiagnosisResult | null;
   tool_calls: ToolCall[];
   quote_check: {
@@ -356,6 +360,8 @@ export interface Area {
   reason: string;
   fix: string;
   docs: string;
+  /** Until when `reason` holds. */
+  until?: string | null;
   /** Who is told (AI, messages, heartbeat): nothing is watched there. */
   told: boolean;
 }
@@ -394,6 +400,7 @@ export interface Settings {
   models: Record<string, ModelInfo | null>;
   tier2_budget: number | null;
   tier2_used_today: number;
+  ai?: AiUse;
   mutes: Mute[];
   site_notes: boolean;
   discovered_probes: number;
@@ -411,6 +418,32 @@ export interface Settings {
     notify_critical: boolean;
   };
   pressure_available: boolean;
+}
+
+export interface Use {
+  runs: number;
+  failed: number;
+  input: number;
+  cached: number;
+  output: number;
+  unsplit: number;
+  untold: number;
+  amount: number | null;
+}
+
+export interface ModelUse {
+  tier: number;
+  provider: string;
+  model: string;
+  configured: boolean;
+  subscription: boolean;
+  today: Use;
+  month: Use;
+}
+
+export interface AiUse {
+  limit: { limit: number; used: number; reached: boolean; every: boolean; until: string } | null;
+  models: ModelUse[];
 }
 
 export interface NixosRepoStatus {

@@ -213,7 +213,13 @@ export function IncidentPage() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_380px]">
         <div className="flex min-w-0 flex-col gap-4">
           <Part>
-            <DiagnosisCard latest={latest} running={running} diagnoses={data.diagnoses} />
+            <DiagnosisCard
+              latest={latest}
+              running={running}
+              diagnoses={data.diagnoses}
+              busy={busy != null}
+              onAsk={() => act("ask", () => api.post(`/api/incidents/${inc.id}/investigate`, { tier: 1 }))}
+            />
           </Part>
           <Part>
             <EvidenceWithToolCalls data={data} />
@@ -260,12 +266,18 @@ function DiagnosisCard({
   latest,
   running,
   diagnoses,
+  busy,
+  onAsk,
 }: {
   latest: Diagnosis | undefined;
   running: boolean;
   diagnoses: Diagnosis[];
+  busy: boolean;
+  onAsk: () => void;
 }) {
   const failed = [...diagnoses].reverse().find((d) => d.status === "failed");
+  const newest = diagnoses[diagnoses.length - 1];
+  const leftOut = newest?.status === "limit" ? newest.result?.limit : undefined;
   if (!latest) {
     return (
       <Card>
@@ -277,6 +289,21 @@ function DiagnosisCard({
             <span className="flex items-center gap-2">
               <Loader2 className="size-4 animate-spin" /> Reading the evidence...
             </span>
+          ) : leftOut != null ? (
+            <div className="flex flex-col items-start gap-2">
+              <p>
+                No AI explanation:{" "}
+                {leftOut === 0
+                  ? "the limit was 0, so the AI is asked only when you ask."
+                  : `the limit of ${leftOut} runs a day was used up when this problem came in.`}{" "}
+                Press Ask now to get one, or change <code className="num">models.default.daily_budget</code>.
+                The evidence is below.
+              </p>
+              {failed && <p>A model that was asked failed: {failed.error ?? "no reason told"}.</p>}
+              <Button size="sm" className="text-fg" disabled={busy} onClick={onAsk}>
+                Ask now
+              </Button>
+            </div>
           ) : failed ? (
             <>No diagnosis: {failed.error ?? "the model failed"}. The evidence is below.</>
           ) : (
@@ -373,7 +400,7 @@ function DiagnosisCard({
               {diagnoses.map((d) => (
                 <li key={d.id} className="num break-words">
                   {clock(d.started_at)} tier {d.tier} {d.fallback && "fallback "}
-                  {d.provider}/{d.model} {d.status}
+                  {d.provider}/{d.model} {d.status === "limit" ? "left out: daily limit" : d.status}
                   {d.result && ` conf ${d.result.confidence.toFixed(2)}`}
                   {d.error && ` (${d.error})`}
                   {d.tokens != null && ` · ${d.tokens} tokens`}
@@ -561,7 +588,14 @@ function Timeline({ data }: { data: IncidentDetail }) {
       out.push({
         ts: d.started_at,
         kind: `diagnosis t${d.tier}`,
-        text: d.result ? d.result.summary : d.status === "failed" ? `failed: ${d.error}` : d.status,
+        text:
+          d.status === "limit"
+            ? "no AI explanation: the daily limit"
+            : d.result
+              ? d.result.summary
+              : d.status === "failed"
+                ? `failed: ${d.error}`
+                : d.status,
         tone: d.status === "failed" ? "fail" : "info",
       });
     for (const n of data.notifications)

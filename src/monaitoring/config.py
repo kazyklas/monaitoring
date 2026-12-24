@@ -804,6 +804,17 @@ class NotifyRules(_Section):
     delivery_ttl_s: int = Field(default=_DAY, ge=60, le=_MONTH)
 
 
+class PriceConfig(_Section):
+    """What a model costs, per million tokens, in any currency. Only for the estimate that
+    Settings and the daily summary show."""
+
+    input: float = Field(ge=0, le=100_000)
+    output: float = Field(ge=0, le=100_000)
+    # Not set: the price of `input`, so the estimate is too high rather than too low.
+    cache_read: float | None = Field(default=None, ge=0, le=100_000)
+    cache_write: float | None = Field(default=None, ge=0, le=100_000)
+
+
 class ProviderConfig(_Section):
     """One model endpoint. `openai` covers any OpenAI-compatible server: local ones (Ollama,
     llama.cpp, vLLM, LM Studio) and hosted ones (OpenAI, OpenRouter, Groq, Mistral, Gemini's
@@ -836,6 +847,8 @@ class ProviderConfig(_Section):
     # "low" for a question in the chat; set, it counts for both.
     effort: Literal["low", "medium", "high"] | None = None
     max_tool_calls: int = Field(default=15, ge=0, le=1000)
+    # Not set: no amount of money is shown. Never for claude-code (a subscription).
+    price_per_million: PriceConfig | None = None
     # claude-code only: the CLI to run (default: `claude` on PATH).
     command: str | None = None
     # claude-code only: a Claude Code config folder holding a subscription login
@@ -907,6 +920,9 @@ class ModelConfig(ProviderConfig):
     subscription first, then an OpenAI key, then a local model."""
 
     fallbacks: list[ProviderConfig] = Field(default_factory=list, max_length=5)
+    # Runs per UTC day that monaitoring starts by itself. Not set: 50 for models that can
+    # cost money (`hosted()`), no limit for models at home.
+    daily_budget: int | None = Field(default=None, ge=0, le=1_000_000)
 
     @model_validator(mode="after")
     def _inherit_limits(self) -> ModelConfig:

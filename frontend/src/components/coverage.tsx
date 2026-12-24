@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
+import { clock } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import type { Area, AreaState, Coverage } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -100,7 +101,12 @@ export function WatchingCard() {
                   <span className={cn("font-semibold", STATES[a.state].color)}>{word(a)}</span>
                 </div>
                 {a.detail && <div className="text-fg-2 [overflow-wrap:anywhere]">{a.detail}</div>}
-                {a.reason && <div>{a.reason}</div>}
+                {a.reason && (
+                  <div>
+                    {a.reason}
+                    {a.until && <> Until {clock(a.until)}.</>}
+                  </div>
+                )}
                 {a.state !== "watching" || a.reason ? (
                   <div className="text-fg-2">
                     {a.fix && <>{a.fix} </>}

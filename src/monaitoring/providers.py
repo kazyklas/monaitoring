@@ -37,7 +37,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -88,6 +88,10 @@ CACHE = {"type": "ephemeral"}  # kept by the API for 5 minutes, renewed by every
 class ProviderError(Exception):
     """A model call failed. The message is safe to store and show (no URLs, no keys; at
     most the host and port of the model server)."""
+
+    # What the run cost all the same, when the provider was told.
+    tokens: int | None = None
+    kinds: dict[str, int] | None = None
 
 
 class TooLong(ProviderError):
@@ -188,6 +192,44 @@ def _counted(usage: Any) -> int | None:
     if counted is not None and isinstance(details, dict):
         counted = _add(counted, details.get("cached_tokens"))
     return counted
+
+
+def _split_usage(usage: Any) -> dict[str, int]:
+    """The tokens of one answer by kind, as far as the server tells them. The cached ones are
+    part of `prompt_tokens`; a server that reports more of them than that counts them apart."""
+    if not isinstance(usage, dict):
+        return {}
+    prompt = _add(None, usage.get("prompt_tokens"))
+    output = _add(None, usage.get("completion_tokens"))
+    if not prompt and not output:
+        return {}
+    details = usage.get("prompt_tokens_details")
+    cached = _add(None, details.get("cached_tokens")) if isinstance(details, dict) else None
+    prompt, cached = prompt or 0, cached or 0
+    return {
+        "input": prompt - cached if cached <= prompt else prompt,
+        "cache_write": 0,
+        "cache_read": cached,
+        "output": output or 0,
+    }
+
+
+@dataclass
+class _Used:
+    """What the requests of one run cost, as far as the server tells."""
+
+    tokens: int | None = None
+    kinds: dict[str, int] = field(default_factory=dict)
+
+    def add(self, usage: Any) -> None:
+        self.tokens = _add(
+            self.tokens, usage.get("total_tokens") if isinstance(usage, dict) else None
+        )
+        for kind, count in _split_usage(usage).items():
+            self.kinds[kind] = self.kinds.get(kind, 0) + count
+
+    def completion(self, text: str, *, keep_first: bool = False) -> Completion:
+        return Completion(text, self.tokens, keep_first=keep_first, kinds=dict(self.kinds) or None)
 
 
 def _text(content: Any) -> str:
@@ -472,6 +514,30 @@ class OpenAIProvider:
         tools: ToolSession | None = None,
         again: Again | None = None,
     ) -> Completion:
+        used = _Used()
+        try:
+            return await self._complete(
+                system,
+                messages,
+                used,
+                json_output=json_output,
+                tools=tools,
+                again=again,
+            )
+        except ProviderError as exc:
+            exc.tokens, exc.kinds = used.tokens, dict(used.kinds) or None
+            raise
+
+    async def _complete(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        used: _Used,
+        *,
+        json_output: bool,
+        tools: ToolSession | None,
+        again: Again | None,
+    ) -> Completion:
         msgs: list[dict[str, Any]] = [{"role": "system", "content": system}, *messages]
         key = _read_key(self.cfg)
         headers = self._headers(key)
@@ -488,7 +554,6 @@ class OpenAIProvider:
         doubled = just_doubled = False
         if again and again.answer:
             limit, doubled, just_doubled = again.answer, True, True
-        tokens: int | None = None
         rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
         while rounds > 0:
             body: dict[str, Any] = {"model": self.model, "messages": msgs, "stream": False}
@@ -564,14 +629,14 @@ class OpenAIProvider:
                     "unexpected response shape; check `url`, it normally ends with /v1"
                 ) from None
             usage = data.get("usage")
-            tokens = _add(tokens, usage.get("total_tokens") if isinstance(usage, dict) else None)
+            used.add(usage)
             sent = sum(map(_chars, msgs)) + tools_chars
             if first:
                 first = False
                 counted = _counted(usage)
                 if again and again.guess:
                     if not self._confirms(counted, sent, again.guess) and again.has_first:
-                        return Completion("", tokens, keep_first=True)
+                        return used.completion("", keep_first=True)
                 elif not (again and again.answer):
                     was_cut, guess = await self._cut(counted, sent, window, headers)
                     if was_cut:
@@ -579,16 +644,16 @@ class OpenAIProvider:
                         raise TextCut(
                             "the model server cut the evidence without saying so; "
                             f"{self.window_of.way_out()}",
-                            Completion(text, tokens) if usable else None,
+                            used.completion(text) if usable else None,
                             guess,
                         )
             if cut:
                 visible = _without_thinking(text)
                 if json_output and _complete_json(visible):
-                    return Completion(text=text, tokens=tokens)
+                    return used.completion(text)
                 if not json_output and visible and not calls:
                     note = f"(The answer was cut off at max_tokens ({limit}).)"
-                    return Completion(text=f"{visible}\n\n{note}", tokens=tokens)
+                    return used.completion(f"{visible}\n\n{note}")
                 if doubled:
                     raise self._cut_off(limit, small=limit // 2 < self.cfg.max_tokens)
                 prompt = sent // LOG_CHARS + SPARE_TOKENS
@@ -596,12 +661,12 @@ class OpenAIProvider:
                     if prompt + limit * 2 > window.size:
                         small = limit < self.cfg.max_tokens
                         message = str(self._cut_off(limit, small=small))
-                        raise NeedsRoom(message, limit * 2, tokens)
+                        raise NeedsRoom(message, limit * 2, used.tokens)
                 doubled = just_doubled = True
                 limit *= 2
                 continue
             if not calls or not use_tools or tools is None:
-                return Completion(text=text, tokens=tokens)
+                return used.completion(text)
             rounds -= 1
             made = message["tool_calls"]
             msgs.append({"role": "assistant", "content": text or None, "tool_calls": made})
@@ -666,13 +731,13 @@ def _usage(usage: Any, kinds: dict[str, int]) -> None:
     """Adds up what one response processed. After a server-side fallback `iterations` has
     every attempt, the declined one too, which is billed."""
     for entry in getattr(usage, "iterations", None) or [usage]:
-        for kind, field in (
+        for kind, name in (
             ("input", "input_tokens"),
             ("cache_write", "cache_creation_input_tokens"),
             ("cache_read", "cache_read_input_tokens"),
             ("output", "output_tokens"),
         ):
-            kinds[kind] = _add(kinds.get(kind, 0), getattr(entry, field, None)) or 0
+            kinds[kind] = _add(kinds.get(kind, 0), getattr(entry, name, None)) or 0
 
 
 class AnthropicProvider:
@@ -801,10 +866,13 @@ class AnthropicProvider:
                         )
                     msgs.append({"role": "user", "content": results})
         except TimeoutError:
-            raise ProviderError(self._too_slow(where, bool(heard))) from None
+            failed = ProviderError(self._too_slow(where, bool(heard)))
+            raise self._costing(failed, kinds) from None
+        except ProviderError as exc:
+            raise self._costing(exc, kinds) from None
         finally:
             await client.close()
-        raise ProviderError("model kept calling tools without answering")
+        raise self._costing(ProviderError("model kept calling tools without answering"), kinds)
 
     @staticmethod
     def _start(messages: list[dict[str, str]], cached: bool) -> list[dict[str, Any]]:
@@ -826,6 +894,13 @@ class AnthropicProvider:
             sum(kinds.values()) if kinds else None,
             dict(kinds) or None,
         )
+
+    @staticmethod
+    def _costing(exc: ProviderError, kinds: dict[str, int]) -> ProviderError:
+        """A failed run has cost what its answers before the failure said."""
+        if kinds:
+            exc.tokens, exc.kinds = sum(kinds.values()), dict(kinds)
+        return exc
 
     @staticmethod
     def _done(text: str, kinds: dict[str, int]) -> Completion:
@@ -1489,18 +1564,28 @@ class ClaudeCodeProvider:
             raise ProviderError("claude-code: output is not JSON") from None
         if not isinstance(data, dict):
             raise ProviderError("claude-code: unexpected output")
+        usage = data.get("usage")
+        kinds: dict[str, int] = {}
+        for kind, name in (
+            ("input", "input_tokens"),
+            ("cache_write", "cache_creation_input_tokens"),
+            ("cache_read", "cache_read_input_tokens"),
+            ("output", "output_tokens"),
+        ):
+            count = _add(None, usage.get(name) if isinstance(usage, dict) else None)
+            kinds[kind] = count or 0
+        tokens = sum(kinds.values()) or None
         if data.get("is_error"):
             # A failed login reports subtype "success" with the reason in `result` (e.g.
             # "Not logged in", "OAuth session expired"): the CLI's own message, no secret.
             subtype = str(data.get("subtype") or "error")
             reason = str(data.get("result") or "") if subtype == "success" else subtype
-            raise ProviderError(f"claude-code: {(reason or 'error')[:120]}")
-        usage = data.get("usage") or {}
-        tokens = sum(
-            int(usage.get(k) or 0)
-            for k in ("input_tokens", "output_tokens", "cache_read_input_tokens")
+            failed = ProviderError(f"claude-code: {(reason or 'error')[:120]}")
+            failed.tokens, failed.kinds = tokens, kinds if tokens else None
+            raise failed
+        return Completion(
+            text=str(data.get("result") or ""), tokens=tokens, kinds=kinds if tokens else None
         )
-        return Completion(text=str(data.get("result") or ""), tokens=tokens or None)
 
     def _run_files(self, system: str, mcp_config: dict[str, Any] | None) -> Path:
         """A new folder (0700) with `system.txt` and `mcp.json` (0600 from the start), below

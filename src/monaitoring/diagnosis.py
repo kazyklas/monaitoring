@@ -4,19 +4,22 @@ The model never acts. It reads evidence (marked as untrusted data) and returns a
 shape. Every evidence item must quote text that exists in the bundle; quotes that cannot be
 found lower the confidence, so an invented cause stays visible as such.
 
-Tier 1 (the default model) runs on every new incident. Tier 2 (the escalation model, off
-unless configured) runs when tier 1 is unsure, the incident is critical, the same problem
-came back within 24 h, or someone asks for it; it has a daily run budget. Either tier can
-list fallback providers, tried in order when the one before fails.
+Tier 1 (the default model) runs on every new incident, up to a daily limit for models that
+can cost money (aiuse.py). Tier 2 (the escalation model, off unless configured) runs when tier
+1 is unsure, the incident is critical, the same problem came back within 24 h, or someone asks
+for it; it has a daily run budget of its own. What a person asks is never limited by tier 1's.
+Either tier can list fallback providers, tried in order when the one before fails.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import logging
 import re
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -25,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
+from .aiuse import DailyLimit, daily_limit, day_of, left_out_text, next_day
 from .config import Config, ModelConfig, ProviderConfig
 from .context_window import LOG_CHARS, PROSE_CHARS, SPARE_TOKENS, TOOL_CHARS, Window
 from .evidence import LEFT_OUT_MARK, Fitted, bundle_text, fit
@@ -40,7 +44,7 @@ from .providers import (
     TooLong,
 )
 from .redact import Redactor
-from .store import Store
+from .store import Store, is_storage_error
 from .tools import MAX_RESULT_CHARS, ToolBox, ToolSession, tool_specs_json
 
 if TYPE_CHECKING:
@@ -373,61 +377,71 @@ async def ask_fitted(
     first: tuple[Completion, Fitted] | None = None
     spent: int | None = None  # tokens of answers that were thrown away
     spent_kinds: dict[str, int] = {}  # the same by kind, where the provider says it
-    while True:
-        # Off the event loop: a few megabytes of logs take a second to shorten.
-        messages, fitted = await asyncio.to_thread(build, room)
-        try:
-            completion = await _complete(
-                provider,
-                system,
-                messages,
-                json_output=json_output,
-                session=session,
-                again=again,
-                limit=limit,
-                left=deadline - clock(),
-            )
-            break
-        except TextCut as exc:
-            if deadline - clock() < MIN_TRY_S:
-                # With only a guess the first answer may well be right.
-                if exc.first is None or exc.guess is None:
-                    raise
-                completion = exc.first
+    try:
+        while True:
+            # Off the event loop: a few megabytes of logs take a second to shorten.
+            messages, fitted = await asyncio.to_thread(build, room)
+            try:
+                completion = await _complete(
+                    provider,
+                    system,
+                    messages,
+                    json_output=json_output,
+                    session=session,
+                    again=again,
+                    limit=limit,
+                    left=deadline - clock(),
+                )
                 break
-            spent = _sum(spent, exc.first.tokens if exc.first else None)
-            first = (exc.first, fitted) if exc.first else None
-            window = exc.guess or (await openai.window() if openai else None)
-            again = Again(guess=exc.guess, has_first=first is not None)
-            room = room_for(provider, system, session, window)
-        except NeedsRoom as exc:
-            if deadline - clock() < MIN_TRY_S:
-                raise
-            spent = _sum(spent, exc.tokens)
-            again = Again(answer=exc.answer)
-            room = room_for(provider, system, session, window, exc.answer)
-        except TooLong as exc:
-            spent = _sum(spent, exc.tokens)
-            spent_kinds = _sum_kinds(spent_kinds, exc.kinds)
-            if halvings >= MAX_HALVINGS or deadline - clock() < MIN_TRY_S:
-                raise
-            halvings += 1
-            window = await openai.window() if openai else None
-            smaller = room_for(provider, system, session, window)
-            # What the server named, if that says less; else half of what was sent.
-            sent = sum(len(m["content"]) for m in messages)
-            room = smaller if smaller < min(room, sent) else max(MIN_ROOM, min(room, sent) // 2)
-            again = None
-        except ProviderError:
-            # The try that was to confirm a guess failed: the first answer stays.
-            if again is None or again.guess is None or first is None:
-                raise
-            completion = Completion("", None, keep_first=True)
-            break
+            except TextCut as exc:
+                if deadline - clock() < MIN_TRY_S:
+                    # With only a guess the first answer may well be right.
+                    if exc.first is None or exc.guess is None:
+                        raise
+                    completion = exc.first
+                    break
+                spent = _sum(spent, exc.first.tokens if exc.first else None)
+                spent_kinds = _sum_kinds(spent_kinds, exc.first.kinds if exc.first else None)
+                first = (exc.first, fitted) if exc.first else None
+                window = exc.guess or (await openai.window() if openai else None)
+                again = Again(guess=exc.guess, has_first=first is not None)
+                room = room_for(provider, system, session, window)
+            except NeedsRoom as exc:
+                if deadline - clock() < MIN_TRY_S:
+                    raise
+                spent = _sum(spent, exc.tokens)
+                spent_kinds = _sum_kinds(spent_kinds, exc.kinds)
+                again = Again(answer=exc.answer)
+                room = room_for(provider, system, session, window, exc.answer)
+            except TooLong as exc:
+                if halvings >= MAX_HALVINGS or deadline - clock() < MIN_TRY_S:
+                    raise
+                spent = _sum(spent, exc.tokens)
+                spent_kinds = _sum_kinds(spent_kinds, exc.kinds)
+                halvings += 1
+                window = await openai.window() if openai else None
+                smaller = room_for(provider, system, session, window)
+                # What the server named, if that says less; else half of what was sent.
+                sent = sum(len(m["content"]) for m in messages)
+                room = smaller if smaller < min(room, sent) else max(MIN_ROOM, min(room, sent) // 2)
+                again = None
+            except ProviderError as exc:
+                # The try that was to confirm a guess failed: the first answer stays.
+                if again is None or again.guess is None or first is None:
+                    raise
+                completion = Completion("", exc.tokens, keep_first=True, kinds=exc.kinds)
+                break
+    except ProviderError as exc:  # leaves with what all tries cost
+        exc.tokens = _sum(spent, exc.tokens)
+        exc.kinds = _sum_kinds(spent_kinds, exc.kinds) or None
+        raise
     if completion.keep_first and first:
         spent = _sum(spent, completion.tokens)
+        spent_kinds = _sum_kinds(spent_kinds, completion.kinds)
         completion, fitted = first
         spent = _sum(spent, -(completion.tokens or 0))  # its own, not thrown away
+        own = {k: -v for k, v in (completion.kinds or {}).items()}
+        spent_kinds = _sum_kinds(spent_kinds, own)
     if spent:
         completion = replace(completion, tokens=_sum(completion.tokens, spent))
     if spent_kinds:
@@ -487,6 +501,9 @@ class Diagnoser:
         self.store = store
         self.toolbox = toolbox
         self._slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
+        # What monaitoring asks by itself waits here before it waits for a slot. So a
+        # person who asks waits for one running answer, not for a hundred of them.
+        self._own_turn = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
         self.metrics: Metrics | None = None
         # The first provider of each tier; `fallbacks` holds the rest of its chain, built from
         # the tier's `fallbacks` config in the same order.
@@ -497,6 +514,7 @@ class Diagnoser:
             self.tiers[2] = tier2
         self.fallbacks: dict[int, list[Provider]] = fallbacks or {}
         self.failed: set[int] = set()  # tiers whose last diagnosis no provider could give
+        self._said_day = ""  # the day whose used-up limit is in the log already
 
     def model_config(self, tier: int) -> ModelConfig | None:
         return self.config.models.default if tier == 1 else self.config.models.escalation
@@ -587,6 +605,25 @@ class Diagnoser:
     def enabled(self) -> bool:
         return 1 in self.tiers
 
+    def daily_limit(self, now: datetime) -> DailyLimit | None:
+        """The limit of tier 1 and what is used of it today; None: there is none."""
+        chain = [cfg for cfg, _ in self.chain(1)]
+        return daily_limit(self.store, self.config.models.default, chain, now)
+
+    def left_out_now(self, now: datetime) -> str | None:
+        """The line for a message when the daily limit leaves no model to ask by itself."""
+        limit = self.daily_limit(now)
+        if limit is None or not limit.reached:
+            return None
+        if not limit.every and any(cfg is None or not cfg.hosted() for cfg, _ in self.chain(1)):
+            return None  # a model at home is still asked
+        return left_out_text(limit.number)
+
+    def left_out_note(self, incident_id: int) -> str:
+        """The same line, when the latest run of the incident was left out; else empty."""
+        rows = self.store.diagnoses_for(incident_id)
+        return (rows[-1].error or "") if rows and rows[-1].status == "limit" else ""
+
     def budget_left(self, now: datetime) -> int:
         esc = self.config.models.escalation
         if esc is None or 2 not in self.tiers:
@@ -613,19 +650,65 @@ class Diagnoser:
         return None
 
     async def diagnose(
-        self, incident: Incident, parts: dict[str, str], tier: int, now: datetime
+        self,
+        incident: Incident,
+        parts: dict[str, str],
+        tier: int,
+        now: datetime,
+        *,
+        auto: bool = False,
     ) -> DiagnosisResult | None:
         """Run one tier and store the outcome (done or failed). Returns the result or None.
 
         When a provider fails, the tier's next fallback gets the same evidence; every attempt
         is stored as its own row, so the dashboard shows which one answered and why the
-        others did not."""
+        others did not.
+
+        `auto`: monaitoring asks by itself, not a person. Only then does the daily limit of
+        tier 1 apply, and only then is the run counted for it."""
         chain = self.chain(tier)
-        async with self._slots:
+        limited = auto and tier == 1
+        counted = counted_paid = False  # this run is in the count of the day already
+        left: Provider | None = None  # the first that the limit left out
+        asked = False
+        if limited and chain and self.left_out_now(now):
+            # No need to wait for a slot to learn this: a count only rises during its day.
+            self._leave_out(incident.id, chain[0][1], now)
+            return None
+        async with self._own_turn if auto else contextlib.nullcontext(), self._slots:
+            if auto and tier == 2 and self.budget_left(now) <= 0:
+                # Some was left when this run got in line; those before it took the rest.
+                log.info("#%d stays with tier 1: tier 2 is used up for today", incident.id)
+                return None
             for i, (cfg, provider) in enumerate(chain):
+                when = utcnow() if asked else now
+                paid = cfg is not None and cfg.hosted()
+                # Read and counted without an await in between: two runs cannot both take
+                # the last one.
+                limit = self.daily_limit(when) if limited else None
+                if limit is not None and limit.reached:
+                    if (limit.every and not counted) or (
+                        not limit.every and paid and not counted_paid
+                    ):
+                        left = left or provider
+                        continue
                 result = await self._diagnose(
-                    provider, cfg, incident, parts, tier, now if i == 0 else utcnow(), i > 0
+                    provider,
+                    cfg,
+                    incident,
+                    parts,
+                    tier,
+                    when,
+                    i > 0,
+                    purpose="auto" if auto else "asked",
+                    counts={
+                        "counted": int(limited and not counted),
+                        "counted_paid": int(limited and paid and not counted_paid),
+                    },
                 )
+                asked = True
+                counted = counted or limited
+                counted_paid = counted_paid or (limited and paid)
                 if result is not None:
                     self.failed.discard(tier)
                     return result
@@ -638,9 +721,69 @@ class Diagnoser:
                         nxt.name,
                         nxt.model,
                     )
-        if chain:
+        if asked:
             self.failed.add(tier)
+        if left is not None:
+            self._leave_out(incident.id, left, now)
         return None
+
+    def _leave_out(self, incident_id: int, provider: Provider, now: datetime) -> None:
+        limit = self.daily_limit(now)
+        if limit is None:
+            return
+        self.store.mark_left_out(
+            incident_id,
+            provider.name,
+            provider.model,
+            now,
+            left_out_text(limit.number),
+            limit.number,
+        )
+        if self.metrics is not None:
+            self.metrics.diagnosis_left_out.inc()
+        if self._said_day == day_of(now):
+            return
+        self._said_day = day_of(now)
+        if limit.number == 0:
+            log.info("models.default.daily_budget is 0: the AI is only asked on request")
+            return
+        log.warning(
+            "the daily limit of %d AI runs is used up: %s until %s UTC; to ask more often, "
+            "raise models.default.daily_budget",
+            limit.number,
+            "new problems get no explanation"
+            if limit.every
+            else "models that cost money are not asked",
+            f"{next_day(now):%Y-%m-%d %H:%M}",
+        )
+
+    def _count(
+        self,
+        provider: Provider,
+        tier: int,
+        purpose: str,
+        when: datetime,
+        *,
+        ok: bool,
+        tokens: int | None,
+        kinds: dict[str, int] | None,
+    ) -> None:
+        """Add the end of one attempt to the use of the day it started on."""
+        counts = {k: v for k, v in (kinds or {}).items() if v}
+        if rest := max(0, (tokens or 0) - sum(counts.values())):
+            counts["unsplit"] = rest
+        counts["done" if ok else "failed"] = 1
+        if ok and not (tokens or any(kinds.values() if kinds else ())):
+            counts["untold"] = 1
+        try:
+            self.store.add_ai_use(
+                day_of(when), tier, provider.name, provider.model, purpose, **counts
+            )
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            # The run itself is counted already; the answer must not be lost for this.
+            log.warning("could not add up what the AI used")
 
     async def _diagnose(
         self,
@@ -651,7 +794,15 @@ class Diagnoser:
         tier: int,
         now: datetime,
         fallback: bool = False,
+        *,
+        purpose: str,
+        counts: dict[str, int],
     ) -> DiagnosisResult | None:
+        # Counted before the request: a run that was started has cost money, also when
+        # monaitoring is killed before the answer.
+        self.store.add_ai_use(
+            day_of(now), tier, provider.name, provider.model, purpose, runs=1, **counts
+        )
         diag_id = self.store.start_diagnosis(
             incident.id, tier, provider.name, provider.model, now, fallback=fallback
         )
@@ -668,12 +819,25 @@ class Diagnoser:
                 session.given.sent(messages[0]["content"].removesuffix(DONE))
             return messages, fitted
 
+        completion: Completion | None = None
         try:
             completion, fitted, short = await ask_fitted(
                 provider, cfg, system, build, json_output=True, session=session
             )
             result = read_reply(completion.text)
         except Exception as exc:  # anything else would leave the row `running` forever
+            spent: Completion | ProviderError | None = completion
+            if spent is None and isinstance(exc, ProviderError):
+                spent = exc
+            self._count(
+                provider,
+                tier,
+                purpose,
+                now,
+                ok=False,
+                tokens=spent.tokens if spent else None,
+                kinds=spent.kinds if spent else None,
+            )
             error = self.redactor()(failure_text(exc))
             self.store.finish_diagnosis(
                 diag_id,
@@ -696,6 +860,15 @@ class Diagnoser:
         )
         if pull_request:
             stored["pull_request"] = pull_request
+        self._count(
+            provider,
+            tier,
+            purpose,
+            now,
+            ok=True,
+            tokens=completion.tokens,
+            kinds=completion.kinds,
+        )
         self.store.finish_diagnosis(
             diag_id,
             status="done",
@@ -806,16 +979,38 @@ class Diagnoser:
             for cfg, provider in chain:  # the same fallbacks as the diagnosis
                 session = self.tool_session(tier, cfg, provider, incident.id)
                 system = CHAT_PROMPT + self.tools_prompt(session, incident.id, chat=True)
+                when = utcnow()  # a person asks: shown in the use, not limited
+                self.store.add_ai_use(
+                    day_of(when), tier, provider.name, provider.model, "chat", runs=1
+                )
                 try:
                     completion, _, _ = await ask_fitted(
                         provider, cfg, system, build, json_output=False, session=session
                     )
                 except ProviderError as exc:
+                    self._count(
+                        provider,
+                        tier,
+                        "chat",
+                        when,
+                        ok=False,
+                        tokens=exc.tokens,
+                        kinds=exc.kinds,
+                    )
                     log.warning(
                         "follow-up on #%d via %s failed: %s", incident.id, provider.name, exc
                     )
                     error = exc
                     continue
+                self._count(
+                    provider,
+                    tier,
+                    "chat",
+                    when,
+                    ok=True,
+                    tokens=completion.tokens,
+                    kinds=completion.kinds,
+                )
                 text = re.sub(r"<think>.*?</think>", "", completion.text, flags=re.DOTALL)
                 return redact(text.strip())
         assert error is not None

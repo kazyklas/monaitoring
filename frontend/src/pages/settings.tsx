@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AiUsage } from "@/components/ai-use";
 import { ConfigProblems } from "@/components/config-problems";
 import { WatchingCard } from "@/components/coverage";
 import { DashboardAddress } from "@/components/dashboard-address";
@@ -219,6 +220,7 @@ export function SettingsPage() {
               </span>
             </div>
           )}
+          {data.ai && <AiUsage ai={data.ai} />}
           <div className={row}>
             <span className="shrink-0">Site notes</span>
             <span className="text-fg-2">{data.site_notes ? "configured" : "none"}</span>

@@ -304,6 +304,30 @@ MIGRATIONS: list[str] = [
     );
     CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     """,
+    # v15: what the AI uses, added up by UTC day. Its own table: it must outlive incidents
+    # (the daily limit is counted here) and hold the chat too. `counted` and `counted_paid`
+    # are the runs of the daily limit: all of them, and those that asked a paid model.
+    """
+    CREATE TABLE ai_use (
+        day TEXT NOT NULL,
+        tier INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        purpose TEXT NOT NULL,
+        runs INTEGER NOT NULL DEFAULT 0,
+        counted INTEGER NOT NULL DEFAULT 0,
+        counted_paid INTEGER NOT NULL DEFAULT 0,
+        done INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        untold INTEGER NOT NULL DEFAULT 0,
+        input INTEGER NOT NULL DEFAULT 0,
+        cache_write INTEGER NOT NULL DEFAULT 0,
+        cache_read INTEGER NOT NULL DEFAULT 0,
+        output INTEGER NOT NULL DEFAULT 0,
+        unsplit INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, tier, provider, model, purpose)
+    );
+    """,
 ]
 
 PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
@@ -337,6 +361,22 @@ _BUGS = (
 _CORRUPT = {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}
 
 log = logging.getLogger(__name__)
+
+
+AI_USE_DAYS = 400  # what the AI used is kept this long
+AI_COUNTS = (
+    "runs",
+    "counted",
+    "counted_paid",
+    "done",
+    "failed",
+    "untold",
+    "input",
+    "cache_write",
+    "cache_read",
+    "output",
+    "unsplit",
+)
 
 
 def is_storage_error(exc: BaseException) -> bool:
@@ -1235,6 +1275,57 @@ class Store:
         )
         return int(row["n"]) if row else 0
 
+    def mark_left_out(
+        self, incident_id: int, provider: str, model: str, when: datetime, text: str, limit: int
+    ) -> None:
+        """No model was asked because of the daily limit. One such row per incident."""
+        with self._tx() as c:
+            c.execute(
+                "DELETE FROM diagnoses WHERE incident_id=? AND status='limit'", (incident_id,)
+            )
+            c.execute(
+                "INSERT INTO diagnoses(incident_id, tier, provider, model, started_at, status,"
+                " error, result) VALUES (?,1,?,?,?,'limit',?,?)",
+                (incident_id, provider, model, _ts(when), text, json.dumps({"limit": limit})),
+            )
+
+    # -- what the AI uses ----------------------------------------------------------------
+
+    def add_ai_use(
+        self,
+        day: str,
+        tier: int,
+        provider: str,
+        model: str,
+        purpose: str,
+        **counts: int,
+    ) -> None:
+        """Add to the numbers of one day; `counts` are columns of `ai_use`."""
+        assert counts and set(counts) <= set(AI_COUNTS), counts  # they go into the SQL
+        names = ", ".join(counts)
+        marks = ",".join("?" * len(counts))
+        adds = ", ".join(f"{name}={name}+excluded.{name}" for name in counts)
+        with self._tx() as c:
+            c.execute(
+                f"INSERT INTO ai_use(day, tier, provider, model, purpose, {names})"
+                f" VALUES (?,?,?,?,?,{marks})"
+                f" ON CONFLICT(day, tier, provider, model, purpose) DO UPDATE SET {adds}",
+                (day, tier, provider, model, purpose, *counts.values()),
+            )
+
+    def ai_runs_counted(self, day: str) -> tuple[int, int]:
+        """The runs of the daily limit on `day`: all, and those that asked a paid model."""
+        row = self._one(
+            "SELECT TOTAL(counted) AS a, TOTAL(counted_paid) AS p FROM ai_use WHERE day=?",
+            (day,),
+        )
+        return (int(row["a"]), int(row["p"])) if row else (0, 0)
+
+    def ai_use_since(self, day: str) -> list[sqlite3.Row]:
+        return self._all(
+            "SELECT * FROM ai_use WHERE day>=? ORDER BY tier, provider, model, day", (day,)
+        )
+
     def interrupted_diagnoses(self) -> int:
         """Diagnoses left `running` by a restart can never finish; mark them so."""
         with self._tx() as c:
@@ -1977,6 +2068,8 @@ class Store:
                 ).rowcount
             restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
             c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
+            use_cutoff = (now - timedelta(days=AI_USE_DAYS)).astimezone(UTC).date().isoformat()
+            c.execute("DELETE FROM ai_use WHERE day<?", (use_cutoff,))
             c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
             pattern_cutoff = _ts(now - PATTERN_KEEP)
             c.execute("DELETE FROM journal_patterns WHERE last_seen<?", (pattern_cutoff,))

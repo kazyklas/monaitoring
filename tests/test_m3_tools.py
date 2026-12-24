@@ -357,7 +357,8 @@ async def test_claude_code_runs_headless_with_only_mcp_tools(tmp_path: Path) -> 
     got = await p.complete(
         "SYS", [{"role": "user", "content": "the evidence"}], json_output=True, tools=session
     )
-    assert got == Completion("{}", 10)
+    kinds = {"input": 7, "cache_write": 0, "cache_read": 0, "output": 3}
+    assert got == Completion("{}", 10, kinds=kinds)
     args = (tmp_path / "args").read_text().split("\n")
     assert args[args.index("--tools") + 1] == ""  # no Bash, no file tools
     assert "--strict-mcp-config" in args

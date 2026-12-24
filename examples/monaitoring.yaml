@@ -92,6 +92,9 @@
 #    #context_tokens: 16384         # what the server reads at once; not set: it is asked
 #    #tools: auto                    # off for tier 1 (nixos_* only if it may open PRs)
 #    #fallbacks: []                  # more providers, tried in order if this one fails
+#    #daily_budget: 50              # runs a day it is asked by itself; 0: only on request
+#    #price_per_million: { input: 4, output: 20 }   # only for the estimate in Settings
+##   daily_budget not set: 50 a day for a model that can cost money, no limit for one at home.
 ##   Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
 ##   within 24 h, or "Investigate deeper". Any provider works: `claude-code` (a Claude
 ##   subscription, the Claude Code CLI headless), `anthropic` (API key; needs

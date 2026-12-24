@@ -50,6 +50,7 @@ MINIMAL: dict[str, dict[str, Any]] = {
     "ProbeConfig": {"name": "a", "url": "http://a.test/"},
     "NotifierConfig": {"type": "ntfy", "url": "https://ntfy.test/" + "t" * 20},
     "AppConfig": {"name": "a", "token": "t" * 20},
+    "PriceConfig": {"input": 1, "output": 2},
 }
 
 

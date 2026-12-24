@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from .aiuse import DailyLimit, daily_limit, day_of
 from .app import Monitor, build_app
 from .auth import bearer
 from .clients import new_client
@@ -47,7 +48,7 @@ from .metrics import Metrics
 from .models import FOREVER, Severity, Signal, SignalStatus, utcnow
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
-from .providers import McpSessions, OpenAIProvider
+from .providers import AnthropicProvider, McpSessions, OpenAIProvider
 from .redact import Redactor
 from .references import Problem
 from .selfwatch import Selfwatch
@@ -430,11 +431,13 @@ def config(server: ServerConfig) -> Config:
                     "url": "http://127.0.0.1:11434/v1",
                     "model": "qwen3:14b",
                     "context_tokens": CONTEXT_TOKENS,
+                    "daily_budget": 50,
                 },
                 "escalation": {
                     "provider": "anthropic",
                     "model": "claude-opus-5-6",
                     "api_key_file": "/etc/monaitoring/anthropic-key",
+                    "price_per_million": {"input": 4, "output": 20},
                 },
             },
             "digest": {"enabled": True, "at": "07:00"},
@@ -548,9 +551,16 @@ class _Diagnoser:
         model = monitor.config.models.default
         assert model is not None
         self.model = (model, OpenAIProvider(model, new_client()))
+        second = monitor.config.models.escalation
+        assert second is not None
+        self.second = (second, AnthropicProvider(second))
 
     def chain(self, tier: int) -> list[Any]:
-        return [self.model] if tier == 1 else []
+        return [self.model if tier == 1 else self.second]
+
+    def daily_limit(self, now: datetime) -> DailyLimit | None:
+        model = self.monitor.config.models.default
+        return daily_limit(self.monitor.store, model, [model], now)
 
     def budget_left(self, now: datetime) -> int:
         esc = self.monitor.config.models.escalation
@@ -806,6 +816,18 @@ class DemoMonitor(Monitor):
         stored = result.model_dump(mode="json")
         if story.part is not None and tier == 1:
             stored["seen"] = {"percent": story.part, "window": CONTEXT_TOKENS, "source": "config"}
+        self.store.add_ai_use(
+            day_of(when),
+            tier,
+            model.provider,
+            model.model,
+            "auto",
+            runs=1,
+            counted=int(tier == 1),
+            done=1,
+            input=2900,
+            output=280,
+        )
         row = self.store.start_diagnosis(incident_id, tier, model.provider, model.model, when)
         self.store.finish_diagnosis(
             row,
@@ -878,6 +900,20 @@ class DemoMonitor(Monitor):
         for _, _, step in sorted(steps, key=lambda s: (s[0], s[1])):
             step()
         self.store.set_mute(MUTED, FOREVER, "admin-token")
+        # The second model was asked some days ago, so that Settings has an amount to show.
+        second = self.config.models.escalation
+        assert second is not None and second.model is not None
+        self.store.add_ai_use(
+            day_of(self.started - timedelta(days=3)),
+            2,
+            second.provider,
+            second.model,
+            "auto",
+            runs=2,
+            done=2,
+            input=38_000,
+            output=2_400,
+        )
 
     def _digest(self, when: datetime) -> None:
         # The backup disk filled up today: the digests of earlier days did not see it full.
