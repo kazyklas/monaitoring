@@ -358,11 +358,11 @@ NTFY = "notify:\n  - type: ntfy\n"
         (NTFY + "    url: https://ntfy.test:99999/t\n", "line 3, notify[0].url", "the port"),
         (NTFY + "    url: ftp://ntfy.test/t\n", "line 3, notify[0].url", "Change its beginning"),
         ("site_notes: a\nnixos:\n  branch: [a]\n", "line 3, nixos.branch", "not a list"),
-        ("detectors:\n  dns:\n    names: a.test\n", "line 3, detectors.dns.names", "a list"),
+        ("detectors:\n  dns:\n    names: yes\n", "line 3, detectors.dns.names", "a list"),
         (
-            "detectors:\n  resources:\n    disk_percent: '90%'\n",
+            "detectors:\n  resources:\n    disk_percent: lots\n",
             "line 3, detectors.resources.disk_percent",
-            "must be a number",
+            "for example 90",
         ),
         (
             "detectors:\n  journal:\n    container_stderr: no\n",
@@ -374,7 +374,7 @@ NTFY = "notify:\n  - type: ntfy\n"
         ("notify:\n  - type: zzz\n", "line 2, notify[0].type", 'section "Notifiers"'),
         ("notify:\n  - type: [a]\n", "line 2, notify[0].type", "does not exist"),
         ("models:\n  default:\n    tools: maybe\n", "line 3, models.default.tools", "or auto"),
-        ("notify_rules:\n", "line 1, notify_rules", "nothing is written here"),
+        ("notify_rules:\n  flap_threshold:\n", "line 2, notify_rules.flap_threshold", "nothing is"),
         ("server: 5\n", "line 1, server", '"key: value"'),
         ("server:\n  port: 0\n", "line 2, server.port", "smallest number allowed is 1"),
         ("server:\n  port: 1.5\n", "line 2, server.port", "whole number"),

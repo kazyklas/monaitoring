@@ -53,6 +53,17 @@ let
     nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
     services.monaitoring.claudeCredentialsFile = lib.mkForce "/srv/claude/.credentials.json";
   };
+  # One fallback without a list and an empty section, as monaitoring accepts them.
+  short = eval {
+    nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
+    services.monaitoring.settings.models = lib.mkForce {
+      default = {
+        provider = "openai";
+        fallbacks.provider = "claude-code";
+      };
+      escalation = null;
+    };
+  };
   c = allowed.config;
   svc = c.systemd.services.monaitoring;
   failed = cfg: map (a: a.message) (builtins.filter (a: !a.assertion) cfg.assertions);
@@ -103,6 +114,7 @@ assert check "an owner is required outside /home and /root" (
 );
 pkgs.runCommand "monaitoring-module-eval"
   {
+    shortYaml = builtins.head short.config.systemd.services.monaitoring.restartTriggers;
     yaml = builtins.head svc.restartTriggers;
     seed = c.systemd.services.monaitoring-claude-seed.serviceConfig.ExecStart;
   }
@@ -127,5 +139,6 @@ pkgs.runCommand "monaitoring-module-eval"
     test "$(grep -c 'credentials_seed_file: /var/lib/monaitoring/claude-seed.json' "$yaml")" = 3
     test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$yaml")" = 3
     grep -q 'api_key_file: /run/token' "$yaml"
+    test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$shortYaml")" = 1
     touch $out
   ''

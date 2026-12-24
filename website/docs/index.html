@@ -75,6 +75,7 @@
         <h5>Configure</h5>
         <ul>
           <li><a href="#configuration">Configuration file</a></li>
+          <li><a href="#cfg-values">How to write values</a></li>
           <li><a href="#cfg-server">server &amp; auth</a></li>
           <li><a href="#home-network">Open to your home network</a></li>
           <li><a href="#cfg-probes">probes</a></li>
@@ -641,9 +642,18 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
             <li>A key that is written twice gets a warning too: YAML only keeps the last one, so a second <code>notify:</code> further down switches off the first.</li>
             <li>Messages never show a value from the file, since it can be a token. A line of the file is shown with its key only, and <code>...</code> for the rest.</li>
             <li>Keep secrets out of the file where you can: <code>token_file</code>, <code>url_file</code> and <code>api_key_file</code> are read at use time, so rotation needs no restart.</li>
-            <li>Durations ending in <code>_s</code> are seconds. Severities are <code>info</code>, <code>minor</code>, <code>major</code> and <code>critical</code> (<a href="#severities">what they mean</a>).</li>
+            <li>Severities are <code>info</code>, <code>minor</code>, <code>major</code> and <code>critical</code> (<a href="#severities">what they mean</a>).</li>
           </ul>
           <p>The complete annotated example lives in <a href="https://github.com/kazyklas/monaitoring/blob/main/examples/monaitoring.yaml"><code>examples/monaitoring.yaml</code></a>.</p>
+
+          <h3 id="cfg-values">How to write values</h3>
+          <ul>
+            <li><b>Durations</b> (keys that end in <code>_s</code>): a number is seconds. You can also write <code>90s</code>, <code>5m</code>, <code>2h</code>, <code>1d</code> or <code>1h30m</code>, or words such as <code>5 min</code> and <code>5 minutes</code>. The one-letter units are small letters. Parts such as <code>500ms</code> only work where the value may be a part of a second, for example <code>timeout_s</code>.</li>
+            <li><b>Days</b> (keys that end in <code>_days</code>): <code>14</code> or <code>14d</code>.</li>
+            <li><b>Percent</b> (keys that end in <code>_percent</code>): <code>90</code> or <code>90%</code>.</li>
+            <li><b>Lists:</b> where a list is expected, one value (or one entry with its keys) is a list with that one entry: <code>names: nas.lan</code>. Write several values as <code>[one.lan, two.lan]</code>, or each on its own line behind <code>- </code> (a dash and a space). Several values without either, such as <code>names: one.lan two.lan</code>, are a mistake: a message says so, and nothing is guessed.</li>
+            <li><b>Nothing below a section or a list</b>, for example because all its lines are commented out, is the same as leaving the key out: the default is used. A single value with nothing behind it, such as <code>disk_percent:</code> or <code>listen:</code>, is a mistake, because monaitoring cannot know what you meant.</li>
+          </ul>
 
           <h3 id="cfg-server">server</h3>
           <div class="table-wrap"><table>
@@ -737,29 +747,29 @@ links:
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td colspan="3"><b>detectors.probes</b></td></tr>
-              <tr><td><code>interval_s</code></td><td><code>60</code></td><td>Seconds between probe rounds.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between probe rounds.</td></tr>
               <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed GETs in a row before an incident opens.</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>10</code></td><td>Seconds one check of one address may take as a whole: connecting, redirects and waiting for the status. A server that keeps sending a little at a time cannot stretch it. A slow page that answers in time is up.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>10s</code></td><td>Time one check of one address may take as a whole: connecting, redirects and waiting for the status. A server that keeps sending a little at a time cannot stretch it. A slow page that answers in time is up.</td></tr>
               <tr><td colspan="3"><b>detectors.dns</b></td></tr>
               <tr><td><code>names</code></td><td><code>[]</code></td><td>Names this host must resolve through the system resolver. Empty by default, so an offline host never alerts on a made-up name.</td></tr>
               <tr><td><code>public_resolvers</code></td><td><code>[1.1.1.1, 9.9.9.9]</code></td><td>Used to tell "my resolver is broken" from "the name is gone".</td></tr>
               <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed rounds before an incident opens.</td></tr>
               <tr><td colspan="3"><b>detectors.systemd</b></td></tr>
-              <tr><td><code>interval_s</code></td><td><code>30</code></td><td>D-Bus scan interval.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>D-Bus scan interval.</td></tr>
               <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> that count as a crash loop.</td></tr>
-              <tr><td><code>restart_window_s</code></td><td><code>600</code></td><td>Crash-loop window.</td></tr>
+              <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td>Crash-loop window.</td></tr>
               <tr><td><code>auto_restart_polls</code></td><td><code>3</code></td><td>Without a restart counter (old systemd): polls in a row in auto-restart that count as a crash loop.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units (fnmatch patterns), ignored by the scan and the hook, e.g. <code>sshd-keygen@*.service</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.journal</b></td></tr>
-              <tr><td><code>window_s</code></td><td><code>300</code></td><td>Window for counting errors (priority &lt;= err).</td></tr>
+              <tr><td><code>window_s</code></td><td><code>5m</code></td><td>Window for counting errors (priority &lt;= err).</td></tr>
               <tr><td><code>errors_to_open</code></td><td><code>10</code></td><td>Errors from one source within the window that open an incident. It sends a message only if that many of the lines are <a href="#log-errors">new</a>.</td></tr>
               <tr><td><code>patterns</code></td><td><code>Name or service not known</code>, <code>Out of memory</code>, <code>I/O error</code></td><td>Case-insensitive substrings that open an incident on their own. The lines about a kill for lack of memory do not count while <code>detectors.resources</code> reports kills (<code>oom</code>): it reports them by name. Other lines with <code>Out of memory</code> still count.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Units or sources to skip (fnmatch patterns). A pattern is compared with the name of the <a href="#log-errors">source</a> and with the system and user unit of the line.</td></tr>
               <tr><td><code>container_stderr</code></td><td><code>level</code></td><td>Podman's and Docker's journald log drivers log a container's whole stderr at priority err. <code>level</code>: count a container line only if its own level is error or worse (<code>ERROR</code>, <code>FATAL:</code>, <code>level=error</code>, <code>"level":"error"</code>, ...) or it starts a traceback or panic; <code>count</code>: every line; <code>ignore</code>: none. <code>patterns</code> apply in every mode.</td></tr>
-              <tr><td><code>quiet_s</code></td><td><code>900</code></td><td>The incident clears after this long without a burst (<code>errors_to_open</code> lines within <code>window_s</code>) of its <a href="#log-errors">own lines</a> and without a line that matches <code>patterns</code>.</td></tr>
+              <tr><td><code>quiet_s</code></td><td><code>15m</code></td><td>The incident clears after this long without a burst (<code>errors_to_open</code> lines within <code>window_s</code>) of its <a href="#log-errors">own lines</a> and without a line that matches <code>patterns</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.containers</b></td></tr>
               <tr><td><code>sockets</code></td><td><code>/run/proxy/api.sock</code>, <code>/run/podman/podman.sock</code>, <code>/var/run/docker.sock</code></td><td>Docker-compatible APIs (the first is the proxy of the compose file). The first usable one is used; an <code>http(s)</code> URL is used as-is (a read-only proxy). While there is none, monaitoring looks again at each check (at most every 30 s), so an engine that starts later is found. A socket that answered once is kept. One that never answered is given up after 3 failed checks, if another one in the list is usable. See <a href="#detectors">Detectors</a>.</td></tr>
-              <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> (<code>600</code>) that count as a crash loop.</td></tr>
+              <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> (<code>10m</code>) that count as a crash loop.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Container names to skip (fnmatch patterns).</td></tr>
               <tr><td colspan="3"><b>detectors.resources</b></td></tr>
               <tr><td><code>disks</code></td><td><code>["/"]</code></td><td>Mount points to watch; the state directory is always added. A path that is not there, cannot be read, or does not answer for 60 s opens an incident (major). The check needs <code>detectors.resources.enabled</code>.</td></tr>
@@ -768,17 +778,17 @@ links:
               <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>GPU temperature (needs <code>nvidia-smi</code>).</td></tr>
               <tr><td><code>oom</code></td><td><code>true</code></td><td>Report OOM kills: by the kernel, <code>systemd-oomd</code> and <code>earlyoom</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.pressure</b> (see <a href="#pressure">What is pressure?</a>)</td></tr>
-              <tr><td><code>interval_s</code></td><td><code>30</code></td><td>Seconds between checks (5 to 300).</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between checks (5s to 5m).</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>10</code></td><td>Memory pressure that is a problem.</td></tr>
               <tr><td><code>memory_critical_percent</code></td><td><code>40</code></td><td>Above this the problem is critical.</td></tr>
-              <tr><td><code>memory_for_s</code></td><td><code>180</code></td><td>How long it must stay above the limit.</td></tr>
-              <tr><td><code>io_percent</code>, <code>io_for_s</code></td><td><code>40</code>, <code>600</code></td><td>Drive pressure and how long.</td></tr>
-              <tr><td><code>cpu_percent</code>, <code>cpu_for_s</code></td><td><code>60</code>, <code>900</code></td><td>Processor pressure and how long.</td></tr>
+              <tr><td><code>memory_for_s</code></td><td><code>3m</code></td><td>How long it must stay above the limit.</td></tr>
+              <tr><td><code>io_percent</code>, <code>io_for_s</code></td><td><code>40</code>, <code>10m</code></td><td>Drive pressure and how long.</td></tr>
+              <tr><td><code>cpu_percent</code>, <code>cpu_for_s</code></td><td><code>60</code>, <code>15m</code></td><td>Processor pressure and how long.</td></tr>
               <tr><td><code>swap</code></td><td><code>true</code></td><td>Warn about swap that is almost full and in use.</td></tr>
               <tr><td><code>swap_percent</code></td><td><code>90</code></td><td>"Almost full".</td></tr>
-              <tr><td><code>clear_s</code></td><td><code>300</code></td><td>How long a value must stay under half of its limit before the problem clears.</td></tr>
+              <tr><td><code>clear_s</code></td><td><code>5m</code></td><td>How long a value must stay under half of its limit before the problem clears.</td></tr>
               <tr><td colspan="3"><b>detectors.tls</b></td></tr>
-              <tr><td><code>interval_s</code></td><td><code>21600</code></td><td>Check every 6 hours.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>6h</code></td><td>Time between checks.</td></tr>
               <tr><td><code>warn_days</code></td><td><code>14</code></td><td>Days before expiry that open an incident.</td></tr>
               <tr><td colspan="3"><b>detectors.network</b></td></tr>
               <tr><td><code>vpn_interfaces</code></td><td><code>[]</code></td><td>Interfaces that must exist and be up, e.g. <code>tailscale0</code>, <code>wg0</code>.</td></tr>
@@ -787,19 +797,19 @@ links:
 <div class="code"><pre data-lang="yaml">detectors:
   dns:        { names: [example.com, github.com] }
   systemd:    { ignore_units: ["sshd-keygen@*.service"] }
-  journal:    { errors_to_open: 10, window_s: 300, ignore_units: ["noisy.service"] }
+  journal:    { errors_to_open: 10, window_s: 5m, ignore_units: ["noisy.service"] }
   resources:  { disks: ["/", "/srv"], disk_percent: 90, gpu_temp_c: 85 }
   pressure:   { memory_percent: 20, swap: true }
   network:    { vpn_interfaces: [tailscale0] }
   containers: { sockets: ["/run/podman/podman.sock"], ignore: ["*-backup"] }
   tls:        { warn_days: 14 }
-  probes:     { enabled: true, interval_s: 60 }</pre></div>
+  probes:     { enabled: true, interval_s: 1m }</pre></div>
 
           <h3 id="cfg-discovery">discovery</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>interval_s</code></td><td><code>300</code></td><td>How often routes are re-read.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>5m</code></td><td>How often routes are re-read.</td></tr>
               <tr><td><code>caddy.enabled</code> / <code>traefik.enabled</code></td><td><code>false</code></td><td>Turn discovery on for that proxy.</td></tr>
               <tr><td><code>caddy.admin_url</code></td><td><code>http://127.0.0.1:2019</code></td><td>Caddy's admin API.</td></tr>
               <tr><td><code>traefik.api_url</code></td><td><code>http://127.0.0.1:8080</code></td><td>Traefik's API.</td></tr>
@@ -835,7 +845,7 @@ links:
               <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). <code>info</code> also sends the <a href="#log-errors">log errors that are not new</a>. On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
               <tr><td><code>base_url</code></td><td>none</td><td>The dashboard's public URL; messages then link to the incident page (a button in Slack and Teams, a link in PagerDuty and incident.io).</td></tr>
               <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
-              <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id (<code>-100…</code> for groups and channels) or <code>@channelname</code>. Required.</td></tr>
+              <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id, as Telegram shows it (<code>-100…</code> for groups and channels; quotes are not needed) or <code>@channelname</code>. Required.</td></tr>
               <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
               <tr><td><code>user_key</code> / <code>user_key_file</code></td><td>none</td><td>pushover: the user or group key. Required.</td></tr>
               <tr><td><code>device</code></td><td>none</td><td>pushover: send only to these devices (comma-separated).</td></tr>
@@ -845,7 +855,7 @@ links:
               <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
               <tr><td><code>username</code>, <code>password</code> / <code>password_file</code></td><td>none</td><td>email: SMTP login (optional).</td></tr>
               <tr><td><code>from_address</code>, <code>to</code></td><td>none, <code>[]</code></td><td>email: sender and up to 50 recipients.</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>15</code></td><td>Per request or SMTP session (1–120), for every notifier type but <code>apprise</code>. One send as a whole may take 30 s, or this long if it is higher (all notifiers).</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>15s</code></td><td>Per request or SMTP session (1s to 2m), for every notifier type but <code>apprise</code>. One send as a whole may take 30 s, or this long if it is higher (all notifiers).</td></tr>
             </tbody>
           </table></div>
 
@@ -853,11 +863,11 @@ links:
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>reopen_window_s</code></td><td><code>1800</code></td><td>A failure within this time after recovery reopens the same incident.</td></tr>
-              <tr><td><code>flap_threshold</code></td><td><code>2</code></td><td>Reopens within <code>flap_window_s</code> (<code>3600</code>) that count as flapping.</td></tr>
-              <tr><td><code>cause_window_s</code></td><td><code>300</code></td><td>Symptoms with the same cause, or of the same <a href="#one-service">service</a>, fold into one incident if it had news within this window. Also the time after a recovery in which a symptom of the service can still open it again, as long as "Recovered" was not sent.</td></tr>
-              <tr><td><code>recovery_holddown_s</code></td><td><code>120</code></td><td>A "Recovered" push waits this long, doubling after each recent reopen.</td></tr>
-              <tr><td><code>delivery_ttl_s</code></td><td><code>86400</code></td><td>How long a push is retried, also after refusals, before it is dropped and reported in <code>/api/health</code>.</td></tr>
+              <tr><td><code>reopen_window_s</code></td><td><code>30m</code></td><td>A failure within this time after recovery reopens the same incident.</td></tr>
+              <tr><td><code>flap_threshold</code></td><td><code>2</code></td><td>Reopens within <code>flap_window_s</code> (<code>1h</code>) that count as flapping.</td></tr>
+              <tr><td><code>cause_window_s</code></td><td><code>5m</code></td><td>Symptoms with the same cause, or of the same <a href="#one-service">service</a>, fold into one incident if it had news within this window. Also the time after a recovery in which a symptom of the service can still open it again, as long as "Recovered" was not sent.</td></tr>
+              <tr><td><code>recovery_holddown_s</code></td><td><code>2m</code></td><td>A "Recovered" push waits this long, doubling after each recent reopen.</td></tr>
+              <tr><td><code>delivery_ttl_s</code></td><td><code>1d</code></td><td>How long a push is retried, also after refusals, before it is dropped and reported in <code>/api/health</code>.</td></tr>
             </tbody>
           </table></div>
 
@@ -867,9 +877,9 @@ links:
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch for boots and NixOS activations and hold notifications after them. <code>false</code> turns off detection, the quiet period and the incident tags.</td></tr>
-              <tr><td><code>boot_s</code></td><td><code>900</code></td><td>Quiet period after the host booted (0 to 21600; <code>0</code>: none). Counted from the kernel's boot time, so a restart of monaitoring alone starts nothing.</td></tr>
-              <tr><td><code>rebuild_s</code></td><td><code>300</code></td><td>Quiet period after <code>nixos-rebuild switch</code> or <code>test</code> (0 to 21600). A switch restarts only the changed units, and most are back within seconds.</td></tr>
-              <tr><td><code>attribute_s</code></td><td><code>1800</code></td><td>Incidents that open this long after a boot or rebuild are tagged with it (dashboard, evidence for the model), also after the quiet period (0 to 86400).</td></tr>
+              <tr><td><code>boot_s</code></td><td><code>15m</code></td><td>Quiet period after the host booted (0 to <code>6h</code>; <code>0</code>: none). Counted from the kernel's boot time, so a restart of monaitoring alone starts nothing.</td></tr>
+              <tr><td><code>rebuild_s</code></td><td><code>5m</code></td><td>Quiet period after <code>nixos-rebuild switch</code> or <code>test</code> (0 to <code>6h</code>). A switch restarts only the changed units, and most are back within seconds.</td></tr>
+              <tr><td><code>attribute_s</code></td><td><code>30m</code></td><td>Incidents that open this long after a boot or rebuild are tagged with it (dashboard, evidence for the model), also after the quiet period (0 to <code>1d</code>).</td></tr>
               <tr><td><code>notify_critical</code></td><td><code>false</code></td><td>Send critical incidents (and page for them) during the quiet period as usual.</td></tr>
             </tbody>
           </table></div>
@@ -884,7 +894,7 @@ links:
               <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
               <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>120</code> (tier 1), <code>300</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (<code>openai</code>: a request that is sent again, for example after a busy server, gets the time again; claude-code: one run of the CLI). For tier 2, also the whole run including tool calls.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>2m</code> (tier 1), <code>5m</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (<code>openai</code>: a request that is sent again, for example after a busy server, gets the time again; claude-code: one run of the CLI). For tier 2, also the whole run including tool calls.</td></tr>
               <tr><td><code>max_tokens</code></td><td><code>4000</code></td><td>Answer length limit, in tokens. A cap, not a price: you pay only for what is used. Models that think first use it for thinking too. If an answer is cut off and not complete, monaitoring asks once more with twice the limit. <code>anthropic</code> always allows at least 16000; <code>claude-code</code> sets no limit.</td></tr>
               <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run.</td></tr>
@@ -914,7 +924,7 @@ links:
         api_key_env: OPENAI_API_KEY
 
 diagnosis:
-  notify_wait_s: 90    # hold the "opened" push this long for the diagnosis (at most 86400)
+  notify_wait_s: 90    # hold the "opened" push this long for the diagnosis (at most 1d)
 
 site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with every incident</pre></div>
 
@@ -927,7 +937,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>token</code></td><td>required</td><td>16–256 characters; generate with <code>monaitoring gen-token</code>. A value with spaces or written as <code>&lt;...&gt;</code> is a placeholder and is refused.</td></tr>
               <tr><td><code>max_severity</code></td><td><code>major</code></td><td>Events are clamped to this.</td></tr>
               <tr><td><code>rate_limit_per_min</code></td><td><code>60</code></td><td>Events per minute before HTTP 429.</td></tr>
-              <tr><td><code>expire_after_s</code></td><td><code>3600</code></td><td>Close quietly after this much silence (not a recovery; an open on-call page is resolved).</td></tr>
+              <tr><td><code>expire_after_s</code></td><td><code>1h</code></td><td>Close quietly after this much silence (not a recovery; an open on-call page is resolved).</td></tr>
             </tbody>
           </table></div>
 
@@ -949,7 +959,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>forge</code></td><td>detected</td><td><code>github</code> (github.com), <code>gitlab</code> (gitlab.com or a host with "gitlab" in it), <code>gitea</code> for Gitea and Forgejo (codeberg.org or a host with "gitea"/"forgejo" in it). Required with <code>pr_enabled</code> when the host gives nothing away.</td></tr>
               <tr><td><code>api_url</code></td><td>the forge's usual root</td><td>API root for self-hosted instances: <code>https://HOST/api/v3</code> (GitHub Enterprise), <code>/api/v4</code> (GitLab), <code>/api/v1</code> (Gitea/Forgejo). Must be <code>https://</code>.</td></tr>
               <tr><td><code>max_prs_per_day</code></td><td><code>3</code></td><td>Pull requests per 24 h, all tiers together, at most one per incident.</td></tr>
-              <tr><td><code>refresh_s</code></td><td><code>900</code></td><td>How often the checkout is fetched.</td></tr>
+              <tr><td><code>refresh_s</code></td><td><code>15m</code></td><td>How often the checkout is fetched.</td></tr>
             </tbody>
           </table></div>
 <div class="code"><pre data-lang="yaml">nixos:
@@ -971,13 +981,13 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>Host local time.</td></tr>
               <tr><td><code>digest.when_quiet</code></td><td><code>true</code></td><td>Also send "all good" on a quiet day, so a missing digest means something.</td></tr>
               <tr><td><code>heartbeat.url</code> / <code>url_file</code></td><td>none</td><td>Dead-man's switch URL (healthchecks.io, Uptime Kuma push). A secret: prefer <code>url_file</code>.</td></tr>
-              <tr><td><code>heartbeat.interval_s</code></td><td><code>60</code></td><td>Ping interval while healthy.</td></tr>
+              <tr><td><code>heartbeat.interval_s</code></td><td><code>60s</code></td><td>Ping interval while healthy.</td></tr>
               <tr><td><code>metrics.enabled</code></td><td><code>false</code></td><td>Serve Prometheus / OpenMetrics metrics on <code>GET /metrics</code> (<a href="#metrics">catalogue</a>).</td></tr>
               <tr><td><code>metrics.token_file</code></td><td>none</td><td>Bearer token scrapers must send. Unset: as open as the read-only API.</td></tr>
               <tr><td><code>images.enabled</code></td><td><code>false</code></td><td>The <a href="#images">Images</a> page: container images through the sockets of <code>detectors.containers</code>.</td></tr>
-              <tr><td><code>images.interval_s</code></td><td><code>300</code></td><td>How often the local image list is read (at least 30).</td></tr>
+              <tr><td><code>images.interval_s</code></td><td><code>5m</code></td><td>How often the local image list is read (at least 30s).</td></tr>
               <tr><td><code>images.registry_check</code></td><td><code>false</code></td><td>Opt-in: ask each tag's registry (HEAD request) whether it has a newer image. The only part that talks to registries.</td></tr>
-              <tr><td><code>images.check_interval_s</code></td><td><code>43200</code></td><td>Between two registry checks of one tag (1 h to 7 days). A failed check is retried after 1 h.</td></tr>
+              <tr><td><code>images.check_interval_s</code></td><td><code>12h</code></td><td>Between two registry checks of one tag (1 h to 7 days). A failed check is retried after 1 h.</td></tr>
               <tr><td><code>images.majors</code></td><td><code>true</code></td><td>With <code>registry_check</code>: also show the newest version in a higher major (<code>17.2</code> for <code>16.4</code>). <code>false</code> shows same-major versions only.</td></tr>
               <tr><td><code>images.ignore</code></td><td><code>[]</code></td><td>Image references to hide, fnmatch patterns (<code>localhost/*</code>, <code>docker.io/library/*</code>).</td></tr>
               <tr><td><code>retention.probe_days</code></td><td><code>7</code></td><td>Raw probe results kept.</td></tr>
@@ -1519,7 +1529,7 @@ services.monaitoring = {
     url_file: /etc/monaitoring/teams-workflow   # "Send webhook alerts to a channel" workflow
   - type: telegram
     token_file: /etc/monaitoring/telegram-bot   # from @BotFather
-    chat_id: "-1001234567890"                   # or "@channelname"
+    chat_id: -1001234567890                       # or "@channelname"
     # thread_id: 42                             # a forum topic
   - type: pushover
     token_file: /etc/monaitoring/pushover-app
@@ -1938,7 +1948,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
   - name: finance
     token: &lt;output of monaitoring gen-token&gt;
     max_severity: major
-    expire_after_s: 3600</pre></div>
+    expire_after_s: 1h</pre></div>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh"># Something broke
@@ -2178,6 +2188,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>A wrong value, here an address without <code>https://</code> and a word where a number belongs:</p>
 <div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3, notify[0].url: this is not a full address. Write it with https:// (or http://) in front, for example https://ntfy.sh/your-topic
 config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write only the number, without %, units or letters.</pre></div>
+          <p><code>this looks like several values</code>: <code>names: a.lan, b.lan</code> is one text. Write <code>names: [a.lan, b.lan]</code>. <code>this must be a list</code>: the lines below the key have no <code>- </code> in front, or no space behind the dash. <code>Start each entry with "- "</code>: you wrote a name in front of each entry (<code>nextcloud:</code>). Write <code>- name: nextcloud</code> instead. More in <a href="#cfg-values">how to write values</a>.</p>
           <p><code>notify[0]</code> is the first entry of the list <code>notify</code>. A misspelled key does not stop monaitoring, but the setting you meant is not used:</p>
 <div class="code"><pre data-lang="text">monaitoring: warning: config.yaml, line 2, models.default.modle: unknown key, ignored. Did you mean "model"?</pre></div>
           <h4>The dashboard answers 503</h4>

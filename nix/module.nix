@@ -70,14 +70,19 @@ let
   # Keys a provider sets itself win; a provider with an API key or token is left alone.
   injectOne =
     p: if isClaude p && !(p ? api_key_file) && !(p ? api_key_env) then claudeKeys // p else p;
+  # monaitoring takes one fallback without a list, and a section or list that is null, so the
+  # module has to as well.
+  fallbacksOf = t: if (t.fallbacks or null) == null then [ ] else lib.toList t.fallbacks;
   injectTier =
-    t: injectOne t // lib.optionalAttrs (t ? fallbacks) { fallbacks = map injectOne t.fallbacks; };
-  userModels = cfg.settings.models or { };
+    t:
+    injectOne t
+    // lib.optionalAttrs (fallbacksOf t != [ ]) { fallbacks = map injectOne (fallbacksOf t); };
+  userModels = if (cfg.settings.models or null) == null then { } else cfg.settings.models;
   userTiers = lib.filter (t: t != null) [
     (userModels.default or null)
     (userModels.escalation or null)
   ];
-  claudeProviders = lib.concatMap (t: lib.filter isClaude ([ t ] ++ (t.fallbacks or [ ]))) userTiers;
+  claudeProviders = lib.concatMap (t: lib.filter isClaude ([ t ] ++ fallbacksOf t)) userTiers;
   settings =
     if claudeKeys == { } || userModels == { } then
       cfg.settings
