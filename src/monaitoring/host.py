@@ -18,7 +18,6 @@ import os
 import re
 import shutil
 import stat
-import time
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import suppress
@@ -30,6 +29,7 @@ from typing import IO, Any, cast
 from pydantic import BaseModel
 
 from .disks import WAIT_S, DiskProblem, DiskReader, DiskUsage
+from .gpu import GpuInfo, GpuReader
 from .journaloutput import (
     KILL_WAIT_S,
     LEFT_OUT,
@@ -64,14 +64,6 @@ UID_MAP = Path("/proc/self/uid_map")
 START_WITH_ROOT = "The container seems to run without root: start it with sudo."
 
 
-class GpuInfo(BaseModel):
-    name: str
-    temperature_c: float | None
-    memory_used_mb: float | None
-    memory_total_mb: float | None
-    utilization_percent: float | None
-
-
 class Vitals(BaseModel):
     ts: datetime
     cpu_percent: float | None
@@ -102,13 +94,16 @@ class VitalsReader:
         disk_paths: list[str] | None = None,
         proc: Path = Path("/proc"),
         disks: DiskReader | None = None,
+        gpu: GpuReader | None = None,
+        gpu_wait_s: float | None = None,
     ) -> None:
         self.proc = proc
         # Shared between readers, so that a hung path has one thread and not one per reader.
         self.disks = disks or DiskReader(disk_paths or ["/"])
         self._last_cpu: tuple[float, float] | None = None
-        self._gpu_cache: tuple[float, list[GpuInfo]] | None = None
-        self.gpu_failed = False  # nvidia-smi is there and gave no answer the last time
+        # Shared between readers, so that there is never a second `nvidia-smi`.
+        self.gpu = gpu or GpuReader()
+        self.gpu_wait_s = gpu_wait_s  # how long `read` waits for the card; None: until done
         self._swap_rate = SwapRate(min_s=5, max_age_s=120)
 
     def _cpu_percent(self) -> float | None:
@@ -138,17 +133,7 @@ class VitalsReader:
             return total, None
         return total, total - avail
 
-    async def _gpus(self) -> list[GpuInfo]:
-        now = time.monotonic()
-        if self._gpu_cache and now - self._gpu_cache[0] < 30:
-            return self._gpu_cache[1]
-        found = await read_nvidia_smi()
-        self.gpu_failed = found is None
-        gpus = found or []
-        self._gpu_cache = (now, gpus)
-        return gpus
-
-    async def read(self, disk_wait_s: float = WAIT_S) -> Vitals:
+    async def read(self, disk_wait_s: float = WAIT_S, gpu_wait_s: float | None = None) -> Vitals:
         disks, disk_problems = await self.disks.read(disk_wait_s)
         total, used = self._memory()
         try:
@@ -177,49 +162,12 @@ class VitalsReader:
             memory_percent=round(100 * used / total, 1) if total and used is not None else None,
             disks=disks,
             disk_problems=disk_problems,
-            gpus=await self._gpus(),
+            gpus=list(
+                (await self.gpu.read(self.gpu_wait_s if gpu_wait_s is None else gpu_wait_s)).cards
+            ),
             uptime_s=uptime,
             last_switch=last_nixos_switch(),
         )
-
-
-async def read_nvidia_smi(timeout_s: float = 5) -> list[GpuInfo] | None:
-    """The cards: none without nvidia-smi, None when it is there and fails."""
-    exe = shutil.which("nvidia-smi")
-    if exe is None:
-        return []
-    out = await _run(
-        [
-            exe,
-            "--query-gpu=name,temperature.gpu,memory.used,memory.total,utilization.gpu",
-            "--format=csv,noheader,nounits",
-        ],
-        timeout_s,
-    )
-    if out is None:
-        return None
-    gpus: list[GpuInfo] = []
-    for line in out.splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 5:
-            continue
-        gpus.append(
-            GpuInfo(
-                name=parts[0],
-                temperature_c=_num(parts[1]),
-                memory_used_mb=_num(parts[2]),
-                memory_total_mb=_num(parts[3]),
-                utilization_percent=_num(parts[4]),
-            )
-        )
-    return gpus
-
-
-def _num(text: str) -> float | None:
-    try:
-        return float(text)
-    except ValueError:
-        return None
 
 
 def nixos_generations(profiles: Path = NIX_PROFILES) -> list[tuple[int, datetime, str]]:

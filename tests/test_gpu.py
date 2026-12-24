@@ -1,0 +1,800 @@
+"""The graphics cards: the reader (gpu.py) and the detector (detectors/gpu.py)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from monaitoring import coverage, gpu
+from monaitoring.config import JournalDetector as JournalSettings
+from monaitoring.config import ResourcesDetector as ResourcesSettings
+from monaitoring.config import parse_config
+from monaitoring.detectors.gpu import GpuDetector
+from monaitoring.detectors.journal import JournalDetector
+from monaitoring.engine import Engine, Event, EventKind
+from monaitoring.gpu import GpuReader, find_smi, parse
+from monaitoring.host import VitalsReader
+from monaitoring.models import Incident, IncidentState, Severity, Signal, SignalStatus, utcnow
+from monaitoring.store import Store
+
+MODEL = "NVIDIA GeForce RTX 3090"
+OTHER = "NVIDIA GeForce RTX 3060"
+
+FAKE = """#!{python}
+import json, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+here = Path(__file__).parent
+with open(here / "starts", "a") as f:
+    f.write("x")
+said = json.loads((here / "answer.json").read_text())
+if said.get("hang"):
+    time.sleep(600)
+sys.stdout.write(said["out"])
+sys.exit(said["code"])
+"""
+
+
+def row(index: int, temp: object = 45, model: str = MODEL, bus: int | None = None) -> str:
+    bus = index + 1 if bus is None else bus
+    uuid = f"GPU-{index:08d}"
+    return f"{index}, {uuid}, 00000000:{bus:02X}:00.0, {model}, {temp}, 100, 24576, 5\n"
+
+
+class Machine:
+    """A fake computer: `nvidia-smi`, the cards in /sys and the driver's files."""
+
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.bin = root / "bin"
+        self.sys = root / "pci"
+        self.dev = root / "dev"
+        self.module = root / "module"
+        for folder in (self.bin, self.sys, self.dev, self.module):
+            folder.mkdir()
+        (self.dev / "nvidiactl").touch()
+        (self.dev / "nvidia0").touch()
+        monkeypatch.setenv("PATH", str(self.bin))
+        self.install()
+        self.say(row(0))
+        self.plug(1)
+
+    def install(self) -> None:
+        exe = self.bin / "nvidia-smi"
+        exe.write_text(FAKE.format(python=sys.executable))
+        exe.chmod(0o755)
+
+    def uninstall(self) -> None:
+        (self.bin / "nvidia-smi").unlink()
+
+    def say(self, out: str = "", code: int = 0, *, hang: bool = False) -> None:
+        answer = {"out": out, "code": code, "hang": hang}
+        (self.bin / "answer.json").write_text(json.dumps(answer))
+
+    def starts(self) -> int:
+        path = self.bin / "starts"
+        return len(path.read_text()) if path.exists() else 0
+
+    def plug(self, *buses: int) -> None:
+        for bus in buses:
+            folder = self.sys / f"0000:{bus:02x}:00.0"
+            folder.mkdir(exist_ok=True)
+            (folder / "vendor").write_text("0x10de\n")
+            (folder / "class").write_text("0x030000\n")
+
+    def unplug(self, bus: int) -> None:
+        folder = self.sys / f"0000:{bus:02x}:00.0"
+        for name in ("vendor", "class"):
+            (folder / name).unlink()
+        folder.rmdir()
+
+    def power(self, bus: int, status: str, driver: str = "nvidia") -> None:
+        folder = self.sys / f"0000:{bus:02x}:00.0"
+        (folder / "power").mkdir(exist_ok=True)
+        (folder / "power/runtime_status").write_text(f"{status}\n")
+        (folder / "driver").unlink(missing_ok=True)
+        (folder / "driver").symlink_to(f"../../../bus/pci/drivers/{driver}")
+
+    def reader(self, **kw: Any) -> GpuReader:
+        options: dict[str, Any] = {
+            "sys_pci": self.sys,
+            "sys_module": self.module,
+            "dev": self.dev,
+            "good_for_s": 0,
+            "timeout_s": 60,
+        }
+        return GpuReader(**(options | kw))
+
+
+class Journal:
+    available = True
+
+    def __init__(self) -> None:
+        self.lines: list[dict[str, str]] = []
+
+    def log(self, message: str, transport: str = "kernel") -> None:
+        ts = str(int(utcnow().timestamp() * 1e6) + len(self.lines))
+        self.lines.append({"ts": ts, "transport": transport, "message": message, "unit": ""})
+
+    async def entries(self, **query: object) -> list[dict[str, str]]:
+        return list(self.lines)
+
+
+class Watch:
+    """The detector and the engine, as `Monitor` wires them."""
+
+    def __init__(self, machine: Machine, store: Store, *, boot: str = "boot-1", **kw: Any):
+        self.machine = machine
+        self.store = store
+        self.engine = Engine(store, parse_config({}).notify_rules)
+        self.journal = kw.pop("journal", None) or Journal()
+        self.detector = GpuDetector(
+            ResourcesSettings(),
+            machine.reader(**kw),
+            store,
+            ttl_keys=self.engine.ttl_keys,
+            journal=self.journal,  # type: ignore[arg-type]
+            boot=boot,
+        )
+        self.signals: list[Signal] = []
+        self.events: list[Event] = []
+
+    async def check(self, times: int = 1) -> list[Signal]:
+        for _ in range(times):
+            self.signals = await self.detector.check()
+            for signal in self.signals:
+                self.events += self.engine.process(signal)
+            self.detector.handed_over()
+        return self.signals
+
+    def told(self) -> list[tuple[EventKind, str]]:
+        return [(e.kind, e.incident.title) for e in self.events if e.notify]
+
+    def incidents(self) -> list[Incident]:
+        return self.store.list_incidents()
+
+    def open(self) -> list[Incident]:
+        active = (IncidentState.OPEN, IncidentState.DIAGNOSED)
+        return [i for i in self.incidents() if i.state in active]
+
+    def sweep(self, later: float) -> None:
+        self.events += self.engine.sweep(utcnow() + timedelta(seconds=later))
+
+
+@pytest.fixture
+def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
+    return Machine(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def store() -> Store:
+    return Store(":memory:")
+
+
+async def test_one_card_keeps_its_model_as_name(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    machine.say(row(0, "35.08"))
+    [signal] = await watch.check()
+    assert (signal.subject, signal.status) == (MODEL, SignalStatus.OK)
+    assert signal.details["temperature_c"] == 35.08
+    assert signal.details["address"] == "0000:01:00.0"
+    assert signal.details["uuid"] == "GPU-00000000" and signal.details["index"] == 0
+    machine.say(row(0, 92))
+    await watch.check(3)
+    [incident] = watch.open()
+    assert incident.title == f"{MODEL}: GPU at 92 °C"
+
+
+async def test_two_equal_cards_one_hot(machine: Machine, store: Store) -> None:
+    machine.say(row(0, 92) + row(1, 45))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check(10)
+    [incident] = watch.incidents()
+    assert incident.affected == [f"{MODEL} (01:00.0)"]
+    assert len(watch.told()) == 1 and incident.state is IncidentState.OPEN
+
+
+async def test_two_different_cards(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1, model=OTHER))
+    watch = Watch(machine, store)
+    assert [s.subject for s in await watch.check()] == [MODEL, OTHER]
+
+
+async def test_the_name_has_commas_quotes_and_unknown_values(machine: Machine) -> None:
+    line = '0, GPU-1, 00000000:01:00.0, Card "Max, Q", [N/A], [Not Supported], 8, [N/A]\n'
+    [card] = parse(line + "WARNING: infoROM is corrupted\n")
+    assert card.name == 'Card "Max, Q"'
+    assert (card.temperature_c, card.memory_used_mb, card.memory_total_mb) == (None, None, 8)
+
+
+async def test_a_temperature_that_is_not_known(machine: Machine, store: Store) -> None:
+    machine.say(row(0, "[N/A]"))
+    watch = Watch(machine, store)
+    [signal] = await watch.check()
+    assert signal.status is SignalStatus.OK and not watch.incidents()
+
+
+@pytest.mark.parametrize(
+    ("code", "out", "words"),
+    [
+        (18, "Failed to initialize NVML: Driver/library version mismatch\n", "was updated"),
+        (9, "NVIDIA-SMI has failed because it couldn't communicate\n", "is not loaded"),
+        (15, "Unable to determine the device handle: GPU is lost\n", "fallen off the bus"),
+        (1, "something new\n", "nvidia-smi fails (exit 1: something new)"),
+    ],
+)
+async def test_a_broken_driver(
+    machine: Machine, store: Store, code: int, out: str, words: str
+) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say(out, code)
+    await watch.check(2)
+    assert not watch.incidents()  # 3 checks in a row
+    await watch.check()
+    [incident] = watch.open()
+    assert incident.severity is Severity.MAJOR and words in incident.title
+    assert len(watch.told()) == 1
+    await watch.check(3)
+    assert len(watch.told()) == 1
+    machine.say(row(0))
+    await watch.check()
+    assert not watch.open()
+
+
+async def test_one_failed_check_is_nothing(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    for _ in range(4):
+        machine.say(row(0))
+        await watch.check()
+        machine.say("no", 9)
+        await watch.check(2)
+    assert not watch.incidents()
+
+
+async def test_the_same_answer_is_not_a_second_failure(machine: Machine, store: Store) -> None:
+    clock = [0.0]
+    watch = Watch(machine, store, good_for_s=30, clock=lambda: clock[0])
+    await watch.check()
+    machine.say("no", 9)
+    clock[0] = 100
+    await watch.check(5)  # one reading, five checks
+    assert not watch.incidents()
+
+
+async def test_two_cards_and_a_dead_driver_are_one_message(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say("Driver/library version mismatch", 18)
+    await watch.check(3)
+    [incident] = watch.open()
+    assert len(incident.affected) == 2 and len(watch.told()) == 1
+
+
+async def test_the_error_names_the_card_that_is_lost(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say("Unable to determine the device handle for GPU0000:02:00.0: Unknown Error", 15)
+    signals = await watch.check(3)
+    by_name = {s.subject: s.message for s in signals}
+    assert by_name[f"{MODEL} (02:00.0)"].startswith("the card stopped answering")
+    assert "since the card at 02:00.0" in by_name[f"{MODEL} (01:00.0)"]
+
+
+@pytest.mark.parametrize("number", [79, 119])
+async def test_the_message_of_the_driver_and_then_silence_are_one_incident(
+    machine: Machine, store: Store, number: int
+) -> None:
+    """The lost card is in the log first, then nvidia-smi fails for the other one too."""
+    machine.say(row(0) + row(1))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check()
+    watch.journal.log(LINE + f"{number}, pid='<unknown>', name=<unknown>, lost")
+    await watch.check()
+    machine.say("Unable to determine the device handle for GPU0000:01:00.0: GPU is lost", 15)
+    await watch.check(4)
+    [incident] = watch.incidents()
+    assert incident.affected == [f"{MODEL} (01:00.0)", f"{MODEL} (02:00.0)"]
+    assert [kind for kind, _ in watch.told()] == [EventKind.OPENED]
+
+
+async def test_one_of_two_is_gone(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say(row(0))
+    await watch.check(3)
+    [incident] = watch.open()
+    # The one that is left keeps its name.
+    assert incident.affected == [f"{MODEL} (02:00.0)"]
+    assert "does not list this card" in incident.title
+    machine.say(row(0) + row(1))
+    await watch.check()
+    assert not watch.open()
+
+
+async def test_an_open_temperature_incident_gets_the_new_words(
+    machine: Machine, store: Store
+) -> None:
+    watch = Watch(machine, store)
+    machine.say(row(0, 92))
+    await watch.check()
+    machine.say("Driver/library version mismatch", 18)
+    await watch.check(3)
+    [incident] = watch.incidents()
+    assert "driver was updated" in incident.title
+    machine.say(row(0, 50))
+    await watch.check()
+    assert not watch.open()
+
+
+@pytest.mark.parametrize("installed", [False, True])
+async def test_a_card_that_never_worked_is_no_incident(
+    machine: Machine, store: Store, installed: bool
+) -> None:
+    if installed:
+        machine.say("couldn't communicate", 9)
+    else:
+        machine.uninstall()
+    watch = Watch(machine, store)
+    await watch.check(5)
+    assert not watch.incidents() and store.meta("gpu_cards") is None
+    assert watch.detector.state is not None
+    assert watch.detector.state.state == ("failed" if installed else "no program")
+
+
+async def test_the_program_is_gone(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.uninstall()
+    await watch.check(3)
+    [incident] = watch.open()
+    assert "not installed any more" in incident.title
+
+
+async def test_no_files_in_dev(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    (machine.dev / "nvidia0").unlink()
+    machine.say("No devices were found", 6)
+    await watch.check(3)
+    [incident] = watch.open()
+    assert "may not see the card" in incident.title
+
+
+async def test_a_restart_of_monaitoring(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say("no", 9)
+    await watch.check(2)
+    second = Watch(machine, store)  # restarted before the third check: counts again
+    await second.check(2)
+    assert not second.incidents()
+    await second.check()
+    assert len(second.told()) == 1
+    third = Watch(machine, store)
+    await third.check()  # known to be broken: said at once, and not sent again
+    assert third.signals[0].status is SignalStatus.FAILING
+    third.sweep(100_000)
+    assert len(third.open()) == 1 and not third.told()
+
+
+async def test_taken_out_before_another_boot(machine: Machine, store: Store) -> None:
+    await Watch(machine, store).check()
+    machine.unplug(1)
+    machine.say("No devices were found", 6)
+    watch = Watch(machine, store, boot="boot-2")
+    await watch.check(3)
+    [incident] = watch.open()
+    assert "no longer in this computer" in incident.title
+    await watch.check(3)
+    assert len(watch.told()) == 1
+    watch.sweep(3600)
+    assert watch.open()  # not after the 30 min of an Xid
+    again = Watch(machine, store, boot="boot-2")
+    await again.check()
+    again.sweep(86_500)
+    assert not again.open() and not again.told()  # closed, without "recovered"
+    data = json.loads(store.meta("gpu_cards") or "")
+    data["cards"][0]["told"] = (utcnow() - timedelta(seconds=90_000)).isoformat()
+    store.set_meta("gpu_cards", json.dumps(data))
+    last = Watch(machine, store, boot="boot-2")
+    await last.check()
+    assert last.detector.cards == {}
+
+
+async def test_another_card_in_the_same_slot(machine: Machine, store: Store) -> None:
+    await Watch(machine, store).check()
+    machine.say(row(5, model=OTHER, bus=1))
+    watch = Watch(machine, store, boot="boot-2")
+    await watch.check(3)
+    [incident] = watch.open()
+    assert "no longer in this computer" in incident.title
+
+
+async def test_gone_from_sys_without_a_reboot_is_broken(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.unplug(1)
+    machine.say("GPU is lost", 15)
+    await watch.check(3)
+    assert "stopped answering" in watch.open()[0].title
+
+
+async def test_a_second_card_of_the_model(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    machine.say(row(0, 92))
+    await watch.check()
+    machine.say(row(0, 92) + row(1))
+    machine.plug(2)
+    await watch.check()
+    watch.sweep(20)  # the incident under the old name closes without a "recovered"
+    assert [i.affected for i in watch.open()] == [[f"{MODEL} (01:00.0)"]]
+    assert all(kind is not EventKind.RECOVERED for kind, _ in watch.told())
+
+
+LINE = "NVRM: Xid (PCI:0000:01:00): "
+
+
+async def test_xid_of_a_known_card(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    watch.journal.log(LINE + "79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.")
+    await watch.check(3)
+    [incident] = watch.open()
+    assert incident.affected == [MODEL] and incident.severity is Severity.MAJOR
+    assert "Xid 79" in incident.title and "program" not in incident.title.split(":")[1]
+    assert len(watch.told()) == 1
+    assert len(store.signals_for(incident.id)) == 1  # the line is read once
+    watch.sweep(1700)
+    assert watch.open()
+    watch.sweep(1900)
+    assert not watch.open() and len(watch.told()) == 1
+
+
+async def test_xid_names_the_program_and_never_its_arguments(
+    machine: Machine, store: Store
+) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    watch.journal.log(LINE + "13, pid=7, name=/opt/x/python3 --key abc, Graphics Exception")
+    [xid, ok] = [*await watch.check(), None]
+    assert ok is None  # no "ok" for the card beside the event
+    assert xid is not None and xid.severity is Severity.MINOR
+    assert "(program python3)" in xid.message and "abc" not in xid.message
+    assert "usually a fault of the program" in xid.message
+
+
+async def test_xid_of_an_address_without_a_card(machine: Machine, store: Store) -> None:
+    machine.say("couldn't communicate", 9)
+    watch = Watch(machine, store)
+    watch.journal.log("NVRM: Xid (PCI:0000:01:00): 119, Timeout waiting for RPC")
+    watch.journal.log("NVRM: Xid (PCI:0000:01:00): 79, x", transport="stdout")
+    [signal] = await watch.check()
+    assert signal.subject == "01:00" and "119" in signal.message
+    watch.sweep(1900)
+    assert not watch.open()
+
+
+async def test_a_card_that_comes_back_hot_or_cool_after_xid(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    machine.say(row(0, 92))
+    await watch.check()
+    watch.journal.log(LINE + "31, pid=7, name=app, x")
+    await watch.check()
+    machine.say(row(0, 50))
+    await watch.check()
+    assert not watch.open()  # it was hot: that end is a recovery
+
+
+async def test_a_hang_leaves_disks_and_memory_alone(machine: Machine, store: Store) -> None:
+    machine.say(hang=True)
+    reader = machine.reader(timeout_s=1.0)
+    vitals = VitalsReader(["/"], gpu=reader, gpu_wait_s=0)
+    started = time.monotonic()
+    got = await vitals.read()
+    assert got.memory_total_bytes and got.gpus == [] and time.monotonic() - started < 30
+    state = await reader.read()
+    assert state.state == "hangs"
+    assert machine.starts() == 1
+    await reader.aclose()
+
+
+class Unkillable:
+    """A process that is stuck in the kernel."""
+
+    pid = 4242
+    returncode: int | None = None
+
+    def __init__(self) -> None:
+        self.stdout = asyncio.StreamReader()
+        self.kills = 0
+
+    def kill(self) -> None:
+        self.kills += 1
+
+    async def wait(self) -> int:
+        while self.returncode is None:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        return self.returncode
+
+
+async def test_a_process_that_cannot_be_killed(
+    machine: Machine, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[Unkillable] = []
+
+    async def start(*argv: str, **kw: Any) -> Unkillable:
+        started.append(Unkillable())
+        return started[-1]
+
+    watch = Watch(machine, store, timeout_s=0.05, kill_wait_s=0.05)
+    await watch.check()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+    await watch.check(6)
+    assert len(started) == 1 and started[0].kills >= 1
+    [incident] = watch.open()
+    assert "driver probably hangs" in incident.title
+    started[0].returncode = -9  # it ended after all
+    await watch.check()
+    assert len(started) == 2
+
+
+async def test_a_stop_while_nvidia_smi_hangs(machine: Machine) -> None:
+    machine.say(hang=True)
+    reader = machine.reader()
+    await reader.read(wait_s=0.5)
+    started = time.monotonic()
+    await reader.aclose()
+    assert time.monotonic() - started < 10
+
+
+async def test_endless_output(machine: Machine) -> None:
+    exe = machine.bin / "nvidia-smi"
+    exe.write_text(f"#!{sys.executable}\nwhile True:\n    print('x' * 1000)\n")
+    state = await machine.reader(timeout_s=1.0).read()
+    assert state.state == "hangs"
+
+
+async def test_a_sleeping_card_is_not_woken(machine: Machine, store: Store) -> None:
+    """Of a laptop: asked every 30 s, it would never sleep."""
+    machine.power(1, "active")
+    watch = Watch(machine, store)
+    machine.say(row(0, 91))
+    await watch.check()
+    [incident] = watch.open()
+    asked = machine.starts()
+    machine.power(1, "suspended")
+    signals = await watch.check(5)
+    assert machine.starts() == asked
+    assert [(s.subject, s.status) for s in signals] == [(MODEL, SignalStatus.OK)]
+    watch.sweep(300)
+    assert not watch.open()  # it was hot, and switched off it is not
+    got = coverage_of(watch)
+    assert got["state"] == "watching" and "asleep" in got["detail"]
+    [card] = (await watch.detector.reader.read()).cards
+    assert (card.name, card.temperature_c, card.memory_used_mb) == (MODEL, None, None)
+    machine.power(1, "active")
+    machine.say(row(0, 40))
+    await watch.check()
+    assert machine.starts() == asked + 1 and coverage_of(watch)["detail"].endswith(MODEL)
+
+
+async def test_sleep_does_not_end_a_broken_driver(machine: Machine, store: Store) -> None:
+    machine.power(1, "active")
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say("Driver/library version mismatch", 18)
+    await watch.check(3)
+    machine.power(1, "suspended")
+    assert await watch.check(3) == []
+    assert len(watch.open()) == 1
+    # Without a driver a card can be off as well. That is no sleep.
+    machine.power(1, "suspended", driver="nouveau")
+    [signal] = await watch.check()
+    assert signal.status is SignalStatus.FAILING
+
+
+async def test_one_of_two_cards_sleeps(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1, model=OTHER))
+    machine.plug(2)
+    machine.power(1, "suspended")
+    machine.power(2, "active")
+    watch = Watch(machine, store)
+    await watch.check()
+    assert machine.starts() == 1
+
+
+async def test_a_card_of_a_virtual_machine(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    await watch.check()
+    asked = machine.starts()
+    machine.power(1, "active", driver="vfio-pci")
+    machine.say("No devices were found", 6)
+    await watch.check(5)
+    assert not watch.incidents() and machine.starts() == asked
+    assert "virtual machine" in coverage_of(watch)["reason"]
+    # The driver was gone first, and reported: that is over too.
+    machine.power(1, "active", driver="nouveau")
+    await watch.check(3)
+    assert len(watch.open()) == 1
+    machine.power(1, "active", driver="vfio-pci")
+    await watch.check()
+    watch.sweep(300)
+    assert not watch.open()
+
+
+async def test_only_one_of_two_cards_is_lent(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1, model=OTHER))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.power(2, "active", driver="vfio-pci")
+    machine.say(row(0, 91))
+    await watch.check(4)
+    assert [i.title for i in watch.incidents()] == [f"{MODEL}: GPU at 91 °C"]
+
+
+async def test_the_programs_of_a_card_are_only_asked_while_it_answers(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monaitoring import app
+
+    asked: list[object] = []
+
+    async def programs(containers: object) -> list[str]:
+        asked.append(containers)
+        return ["a program: 100 MiB"]
+
+    monkeypatch.setattr(app, "gpu_processes", programs)
+    reader = machine.reader(good_for_s=3600)
+    monitor = SimpleNamespace(gpu_reader=reader, containers=None)
+    users = app.Monitor._graphics_users
+    assert await users(monitor) == []  # type: ignore[arg-type]
+    await reader.read()
+    assert await users(monitor) == ["a program: 100 MiB"]  # type: ignore[arg-type]
+    machine.say("Driver/library version mismatch", 18)
+    broken = SimpleNamespace(gpu_reader=machine.reader(good_for_s=3600), containers=None)
+    await broken.gpu_reader.read()
+    assert await users(broken) == [] and len(asked) == 1  # type: ignore[arg-type]
+
+
+async def test_what_the_computer_says_about_its_cards(machine: Machine) -> None:
+    (machine.sys / "0000:01:00.1").mkdir()  # the card's sound part
+    (machine.sys / "0000:01:00.1/vendor").write_text("0x10de")
+    (machine.sys / "0000:01:00.1/class").write_text("0x040300")
+    assert gpu.pci_cards(machine.sys) == ("0000:01:00.0",)
+    assert gpu.address("00000000:01:00.0") == gpu.address("0000:01:00.0")
+    assert gpu.address("0000:0A:00.0") == "0000:0a:00.0"
+    assert gpu.pci_cards(machine.sys / "nowhere") is None
+
+
+def test_where_nvidia_smi_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "none"))
+    elsewhere = tmp_path / "nvidia-smi"
+    assert find_smi(elsewhere) is None
+    elsewhere.write_text("")
+    elsewhere.chmod(0o755)
+    assert find_smi(elsewhere) == str(elsewhere)
+    assert os.path.basename(find_smi(elsewhere) or "") == "nvidia-smi"
+
+
+@pytest.mark.parametrize(
+    ("case", "line"),
+    [
+        ("works", f"graphics cards: 1 x {MODEL}"),
+        ("no program", "an NVIDIA card is present, but nvidia-smi is not on the PATH"),
+        ("fails", "nvidia-smi failed: the NVIDIA driver is not loaded"),
+    ],
+)
+async def test_the_line_at_the_start(
+    machine: Machine, store: Store, case: str, line: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    if case == "no program":
+        machine.uninstall()
+    elif case == "fails":
+        machine.say("couldn't communicate", 9)
+    caplog.set_level(logging.INFO, logger="monaitoring.detectors.gpu")
+    await Watch(machine, store).check(3)
+    said = [r.message for r in caplog.records if r.name == "monaitoring.detectors.gpu"]
+    assert len(said) == 1 and said[0].startswith(line)
+
+
+async def test_a_damaged_list_of_cards(machine: Machine, store: Store) -> None:
+    store.set_meta("gpu_cards", "{nonsense")
+    watch = Watch(machine, store)
+    assert [s.status for s in await watch.check()] == [SignalStatus.OK]
+
+
+async def test_the_log_watch_leaves_xid_lines_to_the_card(store: Store) -> None:
+    for elsewhere in (True, False):
+        watch = JournalDetector(
+            JournalSettings(),
+            Journal(),
+            store,
+            xids_reported_elsewhere=elsewhere,  # type: ignore[arg-type]
+        )
+        entry = {"transport": "kernel", "message": LINE + "79, x", "unit": ""}
+        assert watch._left_out(entry) is elsewhere
+        assert not watch._left_out(entry | {"transport": "stdout"})
+
+
+class Failing:
+    def failing(self, check: str) -> bool:
+        return False
+
+
+def coverage_of(watch: Watch | None, enabled: bool = True) -> dict[str, Any]:
+    config = parse_config({"detectors": {"resources": {"enabled": enabled}}})
+    detectors = [watch.detector] if watch else []
+    monitor = SimpleNamespace(config=config, detectors=detectors, selfwatch=Failing())
+    return coverage._gpu(monitor)  # type: ignore[arg-type]
+
+
+async def test_coverage_tells_the_cases_apart(machine: Machine, store: Store) -> None:
+    assert coverage_of(None, enabled=False)["state"] == "off"
+    watch = Watch(machine, store)
+    assert coverage_of(watch)["state"] == "starting"
+    await watch.check()
+    got = coverage_of(watch)
+    assert (got["state"], got["detail"]) == ("watching", f"temperature of {MODEL}")
+    machine.say("Driver/library version mismatch", 18)
+    await watch.check()
+    assert "updated" in coverage_of(watch)["reason"]
+    await watch.check(2)
+    assert coverage_of(watch)["reason"] == f"{MODEL}: the NVIDIA driver was updated."
+    without = coverage._WITH_NAMES.set(False)  # as `monaitoring doctor` asks
+    try:
+        got = coverage_of(watch)
+    finally:
+        coverage._WITH_NAMES.reset(without)
+    assert MODEL not in str(got) and got["reason"] == "A graphics card does not answer."
+    assert "restart the computer" in got["fix"].lower()
+
+    empty = Store(":memory:")
+    machine.uninstall()
+    watch = Watch(machine, empty)
+    await watch.check()
+    got = coverage_of(watch)
+    assert got["state"] == "missing" and "nvidia-smi was not found" in got["reason"]
+    machine.unplug(1)
+    await watch.check()
+    assert coverage_of(watch)["reason"] == "No NVIDIA graphics card was found."
+
+
+async def test_the_dashboard_and_the_detector_use_one_name(machine: Machine, store: Store) -> None:
+    machine.say(row(0) + row(1))
+    machine.plug(2)
+    watch = Watch(machine, store)
+    await watch.check()
+    machine.say(row(1))
+    await watch.check()
+    state = await watch.detector.reader.read()
+    assert [c.name for c in state.cards] == [f"{MODEL} (02:00.0)"]
+
+
+def test_the_unit_gives_the_card_and_nothing_else() -> None:
+    root = Path(__file__).parents[1]
+    unit = (root / "src/monaitoring/data/systemd/monaitoring.service").read_text()
+    [paths] = [line for line in unit.splitlines() if line.startswith("BindPaths=")]
+    want = ["nvidiactl", "nvidia-caps", *(f"nvidia{i}" for i in range(8))]
+    assert paths.removeprefix("BindPaths=").split() == [f"-/dev/{name}" for name in want]
+    assert "PrivateDevices=yes" in unit and "DeviceAllow=char-nvidia* rw" in unit
+    report = (root / "src/monaitoring/data/systemd/monaitoring-report@.service").read_text()
+    assert "/dev/nvidia" not in report

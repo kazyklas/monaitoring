@@ -89,11 +89,17 @@ export interface Disk {
 }
 
 export interface Gpu {
+  /** The model; with the PCI address when two cards are of one model. */
   name: string;
   temperature_c: number | null;
   memory_used_mb: number | null;
   memory_total_mb: number | null;
   utilization_percent: number | null;
+  model: string;
+  index: number | null;
+  uuid: string | null;
+  /** PCI address, "0000:01:00.0". */
+  bus: string | null;
 }
 
 /** Percent of the time in which programs waited, averaged over 10, 60 and 300 s. */

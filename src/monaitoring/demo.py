@@ -41,7 +41,8 @@ from .discovery import AddressSource, Discovery
 from .disks import DiskUsage
 from .engine import Engine, Event
 from .events import EventBus
-from .host import GpuInfo, Vitals
+from .gpu import GpuInfo
+from .host import Vitals
 from .images import Images, build_rows
 from .memstat import Pressure, PressureStat, PressureValues
 from .metrics import Metrics

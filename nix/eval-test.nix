@@ -103,6 +103,15 @@ assert check "may ask the kernel which service listens where" (
     "AF_NETLINK"
   ]
 );
+assert check "the card's device files, and no others" (
+  svc.serviceConfig.PrivateDevices
+  && svc.serviceConfig.DeviceAllow == [ "char-nvidia* rw" ]
+  && builtins.elem "-/dev/nvidiactl" svc.serviceConfig.BindPaths
+  && builtins.elem "-/dev/nvidia7" svc.serviceConfig.BindPaths
+  && lib.all (lib.hasPrefix "-/dev/nvidia") svc.serviceConfig.BindPaths
+  && builtins.elem "nvidia-persistenced.service" svc.after
+  && !(c.systemd.services."monaitoring-report@".serviceConfig ? DeviceAllow)
+);
 assert check "claude-code on PATH" (builtins.elem "claude-code" (map lib.getName svc.path));
 assert check "a crash loop's last report is not dropped" (
   c.systemd.services."monaitoring-report@".unitConfig.StartLimitBurst == 10

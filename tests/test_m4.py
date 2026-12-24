@@ -37,7 +37,7 @@ from monaitoring.detectors.tls import CertStatus
 from monaitoring.detectors.tls import TlsDetector as TlsDet
 from monaitoring.digest import next_run
 from monaitoring.discovery import caddy_routes, to_probes, traefik_routes
-from monaitoring.host import DiskUsage, GpuInfo, Journal, Vitals
+from monaitoring.host import DiskUsage, Journal, Vitals
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
 from monaitoring.notifiers import (
     AppriseNotifier,
@@ -58,8 +58,8 @@ def _msg(kind: str = "opened", incident_id: int = 7) -> Message:
 
 
 class FakeReader:
-    def __init__(self, percent: float, mem: float = 50, gpu: float | None = None) -> None:
-        self.percent, self.mem, self.gpu = percent, mem, gpu
+    def __init__(self, percent: float, mem: float = 50) -> None:
+        self.percent, self.mem = percent, mem
 
     async def read(self) -> Vitals:
         return Vitals(
@@ -75,33 +75,22 @@ class FakeReader:
                     path="/", total_bytes=100, used_bytes=int(self.percent), percent=self.percent
                 )
             ],
-            gpus=[
-                GpuInfo(
-                    name="RTX",
-                    temperature_c=self.gpu,
-                    memory_used_mb=1,
-                    memory_total_mb=2,
-                    utilization_percent=0,
-                )
-            ]
-            if self.gpu is not None
-            else [],
+            gpus=[],
             uptime_s=1,
             last_switch=None,
         )
 
 
-async def test_resources_flags_full_disk_hot_gpu_and_high_memory() -> None:
+async def test_resources_flags_full_disk_and_high_memory() -> None:
     cfg = ResourcesDetector(oom=False)
-    det = ResourcesDet(cfg, ["/"], reader=FakeReader(95, mem=97, gpu=90))  # type: ignore[arg-type]
+    det = ResourcesDet(cfg, ["/"], reader=FakeReader(95, mem=97))  # type: ignore[arg-type]
     by_key = {s.key: s for s in await det.check()}
     assert (
         by_key["disk:/"].status is SignalStatus.FAILING
         and by_key["disk:/"].cause_marker == "disk-full"
     )
     assert by_key["memory:ram"].status is SignalStatus.FAILING
-    assert by_key["gpu:RTX"].status is SignalStatus.FAILING
-    det = ResourcesDet(cfg, ["/"], reader=FakeReader(50, gpu=60))  # type: ignore[arg-type]
+    det = ResourcesDet(cfg, ["/"], reader=FakeReader(50))  # type: ignore[arg-type]
     assert all(s.status is SignalStatus.OK for s in await det.check())
 
 

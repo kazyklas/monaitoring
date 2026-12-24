@@ -1,6 +1,6 @@
 [Unit]
 Description=monaitoring: AI monitoring for Linux hosts
-After=network-online.target
+After=network-online.target nvidia-persistenced.service
 Wants=network-online.target
 
 [Service]
@@ -27,6 +27,9 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
+# The files of an NVIDIA card, and nothing else of /dev. "-": there may be none.
+BindPaths=-/dev/nvidiactl -/dev/nvidia-caps -/dev/nvidia0 -/dev/nvidia1 -/dev/nvidia2 -/dev/nvidia3 -/dev/nvidia4 -/dev/nvidia5 -/dev/nvidia6 -/dev/nvidia7
+DeviceAllow=char-nvidia* rw
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

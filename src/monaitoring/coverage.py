@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from .aiuse import next_day
+from .gpu import words
 from .host import in_image
 from .store import is_storage_error
 
@@ -433,23 +434,42 @@ def _memory(m: Monitor) -> dict[str, Any]:
 
 
 def _gpu(m: Monitor) -> dict[str, Any]:
-    early, found = _resources(m)
-    if early is not None:
-        return early
-    if found.reader.gpu_failed:
-        return _is(
-            "failing",
-            reason="nvidia-smi gives no answer.",
-            fix="Run nvidia-smi in a terminal and fix what it says.",
-        )
-    gpus = found.last.gpus
-    if not gpus:
-        return _is(
-            "missing",
-            reason="No NVIDIA graphics card with nvidia-smi was found.",
-            fix="If this computer has one, make nvidia-smi available to monaitoring.",
-        )
-    if not (hot := [g.name for g in gpus if g.temperature_c is not None]):
+    if not m.config.detectors.resources.enabled:
+        return _off("detectors.resources.enabled")
+    if _failed(m, "gpu"):
+        return _broken()
+    found = _detector(m, "gpu")
+    if found is None or found.state is None:
+        return _is("starting")
+    state = found.state
+    if found.problems:
+        subject, (what, do) = next(iter(found.problems.items()))
+        reason = f"{_names([subject], 'graphics card')}: {what}."
+        if not _WITH_NAMES.get():
+            reason = "A graphics card does not answer."
+        names = _names(list(found.problems), "graphics card")
+        return _is("failing", names, reason=reason, fix=_sentence(do))
+    if state.state == "asleep":
+        return _is("watching", "asleep to save power; it is not woken for a check")
+    if state.lent and state.state == "none":
+        return _is("missing", reason="A virtual machine has the graphics card.")
+    # A computer without a card can have `nvidia-smi`, which then fails: that is not a fault.
+    if state.state == "none" or (state.state == "failed" and state.present == ()):
+        return _is("missing", reason="No NVIDIA graphics card was found.")
+    if state.state == "no program":
+        fix = "Install the NVIDIA driver with its tool nvidia-smi."
+        if in_image():
+            fix = "Give the card to the container, see the block in compose.yaml."
+        reason = "An NVIDIA card is there, but nvidia-smi was not found."
+        return _is("missing", reason=reason, fix=fix)
+    if state.state != "ok":
+        what, do = words(state, image=in_image())
+        # What nvidia-smi said can be in `what`.
+        reason = "The graphics card cannot be read" + (f": {what}." if _WITH_NAMES.get() else ".")
+        return _is("failing", reason=reason, fix=_sentence(do))
+    if not state.cards:
+        return _is("missing", reason="nvidia-smi lists no graphics card.")
+    if not (hot := [g.name for g in state.cards if g.temperature_c is not None]):
         return _is("missing", reason="The graphics card reports no temperature.")
     return _is("watching", f"temperature of {_names(hot, 'graphics card')}")
 

@@ -10,7 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from monaitoring import listeners, settle
+from monaitoring import gpu, listeners, settle
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -29,6 +29,18 @@ def _no_real_host_events(
     monkeypatch.setattr(settle, "PROC_DIR", empty)
     monkeypatch.setattr(settle, "CURRENT_SYSTEM", empty / "current-system")
     monkeypatch.setattr(settle, "NIX_PROFILES", empty)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_graphics_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The card of the machine that runs the tests is not theirs to see (test_gpu.py makes
+    its own)."""
+    empty = tmp_path_factory.mktemp("no-card")
+    monkeypatch.setattr(gpu, "SYS_PCI", empty)
+    monkeypatch.setattr(gpu, "SYS_MODULE", empty / "nvidia")
+    monkeypatch.setattr(gpu, "NIXOS_SMI", empty / "nvidia-smi")
 
 
 @pytest.fixture(autouse=True)

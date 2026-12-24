@@ -427,7 +427,7 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
 
 function Gpus({ gpus }: { gpus: Vitals["gpus"] }) {
   return gpus.map((g, i) => (
-    <div key={i} className="flex flex-col gap-4">
+    <div key={g.uuid ?? i} className="flex flex-col gap-4">
       <Meter
         label={`GPU temp${gpus.length > 1 ? ` ${i}` : ""}`}
         value={g.temperature_c}

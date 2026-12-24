@@ -1,4 +1,4 @@
-"""Resources: disk, memory, GPU temperature, and OOM kills.
+"""Resources: disk, memory, and OOM kills. Graphics cards have a detector of their own (gpu.py).
 
 Kills are read from the journal (kernel, systemd-oomd, earlyoom). The kernel's own counter
 catches the kernel kills the journal does not show. It says so only after the journal could be
@@ -132,21 +132,6 @@ class ResourcesDetector:
                     ts=now,
                     cause_marker=MEMORY_MARKER if high else None,
                     details={"percent": v.memory_percent},
-                )
-            )
-        for g in v.gpus:
-            if g.temperature_c is None:
-                continue
-            hot = g.temperature_c > self.cfg.gpu_temp_c
-            out.append(
-                Signal(
-                    source="gpu",
-                    subject=g.name,
-                    status=SignalStatus.FAILING if hot else SignalStatus.OK,
-                    message=f"GPU at {g.temperature_c:.0f} °C" if hot else "temperature ok",
-                    severity=Severity.MAJOR,
-                    ts=now,
-                    details={"temperature_c": g.temperature_c},
                 )
             )
         out += await self._oom(now)

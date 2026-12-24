@@ -148,6 +148,8 @@ class Engine:
         # Sources that only ever push failures (apps, hooks) have no "ok" signal; their
         # subjects recover after this many seconds of silence. Maps key prefix -> seconds.
         self.ttl: dict[str, int] = dict(ttl or {})
+        # The same for single keys, for a subject of which only some reports are events.
+        self.ttl_keys: dict[str, int] = {}
         # Incidents opened by baseline signals, waiting for the summary push in sweep().
         self._baseline: list[int] = []
 
@@ -629,10 +631,14 @@ class Engine:
         `page_only` EXPIRED event): the closed incident's page would otherwise stay open
         forever, and the next failure pages again under a new key."""
         out: list[Event] = []
-        for prefix, ttl in self.ttl.items():
+        silent = [(prefix, ttl, False) for prefix, ttl in self.ttl.items()]
+        silent += [(key, ttl, True) for key, ttl in self.ttl_keys.items()]
+        for prefix, ttl, exact in silent:
             for incident_id, key, subject in self.store.stale_failing(
                 [prefix], now - timedelta(seconds=ttl)
             ):
+                if exact and key != prefix:
+                    continue
                 if waits_for_summary(self.store.get_incident(incident_id, now)):
                     continue
                 note = f"no reports for {ttl} s, closed without a recovery"
