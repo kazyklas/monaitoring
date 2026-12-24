@@ -1463,6 +1463,12 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             in on stdin.
           </p>
           <p>
+            Every user of the machine can read the arguments of a running program. So the token and the system prompt are
+            not arguments. They are in two files that only monaitoring's user can read, in a folder for this one run
+            (<code>&lt;state_dir&gt;/claude-run/</code>, or the temporary folder when that cannot be written). monaitoring
+            removes the folder when the run ends. After a crash, the next start removes it.
+          </p>
+          <p>
             monaitoring ignores the CLI's settings, hooks, plugins, skills, slash commands and CLAUDE.md / auto-memory,
             whatever config folder it uses: <b>only the login is used</b>. The CLI runs with <code>--restricted
             --setting-sources "" --settings '{"disableAllHooks": true}' --disable-slash-commands</code>, in an empty working
@@ -2309,6 +2315,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <h2 id="security">Security model</h2>
           <ul>
             <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. The names in Host headers are checked to defeat DNS rebinding (<a href="#cfg-server"><code>allowed_hosts</code></a>). Who <a href="#home-network">opens it to a network</a> lets everybody there read everything.</li>
+            <li><b>No secrets in program arguments.</b> Other users of the machine can read the arguments of running programs, so the <code>claude</code> CLI gets the temporary key of its <a href="#claude-code">tools</a> in a private file.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
