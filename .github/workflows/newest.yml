@@ -1,0 +1,63 @@
+# Once a week, the tests with the newest version of every package that pyproject.toml and
+# package.json allow. Nothing is saved. A red run shows that a new version of a library breaks
+# something before Dependabot or a new install does.
+name: newest
+on:
+  schedule:
+    - cron: "41 5 * * 3" # weekly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail: `tee` must not hide a failed command
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UV_PYTHON: "3.15" # else `uv run` takes the 3.12 of .python-version
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # First, and also on the page of the run: what is different from uv.lock.
+      - name: Versions that are newer than uv.lock
+        run: |
+          uv lock --upgrade 2>&1 | tee "$RUNNER_TEMP/versions.txt"
+          { echo '```'; cat "$RUNNER_TEMP/versions.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # apprise too: its test is skipped without it.
+      - run: uv sync --extra apprise
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest
+
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Versions that are newer than package-lock.json
+        run: |
+          cp package-lock.json "$RUNNER_TEMP/locked.json"
+          npm ci
+          npm update
+          node ../.github/scripts/npm-changes.mjs "$RUNNER_TEMP/locked.json" package-lock.json |
+            tee "$RUNNER_TEMP/versions.txt"
+          { echo '```'; cat "$RUNNER_TEMP/versions.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - run: npm run build
+      - run: npm test

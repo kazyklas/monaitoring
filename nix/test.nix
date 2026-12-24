@@ -44,6 +44,9 @@ self: {
           ];
         };
         environmentFile = "/etc/monaitoring-env";
+        # No Claude Code CLI: pkgs.claude-code is unfree, and the module refuses a claude-code
+        # provider without it. The test calls no model.
+        claudePackage = null;
         nixosRepo = {
           enable = true;
           url = "file://${configRepo}";
