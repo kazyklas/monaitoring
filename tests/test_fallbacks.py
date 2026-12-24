@@ -84,7 +84,8 @@ def test_fallbacks_cannot_nest() -> None:
 
 def _echo_auth(seen: list[str | None]) -> httpx.AsyncClient:
     def handler(req: httpx.Request) -> httpx.Response:
-        seen.append(req.headers.get("authorization"))
+        if req.method == "POST":  # not the questions about the window (issue #70)
+            seen.append(req.headers.get("authorization"))
         return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -254,6 +255,7 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
                 "provider": "openai",
                 "model": "gpt-5",
                 "credentials": "environment variable OPENAI_API_KEY",
+                "context": {"tokens": 128_000, "source": "assumed"},
             },
             {
                 "provider": "anthropic",

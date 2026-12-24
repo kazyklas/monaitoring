@@ -8,13 +8,22 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, getToken, setToken } from "@/lib/api";
 import { clock } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
-import type { Settings } from "@/lib/types";
+import type { ContextSource, Settings } from "@/lib/types";
 
 /** The type is added when the name does not say it: "phone (ntfy)", but "ntfy-2". */
 function notifierLabel(name: string, type: string): string {
   const madeUp = name === type || (name.startsWith(`${type}-`) && /^\d+$/.test(name.slice(type.length + 1)));
   return madeUp ? name : `${name} (${type})`;
 }
+
+/** Where the size of a model's context comes from. */
+const CONTEXT_SOURCE: Record<ContextSource, string> = {
+  config: "set with context_tokens",
+  server: "the server says so",
+  assumed: "assumed, the server has not said",
+  refusal: "from a refusal of the server",
+  cut: "the server cut a longer text",
+};
 
 export function SettingsPage() {
   // "vitals" comes every 15 s: a channel starts to count as broken without any other event.
@@ -154,6 +163,22 @@ export function SettingsPage() {
               </span>
             </div>
           ))}
+          {Object.entries(data.models).flatMap(([tier, m]) =>
+            m
+              ? [m, ...(m.fallbacks ?? [])].flatMap((p, i) => {
+                  if (!p.context) return [];
+                  const label = `${tier === "default" ? "Tier 1" : "Tier 2"}${i ? ` fallback ${i}` : ""}`;
+                  return [
+                    <div key={`ctx-${tier}-${i}`} className={row}>
+                      <span>Reads at once ({label})</span>
+                      <span className="num text-right text-xs text-fg-2">
+                        {p.context.tokens.toLocaleString("en-US")} tokens · {CONTEXT_SOURCE[p.context.source]}
+                      </span>
+                    </div>,
+                  ];
+                })
+              : [],
+          )}
           {Object.entries(data.models).flatMap(([tier, m]) =>
             m
               ? [m, ...(m.fallbacks ?? [])].flatMap((p, i) => {

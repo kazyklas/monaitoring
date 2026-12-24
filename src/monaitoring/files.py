@@ -14,6 +14,7 @@ from pathlib import Path
 
 # A key, a token or an address. Far more than any of them needs.
 MAX_SECRET_BYTES = 64 * 1024
+MAX_SITE_NOTES_BYTES = 4 * 1024  # what the model reads of `site_notes`
 
 
 class NotRegularFile(OSError):
@@ -26,6 +27,15 @@ class FileTooLarge(OSError):
 
 def read_limited(path: Path, limit: int) -> bytes:
     """The content of a regular file of at most `limit` bytes. Raises `OSError`."""
+    data, longer = read_start(path, limit)
+    if longer:
+        raise FileTooLarge(errno.EFBIG, f"it is larger than {limit // 1024} KiB", str(path))
+    return data
+
+
+def read_start(path: Path, limit: int) -> tuple[bytes, bool]:
+    """The first `limit` bytes of a regular file, and whether there is more. Raises
+    `OSError`."""
     try:
         # Without waiting: opening a pipe would else wait for somebody who writes to it.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -40,9 +50,7 @@ def read_limited(path: Path, limit: int) -> bytes:
             data += chunk
     finally:
         os.close(fd)
-    if len(data) > limit:
-        raise FileTooLarge(errno.EFBIG, f"it is larger than {limit // 1024} KiB", str(path))
-    return data
+    return data[:limit], len(data) > limit
 
 
 def read_secret_file(path: Path) -> str:

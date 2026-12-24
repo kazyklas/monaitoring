@@ -280,3 +280,14 @@ def test_a_port_that_is_taken_is_said_in_one_sentence(
     assert exc.value.code == 1
     err = capsys.readouterr().err
     assert "already in use" in err and "--port" in err and "Traceback" not in err
+
+
+async def test_the_demo_says_how_much_the_model_saw() -> None:
+    async with demo_server(at=AT) as (base, _), raw_client(base_url=base) as client:
+        tier1 = (await client.get("/api/settings")).json()["models"]["default"]
+        assert tier1["context"] == {"tokens": 8192, "source": "config"}
+        seen = []
+        for row in (await client.get("/api/incidents")).json():
+            detail = (await client.get(f"/api/incidents/{row['id']}")).json()
+            seen += [d["result"].get("seen") for d in detail["diagnoses"] if d["result"]]
+    assert {"percent": 62, "window": 8192, "source": "config"} in seen

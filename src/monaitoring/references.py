@@ -41,7 +41,7 @@ from .config import (
     short_topic,
 )
 from .config_errors import Document, _user
-from .files import MAX_SECRET_BYTES
+from .files import MAX_SECRET_BYTES, MAX_SITE_NOTES_BYTES
 from .models import Severity
 from .providers import SEED_MAX_BYTES, SYSTEMD_CREDENTIALS
 from .redact import MAX_FILE_BYTES
@@ -552,6 +552,14 @@ class _Check:
                     "error",
                     ("site_notes",),
                     "this is not a text file in UTF-8; save it as text.",
+                    config.site_notes,
+                )
+            elif found is not None and found.size > MAX_SITE_NOTES_BYTES:
+                self.add(
+                    "warning",
+                    ("site_notes",),
+                    f"this is larger than {MAX_SITE_NOTES_BYTES // 1024} KiB; the model reads "
+                    "only the start, so shorten it.",
                     config.site_notes,
                 )
         if config.metrics.enabled:

@@ -734,6 +734,9 @@ class ProviderConfig(_Section):
     # openai only (anthropic asks for at least 16000, claude-code sets none). A cap, not a
     # price: only used tokens are paid. Models that think first spend them on thinking too.
     max_tokens: int = Field(default=4000, ge=100, le=10_000_000)
+    # openai only: what the server can read at once, input and answer together. Not set:
+    # monaitoring asks the server, else assumes 8192 (local) or 128000 (hosted).
+    context_tokens: int | None = Field(default=None, ge=2048, le=100_000_000)
     # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
     # where small local models do better with one pass over the evidence; but when tier 1 may
     # propose NixOS fixes (nixos.pr_tiers), "auto" gives it the nixos_* tools, and only those.
@@ -755,6 +758,8 @@ class ProviderConfig(_Section):
 
     @model_validator(mode="after")
     def _provider_defaults(self) -> ProviderConfig:
+        if self.context_tokens is not None and self.provider != "openai":
+            raise ValueError("context_tokens is for the openai provider only")
         if self.credentials_seed_file is not None:
             if self.provider != "claude-code":
                 raise ValueError("credentials_seed_file is for the claude-code provider only")

@@ -100,8 +100,8 @@ def test_repeated_lines_fold_ignoring_timestamp_and_pid() -> None:
     ]
     folded = fold_repeats(lines)
     assert len(folded) == 2
-    assert folded[0].endswith("[repeated 3x]")
-    assert "11:42:01" in folded[0]  # the first occurrence is kept
+    # The newest occurrence is kept, where it came: the lines stay in the order of time.
+    assert folded[1].endswith("[repeated 3x]") and "11:43:31" in folded[1]
 
 
 def test_newest_keeps_the_tail_and_says_so() -> None:

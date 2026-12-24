@@ -89,6 +89,7 @@
 #    provider: openai                 # any OpenAI-compatible server: Ollama, llama.cpp, vLLM
 #    url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
 #    model: qwen4
+#    #context_tokens: 16384         # what the server reads at once; not set: it is asked
 #    #tools: auto                    # off for tier 1 (nixos_* only if it may open PRs)
 #    #fallbacks: []                  # more providers, tried in order if this one fails
 ##   Tier 2, off unless configured: runs on low confidence, critical incidents, repeats
@@ -189,7 +190,8 @@
 #  #max_prs_per_day: 3
 #  #refresh_s: 15m
 
-## Free text about this host (setup, known quirks); the model reads it with every incident.
+## Free text about this host (setup, known quirks); the model reads it with every incident
+## (the first 4 KiB).
 #site_notes: /etc/monaitoring/site-notes.md
 
 ## Secrets in these files are replaced by «redacted:NAME» before anything reaches a model,

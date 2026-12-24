@@ -98,6 +98,7 @@
           <li><a href="#settle">After a boot or rebuild</a></li>
           <li><a href="#silence">Silencing known problems</a></li>
           <li><a href="#ai">AI diagnosis</a></li>
+          <li><a href="#ai-size">How much the model gets</a></li>
           <li><a href="#tools">Read-only tools</a></li>
           <li><a href="#providers">Model providers</a></li>
           <li><a href="#fallbacks">Provider fallbacks</a></li>
@@ -1055,8 +1056,9 @@ links:
               <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
               <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>2m</code> (tier 1), <code>5m</code> (tier 2)</td><td>One request to the model server, answer included, also when it arrives a little at a time (<code>openai</code>: a request that is sent again, for example after a busy server, gets the time again; claude-code: one run of the CLI). For tier 2, also the whole run including tool calls. Above 0, at most <code>1d</code>.</td></tr>
-              <tr><td><code>max_tokens</code></td><td><code>4000</code></td><td>Answer length limit, in tokens. A cap, not a price: you pay only for what is used. Models that think first use it for thinking too. If an answer is cut off and not complete, monaitoring asks once more with twice the limit. <code>anthropic</code> always allows at least 16000; <code>claude-code</code> sets no limit. 100 to 10000000.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>2m</code> (tier 1), <code>5m</code> (tier 2)</td><td>One whole run with one model, answer included, also when it arrives a little at a time: tool calls and every new try (a shorter text, a longer answer) share it (claude-code: one run of the CLI). A new try is not started with less than 3 s left. A request that is sent again after a busy server has the same time again, within the run. Above 0, at most <code>1d</code>.</td></tr>
+              <tr><td><code>max_tokens</code></td><td><code>4000</code></td><td>Answer length limit, in tokens. A cap, not a price: you pay only for what is used. With <code>openai</code> and a known <a href="#ai-size">window</a> never more than a third of it. Models that think first use it for thinking too. If an answer is cut off and not complete, monaitoring asks once more with twice the limit. <code>anthropic</code> always allows at least 16000; <code>claude-code</code> sets no limit. 100 to 10000000.</td></tr>
+              <tr><td><code>context_tokens</code></td><td>not set</td><td><code>openai</code> only: what the server reads at once, input and answer together, at least 2048. Not set: monaitoring <a href="#ai-size">finds it out</a>. A fallback does not take it from its tier. If you set more than the server has, a server that drops text is noticed and the smaller number is used.</td></tr>
               <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run. 0 to 1000.</td></tr>
               <tr><td><code>command</code></td><td><code>claude</code></td><td>claude-code only: the CLI to run.</td></tr>
@@ -1087,7 +1089,7 @@ links:
 diagnosis:
   notify_wait_s: 90    # hold the "opened" push this long for the diagnosis (0 to 1d)
 
-site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with every incident</pre></div>
+site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with every incident (the first 4 KiB)</pre></div>
 
           <h3 id="cfg-apps">apps</h3>
           <p>Apps that report their own errors over <code>POST /api/events</code> (see <a href="#app-events">Report from your apps</a>).</p>
@@ -1369,7 +1371,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h2 id="ai">AI diagnosis</h2>
           <p>With <code>models.default</code> set, every new incident gets a diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
           <ul>
-            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the bundle exactly as the model saw it.</li>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="#ai-size">a part of it</a>.</li>
             <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
             <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
             <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s, at most a day) for the diagnosis and carries it. If the model fails, the plain alert goes out at once; if it is slow, after the wait. News about the incident (it recovers, gets worse or comes back) also sends the plain alert at once, so order is kept. Seeing the same failure again does not. What joins the incident during the wait is named in the alert.</li>
@@ -1401,6 +1403,30 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>Rotated files (for example <code>history.log.1.gz</code>) are read when they were written to in the time window: at most 3 per log, plain, <code>.gz</code> or <code>.xz</code>. A broken file is skipped. At most 16 MB of one file are read (unpacked); if that is not enough, the evidence says so.</li>
             <li>An empty list is never shown. The evidence says which case it is: no updates (and where monaitoring looked), a history that cannot be read (and why), or a system with no history that monaitoring can read.</li>
           </ul>
+
+          <h3 id="ai-size">How much the model gets</h3>
+          <p>A model reads only so many tokens (pieces of words) at once. This is its <b>context window</b>: what you send and the answer together. Small local models often read only 4,096. Ollama drops the beginning of a longer text and does not say so.</p>
+          <p>monaitoring finds out the window of an <code>openai</code> server before it sends:</p>
+          <ol>
+            <li><code>context_tokens</code>, if you set it (<a href="#cfg-models">config</a>).</li>
+            <li>Else it asks the server: <code>GET /v1/models</code> (llama.cpp, vLLM and others), then Ollama's <code>GET /api/ps</code>, which lists loaded models only. If your model is not in that list, monaitoring asks Ollama to load it (<code>POST /api/generate</code> without a prompt) and then asks again. A large model can take a minute to load: this counts against <code>timeout_s</code>, happens once even if several runs wait, and ends when monaitoring stops. A window under 1,024 is not believed.</li>
+            <li>Else it assumes: 4,096 for an Ollama where the model could not be loaded in time, 8,192 for another server on your own network, 128,000 for a hosted one.</li>
+          </ol>
+          <p>With a window it knows, the answer gets <code>max_tokens</code>, but never more than a third of the window. With an assumed window the answer keeps the whole <code>max_tokens</code>, and the text is made smaller to leave room for it (in a window of 4,096 or less the text gets about two thirds). The rest is for monaitoring's instructions, the tools and the evidence. Logs are counted as 2 characters for a token.</p>
+          <p>If not all of the evidence fits, monaitoring chooses:</p>
+          <ul>
+            <li>Room goes first to the signals and the unit state, then to the log of the failed unit, containers, errors of the host, and the rest. What one does not need goes to the next. Your site notes stay (they can take up to a quarter of the room).</li>
+            <li>Of a log it takes first one line of every kind (errors and warnings before the rest, rare kinds before common ones), then the newest lines, then the others from new to old. The first error after the last start that worked (a <code>systemd</code> "Started" or "Finished" line) and the newest error go first. Lines are shown in the order of time, and <code>[37 lines left out]</code> marks a gap.</li>
+          </ul>
+          <p>Lines are sent once only when they are the same except for a time, a UUID, a long hex number (8 characters or more), an address such as <code>0x7f3a</code>, a process number as in <code>name[123]</code>, a duration such as <code>12.3ms</code>, a number of 6 digits or more, or the port of a client behind an IP address: <code>[repeated 212x, first at 10:42:07]</code>, with the text of the newest one. Other numbers, paths, names and URLs make two lines. The quote check compares with what the model got.</p>
+          <p>When a part was left out, the incident page says how much of the collected text the AI saw, and the log of monaitoring says once what to change. Settings shows the window of each model and where the number comes from. In the chat, an earlier diagnosis gets at most a quarter of the window.</p>
+          <p>A server may cut a text without saying so. monaitoring notices it when the server counts far fewer tokens than were sent:</p>
+          <ul>
+            <li>With a window it knows, a text that fits is never doubted (a server with a cache may count only a few tokens).</li>
+            <li>With an assumed window it sends a shorter text once. Only when the server counts that one in full does monaitoring remember the smaller window and say on the page that the text was cut. Else the first answer is used, and it does not ask again.</li>
+          </ul>
+          <p>If a server refuses the text as too long, monaitoring takes the limit it names, or sends half, at most two times. All tries of one run share <code>timeout_s</code>. What it learned is kept for 24 hours, and forgotten on a restart or when the server could not be reached. Tokens of an answer that was thrown away are counted too.</p>
+          <p><code>anthropic</code> and <code>claude-code</code> get at most 100,000 tokens of evidence.</p>
 
           <h3 id="tools">Read-only tools</h3>
           <p>Tier 2 (and follow-ups) can look further than the bundle with eight tools. The model never gets a shell: each tool is one fixed operation, and monaitoring checks every argument in code.</p>
@@ -1448,11 +1474,12 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <ul>
             <li><b>A part of the request is refused.</b> The server's text says which part. monaitoring leaves it out and asks again: it sends <code>max_completion_tokens</code> instead of <code>max_tokens</code> (or the other way round), or leaves out <code>temperature</code>, the JSON mode or the tools. If the text names none of these, it leaves out the tools first, then the JSON mode.</li>
             <li><b>It remembers only what worked.</b> A part is left out of later requests only if the same request was refused with it and accepted without it. After 24 hours it is tried again, so a server update is noticed. A restart forgets it too.</li>
-            <li><b>The evidence is too long for the model.</b> Some servers count <code>max_tokens</code> as a part of the context. So monaitoring asks once more with 1500 tokens for the answer. If that is refused too, the diagnosis fails and says so. Nothing is left out and nothing is remembered.</li>
+            <li><b>The evidence is too long for the model.</b> Some servers count <code>max_tokens</code> as a part of the context. So monaitoring asks once more with 1500 tokens for the answer. If that is refused too, it sends half of the evidence, at most two times. If the server names its limit, monaitoring remembers it for 24 hours (see <a href="#ai-size">how much the model gets</a>).</li>
             <li><b>The server is busy</b> (HTTP 429, 502, 503 or 504). monaitoring waits as long as the server asks (<code>Retry-After</code>, at most 20 seconds, 5 if it does not say) and asks once more. Then the next fallback is tried. A used-up quota is not waited for.</li>
             <li><b>The answer is cut off</b> at <code>max_tokens</code>. If the JSON is complete anyway, it is used. Otherwise monaitoring asks once more with twice the limit. In the chat you see the text, with a note that it was cut off.</li>
             <li><b>Some newer OpenAI models</b> accept tools only in another API, which monaitoring does not use. They answer in one pass over the evidence, without tools.</li>
           </ul>
+          <p><b>Ollama: give it more room.</b> Ollama's default window depends on the graphics memory, and is often 4,096 tokens. Start the server with <code>OLLAMA_CONTEXT_LENGTH=16384</code> (with systemd: <code>systemctl edit ollama</code>, then <code>Environment=OLLAMA_CONTEXT_LENGTH=16384</code>). More room needs more memory. llama.cpp: <code>-c 16384</code>. monaitoring finds the new window by itself.</p>
           <p>A failed diagnosis shows what happened, the server's own words (at most 200 characters, redacted, without your key and the address) and what to do next.</p>
           <h4 id="fallbacks">Several providers per tier</h4>
           <p>
@@ -2581,7 +2608,9 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <h4>No diagnosis: "HTTP 429", "HTTP 502", "HTTP 503" or "HTTP 504"</h4>
           <p>The server is busy, is still loading the model, or you send more than your plan allows. monaitoring already waited and asked a second time. Press <b>Investigate</b> later, or add <code>fallbacks</code>. "the quota is used up" means the account has no credit left.</p>
           <h4>No diagnosis: "the evidence does not fit into the model"</h4>
-          <p>The model's context is too small for the evidence plus the answer. Give the model a larger context in the server (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>; vLLM: <code>--max-model-len</code>), lower <code>max_tokens</code>, or take a model with a larger context.</p>
+          <p>The model's context is too small for the evidence plus the answer. monaitoring already sent less, twice. Give the model a larger context in the server (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>; vLLM: <code>--max-model-len</code>), lower <code>max_tokens</code>, or take a model with a larger context.</p>
+          <h4>The AI ignores the log, or the page says it saw only a part</h4>
+          <p>The model's window is small. Give the server more room (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>), and if you set <code>context_tokens</code>, raise it too. See <a href="#ai-size">how much the model gets</a>.</p>
           <h4>No diagnosis: "the answer was cut off at max_tokens"</h4>
           <p>Even twice the limit was not enough, or the server refused twice the limit because the context is too small. Raise <code>max_tokens</code>, or do what the message says. Models that think first need the most: try a model that thinks less.</p>
           <h4>No diagnosis: "...; lower `max_tokens`"</h4>

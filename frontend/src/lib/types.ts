@@ -192,13 +192,27 @@ export interface DiagnosisResult {
   affected: string[];
   /** A pull request with a proposed fix on the linked NixOS repository (any tier in nixos.pr_tiers; one per incident). */
   pull_request?: string | null;
+  /** Set only when the model did not get all of the collected text. */
+  seen?: SeenInfo | null;
 }
+
+export interface SeenInfo {
+  /** How much of the collected text the model got. */
+  percent: number;
+  /** What the server reads at once; null for anthropic and claude-code. */
+  window: number | null;
+  source: ContextSource | null;
+}
+
+export type ContextSource = "config" | "server" | "assumed" | "refusal" | "cut";
 
 export interface ProviderInfo {
   provider: string;
   model: string | null;
   /** Where its credentials come from (a config folder, a key file, a variable); never the secret. */
   credentials?: string;
+  /** openai only: how many tokens the server reads at once, and where the number is from. */
+  context?: { tokens: number; source: ContextSource };
   /** claude-code only: what the provider needs and has. No secrets. */
   status?: ClaudeCodeStatus;
 }
