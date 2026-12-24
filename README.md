@@ -144,7 +144,8 @@ Report a security problem privately, as
 
 Reports and pull requests are welcome, most of all a problem that monaitoring did not
 notice. [CONTRIBUTING.md](https://github.com/kazyklas/monaitoring/blob/main/CONTRIBUTING.md)
-says how to report one, how to run it from source and how to send a change.
+says how to report one, how to run it from source and how to send a change. Questions go to
+[Discussions](https://github.com/kazyklas/monaitoring/discussions).
 
 ## License
 

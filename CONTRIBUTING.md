@@ -5,10 +5,16 @@ Thank you for helping. You do not need to write code: a good report helps a lot.
 ## Report a problem
 
 [Open an issue](https://github.com/kazyklas/monaitoring/issues/new/choose) and pick the form
-that fits: something does not work, a missed problem, an idea or a question. The page is
-public, so take passwords and private names out of what you paste.
+that fits: something does not work, a missed problem or an idea. The page is public, so
+take passwords and private names out of what you paste.
 
 A security problem is different: report it privately, as [SECURITY.md](SECURITY.md) says.
+
+## Ask a question
+
+You want to know how something works, or how to set it up?
+[Ask in Discussions](https://github.com/kazyklas/monaitoring/discussions/new?category=q-a).
+That page is public too, and others can answer.
 
 ## A problem that monaitoring did not notice
 
