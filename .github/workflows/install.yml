@@ -4,7 +4,9 @@ name: install
 on:
   pull_request:
     paths: &paths
-      - packaging/systemd/**
+      - src/monaitoring/data/**
+      - src/monaitoring/service_install.py
+      - src/monaitoring/cli.py
       - examples/monaitoring.yaml
       - website/docs/index.html
       - pyproject.toml

@@ -52,7 +52,7 @@ log = logging.getLogger(__name__)
 
 Level = Literal["error", "warning", "hint"]
 _ORDER = {"error": 0, "warning": 1, "hint": 2}
-SERVICE_USER = "monaitoring"  # packaging/systemd, the NixOS module, the image
+SERVICE_USER = "monaitoring"  # data/systemd/, the NixOS module, the image
 SERVICE_GROUPS = ("systemd-journal",)  # `SupplementaryGroups=` of the unit
 AGAIN_S = 10.0  # Settings looks at the files again after this long
 WAIT_S = 1.0  # and waits this long for the answer; a hung disk must not hang the page

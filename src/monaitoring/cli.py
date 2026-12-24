@@ -1,5 +1,5 @@
-"""Command line: `monaitoring run|demo|check-config|eval|health|report|backup|restore|gen-token`
-and `--version`."""
+"""Command line: `monaitoring run|demo|check-config|eval|health|report|backup|restore|gen-token|
+install-service` and `--version`."""
 
 from __future__ import annotations
 
@@ -632,7 +632,10 @@ def _read_hook_token(args: argparse.Namespace) -> str:
     elif credentials := os.environ.get("CREDENTIALS_DIRECTORY"):
         # A report unit from before --token-file: systemd was to put a copy there.
         path = Path(credentials) / "monaitoring-hook"
-        next_step = "copy the current monaitoring-report@.service, which reads the file itself"
+        next_step = (
+            "run `monaitoring install-service --with-hook` as root: it writes the current "
+            "report unit, or says what to do"
+        )
     else:
         raise ConfigError("no hook token: pass --token-file or run under LoadCredential=")
     try:
@@ -815,6 +818,38 @@ def _add_backup_commands(sub: Any) -> None:
         command.set_defaults(func=_backup_or_restore)
 
 
+def _install_service(args: argparse.Namespace) -> int:
+    from . import service_install  # lazy, and only here: the service must never load it
+
+    # The path as it was typed, not where its link leads: an update replaces the target.
+    host = service_install.Host(program=os.path.abspath(sys.argv[0]))
+    return service_install.command(
+        host,
+        with_hook=args.with_hook,
+        dry_run=args.dry_run,
+        yes=args.yes,
+        uninstall=args.uninstall,
+    )
+
+
+def _add_install_command(sub: Any) -> None:
+    command = sub.add_parser(
+        "install-service", help="set monaitoring up as a systemd service (needs root)"
+    )
+    command.add_argument("--dry-run", action="store_true", help="only show what would be done")
+    command.add_argument("--yes", action="store_true", help="do not ask before doing it")
+    what = command.add_mutually_exclusive_group()
+    what.add_argument(
+        "--with-hook",
+        action="store_true",
+        help="also report failed units the moment they fail (OnFailure=)",
+    )
+    what.add_argument(
+        "--uninstall", action="store_true", help="remove the service; keeps config and data"
+    )
+    command.set_defaults(func=_install_service)
+
+
 def _runs(text: str) -> int:
     if not text.isdecimal() or not 1 <= int(text) <= 100:
         raise argparse.ArgumentTypeError("write a number from 1 to 100")
@@ -922,6 +957,7 @@ def main(argv: list[str] | None = None) -> None:
     token.set_defaults(func=_gen_token)
 
     _add_backup_commands(sub)
+    _add_install_command(sub)
 
     args = parser.parse_args(argv)
     if args.cmd is None:

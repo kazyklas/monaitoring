@@ -41,6 +41,8 @@ python3Packages.buildPythonApplication {
       ../README.md
       ../LICENSE
       ../src
+      # src/monaitoring/data/monaitoring.yaml is a link to this file.
+      ../examples/monaitoring.yaml
     ];
   };
 
