@@ -64,6 +64,8 @@ class PressureDetector:
         self.cgroups = cgroups
         self.clock = clock
         self._rate = SwapRate(clock=clock)
+        self.has_pressure: bool | None = None  # None: not looked yet
+        self.swap_total = 0  # bytes, at the last check
         self._subjects: dict[str, _Subject] = {}
         if read_pressure(proc) is None:
             log.warning(
@@ -74,6 +76,9 @@ class PressureDetector:
     async def check(self) -> list[Signal]:
         cfg = self.cfg
         psi = read_pressure(self.proc)
+        self.has_pressure = psi is not None
+        found = read_swap(self.proc)
+        self.swap_total = found[0] if found else 0
         memory = psi.memory.full if psi and psi.memory and psi.memory.full else None
         io = psi.io.full if psi and psi.io and psi.io.full else None
         cpu = psi.cpu.some if psi and psi.cpu else None

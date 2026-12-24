@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ConfigProblems } from "@/components/config-problems";
+import { WatchingCard } from "@/components/coverage";
+import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -60,6 +62,9 @@ export function SettingsPage() {
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       <ConfigProblems problems={data.problems ?? []} />
+      <Part>
+        <WatchingCard />
+      </Part>
       <Card>
         <CardHeader>
           <CardTitle>This browser</CardTitle>
@@ -275,15 +280,6 @@ export function SettingsPage() {
             <div className="md:col-span-3">
               <BrokenChecks checks={data.checks} />
             </div>
-          )}
-          {!data.pressure_available && data.detectors.pressure?.enabled === true && (
-            <p className="text-sm text-warn md:col-span-3">
-              This kernel reports no pressure values (PSI), so the pressure detector cannot warn about memory,
-              drive or processor pressure.{" "}
-              {data.detectors.pressure.swap === true && "Its swap rule still works when the machine has swap. "}
-              If the kernel was built with PSI, <code className="num">psi=1</code> on the kernel command line turns it
-              on.
-            </p>
           )}
           {Object.entries(data.detectors).map(([name, cfg]) => (
             <KeyValues key={name} title={name} values={cfg} />

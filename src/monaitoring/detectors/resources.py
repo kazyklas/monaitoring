@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..config import ResourcesDetector as ResourcesSettings
 from ..disks import DiskProblem
-from ..host import Journal, VitalsReader
+from ..host import Journal, Vitals, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..oomkills import GREP, find_kill
@@ -75,12 +75,13 @@ class ResourcesDetector:
         self._users: str | None = None  # named once per problem, kept while memory is high
         self.proc = proc
         self._kill_count: int | None = None
+        self.last: Vitals | None = None  # what the last check read
         # Kernel kills waiting for their journal line: (when counted, how many).
         self._unnamed: list[tuple[datetime, int]] = []
 
     async def check(self) -> list[Signal]:
         now = utcnow()
-        v = await self.reader.read()
+        v = self.last = await self.reader.read()
         out: list[Signal] = []
         for d in v.disks:
             full = d.percent > self.cfg.disk_percent
@@ -136,6 +137,16 @@ class ResourcesDetector:
             )
         out += await self._oom(now)
         return out
+
+    @property
+    def names_kills(self) -> bool:
+        """Kernel kills are read from the journal, so they have names."""
+        journal = self.journal
+        return journal is not None and journal.available and not self._kernel_read.failures
+
+    @property
+    def counts_kills(self) -> bool:
+        return self._kill_count is not None
 
     def handed_over(self) -> None:
         """The engine has the signals of the last check: how far it read can be saved."""

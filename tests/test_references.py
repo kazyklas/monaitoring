@@ -575,7 +575,7 @@ async def test_settings_shows_a_problem_until_it_is_fixed(
             assert problem["key"] == "site_notes" and str(tmp_path) not in json.dumps(got)
             notes.write_text("a note")
             got = (await client.get("/api/settings")).json()["problems"]
-            assert {p["level"] for p in got} == {"hint"}
+            assert got == []  # the hints left are said by "What is watched"
 
 
 async def test_a_look_that_hangs_holds_up_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

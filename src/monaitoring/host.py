@@ -100,6 +100,7 @@ class VitalsReader:
         self.disks = disks or DiskReader(disk_paths or ["/"])
         self._last_cpu: tuple[float, float] | None = None
         self._gpu_cache: tuple[float, list[GpuInfo]] | None = None
+        self.gpu_failed = False  # nvidia-smi is there and gave no answer the last time
         self._swap_rate = SwapRate(min_s=5, max_age_s=120)
 
     def _cpu_percent(self) -> float | None:
@@ -133,7 +134,9 @@ class VitalsReader:
         now = time.monotonic()
         if self._gpu_cache and now - self._gpu_cache[0] < 30:
             return self._gpu_cache[1]
-        gpus = await read_nvidia_smi()
+        found = await read_nvidia_smi()
+        self.gpu_failed = found is None
+        gpus = found or []
         self._gpu_cache = (now, gpus)
         return gpus
 
@@ -172,7 +175,8 @@ class VitalsReader:
         )
 
 
-async def read_nvidia_smi(timeout_s: float = 5) -> list[GpuInfo]:
+async def read_nvidia_smi(timeout_s: float = 5) -> list[GpuInfo] | None:
+    """The cards: none without nvidia-smi, None when it is there and fails."""
     exe = shutil.which("nvidia-smi")
     if exe is None:
         return []
@@ -185,7 +189,7 @@ async def read_nvidia_smi(timeout_s: float = 5) -> list[GpuInfo]:
         timeout_s,
     )
     if out is None:
-        return []
+        return None
     gpus: list[GpuInfo] = []
     for line in out.splitlines():
         parts = [p.strip() for p in line.split(",")]

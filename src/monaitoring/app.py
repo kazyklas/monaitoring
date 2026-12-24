@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, dashboard
+from . import __version__, coverage, dashboard
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .clients import Clients, app_clients
@@ -307,6 +307,9 @@ class Monitor:
         )
         self.diagnoser.metrics = self.metrics
         self.diagnoser.redactor = self.redaction
+        self.claude_problem = ""  # what a claude-code provider was missing at the start
+        # The last heartbeat: (why it did not go out, what to do), both empty when it did.
+        self.heartbeat_last: tuple[str, str] | None = None
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._tasks: set[asyncio.Task[None]] = set()
         # Looks at a unit the hook reports before believing it is down. Only with the scan,
@@ -488,6 +491,9 @@ class Monitor:
             hints.append(f"monaitoring cannot ask systemd, so it sees no failed services. {advice}")
         return hints
 
+    def coverage(self) -> coverage.Coverage:
+        return coverage.collect(self)
+
     def log_learning_until(self) -> datetime | None:
         """While the journal detector learns what is usual here, when that ends."""
         found = next((d for d in self.detectors if isinstance(d, JournalDetector)), None)
@@ -509,6 +515,7 @@ class Monitor:
             await p.probe()
             st = p.status()
             if st["problems"]:
+                self.claude_problem = st["hint"] or "; ".join(st["problems"])
                 log.warning(
                     "claude-code (%s): %s. %s", label, "; ".join(st["problems"]), st["hint"] or ""
                 )
@@ -854,6 +861,7 @@ class Monitor:
         result = await self.diagnoser.diagnose(incident, parts, first, utcnow())
         if result is not None:
             self.store.mark_diagnosed(incident_id)
+            self.claude_problem = ""  # a model answers, whatever was missing at the start
         payload = result.model_dump(mode="json") if result else None
         self._release(incident_id, payload)
         self.bus.publish("incident", {"id": incident_id, "kind": "diagnosed"})
@@ -986,12 +994,24 @@ class Monitor:
         so the outside dead-man's switch raises the alarm through its own channel."""
         url = self.heartbeat_url()
         if url is None:
+            if self.config.heartbeat.url_file is not None:
+                self.heartbeat_last = (
+                    "The heartbeat address cannot be read from url_file.",
+                    "Check that the file holds the address and that monaitoring may read it.",
+                )
             return False
+        held = "The heartbeat is held back on purpose: "
         if self.store.write_error is not None:
+            self.heartbeat_last = (
+                held + "the database cannot be written.",
+                "Free some disk space.",
+            )
             log.warning("heartbeat skipped: cannot save (%s)", self.store.write_error)
             return False
         given_up = self.store.given_up()
+        fix_messages = "Fix what is said about Messages."
         if given_up:
+            self.heartbeat_last = (held + "messages do not arrive.", fix_messages)
             log.warning(
                 "heartbeat skipped: %d notification(s) via %s could not be delivered",
                 sum(given_up.values()),
@@ -1000,6 +1020,7 @@ class Monitor:
             return False
         broken = ", ".join(name for name, *_ in self.outbox.failing(utcnow()))
         if broken:
+            self.heartbeat_last = (held + "messages do not arrive.", fix_messages)
             if broken != self._heartbeat_broken:  # once, not at every ping
                 log.warning("heartbeat skipped: notifications via %s are not arriving", broken)
             self._heartbeat_broken = broken
@@ -1008,6 +1029,10 @@ class Monitor:
         # Not the heartbeat's own loop: it would keep itself silent.
         stopped = ", ".join(b.check for b in self.selfwatch.broken() if b.check != "heartbeat")
         if stopped:
+            self.heartbeat_last = (
+                held + "a check of monaitoring stopped working.",
+                coverage.CHECK_FAILED_FIX,
+            )
             if stopped != self._heartbeat_checks:  # once, not at every ping
                 log.warning("heartbeat skipped: these checks stopped working: %s", stopped)
             self._heartbeat_checks = stopped
@@ -1023,7 +1048,12 @@ class Monitor:
             from .notifiers import describe_error
 
             log.warning("heartbeat failed: %s", describe_error(exc))  # never the URL
+            self.heartbeat_last = (
+                "The heartbeat address did not answer.",
+                "Check the address under heartbeat and the network.",
+            )
             return False
+        self.heartbeat_last = ("", "")
         self.metrics.heartbeat_last_success = time.time()
         return True
 
@@ -1555,8 +1585,30 @@ def build_app(
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
             settle=cfg.settle.model_dump(mode="json"),
             pressure_available=monitor.pressure_available(),
-            problems=[ConfigProblem(key=p.key, text=p.text, level=p.level) for p in problems],
+            problems=[
+                ConfigProblem(key=p.key, text=p.text, level=p.level)
+                for p in problems
+                if not p.covered
+            ],
         )
+
+    @app.get("/api/coverage")
+    async def get_coverage(monitor: MonitorDep) -> coverage.Coverage:
+        """What is watched and what is not, from what the checks know already."""
+        return monitor.coverage()
+
+    def _hide(monitor: Monitor, ident: str, hidden: bool) -> None:
+        if ident not in coverage.SUGGESTIONS:
+            raise HTTPException(404, "no such suggestion")
+        coverage.set_hidden(monitor, ident, hidden)
+
+    @app.post("/api/coverage/suggestions/{ident}/hide", status_code=204)
+    async def hide_suggestion(ident: str, monitor: MonitorDep, actor: ActorDep) -> None:
+        _hide(monitor, ident, True)
+
+    @app.delete("/api/coverage/suggestions/{ident}/hide", status_code=204)
+    async def show_suggestion(ident: str, monitor: MonitorDep, actor: ActorDep) -> None:
+        _hide(monitor, ident, False)
 
     @app.get("/api/settle")
     async def get_settle(monitor: MonitorDep) -> SettleStatus:

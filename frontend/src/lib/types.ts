@@ -332,6 +332,32 @@ export interface ConfigProblem {
   level: "error" | "warning" | "hint";
 }
 
+export type AreaState = "watching" | "starting" | "unset" | "off" | "missing" | "no_access" | "failing";
+
+export interface Area {
+  id: string;
+  title: string;
+  state: AreaState;
+  detail: string;
+  reason: string;
+  fix: string;
+  docs: string;
+  /** Who is told (AI, messages, heartbeat): nothing is watched there. */
+  told: boolean;
+}
+
+export interface Suggestion {
+  id: string;
+  text: string;
+  docs: string;
+}
+
+export interface Coverage {
+  areas: Area[];
+  suggestions: Suggestion[];
+  hidden: Suggestion[];
+}
+
 export interface Settings {
   problems: ConfigProblem[];
   version: string;

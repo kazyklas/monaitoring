@@ -810,7 +810,7 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
           <p>
             <code>monaitoring run</code> makes the same check once at the start and writes errors and warnings into its
             log. It starts in every case. The dashboard shows them under <b>Settings</b>, without paths. There they go
-            away when you fix the file: it is looked at again at most every 10 s.
+            away when you fix the file: it is looked at again at most every 10 s. The three hints about <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are shown in <a href="#watching">What is watched</a> instead.
           </p>
 
           <h3 id="cfg-server">server</h3>
@@ -1158,7 +1158,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
         <!-- ============ Concepts ============ -->
         <section>
           <h2 id="detectors">Detectors</h2>
-          <p>Everything below is on by default and switches itself off when its source is missing.</p>
+          <p>Everything below is on by default and switches itself off when its source is missing. <a href="#watching">What is watched</a> on the dashboard shows which ones are off, and why.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Detector</th><th>Opens an incident when</th><th>Clears when</th></tr></thead>
             <tbody>
@@ -2069,6 +2069,38 @@ scrape_configs:
             </picture>
             <figcaption>An incident in <a href="#quickstart">the demo</a>, with made-up data.</figcaption>
           </figure>
+          <h3 id="watching">What is watched</h3>
+          <p>
+            A check switches itself off when its source is missing, so a dashboard can look all green while part of the
+            computer is not looked at. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
+            the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, memory,
+            pressure and swap, the graphics card, and who is told (AI explanations, messages, heartbeat). It says what
+            exactly is watched, and for everything else why, and what to do. What needs you comes first.
+          </p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>State</th><th>What it means</th></tr></thead>
+            <tbody>
+              <tr><td><b>Watching</b></td><td>The source is there and the last check of it worked.</td></tr>
+              <tr><td><b>Set up</b></td><td>For AI explanations and messages: something is set up and nothing has failed since monaitoring started. Nothing is tried just to show this; <b>Send test</b> tries the messages.</td></tr>
+              <tr><td><b>Starting</b></td><td>No check has had a result yet.</td></tr>
+              <tr><td><b>Not working</b></td><td>The check fails at the moment. For websites also: the list of them could not be read from the proxy.</td></tr>
+              <tr><td><b>No access</b></td><td>It is there, but monaitoring may not read it.</td></tr>
+              <tr><td><b>Not set up</b></td><td>The config names nothing to check: no website, DNS name, VPN, channel, model or heartbeat.</td></tr>
+              <tr><td><b>Switched off</b></td><td>The config switches it off.</td></tr>
+              <tr><td><b>Not here</b></td><td>This computer does not have it, for example no graphics card or no container engine. This is not a problem.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            The Overview has one line, such as <b>Watching 9 of 11 areas</b>, and says how many need your help (<b>Not
+            working</b> or <b>No access</b>). <b>Switched off</b> and <b>Not here</b> are not counted. The graphics card
+            means an NVIDIA card that <code>nvidia-smi</code> can read; only its temperature is watched.
+          </p>
+          <p>
+            The card also suggests at most three things that are easy to add: containers publish ports but no website is
+            checked; Caddy or Traefik runs but its <a href="#discovery">discovery</a> is off; websites with https are
+            checked but not their certificates. <b>I do not need this</b> hides one (it needs the admin token) and stays
+            hidden after a restart; <b>Hidden suggestions</b> brings it back.
+          </p>
           <h3 id="themes">Themes</h3>
           <p>Set <code>server.themes_dir</code> and drop a <code>theme.css</code> there that overrides the CSS variables:</p>
 <div class="code"><pre>:root {
@@ -2102,7 +2134,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
               <tr><td><code>GET /api/host-events</code></td><td>open</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
-              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config.</td></tr>
+              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them.</td></tr>
+              <tr><td><code>GET /api/coverage</code></td><td>open</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already.</td></tr>
+              <tr><td><code>POST /api/coverage/suggestions/{id}/hide</code>, <code>DELETE</code> the same</td><td>admin</td><td>Hide a suggestion, or show it again.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
               <tr><td><code>GET /api/digests</code></td><td>open</td><td>Past digests.</td></tr>
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>

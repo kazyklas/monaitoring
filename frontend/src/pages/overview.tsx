@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
+import { WatchingLine } from "@/components/coverage";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
@@ -179,6 +180,9 @@ function Hero({ data }: { data: Overview }) {
           </div>
           {!ok && first ? <Link to={`/incidents/${first.id}`}>{status}</Link> : status}
           <QuietLines data={data} />
+          <Part>
+            <WatchingLine />
+          </Part>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Kpi
               icon={Server}

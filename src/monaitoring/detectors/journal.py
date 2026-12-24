@@ -200,6 +200,12 @@ class JournalDetector:
                 position.follow(log_read, self._started)
         self._pattern_re = "|".join(re.escape(p) for p in cfg.patterns) if cfg.patterns else None
 
+    @property
+    def reads(self) -> tuple[LogRead, ...]:
+        """The reads that a check makes; without patterns only one."""
+        match = (self._match_read,) if self._pattern_re else ()
+        return (self._error_read, *match)
+
     def handed_over(self) -> None:
         """The engine has the signals of the last check: how far it read can be saved."""
         self._error_read.confirm()

@@ -163,6 +163,10 @@ class UnitSource(Protocol):
         """Raises SystemdUnavailable if systemd could not be asked."""
 
 
+def _runs_systemd() -> bool:
+    return os.path.isdir(SYSTEMD_RUNTIME)
+
+
 def _has_bus_socket() -> bool:
     """False when there is nothing to connect to, as on a host without D-Bus."""
     address = os.environ.get("DBUS_SYSTEM_BUS_ADDRESS") or (
@@ -197,8 +201,19 @@ class DbusUnits:
         self._turned_away = 0  # connections in a row that D-Bus closed at once
         self.advice = ""  # what to do about it, if we know
         self._had_socket = False
+        self._booted = False  # SYSTEMD_RUNTIME was there at an attempt to connect
         self._no_systemd = False  # the bus says nobody is systemd
         self.seen = False  # systemd has answered at least once since the start
+
+    @property
+    def error(self) -> str:
+        """Why systemd could not be asked the last time; empty while it answers."""
+        return self._error
+
+    @property
+    def absent(self) -> bool:
+        """`not expected`, from what the last attempts saw: no file is looked at."""
+        return not (self.seen or self._booted or (self._had_socket and not self._no_systemd))
 
     @property
     def expected(self) -> bool:
@@ -235,6 +250,7 @@ class DbusUnits:
             if self._clock() < self._retry_at:
                 raise SystemdUnavailable(self._error)
             self._had_socket = self._had_socket or _has_bus_socket()
+            self._booted = self._booted or _runs_systemd()
             try:
                 async with asyncio.timeout(CALL_TIMEOUT_S):
                     self._bus = await self._new_bus()
@@ -439,6 +455,8 @@ class UnitScanDetector:
         self.store = store
         self.cfg = cfg
         self.interval_s = cfg.interval_s
+        self.watched: int | None = None  # services of the last good scan, without ignored
+        self.proxies: set[str] = set()  # reverse proxies that run as a unit
         self._history: dict[str, deque[tuple[datetime, int]]] = {}
         self._auto_restart_polls: dict[str, int] = {}
         # The first successful scan after start is a baseline: units failed before we were
@@ -528,6 +546,12 @@ class UnitScanDetector:
             if self._is_looping(unit, now, window):
                 looping[unit.name] = "restarting repeatedly"
         self.looping = set(looping)
+        self.watched = len(seen)
+        self.proxies = {
+            u.name.removesuffix(".service")
+            for u in units
+            if u.active_state == "active" and u.name in ("caddy.service", "traefik.service")
+        }
         self._store_restarts(now)
         known = set(self._history) | set(self._auto_restart_polls) | set(self._before_hook)
         for gone in known - seen:
