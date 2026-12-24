@@ -1,7 +1,8 @@
 """Model providers. Each one turns (system, messages) into text; diagnosis parses it.
 
-- `openai`: any OpenAI-compatible chat completions API (Ollama, llama.cpp server, vLLM,
-  LM Studio, OpenAI, OpenRouter), over plain HTTP. A server that refuses a part of the
+- `openai`: any OpenAI-compatible API (Ollama, llama.cpp server, vLLM, LM Studio, OpenAI,
+  OpenRouter), over plain HTTP: chat completions, or OpenAI's Responses API when a server
+  asks for it (the two shapes are in openai_shapes.py). A server that refuses a part of the
   request (`max_tokens`, `temperature`, JSON mode, function calling) gets it again without
   that part; without tools it answers in one pass over the evidence.
 - `anthropic`: the Anthropic API through the official SDK (`pip install
@@ -58,6 +59,7 @@ from .fetch import INCOMPLETE, fetch
 from .files import read_secret_file
 from .journaloutput import reap_killed
 from .notifiers.base import parse_retry_after
+from .openai_shapes import SHAPES, Conversation, NoAnswer
 from .redact import Redactor
 from .tools import ToolSession
 from .trust import http_trust
@@ -73,7 +75,6 @@ FORGET_S = 24 * 3600  # then a left-out part is tried again: the server may have
 # short answer only. Tried once when the limit is refused: it was the default before 4000.
 SHORT_ANSWER = 1500
 BUSY = (429, 502, 503, 504)
-TOO_LONG_MARK = "(left out: too long)"  # instead of an old tool result
 BUSY_WAIT_S = 5  # without a Retry-After
 MAX_BUSY_WAIT_S = 20
 # The `anthropic` provider:
@@ -197,19 +198,26 @@ def _counted(usage: Any) -> int | None:
 
 def _split_usage(usage: Any) -> dict[str, int]:
     """The tokens of one answer by kind, as far as the server tells them. The cached ones are
-    part of `prompt_tokens`; a server that reports more of them than that counts them apart."""
+    part of the input; a server that reports more of them than that counts them apart."""
     if not isinstance(usage, dict):
         return {}
-    prompt = _add(None, usage.get("prompt_tokens"))
-    output = _add(None, usage.get("completion_tokens"))
+    # The names of chat/completions, else those of the Responses API.
+    chat = "prompt_tokens" in usage or "completion_tokens" in usage
+    before, after = ("prompt", "completion") if chat else ("input", "output")
+    prompt = _add(None, usage.get(f"{before}_tokens"))
+    output = _add(None, usage.get(f"{after}_tokens"))
     if not prompt and not output:
         return {}
-    details = usage.get("prompt_tokens_details")
-    cached = _add(None, details.get("cached_tokens")) if isinstance(details, dict) else None
+    details = usage.get(f"{before}_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    cached = _add(None, details.get("cached_tokens"))
     prompt, cached = prompt or 0, cached or 0
+    fresh = prompt - cached if cached <= prompt else prompt
+    written = 0 if chat else _add(None, details.get("cache_write_tokens")) or 0
+    written = written if written <= fresh else 0
     return {
-        "input": prompt - cached if cached <= prompt else prompt,
-        "cache_write": 0,
+        "input": fresh - written,
+        "cache_write": written,
         "cache_read": cached,
         "output": output or 0,
     }
@@ -231,50 +239,6 @@ class _Used:
 
     def completion(self, text: str, *, keep_first: bool = False) -> Completion:
         return Completion(text, self.tokens, keep_first=keep_first, kinds=dict(self.kinds) or None)
-
-
-def _text(content: Any) -> str:
-    """The words of an answer. Some servers send them in parts."""
-    if isinstance(content, list):
-        parts = [p.get("text") for p in content if isinstance(p, dict)]
-        content = "".join(p for p in parts if isinstance(p, str))
-    if not isinstance(content, str):
-        return ""
-    return content.encode("utf-8", "replace").decode()  # half an emoji cannot be stored
-
-
-def _arguments(raw: Any) -> dict[str, Any] | None:
-    """Of a tool call: JSON in a text, or with some servers the object itself."""
-    try:
-        args = json.loads(raw or "{}") if not isinstance(raw, dict) else raw
-    except (TypeError, ValueError, RecursionError):
-        return None
-    return args if isinstance(args, dict) else None
-
-
-def _chars(message: dict[str, Any]) -> int:
-    calls = message.get("tool_calls")
-    return len(message.get("content") or "") + (len(json.dumps(calls)) if calls else 0)
-
-
-def _trim_results(msgs: list[dict[str, Any]], room_chars: int) -> None:
-    """Replaces the oldest tool results with one line until the run fits, and cuts the
-    newest when that is not enough. The question and the evidence stay."""
-    over = sum(map(_chars, msgs[1:])) - room_chars
-    results = [m for m in msgs if m.get("role") == "tool"]
-    for m in results[:-1]:
-        if over <= 0:
-            return
-        if len(m["content"]) > len(TOO_LONG_MARK):
-            over -= len(m["content"]) - len(TOO_LONG_MARK)
-            m["content"] = TOO_LONG_MARK
-    if over > 0 and results:
-        last = results[-1]
-        keep = len(last["content"]) - over - len(TOO_LONG_MARK) - 1
-        # The end of a log says the most.
-        last["content"] = (
-            f"{TOO_LONG_MARK}\n{last['content'][-keep:]}" if keep > 0 else TOO_LONG_MARK
-        )
 
 
 def _complete_json(text: str) -> bool:
@@ -313,13 +277,14 @@ class OpenAIProvider:
         self.cfg = cfg
         self.model = cfg.model or ""
         self.client = client
-        self.url = str(cfg.url).rstrip("/") + "/chat/completions"
+        self.url = str(cfg.url).rstrip("/")  # the shape adds the path
         self.redact = redact or Redactor()
         self.clock: Callable[[], float] = time.monotonic
         self.sleep = asyncio.sleep
-        # Parts of a request this server refused and then worked without, with the time.
-        # "max_tokens" means: send `max_completion_tokens` instead.
-        self._left_out: dict[str, float] = {}
+        # Parts of a request this server refused and then worked without, with the time,
+        # by interface: what one refuses says nothing about the other. ("chat", "api") is
+        # chat/completions itself: with `api: auto`, the Responses API is used instead.
+        self._left_out: dict[tuple[str, str], float] = {}
         self.window_of = ContextWindow(cfg, client, lambda: self.clock())
         self._said_small = False
 
@@ -389,12 +354,14 @@ class OpenAIProvider:
         self.window_of.own_count = True
         return False
 
-    async def _send(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+    async def _send(
+        self, url: str, body: dict[str, Any], headers: dict[str, str]
+    ) -> httpx.Response:
         try:
             resp = await fetch(
                 self.client,
                 "POST",
-                self.url,
+                url,
                 json=body,
                 headers=headers,
                 deadline_s=self.cfg.timeout_s,
@@ -416,17 +383,20 @@ class OpenAIProvider:
                 )
         return resp
 
-    async def _post(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+    async def _post(
+        self, url: str, body: dict[str, Any], headers: dict[str, str]
+    ) -> httpx.Response:
         """One request, sent once more after a wait when the server is busy. A stop of the
         program cancels the wait."""
-        resp = await self._send(body, headers)
+        resp = await self._send(url, body, headers)
         if resp.status_code not in BUSY or b"insufficient_quota" in resp.content:
             return resp  # a used-up quota does not come back by waiting
         wait = parse_retry_after(resp.headers.get("retry-after"))
         await self.sleep(BUSY_WAIT_S if wait is None else min(wait, MAX_BUSY_WAIT_S))
-        return await self._send(body, headers)
+        return await self._send(url, body, headers)
 
-    def _error(self, resp: httpx.Response, key: str | None) -> ProviderError:
+    def _error(self, resp: httpx.Response, key: str | None, nowhere: int = 0) -> ProviderError:
+        """`nowhere`: the status with which /responses said that it is not there."""
         words, codes = model_errors.read(resp.content)
         status = resp.status_code
         said = model_errors.clean(words, self.redact, self.cfg, key)
@@ -443,19 +413,37 @@ class OpenAIProvider:
             )
         if model_errors.output_limit_error(low):
             advice = "lower `max_tokens`"
+        elif nowhere and model_errors.names_responses(status, low):
+            advice = f"/responses then answered HTTP {nowhere}; check `url` and `model`"
         else:
             advice = model_errors.hint(status, words, codes, self.cfg)
         return ProviderError(model_errors.message(f"HTTP {status}", said, advice))
 
     def _refused(
-        self, resp: httpx.Response, body: dict[str, Any], changed: set[str], may_drop_tools: bool
+        self,
+        resp: httpx.Response,
+        conv: Conversation,
+        body: dict[str, Any],
+        changed: set[str],
+        may_change: bool,
+        nowhere: int,
     ) -> str | None:
-        """What to leave out after this refusal, or None when leaving out cannot help."""
+        """What to leave out after this refusal, or None when leaving out cannot help.
+        "api": the whole interface. `may_change`: no tool was called yet in this run.
+        `nowhere`: not 0 when /responses was tried and is not there."""
         words, codes = model_errors.read(resp.content)
         # The model's name is no part of the refusal ("model 'tool-llm' not found").
         name = rf"(?<![\w-]){re.escape(self.model.lower())}(?![\w-])"
         low = re.sub(name, " ", f"{words} {codes}".lower())
         status = resp.status_code
+        # First of all: nothing of the request is at fault, so nothing is left out.
+        if (
+            conv.api == "chat"
+            and self.cfg.api == "auto"
+            and not nowhere
+            and model_errors.names_responses(status, low)
+        ):
+            return "api" if may_change else None
         if model_errors.context_error(status, low) or model_errors.output_limit_error(low):
             return None
         if not (
@@ -465,19 +453,12 @@ class OpenAIProvider:
             or (status == 404 and "support tool" in low)  # OpenRouter
         ):
             return None
-        present = {
-            "max_tokens": True,
-            "temperature": "temperature" in body,
-            "response_format": "response_format" in body,
-            "tools": "tools" in body and may_drop_tools,
-        }
+        parts = conv.parts(body)
+        present = {feature: sent for feature, _, sent in parts}
+        present["tools"] = present["tools"] and may_change
         named = False
-        for feature, pattern in model_errors.FEATURES:
-            if feature == "max_tokens":  # only the field that was sent
-                field = "max_tokens" if "max_tokens" in body else "max_completion_tokens"
-                found = re.search(rf"\b{field}\b", low) is not None
-            else:
-                found = pattern.search(low) is not None
+        for feature, pattern, _ in parts:
+            found = pattern.search(low) is not None
             named = named or found
             if found and present[feature] and feature not in changed:
                 return feature
@@ -497,14 +478,14 @@ class OpenAIProvider:
             low
         )
 
-    def _remember(self, changed: set[str], off: set[str]) -> None:
+    def _remember(self, api: str, changed: set[str], off: set[str]) -> None:
         """Called when a request without the `changed` parts was accepted."""
         for feature in sorted(changed):
             if feature in off:
-                self._left_out[feature] = self.clock()
+                self._left_out[api, feature] = self.clock()
                 log.info("model server %s: left out %s for 24 h", self.model, feature)
             else:  # back to `max_tokens`
-                self._left_out.pop(feature, None)
+                self._left_out.pop((api, feature), None)
 
     async def complete(
         self,
@@ -539,7 +520,6 @@ class OpenAIProvider:
         tools: ToolSession | None,
         again: Again | None,
     ) -> Completion:
-        msgs: list[dict[str, Any]] = [{"role": "system", "content": system}, *messages]
         key = _read_key(self.cfg)
         headers = self._headers(key)
         window = await self.window_of.get(headers)
@@ -548,7 +528,15 @@ class OpenAIProvider:
         first = True
         now = self.clock()
         self._left_out = {f: t for f, t in self._left_out.items() if now - t < FORGET_S}
-        off = set(self._left_out)
+        api = self.cfg.api
+        if api == "auto":
+            api = "responses" if ("chat", "api") in self._left_out else "chat"
+        conv = SHAPES[api](system, messages)
+        off = {f for a, f in self._left_out if a == conv.api}
+        # The refusal that sent us to /responses, and what it was about, until that answered.
+        sent_on: tuple[httpx.Response, Conversation, dict[str, Any], set[str], set[str]] | None
+        sent_on = None
+        nowhere = 0  # the status of a /responses that is not there
         changed: set[str] = set()  # left out in this call, not yet proven to be the cause
         changes = 0
         limit = window.answer(self.cfg.max_tokens)
@@ -557,50 +545,55 @@ class OpenAIProvider:
             limit, doubled, just_doubled = again.answer, True, True
         rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
         while rounds > 0:
-            body: dict[str, Any] = {"model": self.model, "messages": msgs, "stream": False}
-            body["max_completion_tokens" if "max_tokens" in off else "max_tokens"] = limit
-            if "temperature" not in off:
-                body["temperature"] = 0.2
-            use_tools = tools is not None and "tools" not in off and bool(tools.specs())
-            if use_tools:
-                assert tools is not None
-                body["tools"] = [
-                    {
-                        "type": "function",
-                        "function": {
-                            "name": s.name,
-                            "description": s.description,
-                            "parameters": s.parameters,
-                        },
-                    }
-                    for s in tools.specs()
-                ]
-                body["tool_choice"] = "none" if tools.exhausted else "auto"
-            if json_output and not use_tools and "response_format" not in off:
-                body["response_format"] = {"type": "json_object"}
+            specs = tools.specs() if tools is not None and "tools" not in off else []
+            use_tools = bool(specs)
+            exhausted = tools is not None and tools.exhausted
+            body = conv.body(self.model, limit, off, specs, exhausted, json_output)
             tools_chars = len(json.dumps(body["tools"])) if use_tools else 0
-            if len(msgs) > len(messages) + 1:  # results of tools have been added
+            if conv.grown:  # results of tools have been added
                 # The same estimates as the room for the evidence (diagnosis.py).
                 fixed = len(system) / PROSE_CHARS + tools_chars / TOOL_CHARS + SPARE_TOKENS
                 answer = window.reserve(self.cfg.max_tokens) if window.assumed else limit
                 room = window.size - answer - fixed
-                _trim_results(msgs, max(0, int(room * LOG_CHARS)))
-            resp = await self._post(body, headers)
+                conv.trim(max(0, int(room * LOG_CHARS)))
+            resp = await self._post(self.url + conv.path, body, headers)
             if not resp.is_success:
+                if sent_on is not None and resp.status_code in (404, 405):
+                    # A proxy, for example, that only passes on the words of OpenAI. Then the
+                    # refusal is one like any other: without the tools there is an answer.
+                    nowhere = resp.status_code
+                    log.warning(
+                        "the model server at %s asks for /responses, which it does not have "
+                        "(HTTP %s): the AI answers without its tools",
+                        model_errors.host_port(httpx.URL(self.url)),
+                        nowhere,
+                    )
+                    resp, conv, body, off, changed = sent_on
+                    sent_on = None
+                elif conv.api == "responses" and resp.status_code in (404, 405):
+                    self._left_out.pop(("chat", "api"), None)  # gone: ask chat again
+                may_change = not (tools and tools.calls)
+                feature = self._refused(resp, conv, body, changed, may_change, nowhere)
+                if feature == "api":
+                    sent_on = (resp, conv, body, off, changed)
+                    just_doubled = False  # this interface has not refused a limit yet
+                    conv = SHAPES["responses"](system, messages)
+                    off = {f for a, f in self._left_out if a == conv.api}
+                    changed = set()
+                    continue
                 # Most likely twice the limit is more than the model allows.
                 if just_doubled and resp.status_code in (400, 422):
                     raise self._cut_off(limit // 2, refused=True)
                 if limit > SHORT_ANSWER and self._no_room(resp):
                     limit = SHORT_ANSWER
                     continue
-                feature = self._refused(resp, body, changed, not (tools and tools.calls))
                 if feature is None or changes >= MAX_CHANGES:
-                    raise self._error(resp, key)
+                    raise self._error(resp, key, nowhere)
                 changes += 1
                 changed.add(feature)
                 off ^= {feature}
                 continue
-            self._remember(changed, off)
+            self._remember(conv.api, changed, off)
             changed = set()
             just_doubled = False
             try:
@@ -610,12 +603,13 @@ class OpenAIProvider:
                 raise ProviderError(
                     "the answer of the server is not JSON; check `url`, it normally ends with /v1"
                 ) from None
+            usage = data.get("usage") if isinstance(data, dict) else None
+            used.add(usage)
             try:
-                choice = data["choices"][0]
-                message = choice["message"]
-                text = _text(message.get("content"))
-                calls = [(c, c["function"].get("name")) for c in message.get("tool_calls") or []]
-                cut = choice.get("finish_reason") == "length"
+                reply = conv.read(data)
+            except NoAnswer as exc:
+                words = model_errors.clean(exc.words, self.redact, self.cfg, key)
+                raise ProviderError(model_errors.message(exc.what, words, exc.advice)) from None
             except (KeyError, IndexError, TypeError, AttributeError):
                 if isinstance(data, dict) and data.get("error"):
                     words, _ = model_errors.read(resp.content)
@@ -629,16 +623,19 @@ class OpenAIProvider:
                 raise ProviderError(
                     "unexpected response shape; check `url`, it normally ends with /v1"
                 ) from None
-            usage = data.get("usage")
-            used.add(usage)
-            sent = sum(map(_chars, msgs)) + tools_chars
+            if sent_on is not None:
+                sent_on = None
+                self._left_out["chat", "api"] = self.clock()
+                log.info("model server %s: uses /responses for 24 h", self.model)
+            text, calls, cut = reply.text, reply.calls, reply.cut
+            sent = conv.size() + tools_chars
             if first:
                 first = False
                 counted = _counted(usage)
                 if again and again.guess:
                     if not self._confirms(counted, sent, again.guess) and again.has_first:
                         return used.completion("", keep_first=True)
-                elif not (again and again.answer):
+                elif conv.checks_cut and not (again and again.answer):
                     was_cut, guess = await self._cut(counted, sent, window, headers)
                     if was_cut:
                         usable = not calls and not cut
@@ -658,7 +655,7 @@ class OpenAIProvider:
                 if doubled:
                     raise self._cut_off(limit, small=limit // 2 < self.cfg.max_tokens)
                 prompt = sent // LOG_CHARS + SPARE_TOKENS
-                if not window.assumed and len(msgs) == len(messages) + 1:
+                if not window.assumed and not conv.grown:
                     if prompt + limit * 2 > window.size:
                         small = limit < self.cfg.max_tokens
                         message = str(self._cut_off(limit, small=small))
@@ -669,15 +666,14 @@ class OpenAIProvider:
             if not calls or not use_tools or tools is None:
                 return used.completion(text)
             rounds -= 1
-            made = message["tool_calls"]
-            msgs.append({"role": "assistant", "content": text or None, "tool_calls": made})
-            for call, name in calls:
-                args = _arguments(call["function"].get("arguments"))
-                if args is None:
+            results = []
+            for call in calls:
+                if call.arguments is None:
                     result = "error: arguments must be a JSON object"
                 else:
-                    result, _ok = await tools.call(str(name or ""), args)
-                msgs.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
+                    result, _ok = await tools.call(call.name, call.arguments)
+                results.append(result)
+            conv.add(results)
         raise ProviderError("model kept calling tools without answering")
 
     @staticmethod

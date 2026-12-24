@@ -28,8 +28,9 @@ _CONTEXT = re.compile(
     r"|too many (input |prompt )?tokens"
 )
 _OUTPUT_LIMIT = re.compile(
-    r"max(_completion)?_tokens\b[^.]{0,80}?"
+    r"max(_completion|_output)?_tokens\b[^.]{0,80}?"
     r"(too (large|high|big)|cannot be greater|must be (less|at most)|supports at most)"
+    r"|max_output_tokens\b[^.]{0,80}?above maximum"  # the Responses API
 )
 # The size a refusal names: "context size (8192 tokens)", "maximum context length is 8192".
 _WINDOW = re.compile(
@@ -45,6 +46,12 @@ FEATURES = (
         re.compile(r"\btools?\b|tool_choice|tool[ _-](choice|calls?|calling|use)|function.?call"),
     ),
 )
+# The same for the Responses API, where the fields have other names.
+OUTPUT_FIELD = re.compile(r"\bmax_output_tokens\b")
+INCLUDE = re.compile(r"encrypted[ _]content|['\"`]include['\"`]|\binclude\[|\bbody\.include\b")
+TEXT_FORMAT = re.compile(r"text\.format|response_format|json[ _-](object )?mode|json_object")
+# A refusal of chat/completions that says where to go instead.
+_RESPONSES = re.compile(r"\bv1/responses\b|\bresponses api\b")
 _NO_MODEL = re.compile(r"not found|does not exist|no such|unknown model|not a valid|invalid model")
 # Starts only at the start of a run, so that "a.a.a. ..." is not scanned from every letter.
 _URL = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^\s'\"<>]+", re.IGNORECASE)
@@ -142,6 +149,12 @@ def output_limit_error(text: str) -> bool:
     return _OUTPUT_LIMIT.search(text) is not None
 
 
+def names_responses(status: int, text: str) -> bool:
+    """Does this refusal send us to the Responses API? Such a refusal often names the tools
+    or `reasoning_effort` too: then nothing of the request is at fault."""
+    return status in (400, 403, 404, 422) and _RESPONSES.search(text) is not None
+
+
 def message(what: str, words: str, hint: str) -> str:
     """First what happened, then the words of the server, then one hint."""
     return f"{what}: {words}; {hint}" if words else f"{what}; {hint}"
@@ -159,6 +172,8 @@ def hint(status: int, words: str, codes: str, cfg: ProviderConfig) -> str:
         if url.port == 11434 or re.search(r"model ['\"][^'\"]+['\"] not found", low):
             return f"run `ollama pull {model}` where Ollama runs"
         return "check `model`"
+    if status in (404, 405) and cfg.api == "responses":
+        return "check `url`; a server without /responses needs `api: auto`"
     if status == 404 or 300 <= status < 400:
         return "check `url`, it normally ends with /v1"
     if status == 429:

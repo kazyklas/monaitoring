@@ -852,6 +852,9 @@ class ProviderConfig(_Section):
     provider: Literal["openai", "anthropic", "claude-code"] = "openai"
     # openai: the server's /v1 base (default: Ollama on loopback). anthropic: leave unset.
     url: HttpUrl | None = None
+    # openai only: which of OpenAI's two interfaces is used. "auto": chat/completions, which
+    # local servers know; the Responses API only when a refusal of the server names it.
+    api: Literal["auto", "chat", "responses"] = "auto"
     # Defaults: qwen4 (openai), claude-opus-5-6 (anthropic).
     model: str | None = Field(default=None, min_length=1, max_length=200)
     api_key_file: Path | None = None  # read at call time; never stored in the config itself
@@ -894,6 +897,8 @@ class ProviderConfig(_Section):
     def _provider_defaults(self) -> ProviderConfig:
         if self.context_tokens is not None and self.provider != "openai":
             raise ValueError("context_tokens is for the openai provider only")
+        if self.api != "auto" and self.provider != "openai":
+            raise ValueError("api is for the openai provider only")
         if self.credentials_seed_file is not None:
             if self.provider != "claude-code":
                 raise ValueError("credentials_seed_file is for the claude-code provider only")
