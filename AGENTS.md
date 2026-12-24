@@ -77,7 +77,7 @@ Read the relevant section before changing behaviour.
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `website/` | Product website (`index.html`) and docs (`docs/index.html`). No build step. |
-| `.github/workflows/` | `ci.yml` (tests, dashboard, nix build and the proxy examples, image start test), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). |
+| `.github/workflows/` | `ci.yml` (tests, dashboard, Nix checks and build, proxy examples, compose and image start tests, `all-green`), `nixos.yml` (the NixOS VM test), `newest.yml` (tests with the newest packages), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). See [Workflows](#workflows). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
 | `CONTRIBUTING.md` | One page for people: report a problem, run from source, send a change. Details stay here. |
@@ -110,12 +110,31 @@ uv sync
 
 ## Build, run and test
 
-Run all of these before you push. CI (`.github/workflows/ci.yml`) runs the same checks on
-Python 3.12 to 3.15, builds the dashboard, builds the Nix package, starts the compose
-file's socket proxy to check it opens no port (`.github/scripts/compose-ports.sh`), and
-runs the container steps of the docs with Docker and with Podman
-(`.github/scripts/compose-install.sh`; the `<pre id="container-...">` blocks are run as
-they are).
+Run all of these before you push. CI (`.github/workflows/ci.yml`) runs them too, on
+Python 3.12 to 3.15. It also builds the dashboard, checks the NixOS module and builds the
+Nix package (not the VM test, see [Workflows](#workflows)), starts the compose file's socket
+proxy to check it opens no port (`.github/scripts/compose-ports.sh`), and runs the container
+steps of the docs with Docker and with Podman (`.github/scripts/compose-install.sh`; the
+`<pre id="container-...">` blocks are run as they are).
+
+### Workflows
+
+- `ci.yml` runs on every pull request and every push to `main`. Its last job, `all-green`,
+  fails when any other job did not succeed. **A new job in `ci.yml` goes into the `needs` of
+  `all-green`.**
+- The test job sets `UV_PYTHON`. Without it `uv run` takes the Python of `.python-version`,
+  whatever `uv sync --python` was told. To try another version here:
+  `UV_PYTHON=3.15 uv run pytest`.
+- `nixos.yml` runs the VM test on pull requests that touch the module or the program, on
+  every push to `main`, once a week and by hand. It is **not a required check**: look at it
+  when it runs.
+- `newest.yml` runs once a week and by hand: `ruff`, `mypy`, `pytest` and the dashboard with
+  the newest versions that `pyproject.toml` and `package.json` allow. Nothing is saved. The
+  page of a run lists the versions that differ from the lock files.
+- Every job has `timeout-minutes` (`tests/test_packaging.py` checks it), and every workflow
+  has `permissions: contents: read`.
+- A new push to a pull request ends the run of the push before. A run on `main` or for a tag
+  is never ended.
 
 ### Backend
 
@@ -153,8 +172,8 @@ or Prettier config: **do not run Prettier** (or any formatter) over `frontend/` 
 
 ```sh
 nix build .#monaitoring -L                       # the package, dashboard included (CI runs this)
-nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident
-nix build .#checks.x86_64-linux.module-eval -L   # module evaluation only (seconds): claude-code wiring
+nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident (nixos.yml)
+nix build .#checks.x86_64-linux.module-eval -L   # module evaluation only (seconds): claude-code wiring (CI)
 nix flake check                                  # all checks
 ```
 
@@ -176,7 +195,9 @@ nix flake check                                  # all checks
   A new file the build needs outside those must be added to the fileset.
 - `flake.nix`, `nix/module.nix` and `nix/package.nix` are formatted with `nixfmt`
   (`nix run nixpkgs#nixfmt -- --check flake.nix nix/module.nix nix/package.nix`). Keep
-  them that way; do not reformat `nix/test.nix` wholesale.
+  them that way (CI checks it); do not reformat `nix/test.nix` wholesale.
+- CI also evaluates the VM test without running it. The test configures no Claude Code CLI
+  (`claudePackage = null`): `pkgs.claude-code` is unfree.
 
 ### Container
 

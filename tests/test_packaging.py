@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -80,3 +85,56 @@ def test_a_local_build_leaves_out_what_git_leaves_out() -> None:
         if line and not line.startswith("#"):
             name = line.rstrip("/")
             assert name in ignored or f"**/{name}" in ignored, name
+
+
+WORKFLOWS = CONTAINER.parents[1] / ".github" / "workflows"
+
+
+def jobs_of(path: Path) -> dict[str, Any]:
+    loaded: dict[str, Any] = yaml.safe_load(path.read_text())["jobs"]
+    return loaded
+
+
+def test_every_job_ends_by_itself() -> None:
+    """GitHub ends a job that hangs after 6 hours. A called workflow cannot have a limit."""
+    missing = [
+        f"{path.name}: {name}"
+        for path in sorted(WORKFLOWS.glob("*.y*ml"))
+        for name, job in jobs_of(path).items()
+        if "uses" not in job and "timeout-minutes" not in job
+    ]
+    assert not missing
+
+
+def test_all_green_waits_for_every_job_of_ci() -> None:
+    jobs = jobs_of(WORKFLOWS / "ci.yml")
+    assert set(jobs["all-green"]["needs"]) == set(jobs) - {"all-green"}
+    # Without it the job is skipped when another fails, and GitHub counts that as success.
+    assert jobs["all-green"]["if"] == "always()"
+
+
+@pytest.mark.parametrize(
+    ("results", "green"),
+    [
+        (["success", "success"], True),
+        (["success", "failure"], False),
+        (["cancelled", "success"], False),
+        (["success", "skipped"], False),
+    ],
+)
+def test_all_green_fails_unless_every_job_succeeded(results: list[str], green: bool) -> None:
+    if not shutil.which("jq") or not shutil.which("bash"):
+        pytest.skip("needs bash and jq, as on the machines of GitHub")
+    step = jobs_of(WORKFLOWS / "ci.yml")["all-green"]["steps"][0]
+    needs = {f"job{i}": {"result": result} for i, result in enumerate(results)}
+    env = {**os.environ, "NEEDS": json.dumps(needs)}
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env)
+    assert (done.returncode == 0) is green
+
+
+@pytest.mark.parametrize(("name", "job"), [("ci.yml", "test"), ("newest.yml", "python")])
+def test_the_python_of_a_job_is_the_one_it_runs(name: str, job: str) -> None:
+    """.python-version says 3.12, and `uv run` follows it, whatever `uv sync --python` did."""
+    found = jobs_of(WORKFLOWS / name)[job]
+    wanted = found.get("env", {}).get("UV_PYTHON")
+    assert wanted == ("${{ matrix.python }}" if "strategy" in found else "3.15")

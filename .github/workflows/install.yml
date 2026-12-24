@@ -21,6 +21,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the push before. Every other run gets a group
+# of its own, so nothing cancels it, not even while it waits.
+concurrency:
+  group: install-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   wheel:
     runs-on: ubuntu-latest

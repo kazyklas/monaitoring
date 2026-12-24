@@ -8,18 +8,35 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the push before. Every other run (main, the tag
+# of a release) gets a group of its own, so nothing cancels it, not even while it waits.
+# The group starts with a fixed "ci-": release.yml calls this file, and there
+# `github.workflow` would be "release".
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ["3.12", "3.13", "3.14", "3.15"]
+    env:
+      # For every `uv` below: without it `uv run` takes the Python of .python-version (3.12)
+      # and builds the environment again.
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --python ${{ matrix.python }}
+      # apprise too: its test is skipped without it.
+      - run: uv sync --extra apprise
+      - run: >-
+          uv run python -c "import sys; print(sys.version);
+          sys.exit('%d.%d' % sys.version_info[:2] != '${{ matrix.python }}')"
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
@@ -27,6 +44,7 @@ jobs:
 
   dashboard:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
@@ -49,6 +67,7 @@ jobs:
 
   compose:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +77,7 @@ jobs:
 
   nix:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +91,15 @@ jobs:
       - run: >-
           nix run --inputs-from . nixpkgs#gitleaks --
           git --redact --no-banner --verbose --log-opts="--full-history HEAD"
+      # The format AGENTS.md asks for, with the nixfmt of flake.lock.
+      - run: >-
+          nix run --inputs-from . nixpkgs#nixfmt --
+          --check flake.nix nix/module.nix nix/package.nix
+      # What the module makes of its options: settings, units, rights. Takes seconds.
+      - run: nix build .#checks.x86_64-linux.module-eval -L
+      # The VM test itself runs in nixos.yml, which is not required. This only evaluates it,
+      # so that a module that refuses the test's configuration fails here.
+      - run: nix eval --raw .#checks.x86_64-linux.module.drvPath
       # Fails when frontend/package-lock.json changed without updating npmDepsHash in
       # nix/package.nix (nix run nixpkgs#prefetch-npm-deps -- frontend/package-lock.json).
       - run: nix build .#monaitoring -L
@@ -86,6 +115,7 @@ jobs:
   # Never publish an image that was not started (#108). amd64 only; release.yml starts both.
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,3 +134,19 @@ jobs:
             sudo tee /etc/containers/containers.conf.d/zz-ci.conf
           docker save ghcr.io/kazyklas/monaitoring:latest | sudo podman load
       - run: .github/scripts/compose-install.sh podman
+
+  # One result for all jobs above. A new job has to be named in `needs`
+  # (tests/test_packaging.py checks it). `always()`: a job that is skipped because another
+  # failed would count as success.
+  all-green:
+    needs: [test, dashboard, compose, nix, image]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
