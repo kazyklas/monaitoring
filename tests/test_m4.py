@@ -37,7 +37,7 @@ from monaitoring.detectors.tls import CertStatus
 from monaitoring.detectors.tls import TlsDetector as TlsDet
 from monaitoring.digest import next_run
 from monaitoring.discovery import caddy_routes, to_probes, traefik_routes
-from monaitoring.host import DiskUsage, GpuInfo, Journal, Vitals, package_changes
+from monaitoring.host import DiskUsage, GpuInfo, Journal, Vitals
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
 from monaitoring.notifiers import (
     AppriseNotifier,
@@ -677,32 +677,6 @@ def test_v3_database_migrates_and_keeps_notifications(tmp_path: Path) -> None:
     )
     due = store.due_notifications(utcnow())
     assert {r.incident_id for r in due} == {1, None}
-
-
-def test_package_changes_from_apt_dnf_pacman(tmp_path: Path) -> None:
-    apt = tmp_path / "history.log"
-    apt.write_text(
-        "\nStart-Date: 2026-12-22  10:00:00\nCommandline: apt upgrade\nUpgrade: libc6:amd64 (2.36, 2.37)\n"  # noqa: E501
-        "End-Date: 2026-12-22  10:01:00\n\n"
-        "Start-Date: 2025-01-01  10:00:00\nInstall: old (1)\nEnd-Date: 2025-01-01  10:00:01\n"
-    )
-    pacman = tmp_path / "pacman.log"
-    pacman.write_text(
-        "[2026-12-22T09:00:00+0100] [PACMAN] Running 'pacman -Syu'\n"
-        "[2026-12-22T09:00:05+0100] [ALPM] upgraded glibc (2.40-1 -> 2.41-1)\n"
-    )
-    dnf = tmp_path / "dnf.rpm.log"
-    dnf.write_text(
-        "2026-12-22T08:00:00+0100 SUBDEBUG Upgrade: openssl-3.2-1.x86_64\n2026-12-22T08:00:00+0100 INFO --- logging initialized ---\n"  # noqa: E501
-    )
-    since = datetime(2026, 12, 21, tzinfo=UTC)
-    lines = package_changes(since, {"apt": apt, "pacman": pacman, "dnf": dnf})
-    assert any("apt" in ln and "libc6" in ln for ln in lines)
-    assert not any("old (1)" in ln for ln in lines)
-    assert any("upgraded glibc" in ln for ln in lines) and not any("Running" in ln for ln in lines)
-    assert [ln for ln in lines if ln.startswith("dnf")] == [
-        "dnf 2026-12-22T08:00:00+01:00 SUBDEBUG Upgrade: openssl-3.2-1.x86_64"
-    ]
 
 
 def test_container_client_skips_sockets_it_cannot_reach(tmp_path: Path) -> None:

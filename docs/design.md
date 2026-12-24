@@ -120,7 +120,7 @@ Detection is plain code with no AI: cheap, fast and predictable. Every detector 
 | Network | Default route, link state, optional VPN check (Tailscale, WireGuard) | 60 s | No default route, VPN down |
 | Timers | Failed or missed systemd timers | 5 min | A timer’s last run failed |
 | App events | `POST /api/events` with a per-app token | Push | The app reports `error` |
-| System changes | Package and config changes: NixOS generations, apt/dnf/pacman history, container image updates | On change | Not an incident; recorded so diagnoses can point at it |
+| System changes | Package and config changes: NixOS generations, apt, dnf 4, dnf 5, pacman and zypp history (rotated files too), else the RPM database; container image updates. Snap, Flatpak and rpm-ostree are not read | On change | Not an incident; recorded so diagnoses can point at it |
 
 Defaults work without configuration; the config file can override any threshold per service or turn a detector off.
 
@@ -137,9 +137,9 @@ When an incident opens, the collector gathers a fixed evidence bundle before any
 | Unit logs | The unit’s journal from 30 min before the signal until now (for a log line from before the start of monaitoring: from 30 min before that line) | 300 lines, newest kept |
 | Host errors | Priority ≤ 3 entries from all units within ±5 min of the signal, or of such a line | 150 lines |
 | Dependencies | Units it depends on and units that depend on it, with each one’s state | Whole |
-| Recent change | Changes recorded in the last 24 h: NixOS closure diff, package manager history, container image updates, changed unit files | 200 lines |
+| Recent change | Changes recorded in the last 24 h: NixOS closure diff, package manager history, container image updates, changed unit files. When there is nothing, it says why: no updates, a history that cannot be read, or none | 200 lines |
 | Probe history | The subject’s last 60 probe results and latency | 60 rows |
-| Network | DNS check results, default route, VPN status | Whole |
+| Network | DNS check results, default routes (IPv4 and IPv6), VPN status | Whole |
 | Resources | Disk, memory, GPU snapshot at signal time | Whole |
 | Containers | Container state and the last 100 log lines, for container-backed services | 100 lines |
 | History | Past incidents with the same fingerprint and how they ended | Last 5 |
@@ -424,7 +424,7 @@ The container image is started read-only and without capabilities before it is p
 | Unit state | `/run/dbus`, run as a non-root user that the host knows by its number (9130) | read-only by D-Bus policy |
 | Probes, DNS checks, loopback services, local model server | `--network=host` | — |
 | Container state, logs, images | A socket file shared with a proxy that has no network; the proxy alone mounts the Podman or Docker socket and lets through four GETs | read-only |
-| Recorded changes | `/nix/var/nix/profiles` (NixOS); the package logs come with `/var/log` | read-only |
+| Recorded changes | `/nix/var/nix/profiles` (NixOS); the package logs come with `/var/log` (not openSUSE: its history is for root, and the image has no `rpm`) | read-only |
 | GPU metrics | CDI device or `--gpus`, optional | — |
 | Secrets to redact | Each listed file, individually | read-only |
 | Config and site notes | `/config` | read-only |

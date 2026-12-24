@@ -18,7 +18,15 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from .config import Config
 from .containers import ContainerClient, describe_container
-from .host import NIX_PROFILES, Journal, JournalError, Vitals, VitalsReader, recent_changes
+from .host import (
+    NIX_PROFILES,
+    Journal,
+    JournalError,
+    Vitals,
+    VitalsReader,
+    default_routes,
+    recent_changes,
+)
 from .logsources import journal_matches
 from .models import Incident
 from .redact import Redactor, RedactorCache
@@ -163,16 +171,23 @@ def _format_pressure(v: Vitals) -> list[str]:
 
 
 def default_route(proc: Path = Path("/proc")) -> str:
-    try:
-        rows = (proc / "net" / "route").read_text().splitlines()[1:]
-    except OSError:
+    routes = default_routes(proc)
+    if routes is None:
         return "default route: unknown"
-    for row in rows:
-        f = row.split()
-        if len(f) > 2 and f[1] == "00000000":
-            gw = ".".join(str(int(f[2][i : i + 2], 16)) for i in (6, 4, 2, 0))
-            return f"default route: via {gw} dev {f[0]}"
-    return "default route: NONE"
+    out = []
+    for family in (4, 6):
+        found = [r for r in routes if r.family == family][:3]
+        if not found:
+            out.append(f"default route IPv{family}: none")
+        for r in found:
+            hop = (
+                f"via {r.gateway} dev {r.interface}"
+                if r.gateway
+                else (f"dev {r.interface}, no gateway")
+            )
+            metric = f", metric {r.metric}" if len(found) > 1 else ""
+            out.append(f"default route IPv{family}: {hop}{metric}")
+    return "\n".join(out)
 
 
 def resolvers(path: Path = Path("/etc/resolv.conf")) -> str:
@@ -253,7 +268,7 @@ class Collector:
             "containers": lambda: self._containers(containers),
             "network": self._async(lambda: f"{default_route()}\n{resolvers()}"),
             "resources": self._resources,
-            "recent_changes": self._async(lambda: self._recent_changes(now)),
+            "recent_changes": lambda: self._recent_changes(now),
             "history": self._async(lambda: self._history(incident)),
         }
         redact = self.redactor()
@@ -389,9 +404,9 @@ class Collector:
     async def _resources(self) -> str:
         return format_vitals(await self.vitals.read())
 
-    def _recent_changes(self, now: datetime) -> str:
-        lines = recent_changes(now - timedelta(hours=24), self.nix_profiles)
-        return "\n".join(lines[-CHANGE_LINES:])
+    async def _recent_changes(self, now: datetime) -> str:
+        found = await recent_changes(now - timedelta(hours=24), self.nix_profiles)
+        return found.text(24, CHANGE_LINES)
 
     async def _containers(self, names: list[str]) -> str:
         client = self.containers

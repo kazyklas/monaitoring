@@ -1,0 +1,425 @@
+"""What was changed on the host, and its default routes: the facts for the evidence."""
+
+from __future__ import annotations
+
+import gzip
+import lzma
+import os
+import sys
+import time
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from monaitoring import host
+from monaitoring.detectors.network import has_default_route
+from monaitoring.evidence import default_route
+from monaitoring.host import PACKAGE_LOGS, Changes, recent_changes
+
+DATA = Path(__file__).parent / "data"
+SINCE = datetime(2026, 12, 24, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def zone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """A zone with summer time, and no `rpm` of the machine that runs the tests."""
+    bin_dir = tmp_path / "empty-bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setenv("TZ", "Europe/Prague")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+async def changes(tmp_path: Path, since: datetime = SINCE, **logs: Path) -> Changes:
+    return await recent_changes(since, tmp_path / "no-nix", logs, ostree=tmp_path / "no-ostree")
+
+
+def fake_rpm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "rpm"
+    exe.write_text(f"#!{sys.executable} -I\n{body}")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+
+def fedora_rpm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    output = str(DATA / "rpm-qa-fedora45.txt")
+    # The recorded output has the architecture too, which monaitoring does not ask for.
+    body = f"for line in open({output!r}):\n    print(line.rsplit('|', 1)[0])\n"
+    fake_rpm(monkeypatch, tmp_path, body)
+
+
+def test_every_system_has_its_log() -> None:
+    assert set(PACKAGE_LOGS) == {"apt", "dnf", "dnf5", "pacman", "zypp"}
+
+
+async def test_dnf4_update_new_package_reinstall_and_removal(tmp_path: Path) -> None:
+    lines = (await changes(tmp_path, dnf=DATA / "dnf.rpm-alma9.log")).lines
+    assert lines[0] == "2026-12-24T09:59:03+01:00 dnf: installed nano 5.6.1-7.el9"
+    assert lines[1] == "2026-12-24T09:59:04+01:00 dnf: reinstalled less 590-6.el9"
+    assert "updated glibc 2.34-290.el9_9 -> 2.34-290.el9_9.3" in lines[2]
+    assert "updated openssl 1:3.5.9-1.el9_9 -> 1:3.5.10-1.el9_9" in lines[2]
+    assert lines[3] == "2026-12-24T09:59:10+01:00 dnf: removed nano 5.6.1-7.el9"
+
+
+async def test_dnf5_installs_updates_downgrades_and_removals(tmp_path: Path) -> None:
+    found = await changes(tmp_path, dnf5=DATA / "dnf5-fedora45.log")
+    assert found.looked == ["dnf 5"]
+    assert len(found.lines) == 4
+    assert "installed expat 2.11.0-1.fc45" in found.lines[0]
+    assert "installed nano 9.2-1.fc45" in found.lines[0]
+    assert (
+        found.lines[1] == "2026-12-24T09:59:06+01:00 dnf: downgraded less 710-2.fc45 -> 704-4.fc45"
+    )
+    assert found.lines[2] == "2026-12-24T09:59:08+01:00 dnf: updated less 704-4.fc45 -> 710-2.fc45"
+    assert found.lines[3] == "2026-12-24T09:59:08+01:00 dnf: removed nano 9.2-1.fc45"
+
+
+async def test_zypp_history(tmp_path: Path) -> None:
+    log = tmp_path / "history"
+    extra = "# 2026-12-24 08:59:00 a script said something\n"
+    extra += "2026-12-24 08:59:30|command|root@myhost|'zypper' 'up'|\n"
+    extra += "2026-12-24 08:59:30|install|tree|2.3.2-1.4|x86_64|root@myhost|repo|00|\n"
+    extra += "2026-12-24 08:59:30|install|tree|2.3.2-2.1|x86_64|root@myhost|repo|00|\n"
+    log.write_text((DATA / "zypp-history-leap.txt").read_text() + extra)
+    lines = (await changes(tmp_path, zypp=log)).lines
+    # zypp writes local time without a zone.
+    assert lines[0] == (
+        "2026-12-24T08:58:56+01:00 zypp: installed less 668-160100.2.1; "
+        "installed tree 2.2.1-160100.2.1"
+    )
+    assert lines[1].endswith("zypp: reinstalled tree 2.2.1-160100.2.1")
+    assert lines[3].endswith("zypp: removed tree 2.2.1-160100.2.1")
+    assert lines[4].endswith("installed tree 2.3.2-1.4; updated tree 2.3.2-1.4 -> 2.3.2-2.1")
+
+
+async def test_zypp_knows_the_old_version_from_before_the_window(tmp_path: Path) -> None:
+    log = tmp_path / "history"
+    log.write_text(
+        "2026-01-01 10:00:00|install|less|668-1|x86_64|r|repo|\n"
+        "2026-12-24 10:00:00|install|less|710-1|x86_64|r|repo|\n"
+    )
+    assert (await changes(tmp_path, zypp=log)).lines == [
+        "2026-12-24T10:00:00+01:00 zypp: updated less 668-1 -> 710-1"
+    ]
+
+
+async def test_apt_and_pacman_keep_old_and_new_version(tmp_path: Path) -> None:
+    apt = tmp_path / "history.log"
+    apt.write_text(
+        "\nStart-Date: 2026-12-24  10:00:00\nCommandline: apt upgrade\n"
+        "Install: tree:amd64 (2.1, automatic)\nUpgrade: libc6:amd64 (2.36, 2.37)\n"
+        "Purge: nano:amd64 (7.2)\nEnd-Date: 2026-12-24  10:01:00\n\n"
+        "Start-Date: 2025-01-01  10:00:00\nInstall: old (1)\nEnd-Date: 2025-01-01  10:00:01\n"
+    )
+    pacman = tmp_path / "pacman.log"
+    pacman.write_text(
+        "[2026-12-24T09:00:00+0100] [PACMAN] Running 'pacman -Syu'\n"
+        "[2026-12-24T09:00:01+0100] [ALPM] transaction started\n"
+        "[2026-12-24T09:00:05+0100] [ALPM] upgraded glibc (2.40-1 -> 2.41-1)\n"
+        "[2026-12-24T09:00:06+0100] [ALPM] removed vim (9.1-1)\n"
+        "[2026-12-24T09:00:07+0100] [ALPM] transaction completed\n"
+    )
+    assert (await changes(tmp_path, apt=apt, pacman=pacman)).lines == [
+        "2026-12-24T09:00:06+01:00 pacman: updated glibc 2.40-1 -> 2.41-1; removed vim 9.1-1",
+        "2026-12-24T10:01:00+01:00 apt: installed tree 2.1; updated libc6 2.36 -> 2.37; "
+        "removed nano 7.2",
+    ]
+
+
+async def test_summer_time(tmp_path: Path) -> None:
+    apt = tmp_path / "history.log"
+    apt.write_text(
+        "Start-Date: 2026-03-28  12:00:00\nInstall: a (1)\n\n"
+        "Start-Date: 2026-03-30  12:00:00\nInstall: b (1)\n"
+    )
+    lines = (await changes(tmp_path, datetime(2026, 3, 1, tzinfo=UTC), apt=apt)).lines
+    assert [ln.split()[0] for ln in lines] == [
+        "2026-03-28T12:00:00+01:00",
+        "2026-03-30T12:00:00+02:00",
+    ]
+
+
+def apt_block(name: str, day: str = "24") -> str:
+    return f"Start-Date: 2026-12-{day}  10:00:00\nInstall: {name} (1)\n\n"
+
+
+@pytest.mark.parametrize(
+    ("rotated", "pack"),
+    [
+        ("history.log.1.gz", gzip.compress),
+        ("history.log-20261201.gz", gzip.compress),
+        ("history.log.1.xz", lzma.compress),
+        ("history.log.1", bytes),
+    ],
+)
+async def test_rotated_file_is_read(tmp_path: Path, rotated: str, pack: object) -> None:
+    """On the first of the month the log was just rotated and is empty."""
+    current = tmp_path / "history.log"
+    current.write_text("")
+    (tmp_path / rotated).write_bytes(pack(apt_block("tree").encode()))  # type: ignore[operator]
+    assert "installed tree" in (await changes(tmp_path, apt=current)).lines[0]
+    current.unlink()  # not yet made again
+    assert "installed tree" in (await changes(tmp_path, apt=current)).lines[0]
+
+
+async def test_old_and_broken_rotated_files_are_left_alone(tmp_path: Path) -> None:
+    current = tmp_path / "history.log"
+    current.write_text(apt_block("here"))
+    old = tmp_path / "history.log.4.gz"
+    old.write_bytes(gzip.compress(apt_block("old").encode()))
+    os.utime(old, (0, 0))
+    half = gzip.compress(apt_block("half").encode())[:-12]
+    (tmp_path / "history.log.1.gz").write_bytes(half)
+    (tmp_path / "history.log.2.gz").write_bytes(b"not gzip at all")
+    (tmp_path / "history.log.3.xz").write_bytes(b"not xz at all")
+    found = await changes(tmp_path, apt=current)
+    assert len(found.lines) == 1
+    assert "here" in found.lines[0]
+    assert not found.unreadable
+
+
+async def test_a_file_that_unpacks_to_too_much(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host, "_READ_BYTES", 2 * 1024 * 1024)
+    current = tmp_path / "history.log"
+    current.write_text("")
+    (tmp_path / "history.log.1.gz").write_bytes(gzip.compress(b"x\n" * (4 * 1024 * 1024)))
+    text = (await changes(tmp_path, apt=current)).text(24, 200)
+    assert "cannot be read" in text
+    assert "more than 2 MB unpacked" in text
+    assert "no updates" not in text
+
+
+async def test_a_long_log_is_read_back_to_the_start_of_the_window(tmp_path: Path) -> None:
+    log = tmp_path / "dnf5.log"
+    install = '{} [{}] INFO RPM callback install stop "{}-0:1-1.x86_64" amount 1 total 1\n'
+    noise = "2026-12-24T10:00:00+0000 [2] DEBUG " + "x" * 200 + "\n"
+    log.write_text(
+        install.format("2025-01-01T10:00:00+0000", 1, "old") * 20000
+        + install.format("2026-12-24T09:00:00+0000", 2, "first")
+        + noise * 9000  # about 2 MB, more than one step
+        + install.format("2026-12-24T11:00:00+0000", 3, "last")
+    )
+    lines = (await changes(tmp_path, dnf5=log)).lines
+    assert [ln.rsplit(": ", 1)[1] for ln in lines] == ["installed first 1-1", "installed last 1-1"]
+
+
+async def test_the_limit_of_one_log_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host, "_READ_BYTES", 1024 * 1024)
+    log = tmp_path / "dnf5.log"
+    log.write_text(("2026-12-24T10:00:00+0000 [2] DEBUG " + "x" * 200 + "\n") * 9000)
+    text = (await changes(tmp_path, dnf5=log)).text(24, 200)
+    assert "before its last 1 MB" in text
+    assert "no updates" not in text
+
+
+async def test_500_packages_in_one_line(tmp_path: Path) -> None:
+    apt = tmp_path / "history.log"
+    names = ", ".join(f"package-number-{i}:amd64 (1.0-{i}, 1.1-{i})" for i in range(500))
+    apt.write_text(f"Start-Date: 2026-12-24  10:00:00\nUpgrade: {names}\n")
+    [line] = (await changes(tmp_path, apt=apt)).lines
+    assert "updated package-number-39 1.0-39 -> 1.1-39;" in line
+    assert "updated package-number-40;" in line
+    assert len(line) <= 3100
+    shown = line.count("updated ")
+    assert line.endswith(f"; and {500 - shown} more")
+
+
+async def test_no_updates_names_what_was_looked_at(tmp_path: Path) -> None:
+    (tmp_path / "history.log").write_text(apt_block("x", "01"))
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "system-1-link").symlink_to("/nix/store/x")
+    later = datetime.now(UTC) + timedelta(days=4000)
+    found = await recent_changes(
+        later, profiles, {"apt": tmp_path / "history.log"}, ostree=tmp_path / "no"
+    )
+    assert found.text(24, 200) == (
+        "no updates in the last 24 hours (looked at: NixOS generations, apt)"
+    )
+
+
+async def test_no_source_at_all(tmp_path: Path) -> None:
+    found = await changes(tmp_path, apt=tmp_path / "history.log", zypp=tmp_path / "zypp/history")
+    assert found.text(24, 200) == (
+        "this system keeps no history of updates that monaitoring can read; "
+        "an update is still possible"
+    )
+
+
+async def test_image_based_system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fedora_rpm(monkeypatch, tmp_path)
+    booted = tmp_path / "ostree-booted"
+    booted.write_text("")
+    found = await recent_changes(SINCE, tmp_path / "no", {}, ostree=booted)
+    assert not found.lines
+    assert "rpm-ostree" in found.text(24, 200)
+    assert "still possible" in found.text(24, 200)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+async def test_history_without_permission(tmp_path: Path) -> None:
+    folder = tmp_path / "zypp"
+    folder.mkdir()
+    (folder / "history").write_text("")
+    folder.chmod(0)
+    try:
+        found = await changes(tmp_path, zypp=folder / "history")
+    finally:
+        folder.chmod(0o755)
+    text = found.text(24, 200)
+    assert text.startswith(f"the history of updates cannot be read: {folder} (no permission)")
+    assert "no updates" not in text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
+async def test_rpm_database_stands_in_for_a_log_without_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fedora_rpm(monkeypatch, tmp_path)
+    history = tmp_path / "history"
+    history.write_text("")
+    history.chmod(0)
+    found = await changes(tmp_path, zypp=history)
+    text = found.text(24, 200)
+    assert found.looked == ["RPM database"]
+    assert "cannot be read" not in text
+    assert "rpm: installed or updated libfido2 1.17.0-6.fc45; " in found.lines[0]
+    assert "gpg-pubkey" not in text
+    assert len(found.lines) == 2
+    assert text.endswith("(the RPM database does not show removed packages or old versions)")
+
+
+async def test_rpm_database_is_not_asked_when_an_rpm_log_was_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fedora_rpm(monkeypatch, tmp_path)
+    found = await changes(tmp_path, dnf5=DATA / "dnf5-fedora45.log")
+    assert found.looked == ["dnf 5"]
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        ("import time\ntime.sleep(60)\n", "no answer in 0.5 s"),
+        ("raise SystemExit(3)\n", "rpm returned 3"),
+    ],
+)
+async def test_rpm_that_does_not_answer_or_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, said: str
+) -> None:
+    monkeypatch.setattr(host, "_RPM_TIMEOUT_S", 0.5 if "sleep" in body else 30.0)
+    fake_rpm(monkeypatch, tmp_path, body)
+    text = (await changes(tmp_path)).text(24, 200)
+    assert f"cannot be read: the RPM database ({said})" in text
+
+
+async def test_a_named_pipe_does_not_block(tmp_path: Path) -> None:
+    os.mkfifo(tmp_path / "history.log")
+    found = await changes(tmp_path, apt=tmp_path / "history.log")
+    assert "cannot be read" in found.text(24, 200)
+
+
+# -- default routes ---------------------------------------------------------------------
+
+HEADER = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n"
+ZERO = "0" * 32
+LINK = "fe80" + "0" * 27 + "1"
+
+
+def v4(iface: str, gateway: str, flags: str = "0003", metric: int = 0, mask: str = "0" * 8) -> str:
+    return f"{iface}\t00000000\t{gateway}\t{flags}\t0\t0\t{metric}\t{mask}\n"
+
+
+def v6(iface: str, gateway: str = LINK, flags: str = "00000003") -> str:
+    return f"{ZERO} 00 {ZERO} 00 {gateway} 00000400 00000001 00000000 {flags} {iface}\n"
+
+
+UNREACHABLE_LO = v6("lo", ZERO, "00200200")
+
+
+@pytest.mark.parametrize(
+    ("four", "six", "text"),
+    [
+        (
+            v4("eth0", "010200C0"),
+            UNREACHABLE_LO,
+            "default route IPv4: via 192.0.2.1 dev eth0\ndefault route IPv6: none",
+        ),
+        ("", v6("eth0"), "default route IPv4: none\ndefault route IPv6: via fe80::1 dev eth0"),
+        (
+            v4("eth0", "010200C0"),
+            v6("eth0"),
+            "default route IPv4: via 192.0.2.1 dev eth0\ndefault route IPv6: via fe80::1 dev eth0",
+        ),
+        ("", UNREACHABLE_LO, "default route IPv4: none\ndefault route IPv6: none"),
+        (
+            v4("*", "00000000", "0201"),
+            v6("eth0", flags="00000201"),
+            "default route IPv4: none\ndefault route IPv6: none",
+        ),
+        (
+            v4("ppp0", "00000000", "0001"),
+            "",
+            "default route IPv4: dev ppp0, no gateway\ndefault route IPv6: none",
+        ),
+        (
+            v4("tun0", "00000000", "0001", mask="00000080") + v4("eth0", "010200C0"),
+            "",
+            "default route IPv4: via 192.0.2.1 dev eth0\ndefault route IPv6: none",
+        ),
+        (
+            "".join(
+                v4(f"eth{i}", "010200C0", metric=m) for i, m in enumerate((600, 100, 300, 900))
+            ),
+            "",
+            "default route IPv4: via 192.0.2.1 dev eth1, metric 100\n"
+            "default route IPv4: via 192.0.2.1 dev eth2, metric 300\n"
+            "default route IPv4: via 192.0.2.1 dev eth0, metric 600\n"
+            "default route IPv6: none",
+        ),
+    ],
+)
+def test_default_route(tmp_path: Path, four: str, six: str, text: str) -> None:
+    (tmp_path / "net").mkdir()
+    (tmp_path / "net/route").write_text(HEADER + four)
+    (tmp_path / "net/ipv6_route").write_text(six)
+    assert default_route(tmp_path) == text
+    assert has_default_route(tmp_path) is ("via" in text or "ppp0" in text)
+
+
+def test_routes_unreadable(tmp_path: Path) -> None:
+    assert default_route(tmp_path) == "default route: unknown"
+    assert has_default_route(tmp_path) is None
+
+
+async def test_a_very_long_apt_line_is_not_cut(tmp_path: Path) -> None:
+    """A big upgrade is one line of some 100 KB, and it may lie across two reads."""
+    apt = tmp_path / "history.log"
+    names = ", ".join(f"package-number-{i}:amd64 (1.0-{i}, 1.1-{i})" for i in range(5000))
+    before = apt_block("earlier") * (900_000 // len(apt_block("earlier")))  # reads are 1 MB
+    apt.write_text(f"{before}Start-Date: 2026-12-24  11:00:00\nUpgrade: {names}\n")
+    last = (await changes(tmp_path, apt=apt)).lines[-1]
+    shown = last.count("updated ")
+    assert last.endswith(f"; and {5000 - shown} more")
+
+
+async def test_an_empty_rpm_database_is_not_a_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Debian with the `rpm` program installed: nothing is in its database."""
+    fake_rpm(monkeypatch, tmp_path, "")
+    apt = tmp_path / "history.log"
+    apt.write_text("")
+    found = await changes(tmp_path, apt=apt)
+    assert found.text(24, 200) == "no updates in the last 24 hours (looked at: apt)"

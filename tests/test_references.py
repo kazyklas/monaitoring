@@ -446,7 +446,8 @@ def test_a_claude_login_in_the_data_folder_is_not_touched(
     (folder / ".credentials.json").write_text("{}")
     text = (
         f"server:\n  state_dir: {tmp_path / 'state'}\n"
-        "models:\n  default:\n    provider: claude-code\n    command: /bin/false\n"
+        # Any program that is there: it is not run. (NixOS has no /bin/false.)
+        f"models:\n  default:\n    provider: claude-code\n    command: {sys.executable}\n"
         f"    config_dir: {folder}\n"
     )
     assert check(tmp_path, text, "--send-test") == 0
