@@ -30,6 +30,10 @@ _OUTPUT_LIMIT = re.compile(
     r"max(_completion)?_tokens\b[^.]{0,80}?"
     r"(too (large|high|big)|cannot be greater|must be (less|at most)|supports at most)"
 )
+# The size a refusal names: "context size (8192 tokens)", "maximum context length is 8192".
+_WINDOW = re.compile(
+    r"(?:context (?:size|length|window)|n_ctx)(?: is| of)?[\s\"':=(]{0,4}(\d{3,8})"
+)
 # What a refusal can name, in the order in which it is left out.
 FEATURES = (
     ("max_tokens", re.compile(r"\bmax(_completion)?_tokens\b")),
@@ -124,6 +128,12 @@ def host_port(url: httpx.URL) -> str:
 def context_error(status: int, text: str) -> bool:
     """Is it about the length of the prompt? Then no feature of the request is at fault."""
     return status in (400, 413, 422, 500) and _CONTEXT.search(text) is not None
+
+
+def context_limit(text: str) -> int | None:
+    """The size of the context that a refusal names, if it does."""
+    found = _WINDOW.search(text)
+    return int(found[1]) if found else None
 
 
 def output_limit_error(text: str) -> bool:

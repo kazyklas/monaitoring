@@ -46,6 +46,15 @@ import httpx
 
 from . import model_errors
 from .config import ProviderConfig, ServerConfig
+from .context_window import (
+    LOG_CHARS,
+    PROSE_CHARS,
+    SMALLEST,
+    SPARE_TOKENS,
+    TOOL_CHARS,
+    ContextWindow,
+    Window,
+)
 from .fetch import INCOMPLETE, fetch
 from .files import read_secret_file
 from .journaloutput import reap_killed
@@ -64,6 +73,7 @@ FORGET_S = 24 * 3600  # then a left-out part is tried again: the server may have
 # short answer only. Tried once when the limit is refused: it was the default before 4000.
 SHORT_ANSWER = 1500
 BUSY = (429, 502, 503, 504)
+TOO_LONG_MARK = "(left out: too long)"  # instead of an old tool result
 BUSY_WAIT_S = 5  # without a Retry-After
 MAX_BUSY_WAIT_S = 20
 
@@ -73,10 +83,44 @@ class ProviderError(Exception):
     most the host and port of the model server)."""
 
 
+class TooLong(ProviderError):
+    """The server refused the prompt as too long. Send less."""
+
+
 @dataclass(frozen=True)
 class Completion:
     text: str
     tokens: int | None
+    # The shorter text did not confirm that the server cut: the first answer holds.
+    keep_first: bool = False
+
+
+class TextCut(ProviderError):
+    """The server seems to have cut the prompt without saying so."""
+
+    def __init__(self, message: str, first: Completion | None, guess: Window | None) -> None:
+        super().__init__(message)
+        self.first = first  # the answer to the long prompt, when it is one
+        # None: the server names its window. Else a guess, which a second answer confirms.
+        self.guess = guess
+
+
+class NeedsRoom(ProviderError):
+    """The answer was cut off, and prompt plus a longer answer do not fit: send less."""
+
+    def __init__(self, message: str, answer: int, tokens: int | None) -> None:
+        super().__init__(message)
+        self.answer = answer
+        self.tokens = tokens
+
+
+@dataclass(frozen=True)
+class Again:
+    """Why the same question is asked a second time."""
+
+    answer: int | None = None  # `max_tokens`, doubled after a cut-off answer
+    guess: Window | None = None  # the window that a cut suggests
+    has_first: bool = False
 
 
 class Provider(Protocol):
@@ -110,6 +154,17 @@ def _add(total: int | None, more: Any) -> int | None:
     return (total or 0) + int(more)
 
 
+def _counted(usage: Any) -> int | None:
+    """The tokens of the prompt as the server counted them, with those from its cache."""
+    if not isinstance(usage, dict):
+        return None
+    counted = _add(None, usage.get("prompt_tokens"))
+    details = usage.get("prompt_tokens_details")
+    if counted is not None and isinstance(details, dict):
+        counted = _add(counted, details.get("cached_tokens"))
+    return counted
+
+
 def _text(content: Any) -> str:
     """The words of an answer. Some servers send them in parts."""
     if isinstance(content, list):
@@ -127,6 +182,31 @@ def _arguments(raw: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError, RecursionError):
         return None
     return args if isinstance(args, dict) else None
+
+
+def _chars(message: dict[str, Any]) -> int:
+    calls = message.get("tool_calls")
+    return len(message.get("content") or "") + (len(json.dumps(calls)) if calls else 0)
+
+
+def _trim_results(msgs: list[dict[str, Any]], room_chars: int) -> None:
+    """Replaces the oldest tool results with one line until the run fits, and cuts the
+    newest when that is not enough. The question and the evidence stay."""
+    over = sum(map(_chars, msgs[1:])) - room_chars
+    results = [m for m in msgs if m.get("role") == "tool"]
+    for m in results[:-1]:
+        if over <= 0:
+            return
+        if len(m["content"]) > len(TOO_LONG_MARK):
+            over -= len(m["content"]) - len(TOO_LONG_MARK)
+            m["content"] = TOO_LONG_MARK
+    if over > 0 and results:
+        last = results[-1]
+        keep = len(last["content"]) - over - len(TOO_LONG_MARK) - 1
+        # The end of a log says the most.
+        last["content"] = (
+            f"{TOO_LONG_MARK}\n{last['content'][-keep:]}" if keep > 0 else TOO_LONG_MARK
+        )
 
 
 def _complete_json(text: str) -> bool:
@@ -172,6 +252,74 @@ class OpenAIProvider:
         # Parts of a request this server refused and then worked without, with the time.
         # "max_tokens" means: send `max_completion_tokens` instead.
         self._left_out: dict[str, float] = {}
+        self.window_of = ContextWindow(cfg, client, lambda: self.clock())
+        self._said_small = False
+
+    def _headers(self, key: str | None) -> dict[str, str]:
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    async def window(self, load_s: float = 0) -> Window:
+        """What the server can read at once. Asks it when nothing is known; with `load_s`
+        an Ollama loads the model first, if it has to."""
+        try:
+            key = _read_key(self.cfg)
+        except ProviderError:
+            return self.window_of.known()  # the call itself says what is wrong
+        return await self.window_of.get(self._headers(key), load_s)
+
+    def say_small(self) -> None:
+        """Once: this server takes only a part of the evidence, and what to do."""
+        if not self._said_small:
+            self._said_small = True
+            url = httpx.URL(str(self.cfg.url))
+            window = self.window_of.known()
+            size = (
+                f"did not say how much it reads at once, so {window.size} tokens are assumed"
+                if window.source == "assumed"
+                else f"reads only {window.size} tokens at once"
+            )
+            log.warning(
+                "the model server at %s %s: the AI sees only a part of the evidence; %s",
+                model_errors.host_port(url),
+                size,
+                self.window_of.way_out(),
+            )
+
+    async def _cut(
+        self,
+        counted: int | None,
+        sent: int,
+        window: Window,
+        headers: dict[str, str],
+    ) -> tuple[bool, Window | None]:
+        """Did the server drop a part of a prompt of `sent` characters? (yes or no, and the
+        window to try when the server names none).
+
+        A low count alone says little: a server with a cache may count only what was new.
+        A window that the server names, and that is too small for the prompt, says it. With
+        only a guess of a window, one try with less text tells (see `_confirms`)."""
+        if not counted or counted >= sent // 4 * 1.2:
+            return False, None  # nothing is missing; the common case
+        stated = window.size if window.source == "server" else await self.window_of.ask(headers)
+        if stated is not None:
+            # Ollama cuts to about half of its window.
+            if sent // LOG_CHARS <= stated or counted > max(stated * 0.6, sent // 8):
+                return False, None
+            self.window_of.learn(stated, "cut")
+            return True, None
+        # A try with less text costs one request, once: the second count tells.
+        if not window.assumed or self.window_of.own_count or counted >= sent // 4 * 0.8:
+            return False, None
+        return True, Window(max(SMALLEST, counted), "cut")
+
+    def _confirms(self, counted: int | None, sent: int, guess: Window) -> bool:
+        """Is the count of the shorter prompt that of all of it? Then the longer one was
+        cut. Else the server counts differently, and is not asked twice again."""
+        if counted and counted >= sent // 4 * 0.8:
+            self.window_of.learn(guess.size, guess.source)
+            return True
+        self.window_of.own_count = True
+        return False
 
     async def _send(self, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
         try:
@@ -186,6 +334,8 @@ class OpenAIProvider:
                 truncate=True,  # keeps the status of a refusal whose body never ends
             )
         except (httpx.HTTPError, TimeoutError) as exc:
+            if not isinstance(exc, httpx.ReadTimeout):
+                self.window_of.forget()
             raise ProviderError(model_errors.transport_error(exc, self.cfg)) from None
         if resp.is_success:
             if resp.extensions.get(INCOMPLETE):
@@ -214,7 +364,9 @@ class OpenAIProvider:
         said = model_errors.clean(words, self.redact, self.cfg, key)
         low = f"{words} {codes}".lower()
         if model_errors.context_error(status, low):
-            return ProviderError(
+            if named := model_errors.context_limit(low):
+                self.window_of.learn(named, "refusal")
+            return TooLong(
                 model_errors.message(
                     f"the evidence does not fit into the model (HTTP {status})",
                     said,
@@ -293,19 +445,24 @@ class OpenAIProvider:
         *,
         json_output: bool,
         tools: ToolSession | None = None,
+        again: Again | None = None,
     ) -> Completion:
         msgs: list[dict[str, Any]] = [{"role": "system", "content": system}, *messages]
-        headers = {}
         key = _read_key(self.cfg)
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
+        headers = self._headers(key)
+        window = await self.window_of.get(headers)
+        if again and again.guess:
+            window = again.guess
+        first = True
         now = self.clock()
         self._left_out = {f: t for f, t in self._left_out.items() if now - t < FORGET_S}
         off = set(self._left_out)
         changed: set[str] = set()  # left out in this call, not yet proven to be the cause
         changes = 0
-        limit = self.cfg.max_tokens
+        limit = window.answer(self.cfg.max_tokens)
         doubled = just_doubled = False
+        if again and again.answer:
+            limit, doubled, just_doubled = again.answer, True, True
         tokens: int | None = None
         rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
         while rounds > 0:
@@ -330,6 +487,13 @@ class OpenAIProvider:
                 body["tool_choice"] = "none" if tools.exhausted else "auto"
             if json_output and not use_tools and "response_format" not in off:
                 body["response_format"] = {"type": "json_object"}
+            tools_chars = len(json.dumps(body["tools"])) if use_tools else 0
+            if len(msgs) > len(messages) + 1:  # results of tools have been added
+                # The same estimates as the room for the evidence (diagnosis.py).
+                fixed = len(system) / PROSE_CHARS + tools_chars / TOOL_CHARS + SPARE_TOKENS
+                answer = window.reserve(self.cfg.max_tokens) if window.assumed else limit
+                room = window.size - answer - fixed
+                _trim_results(msgs, max(0, int(room * LOG_CHARS)))
             resp = await self._post(body, headers)
             if not resp.is_success:
                 # Most likely twice the limit is more than the model allows.
@@ -376,6 +540,23 @@ class OpenAIProvider:
                 ) from None
             usage = data.get("usage")
             tokens = _add(tokens, usage.get("total_tokens") if isinstance(usage, dict) else None)
+            sent = sum(map(_chars, msgs)) + tools_chars
+            if first:
+                first = False
+                counted = _counted(usage)
+                if again and again.guess:
+                    if not self._confirms(counted, sent, again.guess) and again.has_first:
+                        return Completion("", tokens, keep_first=True)
+                elif not (again and again.answer):
+                    was_cut, guess = await self._cut(counted, sent, window, headers)
+                    if was_cut:
+                        usable = not calls and not cut
+                        raise TextCut(
+                            "the model server cut the evidence without saying so; "
+                            f"{self.window_of.way_out()}",
+                            Completion(text, tokens) if usable else None,
+                            guess,
+                        )
             if cut:
                 visible = _without_thinking(text)
                 if json_output and _complete_json(visible):
@@ -384,7 +565,13 @@ class OpenAIProvider:
                     note = f"(The answer was cut off at max_tokens ({limit}).)"
                     return Completion(text=f"{visible}\n\n{note}", tokens=tokens)
                 if doubled:
-                    raise self._cut_off(limit)
+                    raise self._cut_off(limit, small=limit // 2 < self.cfg.max_tokens)
+                prompt = sent // LOG_CHARS + SPARE_TOKENS
+                if not window.assumed and len(msgs) == len(messages) + 1:
+                    if prompt + limit * 2 > window.size:
+                        small = limit < self.cfg.max_tokens
+                        message = str(self._cut_off(limit, small=small))
+                        raise NeedsRoom(message, limit * 2, tokens)
                 doubled = just_doubled = True
                 limit *= 2
                 continue
@@ -403,8 +590,10 @@ class OpenAIProvider:
         raise ProviderError("model kept calling tools without answering")
 
     @staticmethod
-    def _cut_off(limit: int, refused: bool = False) -> ProviderError:
-        advice = "give the model a larger context" if refused else "raise `max_tokens`"
+    def _cut_off(limit: int, refused: bool = False, small: bool = False) -> ProviderError:
+        # `small`: the window, not `max_tokens`, set the limit.
+        larger = refused or small
+        advice = "give the model a larger context" if larger else "raise `max_tokens`"
         return ProviderError(
             f"the answer was cut off at max_tokens ({limit}); "
             f"{advice} or take a model that thinks less"

@@ -81,6 +81,7 @@ from .notifiers import Outbox, build_notifiers
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
+    OpenAIProvider,
     ProviderError,
     build_provider,
     credential_source,
@@ -1570,6 +1571,9 @@ def build_app(
                     "credentials": credential_source(p),
                 }
                 live = running[i] if i < len(running) else None
+                if isinstance(live, OpenAIProvider):
+                    window = live.window_of.known()  # asks nobody
+                    info["context"] = {"tokens": window.size, "source": window.source}
                 if isinstance(live, ClaudeCodeProvider):
                     info["status"] = live.status()  # CLI, seed, login copy, last error
                 return info

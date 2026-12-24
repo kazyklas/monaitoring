@@ -29,6 +29,7 @@ from fastapi import FastAPI, Request
 
 from .app import Monitor, build_app
 from .auth import bearer
+from .clients import new_client
 from .config import Config, ServerConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
@@ -46,7 +47,7 @@ from .metrics import Metrics
 from .models import FOREVER, Severity, Signal, SignalStatus, utcnow
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
-from .providers import McpSessions
+from .providers import McpSessions, OpenAIProvider
 from .redact import Redactor
 from .references import Problem
 from .selfwatch import Selfwatch
@@ -111,6 +112,7 @@ class Story:
     change: str | None = None
     end: str = "recovered"  # or "by hand", "silent" (no more reports), "flapping"
     seen: bool = False
+    part: int | None = None  # the model got only this much of the evidence, in percent
 
 
 DAY = 24 * 60
@@ -156,6 +158,7 @@ OPEN = [
         ago=3 * 60 + 12,
         lasted=None,
         summary="The backup disk is almost full: old backups are not removed any more.",
+        part=62,
         cause=(
             "The nightly job makes a backup and then removes old ones. A stale lock is left "
             "in the restic repository, so the removing step fails every night while new "
@@ -395,6 +398,9 @@ class Timing:
     over_s: float = 120
 
 
+CONTEXT_TOKENS = 8192  # what the made-up local model reads at once
+
+
 def config(server: ServerConfig) -> Config:
     """What Settings shows. Built here, never read; the addresses are never used."""
     cfg = Config.model_validate(
@@ -423,6 +429,7 @@ def config(server: ServerConfig) -> Config:
                     "provider": "openai",
                     "url": "http://127.0.0.1:11434/v1",
                     "model": "qwen3:14b",
+                    "context_tokens": CONTEXT_TOKENS,
                 },
                 "escalation": {
                     "provider": "anthropic",
@@ -537,9 +544,13 @@ class _Diagnoser:
 
     def __init__(self, monitor: DemoMonitor) -> None:
         self.monitor = monitor
+        # Only so that Settings can say how much the model reads. It is never asked.
+        model = monitor.config.models.default
+        assert model is not None
+        self.model = (model, OpenAIProvider(model, new_client()))
 
     def chain(self, tier: int) -> list[Any]:
-        return []
+        return [self.model] if tier == 1 else []
 
     def budget_left(self, now: datetime) -> int:
         esc = self.monitor.config.models.escalation
@@ -792,13 +803,16 @@ class DemoMonitor(Monitor):
         )
         self.store.save_evidence(incident_id, parts, when)
         checked = quote_check(result, parts)
+        stored = result.model_dump(mode="json")
+        if story.part is not None and tier == 1:
+            stored["seen"] = {"percent": story.part, "window": CONTEXT_TOKENS, "source": "config"}
         row = self.store.start_diagnosis(incident_id, tier, model.provider, model.model, when)
         self.store.finish_diagnosis(
             row,
             status="done",
             duration_ms=8400,
             tokens=3180,
-            result=result.model_dump(mode="json"),
+            result=stored,
             quote_check=checked,
         )
         self.store.mark_diagnosed(incident_id)
