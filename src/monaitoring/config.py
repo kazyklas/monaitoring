@@ -814,7 +814,7 @@ class ProviderConfig(_Section):
     provider: Literal["openai", "anthropic", "claude-code"] = "openai"
     # openai: the server's /v1 base (default: Ollama on loopback). anthropic: leave unset.
     url: HttpUrl | None = None
-    # Defaults: qwen4 (openai), claude-opus-5-5 (anthropic).
+    # Defaults: qwen4 (openai), claude-opus-5-6 (anthropic).
     model: str | None = Field(default=None, min_length=1, max_length=200)
     api_key_file: Path | None = None  # read at call time; never stored in the config itself
     # Or the name of an environment variable that holds the key (e.g. OPENAI_API_KEY, from a
@@ -832,6 +832,9 @@ class ProviderConfig(_Section):
     # where small local models do better with one pass over the evidence; but when tier 1 may
     # propose NixOS fixes (nixos.pr_tiers), "auto" gives it the nixos_* tools, and only those.
     tools: bool | Literal["auto"] = "auto"
+    # anthropic only: how much the model thinks and writes. Unset: "high" for a diagnosis,
+    # "low" for a question in the chat; set, it counts for both.
+    effort: Literal["low", "medium", "high"] | None = None
     max_tool_calls: int = Field(default=15, ge=0, le=1000)
     # claude-code only: the CLI to run (default: `claude` on PATH).
     command: str | None = None
@@ -872,7 +875,7 @@ class ProviderConfig(_Section):
             self.url = self.url or HttpUrl("http://127.0.0.1:11434/v1")
             self.model = self.model or "qwen4"
         elif self.provider == "anthropic":
-            self.model = self.model or "claude-opus-5-5"
+            self.model = self.model or "claude-opus-5-6"
         return self  # claude-code: the CLI's default model unless `model` is set
 
     def hosted(self) -> bool:
@@ -895,7 +898,7 @@ class ProviderConfig(_Section):
 
 
 # Limits a fallback takes from its tier unless it sets them itself.
-_INHERITED = ("timeout_s", "max_tokens", "tools", "max_tool_calls")
+_INHERITED = ("timeout_s", "max_tokens", "tools", "max_tool_calls", "effort")
 
 
 class ModelConfig(ProviderConfig):
@@ -909,6 +912,8 @@ class ModelConfig(ProviderConfig):
     def _inherit_limits(self) -> ModelConfig:
         for fb in self.fallbacks:
             for key in _INHERITED:
+                if key == "effort" and fb.provider != "anthropic":
+                    continue  # it would do nothing there, and be reported as if written
                 if key not in fb.model_fields_set:
                     setattr(fb, key, getattr(self, key))
         return self

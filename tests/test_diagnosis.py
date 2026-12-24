@@ -199,7 +199,7 @@ async def test_provider_errors_never_carry_the_url() -> None:
 def test_model_defaults_depend_on_provider() -> None:
     assert ModelConfig().model == "qwen4"
     a = ModelConfig(provider="anthropic")
-    assert a.model == "claude-opus-5-5" and a.url is None
+    assert a.model == "claude-opus-5-6" and a.url is None
     cfg = parse_config({"models": {"default": {"provider": "openai", "model": "x"}}})
     assert cfg.models.default is not None and cfg.models.escalation is None
 

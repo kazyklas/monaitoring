@@ -804,3 +804,10 @@ async def test_a_missing_redact_or_heartbeat_file_is_logged_once(
     (tmp_path / "nohb").unlink()
     assert monitor.heartbeat_url() is None and monitor.heartbeat_url() is None
     assert caplog.text.count("heartbeat: cannot read") == 1
+
+
+def test_effort_without_anthropic_is_reported() -> None:
+    text = "models:\n  default:\n    effort: low\n    fallbacks: [{provider: anthropic}]\n"
+    found = problems(text)
+    assert found["models.default.effort"].level == "warning"
+    assert [k for k in found if "effort" in k] == ["models.default.effort"]

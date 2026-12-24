@@ -1064,18 +1064,19 @@ links:
             <tbody>
               <tr><td><code>provider</code></td><td><code>openai</code></td><td><code>openai</code> (any OpenAI-compatible API: local servers, OpenAI, OpenRouter, Groq, Mistral, Gemini...), <code>anthropic</code> or <code>claude-code</code> (a Claude subscription).</td></tr>
               <tr><td><code>url</code></td><td><code>http://127.0.0.1:11434/v1</code> (openai)</td><td>The server's <code>/v1</code> base. Leave unset for anthropic.</td></tr>
-              <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-5</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
+              <tr><td><code>model</code></td><td><code>qwen4</code> (openai), <code>claude-opus-5-6</code> (anthropic)</td><td>Model name; claude-code uses the CLI's default unless set.</td></tr>
               <tr><td><code>api_key_file</code></td><td>none</td><td>Read at call time, never stored in the config. Anthropic also reads <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>api_key_env</code></td><td>none</td><td>The name of an environment variable holding the key, e.g. <code>OPENAI_API_KEY</code>. <code>api_key_file</code> wins if both are set; a variable that is named but missing fails the call (and moves on to the next fallback).</td></tr>
-              <tr><td><code>timeout_s</code></td><td><code>2m</code> (tier 1), <code>5m</code> (tier 2)</td><td>One whole run with one model, answer included, also when it arrives a little at a time: tool calls and every new try (a shorter text, a longer answer) share it (claude-code: one run of the CLI). A new try is not started with less than 3 s left. A request that is sent again after a busy server has the same time again, within the run. Above 0, at most <code>1d</code>.</td></tr>
-              <tr><td><code>max_tokens</code></td><td><code>4000</code></td><td>Answer length limit, in tokens. A cap, not a price: you pay only for what is used. With <code>openai</code> and a known <a href="#ai-size">window</a> never more than a third of it. Models that think first use it for thinking too. If an answer is cut off and not complete, monaitoring asks once more with twice the limit. <code>anthropic</code> always allows at least 16000; <code>claude-code</code> sets no limit. 100 to 10000000.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>2m</code> (tier 1), <code>5m</code> (tier 2)</td><td>One whole run with one model, answer included, also when it arrives a little at a time: tool calls and every new try (a shorter text, a longer answer) share it (claude-code: one run of the CLI). A new try is not started with less than 3 s left. A request that is sent again after a busy server has the same time again, within the run. <code>anthropic</code> never sends a request again after it timed out. Above 0, at most <code>1d</code>.</td></tr>
+              <tr><td><code>max_tokens</code></td><td><code>4000</code></td><td>Answer length limit, in tokens. A cap, not a price: you pay only for what is used. With <code>openai</code> and a known <a href="#ai-size">window</a> never more than a third of it. Models that think first use it for thinking too. If an answer is cut off and not complete, monaitoring asks once more with twice the limit. <code>anthropic</code> always allows at least 16000 and does not ask again with more; <code>claude-code</code> sets no limit. 100 to 10000000.</td></tr>
               <tr><td><code>context_tokens</code></td><td>not set</td><td><code>openai</code> only: what the server reads at once, input and answer together, at least 2048. Not set: monaitoring <a href="#ai-size">finds it out</a>. A fallback does not take it from its tier. If you set more than the server has, a server that drops text is noticed and the smaller number is used.</td></tr>
+              <tr><td><code>effort</code></td><td>none</td><td>anthropic only: <code>low</code>, <code>medium</code> or <code>high</code>. How much the model thinks and writes; more costs more and takes longer. Unset: <code>high</code> for a diagnosis, <code>low</code> for a question in the chat. Set, it counts for both.</td></tr>
               <tr><td><code>tools</code></td><td><code>auto</code></td><td><code>auto</code>: on for tier 2, off for tier 1, except that tier 1 gets the <code>nixos_*</code> tools (only those) when it may <a href="#nixos-repo">open pull requests</a>. <code>true</code> / <code>false</code> to force.</td></tr>
               <tr><td><code>max_tool_calls</code></td><td><code>15</code></td><td>Tool calls per run. 0 to 1000.</td></tr>
               <tr><td><code>command</code></td><td><code>claude</code></td><td>claude-code only: the CLI to run.</td></tr>
               <tr><td><code>config_dir</code></td><td>none</td><td>claude-code only: a Claude Code config folder holding a subscription login (<code>.credentials.json</code>). The CLI runs with <code>CLAUDE_CONFIG_DIR</code> set to it and inherited API key / token variables dropped. Must be writable and owned by the user monaitoring runs as. Not with <code>api_key_file</code> or <code>api_key_env</code>. See <a href="#claude-subscription">Claude subscription</a>.</td></tr>
               <tr><td><code>credentials_seed_file</code></td><td>none</td><td>claude-code only: a <code>.credentials.json</code> (your own login) copied into <code>config_dir</code> when it has none or the seed holds a new login; never written to. Without <code>config_dir</code> the copy goes to <code>&lt;state_dir&gt;/claude</code> (an explicit <code>config_dir</code> wins).</td></tr>
-              <tr><td><code>fallbacks</code></td><td><code>[]</code></td><td>Up to five more providers (same keys as above, without <code>fallbacks</code>), tried in order when the one before fails. Unset <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> come from the tier.</td></tr>
+              <tr><td><code>fallbacks</code></td><td><code>[]</code></td><td>Up to five more providers (same keys as above, without <code>fallbacks</code>), tried in order when the one before fails. Unset <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> come from the tier; an <code>anthropic</code> fallback takes <code>effort</code> too.</td></tr>
               <tr><td colspan="3"><b>escalation only</b></td></tr>
               <tr><td><code>min_confidence</code></td><td><code>0.6</code></td><td>Tier 1 answers below this escalate.</td></tr>
               <tr><td><code>daily_budget</code></td><td><code>20</code></td><td>Tier 2 runs per UTC day. A run counts once, however many fallbacks it took. 0 to 1000000.</td></tr>
@@ -1437,7 +1438,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>With an assumed window it sends a shorter text once. Only when the server counts that one in full does monaitoring remember the smaller window and say on the page that the text was cut. Else the first answer is used, and it does not ask again.</li>
           </ul>
           <p>If a server refuses the text as too long, monaitoring takes the limit it names, or sends half, at most two times. All tries of one run share <code>timeout_s</code>. What it learned is kept for 24 hours, and forgotten on a restart or when the server could not be reached. Tokens of an answer that was thrown away are counted too.</p>
-          <p><code>anthropic</code> and <code>claude-code</code> get at most 100,000 tokens of evidence.</p>
+          <p><code>anthropic</code> and <code>claude-code</code> get at most 100,000 tokens of evidence. If Claude says that this is still too long, <code>anthropic</code> sends half, as above.</p>
 
           <h3 id="tools">Read-only tools</h3>
           <p>Tier 2 (and follow-ups) can look further than the bundle with eight tools. The model never gets a shell: each tool is one fixed operation, and monaitoring checks every argument in code.</p>
@@ -1477,10 +1478,28 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <thead><tr><th>Provider</th><th>Use it for</th><th>Notes</th></tr></thead>
             <tbody>
               <tr><td><code>openai</code></td><td>Ollama, llama.cpp, vLLM, LM Studio, or a hosted OpenAI-compatible API: OpenAI, OpenRouter, Groq, Mistral, Gemini's OpenAI endpoint</td><td>Set <code>url</code> to the <code>/v1</code> base. Local first: with a local server nothing leaves the host.</td></tr>
-              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td>The <code>anthropic</code> extra: <code>pip install monaitoring[anthropic]</code>, or <a href="#install-extras">for the systemd service</a>; defaults to <code>claude-opus-5-5</code>. Key: <code>api_key_file</code> / <code>api_key_env</code>, else <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
+              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td>The <code>anthropic</code> extra: <code>pip install monaitoring[anthropic]</code>, or <a href="#install-extras">for the systemd service</a>; defaults to <code>claude-opus-5-6</code>. Key: <code>api_key_file</code> / <code>api_key_env</code>, else <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
               <tr><td><code>claude-code</code></td><td>The Claude Code CLI, headless</td><td>Uses your Claude subscription (a <code>claude setup-token</code> token or a login folder) or an API key; tools always on.</td></tr>
             </tbody>
           </table></div>
+          <h4 id="anthropic">The <code>anthropic</code> provider: models, cost and errors</h4>
+          <p><code>claude-opus-5-6</code> needs 30 days of data retention, so an account with zero data retention has to write <code>model: claude-opus-5-5</code> (unless Anthropic has cleared it for the new model). Cheaper models work too:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th><code>model</code></th><th>Input</th><th>Cache write</th><th>Cache read</th><th>Output</th><th>Example run</th></tr></thead>
+            <tbody>
+              <tr><td><code>claude-opus-5-6</code> (default), <code>claude-opus-5-5</code></td><td>$4</td><td>$5</td><td>$0.20</td><td>$20</td><td>$0.15 (without the cache $1.22)</td></tr>
+              <tr><td><code>claude-sonnet-5-6</code></td><td>$2</td><td>$2.50</td><td>$0.10</td><td>$10</td><td>$0.08 (without $0.61)</td></tr>
+              <tr><td><code>claude-haiku-5-5</code></td><td>$0.10</td><td>$0.125</td><td>$0.01</td><td>$0.50</td><td>$0.005 (without $0.03)</td></tr>
+            </tbody>
+          </table></div>
+          <p>Prices are in US dollars per million tokens, read from Anthropic's price list on 2026-12-24; <code>claude-haiku-5-5</code> costs five times as much for a prompt over 100,000 tokens. "Example run" is a calculation, not a measurement: 19,000 tokens of evidence sent 16 times (15 tool calls), input only. Tool results and the answer cost extra.</p>
+          <ul>
+            <li><b>Cache.</b> The API keeps the evidence for 5 minutes after the last request that used it, so each further step of a run with tools, and each further question in the chat, reads it at the low price. A diagnosis without tools is one request, so nothing is written to the cache. A very short prompt (under 512 tokens on these models) is not cached. When all tool calls are used up, the last request is mostly read at the full price again.</li>
+            <li><b>A busy API</b> (HTTP 429, 500, 502, 503 or 529) is asked once more, after the time it asks for (<code>Retry-After</code>, 5 seconds if it does not say), if that fits in <code>timeout_s</code>. Nothing else is sent again, and never after a timeout.</li>
+            <li><b>Too long.</b> If Claude refuses the text as too long, or the model's window is full before the answer is complete, monaitoring sends half, at most two times (see <a href="#ai-size">how much the model gets</a>). Tokens of an answer that was thrown away are counted too.</li>
+            <li><b>A model without <code>effort</code></b> (<code>claude-haiku-4-5</code>, for example) refuses the request. monaitoring sends it again without that part, and remembers it until a restart. The same for <code>fallbacks</code>, if the API or a proxy does not take them. If you set <code>effort</code> for such a model, one line in the log says that it is not used.</li>
+            <li><b>Cut off</b> at <code>max_tokens</code>: a complete JSON answer is used and a chat answer is shown with a note; else the diagnosis fails and says so.</li>
+          </ul>
           <h4 id="openai-servers">What the <code>openai</code> provider does when a server says no</h4>
           <ul>
             <li><b>A part of the request is refused.</b> The server's text says which part. monaitoring leaves it out and asks again: it sends <code>max_completion_tokens</code> instead of <code>max_tokens</code> (or the other way round), or leaves out <code>temperature</code>, the JSON mode or the tools. If the text names none of these, it leaves out the tools first, then the JSON mode.</li>
@@ -1520,13 +1539,13 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             environment variable (set it with <code>services.monaitoring.environmentFile</code> on NixOS, an
             <code>EnvironmentFile=</code> drop-in for the systemd unit, or <code>env_file</code> in compose). A rotated key
             file needs no restart, and <code>api_key_file</code> wins if both are set. A fallback takes <code>timeout_s</code>,
-            <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> from its tier unless it sets them.
+            <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> from its tier unless it sets them (an <code>anthropic</code> fallback takes <code>effort</code> too).
           </p>
           <h4 id="claude-code">The <code>claude-code</code> provider</h4>
 <div class="code"><pre data-lang="yaml">models:
   escalation:
     provider: claude-code
-    # model: claude-opus-5-5        # default: the CLI's own default
+    # model: claude-opus-5-6        # default: the CLI's own default
     # api_key_file: /etc/monaitoring/claude-token   # a setup-token token, or:
     # credentials_seed_file: /run/secrets/claude-credentials   # your login, copied in, or:
     # config_dir: /var/lib/monaitoring/claude       # a login folder
@@ -2060,7 +2079,8 @@ scrape_configs:
               <tr><td><code>monaitoring_loop_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>loop</code> (sweep, outbox, vitals, selfcheck, discovery)</td><td>Freshness of the internal loops.</td></tr>
               <tr><td><code>monaitoring_diagnosis_runs_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>outcome</code> (success, failure)</td><td>AI diagnosis attempts; each provider tried in a fallback chain counts once.</td></tr>
               <tr><td><code>monaitoring_diagnosis_duration_seconds</code></td><td>histogram</td><td><code>tier</code></td><td>Wall time of a run, tool calls included.</td></tr>
-              <tr><td><code>monaitoring_diagnosis_tokens_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code></td><td>Tokens used (input plus output, as the provider reports them).</td></tr>
+              <tr><td><code>monaitoring_diagnosis_tokens_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code></td><td>Tokens processed (input, cached input included, plus output, as the provider reports them).</td></tr>
+              <tr><td><code>monaitoring_diagnosis_tokens_by_kind_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>kind</code></td><td>The same tokens split by <code>kind</code>: <code>input</code> (full price), <code>cache_write</code>, <code>cache_read</code>, <code>output</code>. Only the <code>anthropic</code> provider counts them apart. Like the total, it counts finished diagnosis runs, not chat questions or failed runs.</td></tr>
               <tr><td><code>monaitoring_diagnosis_tool_calls_total</code></td><td>counter</td><td><code>tier</code></td><td>Read-only tool calls made by the model.</td></tr>
               <tr><td><code>monaitoring_diagnosis_confidence_ratio</code></td><td>histogram</td><td><code>tier</code></td><td>Confidence of successful diagnoses after the quote check, 0 to 1.</td></tr>
               <tr><td><code>monaitoring_diagnoses_in_progress</code></td><td>gauge</td><td></td><td>Investigations running now.</td></tr>
@@ -2670,6 +2690,16 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>The server refused or failed for another reason. Its own words are in the message. Its log usually says more.</p>
           <h4>No diagnosis: "the answer of the server is not JSON", "unexpected response shape", "the answer is larger than 8 MiB" or "the server answered with an error"</h4>
           <p>Something else than an OpenAI-compatible API answered, or it failed while it wrote. Check <code>url</code> and the log of the server.</p>
+          <h4>No diagnosis with Claude: "data retention must be enabled" or "...; set `model: claude-opus-5-5`"</h4>
+          <p>Your account keeps no data (zero data retention), and the default model needs 30 days. Set <code>model: claude-opus-5-5</code>, or turn retention on in the Claude Console.</p>
+          <h4>No diagnosis with Claude: "...; check the plan and the bill in the Claude Console"</h4>
+          <p>The credit is used up, a payment failed or a spend limit is reached. monaitoring does not ask again.</p>
+          <h4>No diagnosis with Claude: "run took longer than ... s" or "no answer from api.anthropic.com:443 within ... s"</h4>
+          <p>Raise <code>timeout_s</code>, or set a lower <code>effort</code>. The request is not sent again, because it may already cost money; the next fallback is tried.</p>
+          <h4>No diagnosis with Claude: "the answer was cut off at max_tokens (16000)"</h4>
+          <p>Set <code>max_tokens</code> above the number shown, or set a lower <code>effort</code>: thinking counts against the limit.</p>
+          <h4>No diagnosis with Claude: "model declined the request"</h4>
+          <p>A safety check of the API refused. Add <code>fallbacks</code> with another model.</p>
           <h4>The diagnosis is missing or low-confidence</h4>
           <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
           <h4>NixOS config evidence: "git is not on the service's PATH" or "cannot run git (FileNotFoundError)"</h4>

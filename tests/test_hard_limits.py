@@ -61,5 +61,5 @@ async def test_anthropic(trickling: str, monkeypatch: pytest.MonkeyPatch) -> Non
     pytest.importorskip("anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k" * 20)
     provider = AnthropicProvider(model("anthropic", trickling))
-    with pytest.raises(ProviderError, match="TimeoutError"):
+    with pytest.raises(ProviderError, match="run took longer than 0.3 s"):
         await provider.complete("s", [{"role": "user", "content": "q"}], json_output=False)

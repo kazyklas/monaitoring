@@ -447,6 +447,12 @@ class _Check:
                 (*at, "provider"),
                 "the package anthropic is not installed; install monaitoring[anthropic].",
             )
+        if cfg.provider != "anthropic" and cfg.effort is not None:
+            self.add(
+                "warning",
+                (*at, "effort"),
+                "`effort` does nothing with this provider, only with `anthropic`; remove the line.",
+            )
         if cfg.provider != "claude-code":
             return
         self.command(at, cfg.command or "claude")

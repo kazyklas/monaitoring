@@ -440,6 +440,7 @@ class Diagnoser:
         again: Again | None = None
         first: tuple[Completion, Fitted] | None = None
         spent: int | None = None  # tokens of answers that were thrown away
+        spent_kinds: dict[str, int] = {}  # the same by kind, where the provider says it
         while True:
             # Off the event loop: a few megabytes of logs take a second to shorten.
             messages, fitted = await asyncio.to_thread(build, room)
@@ -473,7 +474,9 @@ class Diagnoser:
                 spent = _sum(spent, exc.tokens)
                 again = Again(answer=exc.answer)
                 room = self._room(provider, system, session, window, exc.answer)
-            except TooLong:
+            except TooLong as exc:
+                spent = _sum(spent, exc.tokens)
+                spent_kinds = _sum_kinds(spent_kinds, exc.kinds)
                 if halvings >= MAX_HALVINGS or deadline - clock() < MIN_TRY_S:
                     raise
                 halvings += 1
@@ -495,10 +498,13 @@ class Diagnoser:
             spent = _sum(spent, -(completion.tokens or 0))  # its own, not thrown away
         if spent:
             completion = replace(completion, tokens=_sum(completion.tokens, spent))
+        if spent_kinds:
+            completion = replace(completion, kinds=_sum_kinds(spent_kinds, completion.kinds))
         if not fitted.left_out:
             return completion, fitted, None
         if openai is None:
-            return completion, fitted, {"window": None, "source": None}
+            why = "refusal" if halvings else None  # else the limit of monaitoring itself
+            return completion, fitted, {"window": None, "source": why}
         openai.say_small()
         # What this text was made for; a guess that was not confirmed is not it.
         known = openai.window_of.known()
@@ -670,6 +676,7 @@ class Diagnoser:
             session,
             ok=True,
             tokens=completion.tokens,
+            token_kinds=completion.kinds,
             confidence=result.confidence,
         )
         return result
@@ -684,6 +691,7 @@ class Diagnoser:
         ok: bool,
         tokens: int | None = None,
         confidence: float | None = None,
+        token_kinds: dict[str, int] | None = None,
     ) -> None:
         if self.metrics is None:
             return
@@ -696,6 +704,7 @@ class Diagnoser:
             tokens=tokens,
             tool_calls=len(session.calls) if session else 0,
             confidence=confidence,
+            token_kinds=token_kinds,
         )
 
     async def answer(self, incident: Incident, question: str) -> str:
@@ -775,6 +784,10 @@ class Diagnoser:
 
 def _sum(a: int | None, b: int | None) -> int | None:
     return a if b is None else (a or 0) + b
+
+
+def _sum_kinds(a: dict[str, int], b: dict[str, int] | None) -> dict[str, int]:
+    return {k: a.get(k, 0) + (b or {}).get(k, 0) for k in a.keys() | (b or {}).keys()}
 
 
 def _shortened(result: dict[str, Any], limit: int) -> str:

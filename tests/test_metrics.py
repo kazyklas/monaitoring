@@ -327,3 +327,24 @@ async def test_live_server_scrape(tmp_path: Path) -> None:
         resp = await c.get(f"{live.url}/metrics")
     assert resp.status_code == 200
     assert any(f.name == "monaitoring_build_info" for f in parse_prometheus(resp.text))
+
+
+def test_tokens_by_kind(tmp_path: Path) -> None:
+    from monaitoring.metrics import Metrics
+
+    metrics = Metrics(Config(server=ServerConfig(state_dir=tmp_path)))
+    metrics.diagnosis(
+        tier=1,
+        provider="anthropic",
+        model="m",
+        ok=True,
+        seconds=1,
+        tokens=10,
+        token_kinds={"input": 1, "cache_write": 2, "cache_read": 3, "output": 4},
+    )
+    counted = {
+        s.labels["kind"]: s.value
+        for s in metrics.diagnosis_tokens_by_kind.collect()[0].samples
+        if s.name.endswith("_total")
+    }
+    assert counted == {"input": 1, "cache_write": 2, "cache_read": 3, "output": 4}

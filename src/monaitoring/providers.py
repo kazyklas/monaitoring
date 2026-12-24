@@ -14,9 +14,8 @@ tools.py); the session enforces the call budget and records every call.
 
 API keys are read from `api_key_file` (or the variable named by `api_key_env`) at call
 time, so they never sit in the config file and a rotated key file needs no restart. Errors
-of the `openai` provider say what happened, the server's own words (redacted, without key
-and address, see model_errors.py) and what to do; the others carry status codes and class
-names.
+of the `openai` and `anthropic` providers say what happened, the server's own words (redacted,
+without key and address, see model_errors.py) and what to do.
 
 A tier can list `fallbacks`; the Diagnoser tries them in order when a provider fails.
 """
@@ -76,6 +75,14 @@ BUSY = (429, 502, 503, 504)
 TOO_LONG_MARK = "(left out: too long)"  # instead of an old tool result
 BUSY_WAIT_S = 5  # without a Retry-After
 MAX_BUSY_WAIT_S = 20
+# The `anthropic` provider:
+ANTHROPIC_MIN_TOKENS = 16000  # thinking counts against the limit too
+ANTHROPIC_BUSY = (429, 500, 502, 503, 529)  # not 504: that is a time-out, never sent again
+# The same trouble, told inside a stream that had already answered 200.
+ANTHROPIC_BUSY_TYPES = ("rate_limit_error", "api_error", "overloaded_error")
+ANTHROPIC_SPEND_CAP = "enforced_spend_limit_reached"  # a 429 that waiting does not end
+MAX_STREAM_BYTES = 32 * 1024 * 1024  # events of the longest answer are far below this
+CACHE = {"type": "ephemeral"}  # kept by the API for 5 minutes, renewed by every read
 
 
 class ProviderError(Exception):
@@ -86,13 +93,22 @@ class ProviderError(Exception):
 class TooLong(ProviderError):
     """The server refused the prompt as too long. Send less."""
 
+    def __init__(
+        self, message: str, tokens: int | None = None, kinds: dict[str, int] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.tokens = tokens  # what this try cost all the same
+        self.kinds = kinds
+
 
 @dataclass(frozen=True)
 class Completion:
     text: str
-    tokens: int | None
+    tokens: int | None  # everything processed: input, cache writes, cache reads, output
     # The shorter text did not confirm that the server cut: the first answer holds.
     keep_first: bool = False
+    # The tokens by kind (metrics.TOKEN_KINDS), from a provider that counts them apart.
+    kinds: dict[str, int] | None = None
 
 
 class TextCut(ProviderError):
@@ -600,12 +616,66 @@ class OpenAIProvider:
         )
 
 
+def _transport_library() -> Any:
+    """The HTTP library under the Anthropic SDK: `httpx2` since its 1.0, `httpx` before."""
+    try:
+        import httpx2
+
+        return httpx2
+    except ImportError:
+        return httpx
+
+
+class _Cap:
+    """Ends the body of a response after MAX_STREAM_BYTES: a server that never stops must
+    not fill the memory. The status of a refusal is kept."""
+
+    def __init__(self) -> None:
+        self.hit = False
+
+    async def hook(self, response: Any) -> None:
+        inner = response.stream
+        cap = self
+
+        class Limited(_transport_library().AsyncByteStream):  # type: ignore[misc]
+            async def __aiter__(self) -> Any:
+                size = 0
+                async for chunk in inner:
+                    size += len(chunk)
+                    if size > MAX_STREAM_BYTES:
+                        cap.hit = True
+                        return
+                    yield chunk
+
+            async def aclose(self) -> None:
+                await inner.aclose()
+
+        response.stream = Limited()
+
+
+def _usage(usage: Any, kinds: dict[str, int]) -> None:
+    """Adds up what one response processed. After a server-side fallback `iterations` has
+    every attempt, the declined one too, which is billed."""
+    for entry in getattr(usage, "iterations", None) or [usage]:
+        for kind, field in (
+            ("input", "input_tokens"),
+            ("cache_write", "cache_creation_input_tokens"),
+            ("cache_read", "cache_read_input_tokens"),
+            ("output", "output_tokens"),
+        ):
+            kinds[kind] = _add(kinds.get(kind, 0), getattr(entry, field, None)) or 0
+
+
 class AnthropicProvider:
     name = "anthropic"
 
-    def __init__(self, cfg: ProviderConfig) -> None:
+    def __init__(self, cfg: ProviderConfig, redact: Callable[[str], str] | None = None) -> None:
         self.cfg = cfg
         self.model = cfg.model or ""
+        self.redact = redact or Redactor()
+        self.sleep = asyncio.sleep
+        # Parts of a request that the API refused for this model: "effort", "fallbacks".
+        self._left_out: set[str] = set()
 
     def _sdk(self) -> Any:
         try:
@@ -624,75 +694,313 @@ class AnthropicProvider:
         json_output: bool,
         tools: ToolSession | None = None,
     ) -> Completion:
+        """One run. `timeout_s` limits all of it: requests, the tool calls between them and
+        the one more try for a busy API. A request that timed out is never sent again."""
         anthropic = self._sdk()
         key = _read_key(self.cfg)
+        cap = _Cap()
         client = anthropic.AsyncAnthropic(
             api_key=key,  # None: the SDK resolves ANTHROPIC_API_KEY / an `ant auth login` profile
             base_url=str(self.cfg.url) if self.cfg.url else None,
             timeout=self.cfg.timeout_s,
+            max_retries=0,  # the SDK would send a timed-out, maybe billed, request again
+            http_client=anthropic.DefaultAsyncHttpxClient(event_hooks={"response": [cap.hook]}),
         )
+        key = key or client.api_key  # also one the SDK found itself, to strip it from errors
+        # For the words of an error: the address that is really used.
+        where = self.cfg.model_copy(update={"url": str(client.base_url)})
         specs = tools.specs() if tools is not None else []
         tool_defs = [
             {"name": s.name, "description": s.description, "input_schema": s.parameters}
             for s in specs
         ]
-        msgs: list[dict[str, Any]] = list(messages)
-        tokens = 0
+        # A write to the cache costs more than plain input, so only where something reads it
+        # again: the next step of a tool run, or the next question in the chat. A diagnosis
+        # in one pass has no second request.
+        cached = bool(tool_defs) or not json_output
+        limit = max(self.cfg.max_tokens, ANTHROPIC_MIN_TOKENS)
+        effort = self.cfg.effort or ("high" if json_output else "low")
+        msgs = self._start(messages, cached)
+        kinds: dict[str, int] = {}
         rounds = (tools.max_calls if tools else 0) + MAX_ROUNDS_EXTRA
+        deadline = asyncio.get_running_loop().time() + self.cfg.timeout_s
+        heard: list[bool] = []
         try:
-            for _ in range(rounds):
-                kwargs: dict[str, Any] = {
-                    "model": self.model,
-                    "max_tokens": max(self.cfg.max_tokens, 16000),
-                    "system": system,
-                    "messages": msgs,
-                    "output_config": {"effort": "high"},
-                    "betas": ["server-side-fallback-2026-07-01"],
-                    "fallbacks": "default",
-                }
-                if tool_defs:
-                    kwargs["tools"] = tool_defs
-                    if tools is not None and tools.exhausted:
-                        kwargs["tool_choice"] = {"type": "none"}
-                try:
-                    # The SDK's timeout is httpx's: it restarts with every byte.
-                    async with asyncio.timeout(self.cfg.timeout_s):
-                        response = await client.beta.messages.create(**kwargs)
-                except TimeoutError:
-                    raise ProviderError("TimeoutError") from None
-                except anthropic.APIStatusError as exc:
-                    raise ProviderError(f"HTTP {exc.status_code}") from None
-                except anthropic.APIError as exc:  # connection, timeout, response validation
-                    raise ProviderError(type(exc).__name__) from None
-                usage = response.usage
-                tokens += (usage.input_tokens or 0) + (usage.output_tokens or 0)
-                if response.stop_reason == "refusal":
-                    raise ProviderError("model declined the request")
-                if response.stop_reason == "pause_turn":
-                    msgs.append({"role": "assistant", "content": response.content})
-                    continue
-                uses = [b for b in response.content if b.type == "tool_use"]
-                if response.stop_reason != "tool_use" or not uses or tools is None:
-                    text = "".join(b.text for b in response.content if b.type == "text")
-                    return Completion(text=text, tokens=tokens)
-                # Append the turn unchanged (thinking blocks included), then all results in
-                # one user message.
-                msgs.append({"role": "assistant", "content": response.content})
-                results = []
-                for block in uses:
-                    result, ok = await tools.call(block.name, block.input)
-                    results.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": block.id,
-                            "content": result,
-                            "is_error": not ok,
-                        }
+            async with asyncio.timeout_at(deadline):
+                while rounds > 0:
+                    kwargs: dict[str, Any] = {
+                        "model": self.model,
+                        "max_tokens": limit,
+                        "system": system,
+                        "messages": msgs,
+                    }
+                    if "effort" not in self._left_out:
+                        kwargs["output_config"] = {"effort": effort}
+                    if "fallbacks" not in self._left_out:
+                        kwargs["betas"] = ["server-side-fallback-2026-07-01"]
+                        kwargs["fallbacks"] = "default"
+                    if cached:
+                        kwargs["cache_control"] = CACHE  # for the part that grows
+                    if tool_defs:
+                        kwargs["tools"] = tool_defs
+                        if tools is not None and tools.exhausted:
+                            kwargs["tool_choice"] = {"type": "none"}
+                    response = await self._request(
+                        anthropic, client, kwargs, where, key, deadline, cap, heard
                     )
-                msgs.append({"role": "user", "content": results})
+                    if isinstance(response, str):  # refused as too long, in these words
+                        raise self._too_long(response, kinds)
+                    _usage(response.usage, kinds)
+                    text = self._text_of(response)
+                    if response.stop_reason == "model_context_window_exceeded":
+                        if json_output and _complete_json(text):
+                            return self._done(text, kinds)
+                        raise self._too_long("model_context_window_exceeded", kinds)
+                    if response.stop_reason == "refusal":
+                        raise ProviderError(self._declined(response))
+                    if response.stop_reason == "max_tokens":
+                        if json_output and _complete_json(text):
+                            return self._done(text, kinds)
+                        if not json_output and text:
+                            note = f"(The answer was cut off at max_tokens ({limit}).)"
+                            return self._done(f"{text}\n\n{note}", kinds)
+                        raise ProviderError(
+                            f"the answer was cut off at max_tokens ({limit}); "
+                            f"raise `max_tokens` above {limit} or set a lower `effort`"
+                        )
+                    rounds -= 1
+                    content = self._echo(response.content)
+                    if response.stop_reason == "pause_turn":
+                        msgs.append({"role": "assistant", "content": content})
+                        continue
+                    uses = [b for b in content if b.type == "tool_use"]
+                    if response.stop_reason != "tool_use" or not uses or tools is None:
+                        return self._done(text, kinds)
+                    # Append the turn unchanged (thinking blocks included), then all results
+                    # in one user message.
+                    msgs.append({"role": "assistant", "content": content})
+                    results = []
+                    for block in uses:
+                        result, ok = await tools.call(block.name, block.input)
+                        results.append(
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": block.id,
+                                "content": result,
+                                "is_error": not ok,
+                            }
+                        )
+                    msgs.append({"role": "user", "content": results})
+        except TimeoutError:
+            raise ProviderError(self._too_slow(where, bool(heard))) from None
         finally:
             await client.close()
         raise ProviderError("model kept calling tools without answering")
+
+    @staticmethod
+    def _start(messages: list[dict[str, str]], cached: bool) -> list[dict[str, Any]]:
+        """The messages of a first request. The evidence is in the first one; its mark lets
+        later steps, and later questions about the same incident, read it from the cache."""
+        msgs: list[dict[str, Any]] = [dict(m) for m in messages]
+        if msgs:
+            block: dict[str, Any] = {"type": "text", "text": msgs[0]["content"]}
+            if cached:
+                block["cache_control"] = CACHE
+            msgs[0]["content"] = [block]
+        return msgs
+
+    @staticmethod
+    def _too_long(why: str, kinds: dict[str, int]) -> TooLong:
+        return TooLong(
+            f"the evidence does not fit into the model ({why}); "
+            "take a model with a larger context or lower `max_tool_calls`",
+            sum(kinds.values()) if kinds else None,
+            dict(kinds) or None,
+        )
+
+    @staticmethod
+    def _done(text: str, kinds: dict[str, int]) -> Completion:
+        return Completion(text=text, tokens=sum(kinds.values()), kinds=kinds)
+
+    @staticmethod
+    def _text_of(response: Any) -> str:
+        # After a fallback in the middle of a stream the next model continues the text.
+        return "".join(b.text for b in response.content if b.type == "text")
+
+    @staticmethod
+    def _echo(content: list[Any]) -> list[Any]:
+        """A turn as it is sent back. Of the model that declined in the middle of it, only
+        the text goes back; its tool calls and thinking are left out."""
+        last = max((i for i, b in enumerate(content) if b.type == "fallback"), default=-1)
+        gone = ("tool_use", "thinking", "redacted_thinking")
+        return [b for i, b in enumerate(content) if i > last or b.type not in gone]
+
+    @staticmethod
+    def _declined(response: Any) -> str:
+        category = getattr(getattr(response, "stop_details", None), "category", None)
+        named = f" ({category})" if re.fullmatch(r"[a-z_]{1,40}", str(category or "")) else ""
+        return f"model declined the request{named}; add `fallbacks` with another model"
+
+    def _too_slow(self, where: ProviderConfig, heard: bool) -> str:
+        if not heard:
+            return model_errors.transport_error(TimeoutError(), where)
+        return (
+            f"run took longer than {self.cfg.timeout_s:g} s; "
+            "raise `timeout_s` or set a lower `effort`"
+        )
+
+    async def _request(
+        self,
+        anthropic: Any,
+        client: Any,
+        kwargs: dict[str, Any],
+        where: ProviderConfig,
+        key: str | None,
+        deadline: float,
+        cap: _Cap,
+        heard: list[bool],
+    ) -> Any:
+        """One request, streamed so that a long answer is not an idle connection that a
+        router or proxy drops. A busy API gets it once more, after the wait it asks for,
+        and one that does not take a part of it gets it again without that part. A string,
+        with the API's words, when it says that the prompt is too long."""
+        library = _transport_library()
+        again = True
+        while True:  # ends: each part is left out once, a busy API is asked again once
+            response = None
+            try:
+                async with client.beta.messages.stream(**kwargs) as stream:
+                    heard.append(True)
+                    response = await stream.get_final_message()
+            except anthropic.APIStatusError as exc:
+                words, codes = self._said(exc)
+                if model_errors.context_error(exc.status_code, words.lower()) or (
+                    exc.status_code == 413
+                ):
+                    said = model_errors.clean(words, self.redact, where, key)
+                    return f"HTTP {exc.status_code}: {said}" if said else f"HTTP {exc.status_code}"
+                if exc.status_code == 400 and self._leave_out(words.lower(), kwargs):
+                    continue
+                wait = self._wait(exc) if again else None
+                if wait is None or wait >= deadline - asyncio.get_running_loop().time():
+                    raise self._refusal(exc, words, codes, where, key) from None
+                log.info("anthropic %s: busy, asking again in %.0f s", self.model, wait)
+                await self.sleep(wait)
+                again = False
+                continue
+            except anthropic.APITimeoutError:
+                raise ProviderError(self._too_slow(where, bool(heard))) from None
+            except anthropic.APIConnectionError as exc:
+                raise ProviderError(self._unreachable(exc, where)) from None
+            except library.TimeoutException:  # in the middle of a stream it comes bare
+                raise ProviderError(self._too_slow(where, bool(heard))) from None
+            except library.RequestError as exc:
+                raise ProviderError(self._unreachable(exc, where)) from None
+            except anthropic.AnthropicError as exc:
+                raise ProviderError(type(exc).__name__) from None
+            except (ValueError, RuntimeError, AssertionError) as exc:
+                # What the SDK raises for events it cannot put together.
+                log.info("anthropic %s: unreadable answer (%s)", self.model, type(exc).__name__)
+            if cap.hit:
+                raise ProviderError(
+                    f"the answer is larger than {MAX_STREAM_BYTES // 1024 // 1024} MiB; check `url`"
+                )
+            # A stream that ends early gives a message without a reason to stop.
+            if response is None or response.stop_reason is None:
+                raise ProviderError(
+                    "the answer of the API ended early or cannot be read; "
+                    "check `url` and any proxy on the way"
+                )
+            return response
+
+    def _leave_out(self, words: str, kwargs: dict[str, Any]) -> bool:
+        """Takes out of a refused request what the API names and this model does not take,
+        and remembers it. False when there is nothing of that kind in the request."""
+        if "output_config" in kwargs and re.search(r"\beffort\b|output_config", words):
+            part = "effort"
+            del kwargs["output_config"]
+        elif "fallbacks" in kwargs and re.search(r"\bfallbacks\b", words):
+            part = "fallbacks"
+            del kwargs["fallbacks"], kwargs["betas"]  # the beta is only for them
+        else:
+            return False
+        if part not in self._left_out:  # one line, also when two runs learn it at once
+            self._left_out.add(part)
+            if part == "effort" and self.cfg.effort:
+                log.warning(
+                    "anthropic %s: the model does not take `effort`, so the one in the config "
+                    "is not used; remove the line",
+                    self.model,
+                )
+            else:
+                log.info("anthropic %s: the API does not take %s, left out", self.model, part)
+        return True
+
+    def _unreachable(self, exc: Exception, where: ProviderConfig) -> str:
+        """The words of the `openai` provider for the same trouble with the connection."""
+        cause = exc.__cause__ or exc
+        if type(cause).__name__ == "ConnectError":  # of httpx2, which model_errors does not know
+            exc = httpx.ConnectError(str(cause))
+            exc.__cause__ = cause
+        text = model_errors.transport_error(exc, where)
+        # There is no model server of the user's own to look at.
+        host = httpx.URL(str(where.url)).host
+        for theirs in ("is the model server running?", "look at the log of the model server"):
+            text = text.replace(theirs, f"check `url` and that {host} can be reached")
+        return text
+
+    @staticmethod
+    def _said(exc: Any) -> tuple[str, str]:
+        body = exc.body
+        raw = body if isinstance(body, str) else json.dumps(body, default=str)
+        return model_errors.read(raw.encode()) if body is not None else ("", "")
+
+    @staticmethod
+    def _wait(exc: Any) -> float | None:
+        """Seconds before the one more try; None when trying again cannot help."""
+        headers = exc.response.headers
+        busy = exc.status_code in ANTHROPIC_BUSY or (
+            exc.status_code == 200 and getattr(exc, "type", None) in ANTHROPIC_BUSY_TYPES
+        )
+        if not busy or headers.get("x-should-retry") == "false":
+            return None
+        if getattr(exc, "error_code", None) == ANTHROPIC_SPEND_CAP:
+            return None
+        wait = parse_retry_after(headers.get("retry-after"))
+        return float(BUSY_WAIT_S) if wait is None else wait
+
+    def _refusal(
+        self, exc: Any, words: str, codes: str, where: ProviderConfig, key: str | None
+    ) -> ProviderError:
+        status = exc.status_code
+        said = model_errors.clean(words, self.redact, where, key)
+        low = words.lower()
+        kind = getattr(exc, "type", None)
+        if (
+            status == 402
+            or "credit balance" in low
+            or getattr(exc, "error_code", None) == ANTHROPIC_SPEND_CAP
+        ):
+            advice = "check the plan and the bill in the Claude Console"
+        elif "data retention" in low:
+            advice = "set `model: claude-opus-5-5`, or turn on 30-day retention"
+        elif status == 401:
+            advice = "check the key: `api_key_file`, `api_key_env` or the `ant auth login`"
+        elif status == 403:
+            advice = "check what this key may use in the Claude Console"
+        elif status == 404:
+            advice = "check `model` and `url`"
+        elif status == 429 or kind == "rate_limit_error":
+            advice = model_errors.hint(429, words, codes, where)
+        elif status == 504:
+            advice = "try again later, or set a lower `effort`"
+        elif status >= 500 or kind in ANTHROPIC_BUSY_TYPES:
+            advice = "try again later, or add `fallbacks`"
+        else:
+            advice = "check `model` and `effort`, and the account in the Claude Console"
+        # An error inside a stream has the status of its start, 200.
+        what = f"HTTP {status}" if status != 200 else "the API answered with an error"
+        return ProviderError(model_errors.message(what, said, advice))
 
 
 class McpSessions:
@@ -1291,7 +1599,7 @@ def build_provider(
     redact: Callable[[str], str] | None = None,
 ) -> Provider:
     if cfg.provider == "anthropic":
-        return AnthropicProvider(cfg)
+        return AnthropicProvider(cfg, redact)
     if cfg.provider == "claude-code":
         return ClaudeCodeProvider(cfg, server or ServerConfig(), mcp or McpSessions())
     return OpenAIProvider(cfg, client, redact)
