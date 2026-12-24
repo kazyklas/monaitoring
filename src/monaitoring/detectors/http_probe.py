@@ -15,6 +15,7 @@ from ..config import ProbeConfig
 from ..fetch import DeadlineExceeded, fetch
 from ..models import Signal, SignalStatus, utcnow
 from ..store import Store
+from ..trust import refusal
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +106,9 @@ class HttpProbeDetector:
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             ok = False
             detail = str(exc)
-            error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            error = refusal(exc) or (
+                f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            )
         except Exception as exc:
             # A bug or an odd reply: fail this probe only, and do not let it look like an
             # answer of the site. Logged once until the check works again, not every round.

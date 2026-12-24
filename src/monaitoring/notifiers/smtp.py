@@ -15,6 +15,7 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
 from ..config import NotifierConfig
+from ..trust import refusal, trust_context
 from .base import Message, NotifierError, click_url, host_name, incident_key
 from .thread import OneThread
 
@@ -72,7 +73,7 @@ class EmailNotifier:
         cfg = self.cfg
         host = cfg.smtp_host or ""
         port = cfg.smtp_port or DEFAULT_PORTS[cfg.smtp_security]
-        context = ssl.create_default_context()
+        context = trust_context()
         password = cfg.secret_password()
         if (cfg.password_file or cfg.password) and not password:
             raise NotifierError("password_file could not be read", channel=True)
@@ -107,8 +108,8 @@ class EmailNotifier:
             code = exc.smtp_code
             refused = 500 <= code < 600
             raise NotifierError(f"SMTP {code}", refused=refused, channel=not refused) from None
-        except ssl.SSLCertVerificationError:
-            raise NotifierError("SMTP TLS certificate not trusted", refused=True) from None
+        except ssl.SSLCertVerificationError as exc:
+            raise NotifierError(f"SMTP: {refusal(exc)}", refused=True) from None
         except (smtplib.SMTPException, OSError) as exc:
             # Connection refused, timeouts, a dropped session: worth retrying. The text of
             # these can name the host, so only the type is reported.

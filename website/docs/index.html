@@ -913,6 +913,10 @@ sudo firewall-cmd --reload
             session for every new visitor gets one with every check: check its health address (such as
             <code>/healthz</code>) if it has one.
           </p>
+          <p>
+            With <code>https</code>, the certificate must come from an authority that this computer trusts.
+            <a href="#own-certificate">A certificate of your own</a> works as soon as you install its authority on this computer.
+          </p>
           <p>At most 400 checks run at once. With more, the others wait for their turn; their time limit starts then.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
@@ -1057,7 +1061,7 @@ links:
               <tr><td><code>device</code></td><td>none</td><td>pushover: send only to these devices (comma-separated).</td></tr>
               <tr><td><code>room_id</code></td><td>none</td><td>matrix: <code>!id:server</code> of a room the account has joined. Required.</td></tr>
               <tr><td><code>smtp_host</code></td><td>none</td><td>email: the SMTP server. Required with <code>from_address</code> and <code>to</code>.</td></tr>
-              <tr><td><code>smtp_security</code></td><td><code>starttls</code></td><td>email: <code>starttls</code>, <code>tls</code> (implicit TLS) or <code>none</code>. Certificates are verified. <code>none</code> refuses a password.</td></tr>
+              <tr><td><code>smtp_security</code></td><td><code>starttls</code></td><td>email: <code>starttls</code>, <code>tls</code> (implicit TLS) or <code>none</code>. Certificates are verified (<a href="#own-certificate">your own ones</a> too). <code>none</code> refuses a password.</td></tr>
               <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
               <tr><td><code>username</code>, <code>password</code> / <code>password_file</code></td><td>none</td><td>email: SMTP login (optional).</td></tr>
               <tr><td><code>from_address</code>, <code>to</code></td><td>none, <code>[]</code></td><td>email: sender and up to 50 recipients.</td></tr>
@@ -2773,6 +2777,25 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>If a website check sends its own alert, add <code>container:</code> or <code>unit:</code> to it (<a href="#cfg-probes">probes</a>). With Docker it also helps after a restart of monaitoring in two cases. A stopped container has no address of its own, so a check by that address is not linked. And a port that Docker chooses at each start (<code>-p 80</code>) is not known while the container is stopped.</p>
           <p>Two website checks behind the same proxy or container can send two alerts: one failed page says nothing about another (<a href="#one-service">when they are one incident</a>).</p>
           <p>Some things are never put together by service: certificates, DNS, disks, apps, and the log incidents of users' programs. (The lines that <code>docker.service</code> or a similar unit holds for a container count for that container, see <a href="#log-errors">names</a>.) A new symptom joins only an incident that had news in the last 5 minutes (<code>notify_rules.cause_window_s</code>). A check that keeps failing counts as news.</p>
+          <h4 id="own-certificate">"the certificate is not signed by an authority that this computer trusts"</h4>
+          <p>The website, the mail server or the AI server uses a certificate of your own, for example from an authority for your home. Your browser may know this authority, but the computer that runs monaitoring does not. Copy the certificate <b>of the authority</b> (not the one of the website) to this computer as <code>home-ca.crt</code>, install it, and restart monaitoring:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>System</th><th>Commands</th></tr></thead>
+            <tbody>
+              <tr><td>Debian, Ubuntu</td><td><code>sudo cp home-ca.crt /usr/local/share/ca-certificates/</code><br><code>sudo update-ca-certificates</code></td></tr>
+              <tr><td>Fedora, RHEL, Alma, Rocky</td><td><code>sudo cp home-ca.crt /etc/pki/ca-trust/source/anchors/</code><br><code>sudo update-ca-trust</code></td></tr>
+              <tr><td>openSUSE</td><td><code>sudo cp home-ca.crt /etc/pki/trust/anchors/</code><br><code>sudo update-ca-certificates</code></td></tr>
+              <tr><td>Arch</td><td><code>sudo trust anchor --store home-ca.crt</code></td></tr>
+              <tr><td>NixOS</td><td><code>security.pki.certificateFiles = [ ./home-ca.crt ];</code> and a rebuild</td></tr>
+              <tr><td>Container</td><td>Install it on the computer as above. Then give the container the list of the computer: the line with <code>ca-certificates.crt</code> in <code>compose.yaml</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li><b>It says "(self-signed certificate)":</b> a device, such as a router, signed its certificate itself. On Debian, Ubuntu and NixOS you can install that certificate in the same way. The other systems only take certificates of authorities: they leave it out without a word, unless <code>openssl x509 -in FILE -noout -text</code> shows <code>CA:TRUE</code>.</li>
+            <li><b>A website that everybody can open:</b> then its server probably does not send the whole chain. Browsers often hide this mistake. Configure the file with the full chain (<code>fullchain.pem</code> with certbot).</li>
+            <li>With <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> in the environment of the service, only the certificates there count.</li>
+            <li>Channels of the type <code>apprise</code> have a list of their own and do not use this one.</li>
+          </ul>
           <h4 id="probe-blocked">A website check gets HTTP 403 or 429, but the page works in your browser</h4>
           <p>A firewall or a bot protection in front of the site often blocks programs. Allow the user agent <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code> there, or <a href="#cfg-probes">check another address</a> of the app, such as <code>/healthz</code>.</p>
           <h4>Actions return 401</h4>
@@ -2844,7 +2867,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <h4>No diagnosis: "nothing answered at ..." or "no answer from ... within 120 s"</h4>
           <p>The server did not reply in time. A first request loads the model, which can take minutes on a small computer. Raise <code>timeout_s</code> or take a smaller model. "nothing answered" means no connection was made: check the address and the firewall.</p>
           <h4>No diagnosis: "the name ... cannot be resolved", "the certificate of ... is not accepted", "no TLS connection to ..." or "the connection to ... broke"</h4>
-          <p>Check the host name in <code>url</code>. A certificate you made yourself has to be trusted by the computer that runs monaitoring. "no TLS" usually means <code>https</code> to a server that speaks <code>http</code>. A broken connection often means that the model server crashed: look at its log.</p>
+          <p>Check the host name in <code>url</code>. This computer has to trust <a href="#own-certificate">a certificate that you made yourself</a>. "no TLS" usually means <code>https</code> to a server that speaks <code>http</code>. A broken connection often means that the model server crashed: look at its log.</p>
           <h4>No diagnosis: "HTTP 404: model '...' not found; run `ollama pull ...`" or "...; check `model`"</h4>
           <p>The server does not have the model. With Ollama, download it with <code>ollama pull</code> and the name shown. Elsewhere, correct <code>model</code>.</p>
           <h4>No diagnosis: "HTTP 404 ...; check `url`, it normally ends with /v1"</h4>

@@ -60,6 +60,7 @@ from .journaloutput import reap_killed
 from .notifiers.base import parse_retry_after
 from .redact import Redactor
 from .tools import ToolSession
+from .trust import http_trust
 
 log = logging.getLogger(__name__)
 
@@ -778,7 +779,9 @@ class AnthropicProvider:
             base_url=str(self.cfg.url) if self.cfg.url else None,
             timeout=self.cfg.timeout_s,
             max_retries=0,  # the SDK would send a timed-out, maybe billed, request again
-            http_client=anthropic.DefaultAsyncHttpxClient(event_hooks={"response": [cap.hook]}),
+            http_client=anthropic.DefaultAsyncHttpxClient(
+                verify=http_trust(), event_hooks={"response": [cap.hook]}
+            ),
         )
         key = key or client.api_key  # also one the SDK found itself, to strip it from errors
         # For the words of an error: the address that is really used.

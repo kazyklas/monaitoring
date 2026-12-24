@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from monaitoring import trust
 from monaitoring.detectors import tls
 from monaitoring.websites import certificate_lines, renewal_unit
 
@@ -68,9 +69,7 @@ async def test_a_rejected_certificate_still_says_who_it_is(
         )
     except subprocess.CalledProcessError:
         pytest.skip("this openssl cannot set the dates of a certificate (needs 3.4)")
-    monkeypatch.setattr(
-        tls, "_load_trust", lambda ctx: ctx.load_verify_locations(cafile=tmp_path / "ca.pem")
-    )
+    monkeypatch.setattr(trust, "SYSTEM_BUNDLES", (str(tmp_path / "ca.pem"),))
     server_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     server_ctx.load_cert_chain(tmp_path / "leaf.pem", tmp_path / "leaf.key")
 
@@ -78,13 +77,13 @@ async def test_a_rejected_certificate_still_says_who_it_is(
         writer.close()
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=server_ctx)
-    tls.trust_context.cache_clear()
+    tls._context.cache_clear()
     try:
         port = server.sockets[0].getsockname()[1]
         status = await tls.fetch_cert("localhost", port, 30)
     finally:
         server.close()
-        tls.trust_context.cache_clear()
+        tls._context.cache_clear()
     assert status.error and "rejected" in status.error
     assert status.issuer == "Test Authority, R1"
     assert status.names == (san.removeprefix("DNS:"),)

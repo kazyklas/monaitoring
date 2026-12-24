@@ -39,6 +39,7 @@ from .containers import LOOK_AGAIN_S, ContainerClient, ContainerInfo, valid_name
 from .fetch import DeadlineExceeded, ResponseTooLarge, fetch
 from .models import utcnow
 from .store import Store
+from .trust import refusal
 
 log = logging.getLogger(__name__)
 
@@ -249,7 +250,9 @@ async def remote_digest(
     except (DeadlineExceeded, ResponseTooLarge) as exc:
         raise RegistryError(f"registry request failed: {exc}") from None
     except httpx.HTTPError as exc:
-        raise RegistryError(f"registry unreachable ({type(exc).__name__})") from None
+        raise RegistryError(
+            f"registry unreachable ({refusal(exc) or type(exc).__name__})"
+        ) from None
     if not _DIGEST_RE.fullmatch(digest):
         raise RegistryError("the registry sent an invalid digest")
     return digest
@@ -280,7 +283,9 @@ async def list_tags(
     except (DeadlineExceeded, ResponseTooLarge) as exc:
         raise RegistryError(f"registry request failed: {exc}") from None
     except httpx.HTTPError as exc:
-        raise RegistryError(f"registry unreachable ({type(exc).__name__})") from None
+        raise RegistryError(
+            f"registry unreachable ({refusal(exc) or type(exc).__name__})"
+        ) from None
     except ValueError:
         raise RegistryError("the registry sent an invalid tag list") from None
     return tags

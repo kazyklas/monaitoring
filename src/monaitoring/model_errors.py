@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 
 from .config import ProviderConfig
+from .trust import causes
 
 MAX_REASON = 200  # characters of the server's words in an error
 MAX_SCANNED = 16 * 1024  # of them are looked at (redaction runs on the event loop)
@@ -171,17 +172,6 @@ def hint(status: int, words: str, codes: str, cfg: ProviderConfig) -> str:
     return "look at the log of the model server"
 
 
-def _causes(exc: BaseException) -> Iterable[BaseException]:
-    todo, seen = [exc], 0
-    while todo and seen < 20:
-        cur = todo.pop(0)
-        seen += 1
-        yield cur
-        todo += [e for e in (cur.__cause__, cur.__context__) if e is not None]
-        if isinstance(cur, BaseExceptionGroup):
-            todo += cur.exceptions
-
-
 def transport_error(exc: Exception, cfg: ProviderConfig) -> str:
     """What to say when no answer came at all."""
     url = httpx.URL(str(cfg.url))
@@ -196,17 +186,17 @@ def transport_error(exc: Exception, cfg: ProviderConfig) -> str:
             f"no answer from {at} within {cfg.timeout_s:g} s; "
             "raise `timeout_s` or take a smaller model"
         )
-    causes = list(_causes(exc))
-    if any(isinstance(c, ssl.SSLCertVerificationError) for c in causes) or (
+    found = list(causes(exc))
+    if any(isinstance(c, ssl.SSLCertVerificationError) for c in found) or (
         "CERTIFICATE_VERIFY_FAILED" in str(exc)
     ):
         return (
             f"the certificate of {at} is not accepted; give the server a certificate that "
             "this computer trusts, or check `url`"
         )
-    if any(isinstance(c, ssl.SSLError) for c in causes):
+    if any(isinstance(c, ssl.SSLError) for c in found):
         return f"no TLS connection to {at}; check whether `url` starts with http or https"
-    if any(isinstance(c, socket.gaierror) for c in causes):
+    if any(isinstance(c, socket.gaierror) for c in found):
         return f"the name {url.host} cannot be resolved; check `url`"
     if isinstance(exc, httpx.ConnectError):
         server = "Ollama" if url.port == 11434 else "the model server"

@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from . import __version__
+from .trust import http_trust
 
 log = logging.getLogger(__name__)
 
@@ -34,8 +35,8 @@ MAX_PROBES_AT_ONCE = 400
 
 
 def new_client(**options: Any) -> httpx.AsyncClient:
-    """An `httpx.AsyncClient` that stores no cookies."""
-    client = httpx.AsyncClient(**options)
+    """An `httpx.AsyncClient` that stores no cookies and trusts what this computer trusts."""
+    client = httpx.AsyncClient(**{"verify": http_trust(), **options})
     client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     return client
 
