@@ -433,7 +433,7 @@ def config(server: ServerConfig) -> Config:
                 },
                 "escalation": {
                     "provider": "anthropic",
-                    "model": "claude-opus-5-5",
+                    "model": "claude-opus-5-6",
                     "api_key_file": "/etc/monaitoring/anthropic-key",
                 },
             },

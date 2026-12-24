@@ -392,7 +392,9 @@ function SeenNote({ seen }: { seen: SeenInfo }) {
   const size = seen.window?.toLocaleString("en-US");
   const why =
     seen.window === null
-      ? "monaitoring gives this model at most 100,000 tokens (pieces of words) of it."
+      ? seen.source === "refusal"
+        ? "the model did not take a longer text, so monaitoring sent it a shorter one."
+        : "monaitoring gives this model at most 100,000 tokens (pieces of words) of it."
       : seen.source === "assumed"
         ? `this server did not say how much it reads at once, so monaitoring assumed ${size} tokens (pieces of words).`
         : seen.source === "cut"

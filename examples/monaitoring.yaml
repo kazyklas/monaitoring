@@ -99,6 +99,7 @@
 ##   Gemini's OpenAI endpoint, a local server...). `fallbacks` are tried in order when the
 ##   provider before them fails (error, timeout, no login, limit hit, unusable reply); they
 ##   take timeout_s/max_tokens/tools/max_tool_calls from the tier and do not use up budget.
+##   `anthropic` also takes `effort: low|medium|high` (unset: high, low for chat questions).
 #  #escalation:
 #  #  provider: claude-code
 ##       Credentials, pick one (else the CLI's own login for the user monaitoring runs as):
@@ -117,6 +118,7 @@
 #  #      api_key_env: OPENAI_API_KEY    # the key from the environment, or:
 #  #    - provider: anthropic
 #  #      api_key_file: /etc/monaitoring/anthropic-key   # read at call time
+#  #      #effort: medium              # anthropic only: how much the model thinks and writes
 
 ## End of the three blocks. Everything below is optional.
 
