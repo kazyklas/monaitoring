@@ -185,10 +185,13 @@ class Topology:
         if probe.unit:
             return self._unit(probe.unit)
         found = self._by_address(str(probe.url))
-        if found:
+        named = self._by_name(probe.name.lower())
+        # One that was never seen running may be an old container that nobody removed: then
+        # a name that leads somewhere is the better hint.
+        if found and (named is None or any(c.ran for c in found)):
             services = {c.service for c in found}
             return services.pop() if len(services) == 1 else None
-        return self._by_name(probe.name.lower())
+        return named
 
     def _by_address(self, url: str) -> list[_Container]:
         """The containers that answer at the address of a probe."""

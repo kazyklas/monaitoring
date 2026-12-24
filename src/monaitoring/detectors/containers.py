@@ -138,7 +138,7 @@ class ContainerDetector:
         except (httpx.HTTPError, ValueError):
             return self._engine_failed(now)
         if self.listed is not None:
-            self.listed(found)
+            self.listed(await self.client.with_published_ports(found))
         # The first answer after a failure may come before the engine restarted everything.
         settling, self._failed, self._warned = self._failed > 0, 0, False
         if self._down:

@@ -396,6 +396,9 @@ async def test_the_detectors_tell_the_topology_what_they_see(tmp_path: Path) -> 
         async def ps(self) -> list[ContainerInfo]:
             return [box("web")]
 
+        async def with_published_ports(self, found: list[ContainerInfo]) -> list[ContainerInfo]:
+            return found
+
         async def inspect(self, name: str) -> dict[str, Any]:
             return {}
 
