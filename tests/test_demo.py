@@ -146,6 +146,8 @@ async def test_every_route_and_page_answers() -> None:
             return r
 
         overview = (await call("GET", "/api/overview")).json()
+        usage = (await call("GET", "/api/usage")).json()
+        assert usage["entries"][0]["name"] == "container jellyfin" and not usage["reason"]
         incidents = (await call("GET", "/api/incidents")).json()
         assert len(incidents) == len(OPEN) + len(OLD)
         for row in incidents:

@@ -59,6 +59,7 @@ from .detectors.systemd import (
 from .detectors.tls import TlsDetector
 from .diagnosis import Diagnoser
 from .discovery import AddressSource, Discovery, dashboard_address
+from .diskusage import DiskWalker
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
@@ -107,6 +108,7 @@ from .store import Store, is_storage_error
 from .tools import ToolBox
 from .topology import Topology
 from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
+from .usage import UsageReader, gpu_processes
 from .watchdog import Watchdog
 
 log = logging.getLogger(__name__)
@@ -301,9 +303,14 @@ class Monitor:
             if config.nixos.enabled
             else None
         )
+        self.usage = UsageReader(self.containers)
+        self.disk_walker = DiskWalker(self.disk_paths, self.containers)
         self.collector = Collector(
             config,
             store,
+            usage=self.usage,
+            disks=self.disk_walker,
+            gpu=lambda: gpu_processes(self.containers),
             journal=self.journal,
             units=unit_props,  # type: ignore[arg-type]
             vitals=self.vitals_reader,
@@ -323,6 +330,8 @@ class Monitor:
             probe_urls=lambda: [str(p.url) for p in self.all_probes()],
             http=client,
             vitals=self.vitals_reader,  # one reader, so that it knows the swap traffic
+            usage=self.usage,
+            disks=self.disk_walker,
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
             nixos=self.nixos,
@@ -543,6 +552,7 @@ class Monitor:
                     reader=VitalsReader(disks=self.vitals_reader.disks),
                     journal=self.journal,
                     memory_users=lambda: describe_memory_users(containers=self.containers),
+                    containers=self.containers,
                     redact=self.redact,
                     health=self.log_reads,
                     position=self.log_position,
@@ -1512,6 +1522,7 @@ def create_app(
                 await clients.aclose()
             if isinstance(source, DbusUnits):
                 source.close()
+            await monitor.usage.aclose()
             if monitor.containers is not None:
                 await monitor.containers.aclose()
             if monitor._images_client is not None:
@@ -1686,6 +1697,10 @@ def build_app(
         monitor.bus.publish("message", {"id": incident_id})
         monitor._spawn(monitor.ask(incident_id, text))
         return Accepted()
+
+    @app.get("/api/usage")
+    async def get_usage(monitor: MonitorDep) -> dashboard.UsageReport:
+        return dashboard.usage_report(await monitor.usage.read(), monitor.collector.redactor())
 
     @app.get("/api/overview")
     async def get_overview(monitor: MonitorDep) -> Overview:

@@ -3,7 +3,7 @@
 monaitoring only ever sends GET requests. Mount the socket read-only, or better, put a
 read-only socket proxy in front and point `detectors.containers.sockets` at it: a writable
 Docker socket is root on the host. The compose file's proxy (packaging/container/
-socket-proxy.cfg) answers on a socket file and lets through only the four GETs used here.
+socket-proxy.cfg) answers on a socket file and lets through only the five GETs used here.
 A proxy on a TCP port must not be reachable from the network; `check_container_api` checks.
 """
 
@@ -502,6 +502,13 @@ class ContainerClient:
             return []
         data = (await self._get("/images/json")).json()
         return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
+
+    async def system_df(self) -> dict[str, Any]:
+        """What images, containers and volumes take on the disk."""
+        data = (await self._get("/system/df")).json()
+        if not isinstance(data, dict):
+            raise ValueError("unexpected answer to /system/df")
+        return data
 
     async def inspect(self, name: str) -> dict[str, Any]:
         if not valid_name(name):

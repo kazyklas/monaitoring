@@ -41,6 +41,7 @@ expect() {
 docker pull -q "$curl_image"
 expect 200 9130 9130 GET '/containers/json?all=true'
 expect 200 9130 9130 GET /images/json
+expect 200 9130 9130 GET /system/df
 expect 403 9130 9130 GET /containers/x/export
 expect 403 9130 9130 GET '/containers/x/archive?path=/etc'
 expect 403 9130 9130 POST /containers/x/stop

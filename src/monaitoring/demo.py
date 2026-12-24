@@ -55,6 +55,7 @@ from .selfwatch import Selfwatch
 from .settle import SettleStatus
 from .store import Store
 from .tools import SPECS, ToolSpec
+from .usage import Entry, Usage
 
 log = logging.getLogger(__name__)
 
@@ -607,6 +608,49 @@ class _Containers:
         return "Podman at /run/podman/podman.sock"
 
 
+# (name, kind, GiB of memory, GiB of file cache, processors, MiB/s written)
+USED: tuple[tuple[str, str, float, float, float, float], ...] = (
+    ("container jellyfin", "container", 3.9, 2.1, 0.7, 0.2),
+    ("container paperless", "container", 1.6, 0.4, 0.1, 0.0),
+    ("container paperless-db", "container", 0.9, 0.7, 0.0, 0.1),
+    ("container nextcloud", "container", 0.8, 0.5, 0.1, 0.0),
+    ("monaitoring.service", "service", 0.1, 0.1, 0.0, 0.0),
+    ("nginx.service", "service", 0.06, 0.3, 0.0, 0.0),
+    ("restic-backup.service", "service", 0.04, 4.2, 0.3, 3.5),
+)
+
+
+class _Usage:
+    def __init__(self, monitor: DemoMonitor) -> None:
+        self.monitor = monitor
+
+    async def read(self) -> Usage:
+        gib = 1024**3
+        return Usage(
+            self.monitor.now(),
+            tuple(
+                Entry(
+                    name,
+                    kind,
+                    name.removeprefix("container "),
+                    (name,),
+                    memory=int(memory * gib),
+                    cache=int(cache * gib),
+                    swap=0,
+                    limit=4 * gib if name == "container jellyfin" else None,
+                    peak=int((memory + cache) * gib),
+                    processes=3,
+                    oom_kills=0,
+                    cpu=cpu,
+                    read_bps=0.0,
+                    write_bps=written * 1024**2,
+                )
+                for name, kind, memory, cache, cpu, written in USED
+            ),
+            processors=8,
+        )
+
+
 class _Toolbox:
     def specs(self) -> list[ToolSpec]:
         return list(SPECS)
@@ -660,6 +704,7 @@ class DemoMonitor(Monitor):
         self.collector = _Collector()  # type: ignore[assignment]
         self.journal = _Journal(self)  # type: ignore[assignment]
         self.containers = _Containers()  # type: ignore[assignment]
+        self.usage = _Usage(self)  # type: ignore[assignment]
         self.toolbox = _Toolbox()  # type: ignore[assignment]
         self.discovery = Discovery(cfg.discovery, None)  # type: ignore[arg-type]  # off
         self.settle = _Settle()  # type: ignore[assignment]
