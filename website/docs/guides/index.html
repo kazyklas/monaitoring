@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Guides · monaitoring</title>
+    <meta
+      name="description"
+      content="Step by step: the first alert on your phone, what to do with a message, update, back up, move and remove monaitoring."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/#configuration">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Guides">
+        <input class="docs-search" type="search" placeholder="Filter the guides…" aria-label="Filter the guides" />
+        <h5>Start</h5>
+        <ul>
+          <li><a href="#first-alert">Your first alert</a></li>
+          <li><a href="#message">A message arrived</a></li>
+          <li><a href="#too-many">Too many messages</a></li>
+          <li><a href="#which-ai">Which AI?</a></li>
+          <li><a href="#raspberry-nas">Raspberry Pi and NAS</a></li>
+        </ul>
+        <h5>Look after it</h5>
+        <ul>
+          <li><a href="#update">Update</a></li>
+          <li><a href="#backup">Back up</a></li>
+          <li><a href="#restore">Restore</a></li>
+          <li><a href="#move">Move</a></li>
+          <li><a href="#remove">Remove</a></li>
+        </ul>
+        <h5>More</h5>
+        <ul>
+          <li><a href="#web-server">Behind a web server</a></li>
+          <li><a href="#watcher">Who watches the watcher?</a></li>
+        </ul>
+        <h5>Reference</h5>
+        <ul>
+          <li><a href="/docs/">All settings (docs)</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <span class="eyebrow">Guides</span>
+          <h1>Everyday questions</h1>
+          <p class="lead">
+            Short answers, step by step. A <b>terminal</b> is the window where you type commands. You copy a line, paste
+            it there and press Enter. <code>sudo</code> runs a command as the administrator and may ask for your password.
+            Where a command says <code>docker</code> and you use Podman, write <code>podman</code>.
+          </p>
+          <p>Want to look first? <a href="/docs/#demo">The demo</a> shows the dashboard with made-up data.</p>
+          <p>
+            You need monaitoring installed already. If you do not have it, start with
+            <a href="/docs/#install">Install</a>. There are three <b>install methods</b>: NixOS, a container (Docker or
+            Podman), and a service of systemd. <b>systemd</b> is the part of Linux that starts programs. Follow only the
+            lines for your method.
+          </p>
+          <div class="kv">
+            <a class="glass" href="#first-alert"><b>First alert →</b><span>Get a message on your phone.</span></a>
+            <a class="glass" href="#message"><b>A message arrived →</b><span>What it says and what to press.</span></a>
+            <a class="glass" href="#too-many"><b>Too many messages →</b><span>How to get fewer.</span></a>
+            <a class="glass" href="#backup"><b>Back up →</b><span>Save the history and the keys.</span></a>
+          </div>
+        </section>
+
+        <section>
+          <h2 id="first-alert">Your first alert on the phone</h2>
+          <p>
+            You will use <b>ntfy</b>, a free app that shows messages sent to it. A <b>topic</b> is the name of your
+            private channel. Anyone who knows the name can read it, so it must be hard to guess.
+          </p>
+          <ol>
+            <li>
+              <p>Install the app <b>ntfy</b> on your phone. It is in the app stores; see <a href="https://docs.ntfy.sh/subscribe/phone/">ntfy.sh</a>.</p>
+              <p><i>You should now see the app, with no topics yet.</i></p>
+            </li>
+            <li>
+              <p>Make a topic on the computer that runs monaitoring. NixOS and systemd service:</p>
+<div class="code"><pre data-lang="sh">monaitoring gen-token --topic</pre></div>
+              <p>Container:</p>
+<div class="code"><pre data-lang="sh">sudo docker exec monaitoring monaitoring gen-token --topic</pre></div>
+              <p><i>You should now see an address like <code>https://ntfy.sh/mon-</code> followed by twelve letters and digits.</i></p>
+            </li>
+            <li>
+              <p>In the app, press <b>+</b>. Type only the part after the last <code>/</code>, then subscribe.</p>
+              <p><i>You should now see the topic in the app.</i></p>
+            </li>
+            <li>
+              <p>
+                Write the address into the settings. <b>nano</b> is a small text editor. Save with Ctrl+O and Enter,
+                leave with Ctrl+X. Spaces at the start of a line matter. If the file already has a line
+                <code>notify:</code> without a <code>#</code> before it, add only the lines below it.
+              </p>
+              <p>
+                <b>systemd service:</b> <code>sudo nano /etc/monaitoring/config.yaml</code>. <b>Container:</b> go to the
+                folder of the install, then open the file there: <code>cd monaitoring/packaging/container</code> and
+                <code>sudo nano config/config.yaml</code>. Add at the end, with your address:
+              </p>
+<div class="code"><pre data-lang="yaml">notify:
+  - type: ntfy
+    url: https://ntfy.sh/your-topic</pre></div>
+              <p>
+                <b>NixOS:</b> put the address into a file of its own. Then other users of the computer cannot read
+                it. Put your address after <code>echo</code>:
+              </p>
+<div class="code"><pre id="nixos-topic" data-lang="sh">sudo mkdir -p /etc/monaitoring
+echo "https://ntfy.sh/your-topic" | sudo tee /etc/monaitoring/ntfy-url
+sudo chown root:monaitoring /etc/monaitoring/ntfy-url
+sudo chmod 640 /etc/monaitoring/ntfy-url</pre></div>
+              <p>Then add this line to your NixOS configuration, inside <code>services.monaitoring.settings</code>:</p>
+<div class="code"><pre data-lang="nix">notify = [ { type = "ntfy"; url_file = "/etc/monaitoring/ntfy-url"; } ];</pre></div>
+              <p><i>You should now see your own address in the file, not <code>your-topic</code>.</i></p>
+            </li>
+            <li id="first-alert-test">
+              <p>Check the settings and send a test message. <b>systemd service:</b></p>
+<div class="code"><pre data-lang="sh">sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre></div>
+              <p><b>Container</b> with Docker:</p>
+<div class="code"><pre data-lang="sh">sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml</pre></div>
+              <p>Container with Podman:</p>
+<div class="code"><pre data-lang="sh">sudo podman exec monaitoring monaitoring check-config --send-test /config/config.yaml</pre></div>
+              <p><b>NixOS:</b> run <code>sudo nixos-rebuild switch</code> first. Then:</p>
+<div class="code"><pre id="nixos-test" data-lang="sh">sudo /run/current-system/sw/bin/monaitoring check-config --send-test \
+  "$(systemctl cat monaitoring | grep -oP '(?&lt;= run --config ).*')"</pre></div>
+              <p><i>You should now see <code>ntfy: ok</code>, a last line that starts with <code>config ok</code>, and a message on your phone.</i></p>
+              <p>
+                Lines with <code>hint</code> are harmless. <code>no channel to test</code> means that the lines of step 4
+                are not in the file, or have a <code>#</code> before them.
+              </p>
+            </li>
+            <li id="first-alert-restart">
+              <p>Restart monaitoring, so that it uses the new settings. <b>systemd service:</b></p>
+<div class="code"><pre data-lang="sh">sudo systemctl restart monaitoring</pre></div>
+              <p><b>Container</b>, in the folder <code>monaitoring/packaging/container</code>:</p>
+<div class="code"><pre data-lang="sh">sudo docker compose restart monaitoring</pre></div>
+              <p><b>NixOS:</b> nothing to do, the rebuild did it.</p>
+              <p><i>You should now see no error.</i></p>
+            </li>
+            <li>
+              <p>
+                Now make a real problem. This starts a small program that fails at once. It changes nothing else.
+              </p>
+<div class="code"><pre data-lang="sh">sudo systemd-run --unit=monaitoring-demo /bin/sh -c 'exit 1'</pre></div>
+              <p>
+                <i>You should now see "Running as unit: monaitoring-demo.service". Within about a minute your phone shows
+                a message about <code>monaitoring-demo.service</code>. With an AI set up, it can take 90 seconds longer.</i>
+              </p>
+              <p>
+                <b>Did you start the computer less than 15 minutes ago?</b> Then monaitoring waits, because many things
+                fail during a start. On NixOS it also waits 5 minutes after a rebuild, such as the one above. After the
+                wait it sends one summary of what still fails. This wait is called the
+                <a href="/docs/#settle">settle time</a>.
+              </p>
+            </li>
+            <li>
+              <p>
+                Look at the problem. On the computer that runs monaitoring, open
+                <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a> in a browser. Press <b>Incidents</b>, then the
+                line with <code>monaitoring-demo</code>. An <b>incident</b> is one problem, from start to end. From
+                another computer, see <a href="/docs/#home-network">home network</a>.
+              </p>
+              <p><i>You should now see the page of this incident.</i></p>
+            </li>
+            <li>
+              <p>Clean up. This makes systemd forget the failed program:</p>
+<div class="code"><pre data-lang="sh">sudo systemctl reset-failed monaitoring-demo</pre></div>
+              <p><i>You should now see, after about three minutes, a message that starts with "Recovered".</i></p>
+            </li>
+          </ol>
+          <p>No message? Look at <a href="/docs/#troubleshooting">No pushes arrive</a> in the troubleshooting list.</p>
+        </section>
+
+        <section>
+          <h2 id="message">A message arrived. What now?</h2>
+          <p>Without an AI, a message is short:</p>
+<div class="code"><pre>monaitoring-demo.service: unit entered failed state
+major · affected: monaitoring-demo.service</pre></div>
+          <p>
+            The first line says what broke. <b>major</b> is how serious it is. From low to high: <code>info</code>,
+            <code>minor</code>, <code>major</code>, <code>critical</code>. <b>affected</b> names what is broken. With an
+            AI, the message also has what happened, <b>Cause</b>, <b>Fix</b> and <b>confidence</b>.
+          </p>
+          <p>
+            <b>Confidence</b> is a number from 0 to 1. It says how sure the AI is. It is the AI's own guess, not a proof.
+            monaitoring lowers it when the AI quotes a line that is not in the logs.
+          </p>
+          <figure>
+            <img src="/docs/guides/incident.png" width="1100" height="700" loading="lazy" alt="The page of an incident. At the top: the name of the broken service, a label major and a label Diagnosed. Below: the buttons Investigate deeper, Acknowledge, Resolve, Mute 24 h and Mute forever. Then a box Diagnosis with the cause, a confidence of 0.30 and a fix, a box Evidence with logs, and a timeline on the right." />
+            <figcaption>The page of an incident, from a demo with a made-up computer.</figcaption>
+          </figure>
+          <ol>
+            <li>
+              <p>Open the page of the incident: <b>Incidents</b>, then the line.</p>
+              <p><i>You should now see the name of what broke, and the buttons.</i></p>
+            </li>
+            <li>
+              <p>
+                To press a button, give the browser the admin token once. Show it with
+                <code>sudo cat /var/lib/monaitoring/admin-token</code> (container:
+                <code>sudo docker exec monaitoring cat /data/admin-token</code>). Paste it under <b>Settings</b> and press
+                <b>Save</b>.
+              </p>
+              <p><i>You should now see "Saved".</i></p>
+            </li>
+            <li>
+              <p>
+                Read <b>Cause</b> and <b>Fix</b>, if there are any. A fix is only text. monaitoring never changes your
+                computer. Ask somebody if you do not understand a command.
+              </p>
+              <p><i>You should now see what you want to do about it.</i></p>
+            </li>
+            <li>
+              <p>Press one button, or none:</p>
+              <ul>
+                <li><b>Acknowledge</b>: "I have seen it." It is noted on the page. Messages go on as before.</li>
+                <li><b>Mute 24 h</b>: no messages about this incident for 24 hours. <b>Mute forever</b>: never again about this thing.</li>
+                <li><b>Resolve</b>: "this one is done with." If it is still broken, a new incident opens. monaitoring refuses this while a service is still in the state "failed".</li>
+                <li><b>Investigate deeper</b>: ask the AI to look again. It needs an AI set up.</li>
+              </ul>
+              <p><i>You should now see the change on the page.</i></p>
+            </li>
+          </ol>
+          <h3 id="message-later">The messages that may follow</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>The message starts with</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td>Recovered</td><td>It works again. monaitoring waits 2 minutes before it says so.</td></tr>
+              <tr><td>Worse</td><td>The problem became more serious.</td></tr>
+              <tr><td>Down again</td><td>It broke again within 30 minutes. It is the same incident.</td></tr>
+              <tr><td>Flapping</td><td>It keeps breaking and working. monaitoring stays quiet until it is stable for 30 minutes.</td></tr>
+              <tr><td>New diagnosis</td><td>A second, stronger AI found a different cause.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            You do not have to close anything. When a thing works again for 30 minutes, the incident closes by itself. A
+            later failure sends a new message at once. More in <a href="/docs/#alerts">How alerts behave</a>.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="too-many">Too many messages</h2>
+          <p>Find your wish in the first column. "Settings file" means <code>config.yaml</code>, on NixOS <code>services.monaitoring.settings</code>.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>I want to silence</th><th>Do this</th></tr></thead>
+            <tbody>
+              <tr><td>this problem, once</td><td>On the incident page, press <b>Mute 24 h</b>. A later, new problem sends a message again.</td></tr>
+              <tr><td>this thing, for a night</td><td>Press its name at the top of the incident page. There, press <b>Mute 24 h</b>.</td></tr>
+              <tr><td>this thing, for ever</td><td>Press <b>Mute forever</b>. Undo it under <b>Settings</b>, <b>Mutes</b>.</td></tr>
+              <tr><td>all but the important ones</td><td>Add <code>min_severity: major</code> to your entry under <code>notify</code>.</td></tr>
+              <tr><td>this log line</td><td>There is no button for one line. <b>Mute forever</b> on its incident silences all log errors of that program.</td></tr>
+              <tr><td>this service</td><td>Name it under <code>detectors</code>, <code>systemd</code>, <code>ignore_units</code>. For a container: <code>containers</code>, <code>ignore</code>.</td></tr>
+              <tr><td>this website</td><td>Delete it under <code>probes</code>. A website that monaitoring <a href="/docs/#discovery">found by itself</a>: name its host under <code>ignore</code> there.</td></tr>
+            </tbody>
+          </table></div>
+          <p>This is how the settings look. Keep only the parts you need. A line such as <code>notify:</code> may be in the file only once:</p>
+<div class="code"><pre data-lang="yaml">notify:
+  - type: ntfy
+    url: https://ntfy.sh/your-topic
+    min_severity: major
+detectors:
+  systemd:
+    ignore_units: ["backup.service"]
+  containers:
+    ignore: ["test-*"]</pre></div>
+          <p>After a change, restart monaitoring as in <a href="#first-alert-restart">step 6 of the first guide</a>. On NixOS, run <code>sudo nixos-rebuild switch</code>.</p>
+        </section>
+
+        <section>
+          <h2 id="which-ai">Do I need an AI, and which one?</h2>
+          <p>
+            No. Without an AI you get every alert, the dashboard and the logs. Only the explanation is missing: cause,
+            fix and follow-up questions. You can add one later.
+          </p>
+          <h3>A hosted AI (a company runs it)</h3>
+          <p>
+            What leaves your house: for every new problem, the collected <b>evidence</b>. These are lines of your logs,
+            names of services, your site notes and facts about the computer. monaitoring removes
+            <a href="/docs/#security">passwords and keys it can recognise</a> first. It cannot recognise every one. The
+            company usually charges money.
+          </p>
+          <ol>
+            <li>
+              <p>Make an account at a provider and create an <b>API key</b>, a password for programs.</p>
+              <p><i>You should now see the key once. Copy it.</i></p>
+            </li>
+            <li>
+              <p>Put the key into a file of its own. systemd service and NixOS (first <code>sudo mkdir -p /etc/monaitoring</code>):</p>
+<div class="code"><pre data-lang="sh">sudo install -m 640 -g monaitoring /dev/null /etc/monaitoring/ai-key
+sudo nano /etc/monaitoring/ai-key</pre></div>
+              <p>Container, in <code>monaitoring/packaging/container</code>:</p>
+<div class="code"><pre data-lang="sh">sudo install -m 400 -o 9130 /dev/null config/ai-key
+sudo nano config/ai-key</pre></div>
+              <p><i>You should now see the key in the file and nothing else.</i></p>
+            </li>
+            <li>
+              <p>
+                Add this to the settings file, opened as in <a href="#first-alert">step 4 of the first guide</a>. Take the
+                address and the model name from your provider. In a container the key file is <code>/config/ai-key</code>.
+              </p>
+<div class="code"><pre data-lang="yaml">models:
+  default:
+    provider: openai                  # any OpenAI-compatible service
+    url: https://api.openai.com/v1
+    model: NAME-OF-THE-MODEL
+    api_key_file: /etc/monaitoring/ai-key</pre></div>
+              <p>NixOS: add this inside <code>services.monaitoring.settings</code> instead:</p>
+<div class="code"><pre data-lang="nix">models.default = {
+  provider = "openai";
+  url = "https://api.openai.com/v1";
+  model = "NAME-OF-THE-MODEL";
+  api_key_file = "/etc/monaitoring/ai-key";
+};</pre></div>
+              <p>For Anthropic's Claude see <a href="/docs/#providers">Model providers</a>.</p>
+              <p><i>You should now see the lines with your model name.</i></p>
+            </li>
+            <li>
+              <p>
+                Check it with the command of <a href="#first-alert-test">step 5 of the first guide</a>. It asks the AI
+                one tiny question and sends a test message again. NixOS: rebuild first, as there.
+              </p>
+              <p><i>You should now see <code>AI default (openai, NAME-OF-THE-MODEL): ok</code> and <code>config ok</code>.</i></p>
+            </li>
+            <li>
+              <p>Restart as in <a href="#first-alert-restart">step 6 of the first guide</a>.</p>
+              <p><i>You should now see no error. Your next incident has a box "Diagnosis" with a cause.</i></p>
+            </li>
+          </ol>
+          <h3>A local AI (runs on your computer)</h3>
+          <p>
+            Nothing leaves your house. The model must fit into the free memory of the computer. Count at least the size of
+            the download, plus room for the text it reads. These sizes are from the list of
+            <a href="https://ollama.com/library">Ollama</a> in December 2026:
+          </p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Model</th><th>Download</th><th>For</th></tr></thead>
+            <tbody>
+              <tr><td><code>qwen3.5:4b</code></td><td>about 3 to 4 GB</td><td>trying it, on a small computer</td></tr>
+              <tr><td><code>qwen3.5:9b</code></td><td>about 7 to 8 GB</td><td>better answers, needs more memory</td></tr>
+              <tr><td><code>qwen4:35b-a3b</code></td><td>37 GB</td><td>a large computer</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            We have not measured how long an answer takes. Without a graphics card it is much slower. A small model also
+            makes more mistakes.
+          </p>
+          <ol>
+            <li>
+              <p>Install Ollama from <a href="https://ollama.com/download">ollama.com/download</a>.</p>
+              <p><i>You should now see a version number after <code>ollama --version</code>.</i></p>
+            </li>
+            <li>
+              <p>Download a model:</p>
+<div class="code"><pre data-lang="sh">ollama pull qwen3.5:4b</pre></div>
+              <p><i>You should now see "success".</i></p>
+            </li>
+            <li>
+              <p>Add this to the settings file, opened as in <a href="#first-alert">step 4 of the first guide</a>.</p>
+<div class="code"><pre data-lang="yaml">models:
+  default:
+    provider: openai
+    url: http://127.0.0.1:11434/v1
+    model: qwen3.5:4b</pre></div>
+              <p>NixOS: add this inside <code>services.monaitoring.settings</code> instead:</p>
+<div class="code"><pre data-lang="nix">models.default = {
+  provider = "openai";
+  url = "http://127.0.0.1:11434/v1";
+  model = "qwen3.5:4b";
+};</pre></div>
+              <p><i>You should now see the lines in the file.</i></p>
+            </li>
+            <li>
+              <p>
+                Check it with the command of <a href="#first-alert-test">step 5 of the first guide</a>. It asks the AI
+                one tiny question and sends a test message again. NixOS: rebuild first, as there. The first answer can take up to two
+                minutes.
+              </p>
+              <p><i>You should now see <code>AI default (openai, qwen3.5:4b): ok</code> and <code>config ok</code>.</i></p>
+            </li>
+            <li>
+              <p>Restart as in <a href="#first-alert-restart">step 6 of the first guide</a>.</p>
+              <p><i>You should now see no error. Your next incident has a box "Diagnosis" with a cause.</i></p>
+            </li>
+          </ol>
+          <p>
+            If the box says "the evidence does not fit into the model", give the model more room. See
+            <a href="/docs/#troubleshooting">Troubleshooting</a>.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="raspberry-nas">Raspberry Pi and NAS</h2>
+          <h3>Raspberry Pi</h3>
+          <p>
+            Raspberry Pi OS is a kind of Debian Linux. Use the normal steps of the
+            <a href="/docs/#install-container">container</a> or the <a href="/docs/#install-systemd">systemd service</a>.
+            It must be the <b>64-bit</b> system.
+          </p>
+          <ol>
+            <li>
+              <p>Check your system:</p>
+<div class="code"><pre data-lang="sh">uname -m</pre></div>
+              <p><i>You should now see <code>aarch64</code>. If you see something with <code>armv</code>, install the 64-bit system first.</i></p>
+            </li>
+            <li>
+              <p>Follow <a href="/docs/#install">Install</a>.</p>
+              <p><i>You should now see the dashboard at <code>http://127.0.0.1:9130</code>.</i></p>
+            </li>
+          </ol>
+          <h3>Synology, Unraid and TrueNAS</h3>
+          <p>
+            <b>Nobody has tried monaitoring on these.</b> So there are no steps here. monaitoring needs
+            <b>systemd</b> to see failed services, and <b>journald</b>, its log, to see log errors. Without them these
+            checks cannot work. The container setup also expects both: it stops if the group
+            <code>systemd-journal</code> or the file <code>/etc/machine-id</code> is missing. Website, name, disk and
+            certificate checks do not need them.
+          </p>
+          <p>
+            If you try it, please <a href="https://github.com/kazyklas/monaitoring/issues">report what happened</a>, also
+            when it worked.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="update">Update</h2>
+          <p>
+            <b>Back up first, then update.</b> A new version may change the database. The database is the file with the
+            history. An older version cannot open a newer one.
+          </p>
+          <h3 id="update-nixos">NixOS</h3>
+          <ol>
+            <li>
+              <p><a href="#backup-nixos">Back up</a>.</p>
+              <p><i>You should now see "Saved the database".</i></p>
+            </li>
+            <li>
+              <p>In the folder of your <code>flake.nix</code>:</p>
+<div class="code"><pre id="nixos-update" data-lang="sh">sudo nix flake update monaitoring
+sudo nixos-rebuild switch</pre></div>
+              <p><i>You should now see the rebuild end without an error, and the dashboard again.</i></p>
+            </li>
+          </ol>
+          <h3 id="update-container">Container</h3>
+          <ol>
+            <li>
+              <p><a href="#backup-container">Back up</a>.</p>
+              <p><i>You should now see "Saved the database".</i></p>
+            </li>
+            <li>
+              <p>In the folder <code>monaitoring/packaging/container</code>. With Docker:</p>
+<div class="code"><pre id="container-docker-update" data-lang="sh">git pull
+sudo docker compose pull
+sudo docker compose up -d</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-update" data-lang="sh">git pull
+sudo podman compose pull
+sudo podman compose up -d --force-recreate</pre></div>
+              <p><i>You should now see the container start, and the dashboard again.</i></p>
+            </li>
+          </ol>
+          <p>
+            If <code>git pull</code> says your changes would be overwritten, you changed <code>compose.yaml</code>. Copy it
+            aside, run <code>git checkout compose.yaml</code>, pull, and add your lines again. Built the image yourself?
+            Then build it again in place of the line with <code>pull</code>. Coming from a <code>compose.yaml</code>
+            without a file <code>.env</code>? Do <a href="/docs/#install-container">step 3 of the install</a> once first.
+          </p>
+          <h3 id="update-systemd">systemd service</h3>
+          <ol>
+            <li>
+              <p><a href="#backup-systemd">Back up</a>.</p>
+              <p><i>You should now see "Saved the database".</i></p>
+            </li>
+            <li>
+              <p>Run the commands of <a href="/docs/#systemd-update">Update</a> in the install docs.</p>
+              <p><i>You should now see the new version number as the last line.</i></p>
+            </li>
+          </ol>
+          <h3 id="go-back">Go back to the old version</h3>
+          <p>You need the backup from before the update. The old version waits until you restore it.</p>
+          <ol>
+            <li>
+              <p>Install the old version again.</p>
+              <p>NixOS: <code>sudo nixos-rebuild switch --rollback</code>. Also put your old <code>flake.lock</code> back, or the next rebuild installs the new version again.</p>
+              <p>
+                Container: in <code>compose.yaml</code>, change <code>:latest</code> in the line <code>image:</code> to
+                the old version, for example <code>:0.2.0</code>. Then run <code>sudo docker compose up -d --force-recreate</code>.
+              </p>
+              <p>systemd service, with your old version number:</p>
+<div class="code"><pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring==0.2.0
+sudo systemctl restart monaitoring</pre></div>
+              <p>Extras are named as in <a href="/docs/#install-extras">Optional extras</a>. To update later, install again without <code>==0.2.0</code>.</p>
+              <p><i>You should now see the old version installed.</i></p>
+            </li>
+            <li>
+              <p><a href="#restore">Restore</a> the backup.</p>
+              <p><i>You should now see the dashboard with your history.</i></p>
+            </li>
+          </ol>
+        </section>
+
+        <section>
+          <h2 id="backup">Back up</h2>
+          <p>
+            A backup is one file. In it are the history, the mutes and the <b>keys</b>: the admin token and other
+            passwords of monaitoring. A Claude login that monaitoring keeps in its data folder is not in it. Keep the
+            file as safe as a password. The settings file is not in it, so the steps copy it too. Files with your own
+            secrets, such as the topic file, are not in it either. Do not copy the database file by hand: a copy of a
+            file in use can be broken. Running these lines again replaces the older backup.
+          </p>
+          <h3 id="backup-nixos">NixOS</h3>
+          <ol>
+            <li>
+<div class="code"><pre id="nixos-backup" data-lang="sh">(umask 077; sudo monaitoring backup - > ~/monaitoring-backup.new) &&
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz</pre></div>
+              <p><i>You should now see "Saved the database".</i></p>
+            </li>
+            <li>
+              <p>Keep your NixOS configuration too. It holds the settings.</p>
+              <p><i>You should now see two things to copy to another disk.</i></p>
+            </li>
+          </ol>
+          <h3 id="backup-container">Container</h3>
+          <ol>
+            <li>
+              <p>In the folder <code>monaitoring/packaging/container</code>. With Docker:</p>
+<div class="code"><pre id="container-docker-backup" data-lang="sh">(umask 077; sudo docker exec monaitoring monaitoring backup - > ~/monaitoring-backup.new) &amp;&amp;
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz
+(umask 077; sudo cat config/config.yaml > ~/monaitoring-config.yaml)</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-backup" data-lang="sh">(umask 077; sudo podman exec monaitoring monaitoring backup - > ~/monaitoring-backup.new) &amp;&amp;
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz
+(umask 077; sudo cat config/config.yaml > ~/monaitoring-config.yaml)</pre></div>
+              <p><i>You should now see "Saved the database", and two new files in your home folder.</i></p>
+            </li>
+            <li>
+              <p>Copy both files to another disk or computer.</p>
+              <p><i>You should now see them there.</i></p>
+            </li>
+          </ol>
+          <h3 id="backup-systemd">systemd service</h3>
+          <ol>
+            <li>
+<div class="code"><pre id="systemd-backup" data-lang="sh">(umask 077; sudo /usr/local/bin/monaitoring backup --config /etc/monaitoring/config.yaml - > ~/monaitoring-backup.new) &amp;&amp;
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz
+(umask 077; sudo cat /etc/monaitoring/config.yaml > ~/monaitoring-config.yaml)</pre></div>
+              <p><i>You should now see "Saved the database", and two new files in your home folder.</i></p>
+            </li>
+            <li>
+              <p>Copy both files to another disk or computer.</p>
+              <p><i>You should now see them there.</i></p>
+            </li>
+          </ol>
+          <h3 id="restore">Restore</h3>
+          <p>
+            A restore puts the saved history and keys back. monaitoring must be stopped for it. What was there before is
+            kept beside it, with <code>.before-restore</code> at the end of the name. A second restore replaces that copy.
+            Messages that were still waiting when you made the backup may be sent again.
+          </p>
+          <ol>
+            <li>
+              <p>Run the lines for your method. NixOS:</p>
+<div class="code"><pre id="nixos-restore" data-lang="sh">sudo systemctl stop monaitoring
+sudo monaitoring restore ~/monaitoring-backup.tar.gz
+sudo systemctl start monaitoring</pre></div>
+              <p>Container with Docker, in the folder <code>monaitoring/packaging/container</code>:</p>
+<div class="code"><pre id="container-docker-restore" data-lang="sh">sudo docker compose stop monaitoring
+sudo docker compose run --rm -T monaitoring restore - &lt; ~/monaitoring-backup.tar.gz
+sudo docker compose up -d</pre></div>
+              <p>Container with Podman:</p>
+<div class="code"><pre id="container-podman-restore" data-lang="sh">sudo podman compose stop monaitoring
+sudo podman compose run --rm -T monaitoring restore - &lt; ~/monaitoring-backup.tar.gz
+sudo podman compose up -d</pre></div>
+              <p>systemd service:</p>
+<div class="code"><pre id="systemd-restore" data-lang="sh">sudo systemctl stop monaitoring
+sudo /usr/local/bin/monaitoring restore --config /etc/monaitoring/config.yaml ~/monaitoring-backup.tar.gz
+sudo systemctl start monaitoring</pre></div>
+              <p><i>You should now see "Restored the database".</i></p>
+            </li>
+            <li>
+              <p>Open the dashboard.</p>
+              <p><i>You should now see the incidents of the time of the backup.</i></p>
+            </li>
+          </ol>
+        </section>
+
+        <section>
+          <h2 id="move">Move to another computer</h2>
+          <ol>
+            <li>
+              <p>On the old computer, <a href="#backup">back up</a>.</p>
+              <p><i>You should now see the two files.</i></p>
+            </li>
+            <li>
+              <p>
+                Stop the old one, so that you do not get every message twice. NixOS and systemd service:
+                <code>sudo systemctl stop monaitoring</code> (on NixOS, also remove it from the configuration). Container:
+                <code>sudo docker compose down</code>.
+              </p>
+              <p><i>You should now see the old dashboard no longer answer.</i></p>
+            </li>
+            <li>
+              <p>Copy the files to your home folder on the new computer, for example with a USB stick.</p>
+              <p><i>You should now see them there.</i></p>
+            </li>
+            <li>
+              <p><a href="/docs/#install">Install</a> monaitoring there, with the same install method if you can.</p>
+              <p><i>You should now see the new, empty dashboard.</i></p>
+            </li>
+            <li>
+              <p>Put your settings in place. systemd service:</p>
+<div class="code"><pre data-lang="sh">sudo install -m 640 -g monaitoring ~/monaitoring-config.yaml /etc/monaitoring/config.yaml</pre></div>
+              <p>Container, in <code>monaitoring/packaging/container</code>:</p>
+<div class="code"><pre data-lang="sh">sudo install -m 644 ~/monaitoring-config.yaml config/config.yaml</pre></div>
+              <p>NixOS: use your configuration. In all cases, also make your own secret files again.</p>
+              <p><i>You should now see your settings in the file.</i></p>
+            </li>
+            <li>
+              <p><a href="#restore">Restore</a> the backup.</p>
+              <p>
+                <i>You should now see your history, and your old admin token works. Problems of the old computer that are
+                still open do not exist here: press <b>Resolve</b>.</i>
+              </p>
+            </li>
+          </ol>
+          <p>
+            A login for Claude that you made by hand in the data folder is not in the backup: log in again. See
+            <a href="/docs/#claude-subscription">Claude subscription</a>.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="remove">Remove</h2>
+          <p>If you may want the history again, <a href="#backup">back up</a> first.</p>
+          <h3 id="remove-nixos">NixOS</h3>
+          <ol>
+            <li>
+              <p>Delete the <code>monaitoring</code> lines from your NixOS configuration. Then run <code>sudo nixos-rebuild switch</code>.</p>
+              <p><i>You should now see the dashboard no longer answer.</i></p>
+            </li>
+            <li>
+              <p>To delete the history and the keys too:</p>
+<div class="code"><pre id="nixos-remove-data" data-lang="sh">sudo rm -rf /var/lib/monaitoring /etc/monaitoring</pre></div>
+              <p><i>You should now see no error.</i></p>
+            </li>
+          </ol>
+          <h3 id="remove-container">Container</h3>
+          <ol>
+            <li>
+              <p>In <code>monaitoring/packaging/container</code>. This stops and removes the containers. The data stays. With Docker:</p>
+<div class="code"><pre id="container-docker-remove" data-lang="sh">sudo docker compose down</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-remove" data-lang="sh">sudo podman compose down</pre></div>
+              <p><i>You should now see the dashboard no longer answer.</i></p>
+            </li>
+            <li>
+              <p>To delete the data and the user too. With Docker:</p>
+<div class="code"><pre id="container-docker-remove-data" data-lang="sh">sudo docker compose down -v
+sudo userdel monaitoring-container</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-remove-data" data-lang="sh">sudo podman compose down -v
+sudo userdel monaitoring-container</pre></div>
+              <p>Then you may delete the image (<code>sudo docker image rm ghcr.io/kazyklas/monaitoring:latest</code>) and the folder <code>monaitoring</code>.</p>
+              <p><i>You should now see no error.</i></p>
+            </li>
+          </ol>
+          <h3 id="remove-systemd">systemd service</h3>
+          <ol>
+            <li>
+              <p>Run the commands of <a href="/docs/#systemd-remove">Remove</a> in the install docs.</p>
+              <p><i>You should now see the dashboard no longer answer.</i></p>
+            </li>
+          </ol>
+        </section>
+
+        <section>
+          <h2 id="web-server">Behind a web server</h2>
+          <p>
+            You can open the dashboard through your own web server, with a login. The steps for Caddy, nginx and Traefik
+            are in <a href="/docs/#proxy">Behind a reverse proxy</a>.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="watcher">Who watches the watcher?</h2>
+          <p>
+            If the computer is off, monaitoring cannot tell you. A <b>heartbeat</b> solves this. monaitoring calls an
+            outside service every minute. When the calls stop, that service writes to you. This guide uses
+            <a href="https://healthchecks.io">Healthchecks.io</a>, which has a free plan.
+          </p>
+          <ol>
+            <li>
+              <p>Make an account at <a href="https://healthchecks.io">healthchecks.io</a>.</p>
+              <p><i>You should now see a list with a first check.</i></p>
+            </li>
+            <li>
+              <p>Set its <b>Period</b> to 1 minute and its <b>Grace Time</b> to 5 minutes. Copy its ping address.</p>
+              <p><i>You should now have an address that starts with <code>https://hc-ping.com/</code>.</i></p>
+            </li>
+            <li>
+              <p>
+                Add this to the settings file, with your address. Keep it secret. On NixOS, put the address into a file, as for
+                the <a href="#first-alert">topic</a>, and write <code>heartbeat.url_file = "/path/of/that/file";</code>.
+              </p>
+<div class="code"><pre data-lang="yaml">heartbeat:
+  url: https://hc-ping.com/your-own-id</pre></div>
+              <p><i>You should now see the lines in the file.</i></p>
+            </li>
+            <li>
+              <p>Restart as in <a href="#first-alert-restart">step 6 of the first guide</a>.</p>
+              <p><i>You should now see the check turn green ("up") within about two minutes.</i></p>
+            </li>
+            <li>
+              <p>
+                Try it: stop monaitoring (<code>sudo systemctl stop monaitoring</code>, container:
+                <code>sudo docker compose stop monaitoring</code>). Wait 7 minutes. Then start it again, with
+                <code>start</code> in place of <code>stop</code>.
+              </p>
+              <p><i>You should now see a mail that the check is down, and later one that it is up.</i></p>
+            </li>
+          </ol>
+          <p>
+            monaitoring also stops the calls when it cannot send its messages. See
+            <a href="/docs/#digest">Digest and heartbeat</a>.
+          </p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/guides/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

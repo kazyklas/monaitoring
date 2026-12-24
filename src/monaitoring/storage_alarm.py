@@ -23,6 +23,7 @@ from typing import Protocol
 
 import httpx
 
+from .backup import FolderBusy, claim
 from .clients import new_client
 from .config import Config
 from .models import Severity, utcnow
@@ -310,7 +311,17 @@ def _try_open(path: Path, redact: Redactor) -> Store | _Problem:
     except OSError as exc:  # whatever it is, it is about the folder
         return _Problem(*_why_not_open(path, exc))
     try:
-        return _open(path, redact)
+        lock = claim(path.parent)  # before the database: it may finish a restore
+    except FolderBusy:
+        return _Problem(
+            f"{path.parent} is being restored. monaitoring starts when that is done.", busy=True
+        )
+    except OSError as exc:
+        return _Problem(*_why_not_open(path, exc))
+    try:
+        store = _open(path, redact)
+        store.folder_lock, lock = lock, None
+        return store
     except DatabaseVersionError as exc:
         return _Problem(*_why_not_open(path, exc))
     except OSError as exc:
@@ -323,6 +334,9 @@ def _try_open(path: Path, redact: Redactor) -> Store | _Problem:
         code = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
         busy = code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
         return _Problem(*_why_not_open(path, exc), busy=busy)
+    finally:
+        if lock is not None:
+            os.close(lock)
 
 
 async def open_store(

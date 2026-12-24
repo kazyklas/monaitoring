@@ -31,6 +31,8 @@ once per problem.
 - **Links** your NixOS configuration repository as context, and can open a pull request
   with a proposed fix for you to review (opt-in).
 - **Exports** Prometheus / OpenTelemetry metrics on `/metrics` (opt-in).
+- **Backs up** its history and keys into one file with `monaitoring backup`, also while it
+  runs.
 
 ## Quick start
 
@@ -105,6 +107,7 @@ Every key has a default. The annotated example is
 
 | Topic | Where |
 | --- | --- |
+| Guides: first alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
 | Install (NixOS, container, systemd, source) | [#install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install) |
 | Configuration reference | [#configuration](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#configuration) |
 | Detectors | [#detectors](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#detectors) |

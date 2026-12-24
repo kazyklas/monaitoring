@@ -1,4 +1,5 @@
-"""Command line: `monaitoring run|demo|check-config|health|report|gen-token` and `--version`."""
+"""Command line: `monaitoring run|demo|check-config|health|report|backup|restore|gen-token`
+and `--version`."""
 
 from __future__ import annotations
 
@@ -629,6 +630,49 @@ def _gen_token(args: argparse.Namespace) -> int:
     return 0
 
 
+def _data_folder(args: argparse.Namespace) -> Path:
+    """The data folder that `run` with the same --config and --state-dir would use."""
+    path = None if missing_image_config(args.config) else args.config
+    options = ServerOptions(state_dir=args.state_dir, fallback_state_dir=_own_folder(args.config))
+    with server_options(options):
+        return load_config_document(path)[0].server.state_dir
+
+
+def _backup_or_restore(args: argparse.Namespace) -> int:
+    from . import backup  # lazy: `report` must stay light
+
+    def stop(sig: int, frame: object) -> None:
+        raise KeyboardInterrupt  # so that unfinished files are removed
+
+    folder = _data_folder(args)
+    action = backup.backup if args.cmd == "backup" else backup.restore
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        said = action(folder, args.file)
+    except backup.BackupError as exc:
+        print(f"monaitoring: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    # With `backup -` the standard output is the backup itself.
+    print(said, file=sys.stderr if args.file == "-" else sys.stdout)
+    return 0
+
+
+def _add_backup_commands(sub: Any) -> None:
+    for name, what, stream in (
+        ("backup", "save the database and the key files into one file", "output"),
+        ("restore", "put a backup back; monaitoring must be stopped", "input"),
+    ):
+        command = sub.add_parser(name, help=what)
+        command.add_argument("file", help=f"the .tar.gz file, or - for standard {stream}")
+        command.add_argument("--config", type=Path, default=None, help="path to the YAML config")
+        command.add_argument(
+            "--state-dir", type=_folder, default=None, help="folder of the data (as for run)"
+        )
+        command.set_defaults(func=_backup_or_restore)
+
+
 def _port(text: str) -> int:
     if not (text.isascii() and text.isdigit() and 1 <= int(text) <= 65535):
         raise argparse.ArgumentTypeError(f"{text!r} is not a port; write a number from 1 to 65535")
@@ -708,6 +752,8 @@ def main(argv: list[str] | None = None) -> None:
     token = sub.add_parser("gen-token", help="print a random token for an app")
     token.add_argument("--topic", action="store_true", help="print a random ntfy.sh topic URL")
     token.set_defaults(func=_gen_token)
+
+    _add_backup_commands(sub)
 
     args = parser.parse_args(argv)
     if args.cmd is None:

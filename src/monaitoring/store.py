@@ -420,6 +420,7 @@ class Store:
         self.write_error_busy = False  # the last failure was only another program's lock
         self.recovered_at: datetime | None = None  # when saving last started to work again
         self._corrupt = False
+        self.folder_lock: int | None = None  # see backup.claim; held until close()
         self._next_test = 0.0  # monotonic; the next test write while all is well
         try:
             with self._lock:
@@ -467,6 +468,9 @@ class Store:
 
     def close(self) -> None:
         self._conn.close()
+        if self.folder_lock is not None:
+            os.close(self.folder_lock)
+            self.folder_lock = None
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:

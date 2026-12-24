@@ -145,6 +145,15 @@ pre {
   border-radius: 6px;
   white-space: nowrap;
 }
+/* A long command inside a sentence breaks; it would make the whole page wider than the screen. */
+@media (max-width: 1200px) {
+  :not(pre) > code {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+}
 
 .skip {
   position: absolute;
@@ -314,6 +323,22 @@ pre {
   }
   .gh-btn span {
     display: none;
+  }
+}
+/* The smallest phones, and pages that are zoomed in a lot. */
+@media (max-width: 360px) {
+  .site-header .wrap {
+    padding: 0 10px;
+  }
+  .site-header .bar {
+    gap: 8px;
+    padding: 0 8px;
+  }
+  .header-actions {
+    gap: 4px;
+  }
+  .header-actions .gh-btn {
+    padding: 0 9px;
   }
 }
 
@@ -699,6 +724,7 @@ section {
   font-size: 14px;
 }
 .diag-head {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -840,10 +866,15 @@ td code {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 6px 8px 6px 14px;
   border-bottom: 1px solid rgb(148 163 184 / 0.12);
   font: 12px var(--font-mono);
   color: #8592ad;
+}
+.code-head span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .code pre {
   margin: 0;
@@ -876,10 +907,28 @@ td code {
 .copy.done {
   color: var(--ok);
 }
+/* The button lies over the code, so it is solid (a long command would shine through it), and
+   the end of a long line can be scrolled out from under it. */
 .code .copy-float {
   position: absolute;
   top: 8px;
   right: 8px;
+  background: #1a2235;
+}
+.code pre:has(+ .copy-float) {
+  padding-right: 96px;
+}
+@media (max-width: 640px) {
+  /* A phone has no room beside a command: the button gets a row of its own. */
+  .code .copy-float {
+    position: static;
+    display: flex;
+    margin: 0 8px 8px auto;
+  }
+  .code pre:has(+ .copy-float) {
+    padding-right: 16px;
+    padding-bottom: 8px;
+  }
 }
 .tok-k {
   color: var(--tok-key);
@@ -1160,6 +1209,20 @@ td code {
 }
 .docs-content li {
   margin-bottom: 6px;
+}
+.docs-content figure {
+  margin: 0 0 1.4em;
+}
+.docs-content figure img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+}
+.docs-content figcaption {
+  color: var(--text-2);
+  font-size: 14px;
+  margin-top: 6px;
 }
 .anchor {
   color: var(--text-2);
