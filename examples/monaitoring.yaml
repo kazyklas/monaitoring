@@ -90,6 +90,7 @@
 #    url: http://127.0.0.1:11434/v1   # Ollama; llama-server is usually :8080/v1
 #    model: qwen4
 #    #context_tokens: 16384         # what the server reads at once; not set: it is asked
+#    #api: auto                      # auto, chat or responses (OpenAI's newest models need the last; auto finds out)
 #    #tools: auto                    # off for tier 1 (nixos_* only if it may open PRs)
 #    #fallbacks: []                  # more providers, tried in order if this one fails
 #    #daily_budget: 50              # runs a day it is asked by itself; 0: only on request

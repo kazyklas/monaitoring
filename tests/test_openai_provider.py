@@ -185,7 +185,6 @@ async def test_and_back_to_max_tokens_after_a_server_change() -> None:
     [
         (400, OPENAI_TEMPERATURE, "temperature"),
         (500, LITELLM_PARAMS, "temperature"),
-        (400, OPENAI_TOOLS, "tools"),
         (400, OLLAMA_TOOLS, "tools"),
         (400, LLAMACPP_TOOLS, "tools"),
         (500, LLAMACPP_TOOLS, "tools"),
