@@ -30,10 +30,10 @@ from pathlib import Path
 
 from .logsources import SHARED_UNITS, made_up
 from .store import Store, is_storage_error
+from .usage import CGROUP_ROOT, USER_MANAGER
 
 log = logging.getLogger(__name__)
 
-CGROUP_ROOT = Path("/sys/fs/cgroup")
 META_NAME = "listeners"  # in `meta`
 KEPT_ENTRIES = 500
 KEPT_FOR = timedelta(days=30)
@@ -55,7 +55,6 @@ _INET_DIAG_CGROUP_ID = 21
 _HEADER = struct.Struct("=IHHII")  # nlmsghdr
 _MESSAGE = 72  # inet_diag_msg
 _UNIT = re.compile(r"[A-Za-z0-9:_.\\@-]+\.service")
-_USER_MANAGER = re.compile(r"user@(\d{1,10})\.service")
 
 
 @dataclass(frozen=True)
@@ -180,10 +179,10 @@ def unit_of(folders: tuple[str, ...]) -> str:
             continue
         if len(name) > UNIT_CHARS or not _UNIT.fullmatch(name):
             return ""
-        if name in SHARED_UNITS or _USER_MANAGER.fullmatch(name):
+        if name in SHARED_UNITS or USER_MANAGER.fullmatch(name):
             return ""
         for outer in folders[:i]:
-            if owner := _USER_MANAGER.fullmatch(outer):
+            if owner := USER_MANAGER.fullmatch(outer):
                 # A user's unit, named as `logsources.py` names its log.
                 return "" if made_up(name) else f"{name} (user {owner[1]})"
         return name

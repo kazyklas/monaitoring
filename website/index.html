@@ -175,7 +175,7 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#shield" /></svg></span>
               <h3>Read-only, by design</h3>
               <p>
-                The model never gets a shell. Tier 2 gets read-only tools, and monaitoring checks every argument in code. Secrets
+                The model never gets a shell. Tier 2 gets ten read-only tools, such as who uses the memory and what fills a disk, and monaitoring checks every argument in code. Secrets
                 are redacted before anything is stored or sent.
               </p>
             </article>
@@ -183,7 +183,7 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#grid" /></svg></span>
               <h3>A live dashboard</h3>
               <p>
-                Services with 24 h uptime and a link to open each one, open incidents and vitals, updated live over SSE. Each incident shows the
+                Services with 24 h uptime and a link to open each one, open incidents and vitals, updated live over SSE, with the services that use most memory and processor. Each incident shows the
                 diagnosis first, then the evidence, tool calls, timeline and a follow-up chat. It also lists what is not watched, why, and what to do.
               </p>
             </article>
@@ -302,7 +302,7 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
             </div>
             <div class="step glass">
               <h3>Collect</h3>
-              <p>A fixed evidence bundle: site notes, signals, unit state, journal, probe history, network, resources and recent changes. Secrets are redacted.</p>
+              <p>A fixed evidence bundle: site notes, signals, unit state, journal, probe history, network, resources and which services use them, and recent changes. Secrets are redacted.</p>
             </div>
             <div class="step glass">
               <h3>Diagnose</h3>

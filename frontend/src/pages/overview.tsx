@@ -9,6 +9,7 @@ import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
 import { StatusMark } from "@/components/status";
+import { UsageList } from "@/components/usage";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ago, bytes, clock, duration, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
@@ -380,6 +381,9 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
             <Part>
               <SwapMeter vitals={vitals} />
               <PressureValuesRow pressure={vitals.pressure} />
+            </Part>
+            <Part>
+              <UsageList />
             </Part>
             {vitals.disks.map((d) => (
               <Meter

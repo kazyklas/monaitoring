@@ -31,6 +31,10 @@ services:
       - ./config:/config:ro                      # config.yaml, site-notes.md, themes/
       - monaitoring-data:/data                   # state: one SQLite file
       - proxy:/run/proxy:ro                      # the socket proxy's socket file
+      # The control groups of the computer, read-only: which service or container uses the
+      # memory and the processor, and which service listens on which port. Without this line
+      # monaitoring sees only its own group; everything else works.
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
       # The folders, not what is in them: they are there on every system, also where the log
       # is kept only in memory (no /var/log/journal). The file rights still protect the rest
       # of /var/log, and the package history (apt, dnf, pacman) comes with it. Not on openSUSE:

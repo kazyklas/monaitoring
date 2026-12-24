@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import os
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -32,6 +33,7 @@ import httpx
 from . import websites
 from .config import Config, ProbeConfig
 from .containers import ContainerClient, describe_container
+from .diskusage import DiskWalker
 from .fetch import fetch
 from .files import MAX_SITE_NOTES_BYTES, read_start
 from .host import (
@@ -46,11 +48,19 @@ from .host import (
 )
 from .logpatterns import pattern_of
 from .logsources import journal_matches
-from .models import Incident, one_line
+from .models import Incident, SignalRecord, SignalStatus, one_line
+from .oomkills import (
+    TABLE_GREP,
+    TABLE_HEADER_GREP,
+    Table,
+    describe_table,
+    parse_tables,
+)
 from .redact import Redactor, RedactorCache
 from .settle import describe as describe_host_event
 from .store import Store
 from .topology import Served, Topology
+from .usage import Entry, Usage, UsageReader, memory_line, value_line
 
 if TYPE_CHECKING:
     from .nixos_repo import NixosRepo
@@ -71,6 +81,14 @@ PAGE_DEADLINE_S = 10.0
 PAGES = 3
 SITES = 5
 NEIGHBOURS = 20
+MOST_MEMORY = 8  # services and containers in `resources`
+MOST_CPU = 5
+MOST_OTHER = 3  # swap and disk traffic
+SWAP_WORTH = 100 * 2**20
+TRAFFIC_WORTH = 2**20  # bytes per second
+DISK_LINES = 15
+DISKS_S = 11.0  # for all full disks of one incident
+MEMORY_HEADING = "what uses the memory (without file cache):"
 TOO_SLOW = "(not collected: it took too long)"
 NOTHING_ABOUT_IT = "(no line about it in that time)"
 _PROXY = "(the proxy: errors, and lines that name the website)"
@@ -303,7 +321,13 @@ class Collector:
         topology: Topology | None = None,
         http: httpx.AsyncClient | None = None,
         listeners: Callable[[], Awaitable[None]] | None = None,
+        usage: UsageReader | None = None,
+        disks: DiskWalker | None = None,
+        gpu: Callable[[], Awaitable[list[str]]] | None = None,
     ) -> None:
+        self.usage = usage
+        self.disks = disks
+        self.gpu = gpu
         self.topology = topology
         self.http = http
         self.listeners = listeners  # reads again what listens on which port
@@ -346,6 +370,16 @@ class Collector:
         probes = [s for k, s, _ in subjects if k.startswith("probe:")]
         containers = [s for k, s, _ in subjects if k.startswith("container:")]
         start = self._began(incident)
+        # What the kernel says was killed for memory: its state and log, like any other.
+        signals = self.store.signals_for(incident.id)
+        for signal in signals:
+            of = signal.details.get("of")
+            if signal.source == "oom" and isinstance(of, str):
+                found = containers if signal.details.get("of_kind") == "container" else units
+                if of not in found:
+                    found.append(of)
+        # Before the websites add the services behind them: those are not out of memory.
+        own = set(units) | set(containers)
         try:
             web = await self._websites(incident, subjects, units, containers)
         except Exception as exc:  # the rest of the evidence does not depend on it
@@ -369,7 +403,7 @@ class Collector:
             "probe_history": self._async(lambda: self._probe_history(probes, web.lines)),
             "containers": lambda: self._containers(containers, start, now, web),
             "network": self._async(lambda: f"{default_route()}\n{resolvers()}"),
-            "resources": self._resources,
+            "resources": lambda: self._resources(signals, own),
             "recent_changes": lambda: self._recent_changes(now),
             "history": self._async(lambda: self._history(incident)),
         }
@@ -799,8 +833,139 @@ class Collector:
             out.append("\n".join(lines))
         return "\n\n".join(out)
 
-    async def _resources(self) -> str:
-        return format_vitals(await self.vitals.read())
+    async def _resources(self, signals: list[SignalRecord], own: set[str]) -> str:
+        """The totals, then who uses them. What the incident is about comes early: what is
+        trimmed for a small model goes from the end."""
+        vitals = await self.vitals.read()
+        out = [format_vitals(vitals)]
+        for name, part in (
+            ("disks", functools.partial(self._full_disks, signals)),
+            ("usage", functools.partial(self._usage, signals, own)),
+            ("graphics card", functools.partial(self._graphics, bool(vitals.gpus))),
+        ):
+            try:
+                out += await part()
+            except Exception as exc:  # the totals are worth more than one list
+                log.warning("evidence about %s failed: %s", name, type(exc).__name__)
+                out.append(f"(could not collect {name}: {type(exc).__name__})")
+        return "\n".join(out)
+
+    async def _full_disks(self, signals: list[SignalRecord]) -> list[str]:
+        walker = self.disks
+        if walker is None:
+            return []
+        full = dict.fromkeys(
+            s.subject
+            for s in signals
+            # A disk that hangs has no percent: there is nothing to walk.
+            if s.source == "disk" and s.status == SignalStatus.FAILING and "percent" in s.details
+        )
+        out: list[str] = []
+        # Two watched folders on one disk are told once.
+        paths = {walker.root(p): p for p in full if p in walker.paths}
+        try:
+            async with asyncio.timeout(DISKS_S):
+                for path in paths.values():
+                    found = await walker.describe(path)
+                    out += [f"what takes the space on {path}:", *found[:DISK_LINES]]
+        except TimeoutError:
+            out.append(TOO_SLOW)
+        return out
+
+    async def _usage(self, signals: list[SignalRecord], own: set[str]) -> list[str]:
+        if self.usage is None:
+            return []
+        usage = await self.usage.read()
+        if not usage.entries:
+            return [f"which service uses what is not known. {usage.reason}"]
+        if self.containers is not None and self.containers.available and own:
+            # A container that a unit runs is in the group of that unit.
+            with contextlib.suppress(httpx.HTTPError, ValueError, TimeoutError):
+                found = await asyncio.wait_for(self.containers.ps(), 3)
+                own = own | {c.unit for c in found if c.name in own and c.unit}
+        return [
+            *self._memory_lines(usage, own),
+            *await self._kill_table(signals),
+            *self._other_lines(usage),
+        ]
+
+    @staticmethod
+    def _memory_lines(usage: Usage, own: set[str]) -> list[str]:
+        top = usage.top("memory", MOST_MEMORY)
+        out = [MEMORY_HEADING, *(f"  {memory_line(e)}" for e in top)]
+        rest: list[Entry] = [e for e in usage.entries if e.subject in own and e not in top]
+        if rest:
+            out.append("of this incident:")
+            out += [f"  {memory_line(e)}" for e in rest[:5]]
+        return out
+
+    @staticmethod
+    def _other_lines(usage: Usage) -> list[str]:
+        out: list[str] = []
+        lists = [("cpu", "most processor time (over 1 second):", MOST_CPU)]
+        if any((e.swap or 0) > SWAP_WORTH for e in usage.entries):
+            lists.append(("swap", "most swap:", MOST_OTHER))
+        if any((e.read_bps or 0) + (e.write_bps or 0) > TRAFFIC_WORTH for e in usage.entries):
+            lists.append(("io", "most disk traffic (over 1 second):", MOST_OTHER))
+        for by, head, limit in lists:
+            if top := usage.top(by, limit):
+                out += [head, *(f"  {value_line(e, by, usage.processors)}" for e in top)]
+        return out
+
+    async def _graphics(self, answers: bool) -> list[str]:
+        if self.gpu is None or not answers or not (lines := await self.gpu()):
+            return []
+        return ["memory of the graphics card:", *(f"  {line}" for line in lines)]
+
+    async def _kill_table(self, signals: list[SignalRecord]) -> list[str]:
+        """The kernel's table of processes before its newest kill, added up by program."""
+        # Only kills by the kernel have the time of their line.
+        kills = [s for s in signals if s.source == "oom" and "killed_at" in s.details]
+        if not kills or not self.journal.available:
+            return []
+        try:
+            when = datetime.fromisoformat(str(kills[-1].details["killed_at"]))
+        except (KeyError, ValueError):
+            return []
+        window = (when - timedelta(minutes=1), when + timedelta(seconds=5))
+        try:
+            tables = await self._tables(TABLE_GREP, window)
+            if tables and tables[-1].cut:  # too many processes for one read
+                header = await self.journal.entries(
+                    grep=TABLE_HEADER_GREP,
+                    matches=("_TRANSPORT=kernel",),
+                    lines=1,
+                    since=window[0],
+                    until=window[1],
+                )
+                tables = await self._tables(
+                    TABLE_GREP, window, header[-1]["message"] if header else ""
+                )
+        except JournalError:
+            return ["(the kernel's list of processes could not be read)"]
+        if not tables:
+            return []
+        mine = [t for t in tables if t.killed == kills[-1].subject]
+        table = (mine or tables)[-1]
+        cut = ", only a part of it was read" if table.cut else ""
+        page = os.sysconf("SC_PAGE_SIZE")
+        return [
+            f"programs when the kernel killed (memory they held, shared memory counted each "
+            f"time{cut}):",
+            *(f"  {line}" for line in describe_table(table, page)),
+        ]
+
+    async def _tables(
+        self, grep: str, window: tuple[datetime, datetime], header: str = ""
+    ) -> list[Table]:
+        entries = await self.journal.entries(
+            grep=grep,
+            matches=("_TRANSPORT=kernel",),
+            lines=5000,
+            since=window[0],
+            until=window[1],
+        )
+        return parse_tables([e["message"] for e in entries], header)
 
     async def _recent_changes(self, now: datetime) -> str:
         found = await recent_changes(now - timedelta(hours=24), self.nix_profiles)
@@ -887,6 +1052,27 @@ _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
         0.15,
     ),
 )
+# An incident about memory, swap, pressure or a disk: who uses them is worth more than the
+# log of the computer.
+_SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
+    (("signals", "unit_state"), 0.15),
+    (("resources",), 0.35),
+    (("unit_logs",), 0.25),
+    (("containers",), 0.10),
+    (("host_errors",), 0.05),
+    (
+        (
+            "nixos_config",
+            "dependencies",
+            "probe_history",
+            "recent_changes",
+            "network",
+            "history",
+        ),
+        0.10,
+    ),
+)
+_ABOUT_RESOURCES = re.compile(r"(?m)^\d{4}-\S+ (?:memory|oom|disk|pressure):")
 _LOG_PARTS = ("unit_logs", "host_errors", "containers")
 _NEWEST_LAST = ("signals", "recent_changes")  # trimmed from the start, not from the end
 _MIN_PART = 80  # less room than this says nothing
@@ -1180,11 +1366,12 @@ def fit(parts: dict[str, str], limit: int) -> Fitted:
 
     given: dict[str, int] = {}
     room = limit
+    shares = _SHARES_RESOURCES if _ABOUT_RESOURCES.search(full.get("signals", "")) else _SHARES
     if notes := full.get("site_notes"):
         given["site_notes"] = max(0, min(len(notes), room // 4 - _wrapper("site_notes")))
         room -= given["site_notes"] + _wrapper("site_notes")
-    listed = [n for names, _ in _SHARES for n in names]
-    groups = [*_SHARES, (tuple(n for n in full if n not in listed and n != "site_notes"), 0.0)]
+    listed = [n for names, _ in shares for n in names]
+    groups = [*shares, (tuple(n for n in full if n not in listed and n != "site_notes"), 0.0)]
     present = [n for names, _ in groups for n in names if n in full]
     room -= sum(map(_wrapper, present))
     text_room = max(0, room)

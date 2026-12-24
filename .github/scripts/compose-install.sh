@@ -234,6 +234,31 @@ sudo systemctl start --no-block "$unit"
 wait_for "an incident for the failed unit" says /api/incidents "$unit"
 wait_for "the log of the unit on its page" says "/api/services/$unit" monaitoring-ci-unit-marker
 
+# The control groups of the computer are mounted into the container (compose.yaml), so it can
+# tell what each service and container uses, not only itself.
+wait_for "what the containers use" says /api/usage '"name":"container monaitoring"'
+wait_for "what the services use" says /api/usage '.service","kind":"service"'
+
+step="what takes the space, seen from inside the container"
+sudo "$engine" exec -i monaitoring python3 - <<'PY' | tee "$work/space"
+import asyncio
+
+from monaitoring.config import parse_config
+from monaitoring.containers import ContainerClient
+from monaitoring.diskusage import DiskWalker
+
+
+async def main() -> None:
+    client = ContainerClient(parse_config({}).detectors.containers.sockets)
+    for path in ("/", "/data"):
+        print("\n".join(await DiskWalker([path], client).describe(path)))
+
+
+asyncio.run(main())
+PY
+[ "$(grep -ciE "^$engine: images ([1-9][0-9.]*|0\.[1-9]) [MG]iB" "$work/space")" = 2 ] ||
+  die "no line about the images of $engine for both paths"
+
 log_line monaitoring-ci-log-kept
 
 # The backup while it runs, then a restore into a new, empty volume, as after a move (#114):

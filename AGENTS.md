@@ -60,7 +60,8 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/settle.py` | Settle periods: boot and NixOS rebuild watchers (pluggable `HostWatcher`), the quiet window the engine asks about, incident attribution. Tests in `tests/test_settle.py`; they point the watchers at temp dirs (the `conftest.py` autouse fixture keeps the real `/proc` and `/run/current-system` out of every other test). |
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
 | `src/monaitoring/logsources.py`, `logpatterns.py` | For the journal detector: the name of what wrote a log line, and which lines count as the same kind of line. |
-| `src/monaitoring/memstat.py`, `memusers.py`, `oomkills.py` | Memory facts without root: swap and pressure (PSI) from `/proc`, the biggest users from cgroup v2, and kills by `systemd-oomd` and `earlyoom` in the journal. Every reader takes the folder as an argument, so tests use a fake `/proc`. |
+| `src/monaitoring/memstat.py`, `memusers.py`, `oomkills.py` | Memory facts without root: swap and pressure (PSI) from `/proc`, the biggest users as words for a message, and the lines about kills in the journal (with the kernel's `oom-kill:` line and table of processes). Every reader takes the folder as an argument, so tests use a fake `/proc`. |
+| `src/monaitoring/usage.py`, `diskusage.py` | Who uses memory, processor and disk (one walk of `/sys/fs/cgroup`, read only on demand, never a process's command line), and what takes the space on a watched disk. Tests in `tests/test_usage*.py` and `tests/test_diskusage.py`. |
 | `src/monaitoring/notifiers/` | `__init__.py`: message rendering, ntfy/Gotify/Apprise/webhook, `build_notifiers`, the delivery outbox. `base.py`: `Message`, the `Notifier` protocol, `NotifierError`, error scrubbing, per-incident keys. `oncall.py`: PagerDuty, incident.io, JSM, Splunk On-Call (`pages = True`). `chat.py`: Slack, Discord, Teams, Telegram, Pushover, Matrix. `smtp.py`: email. `channel.py`: the rest of a failing channel and the limit around a send. `thread.py`: the one thread of a blocking sender. |
 | `src/monaitoring/notifier_ids.py` | Notifier names, the keyed fingerprint of an entry, and matching the entries of the last run to the config, so that stored messages follow their notifier (`Store.sync_notifiers`). |
 | `src/monaitoring/evidence.py`, `diagnosis.py`, `providers.py`, `context_window.py`, `model_errors.py`, `tools.py`, `reach.py` | AI diagnosis: evidence bundle and what of it fits a model, quote check, model providers and their context window, read-only tools and what `http_check` and `dns_check` may reach. |
@@ -472,7 +473,7 @@ Observed in the code; follow them.
   in a row", "90 s").
 - The website docs are the reference. They, the README summary and the design doc must
   agree with each other and with the code. When a number or a name changes, search for it
-  everywhere (for the tool count: `grep -rn "eight" README.md website/ docs/`; the
+  everywhere (for the tool count: `grep -rn "ten tools" README.md website/ docs/`; the
   `nixos_*` tools are counted separately, as "three more" plus `nixos_propose_fix`).
 
 ### Git

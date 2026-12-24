@@ -29,6 +29,7 @@ from .config import ServerConfig
 from .containers import ContainerClient, describe_container
 from .detectors.dns import SystemResolver, make_resolver
 from .detectors.systemd import SystemdUnavailable
+from .diskusage import DiskWalker
 from .evidence import fold_repeats, format_vitals, newest
 from .fetch import INCOMPLETE, fetch
 from .host import (
@@ -41,6 +42,7 @@ from .host import (
 )
 from .models import utcnow
 from .reach import Given, Machine, Problem, Refused, http_address, name_key
+from .usage import UsageReader, value_line
 
 if TYPE_CHECKING:
     from .nixos_repo import NixosRepo
@@ -147,7 +149,21 @@ SPECS: tuple[ToolSpec, ...] = (
         "Current CPU, load, memory, disk and GPU usage.",
         _schema({}),
     ),
+    ToolSpec(
+        "top_usage",
+        "The 15 services and containers that use most: memory (without file cache), cpu, io "
+        "(disk traffic) or swap.",
+        _schema({"by": {"type": "string", "enum": ["memory", "cpu", "io", "swap"]}}),
+    ),
+    ToolSpec(
+        "disk_usage",
+        "The biggest folders of a watched disk, at most two levels deep, and what images, "
+        "containers, the system log and old NixOS generations take. path is a disk exactly "
+        "as resource_snapshot writes it. Takes up to 10 s.",
+        _schema({"path": {"type": "string", "description": "e.g. /"}}, ["path"]),
+    ),
 )
+TOP = 15
 # The NixOS configuration repository (nixos: in the config), when one is linked.
 NIXOS_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
@@ -338,7 +354,11 @@ class ToolBox:
         addresses: Callable[[], list[str]] = list,  # this machine's, without loopback
         problem: Callable[[int], Problem] | None = None,
         known_names: Callable[[], Iterable[str]] = tuple,  # besides the probes' hosts
+        usage: UsageReader | None = None,
+        disks: DiskWalker | None = None,
     ) -> None:
+        self.usage = usage
+        self.disks = disks
         self.nixos = nixos
         self.http_mode = http_mode
         self.server = server or ServerConfig()
@@ -371,6 +391,10 @@ class ToolBox:
             out = [s for s in out if s.name not in {"unit_logs", "search_logs"}]
         if self.units is None or not getattr(self.units, "expected", True):
             out = [s for s in out if s.name != "unit_status"]
+        if self.usage is None:
+            out = [s for s in out if s.name != "top_usage"]
+        if self.disks is None:
+            out = [s for s in out if s.name != "disk_usage"]
         if self.nixos is not None:
             out += NIXOS_SPECS
             if write and self.nixos.cfg.pr_enabled:
@@ -579,6 +603,29 @@ class ToolBox:
 
     async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:
         return format_vitals(await self.vitals.read())
+
+    async def _t_top_usage(self, args: dict[str, Any]) -> str:
+        by = str(args.get("by") or "memory")
+        if by not in ("memory", "cpu", "io", "swap"):
+            raise ToolError("by must be memory, cpu, io or swap")
+        assert self.usage is not None
+        usage = await self.usage.read()
+        if not usage.entries:
+            return usage.reason
+        lines = [value_line(e, by, usage.processors) for e in usage.top(by, TOP)]
+        if by == "io" and all(e.read_bps is None for e in usage.entries):
+            return "the system does not count disk traffic per service"
+        if usage.cut:
+            lines.append("(there are too many groups: not all were looked at)")
+        return "\n".join(lines) or f"no service or container uses any {by} right now"
+
+    async def _t_disk_usage(self, args: dict[str, Any]) -> str:
+        path = str(args.get("path") or "")
+        assert self.disks is not None
+        if path not in self.disks.paths:
+            allowed = ", ".join(self.disks.paths)
+            raise ToolError(f"path must be one of the watched disks: {allowed}")
+        return "\n".join(await self.disks.describe(path))
 
     async def _t_nixos_list_files(self, args: dict[str, Any]) -> str:
         assert self.nixos is not None

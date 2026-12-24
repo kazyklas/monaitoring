@@ -1,0 +1,619 @@
+"""What takes the space on a watched disk: the biggest folders, at most two levels below it.
+
+The walk stays on one disk, follows no symbolic link, opens folders and never a file, and
+counts the space that is really taken. It runs in a daemon thread of its own with the lowest
+priority, as in `disks.py`: a network drive whose server is gone blocks in the kernel for
+hours, and nothing else may wait for it. After ten seconds the walk stops and what it has
+counted until then is "at least".
+
+What stands next to it is what is in use on the whole disk: without root, inside a container
+or with deleted files that are still open the walk sees only a part, and has to say so.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import heapq
+import logging
+import os
+import re
+import shlex
+import shutil
+import stat
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import httpx
+
+from .containers import ContainerClient
+from .host import NIX_PROFILES, in_image, nixos_generations
+from .journaloutput import run_bounded
+from .usage import in_thread, size
+
+log = logging.getLogger(__name__)
+
+WALK_S = 10.0
+GOOD_FOR_S = 300.0
+EXTRAS_S = 10.0  # for what is read without a walk
+TOP = 20  # folders in the answer
+NAMED = 5  # folders that could not be read, or were not finished, by name
+TURN = 50  # folders of one top folder, then comes the next
+MAX_LINKS = 100_000  # files with several names that are remembered
+MAX_FOLDERS = 100_000  # that are counted by name, and that wait to be looked at
+ENGINE_DIRS = {"Docker": "/var/lib/docker", "Podman": "/var/lib/containers"}
+JOURNAL_DIRS = ("/var/log/journal", "/run/log/journal")
+MOUNTINFO = "/proc/self/mountinfo"
+SUBVOLUME_INODE = 256  # of the top folder of every subvolume and snapshot of Btrfs
+_PARTIAL = ("insufficient permissions", "not seeing messages")
+_TAKE_UP = re.compile(r"take up ([0-9.]+[BKMGTPE]?) ")
+_VOLUME = re.compile(r"/volumes/[^/]+/_data$")  # where Docker and Podman keep a volume
+
+
+@dataclass
+class Walk:
+    """What one walk has counted. The thread writes, the loop reads under `lock`: nothing
+    slow happens while it is held."""
+
+    path: str
+    sizes: dict[tuple[str, ...], int] = field(default_factory=dict)  # of level 1 and 2
+    total: int = 0
+    used: int = 0  # on the whole disk, as the system counts it
+    unreadable: int = 0
+    unreadable_names: list[str] = field(default_factory=list)
+    elsewhere: list[str] = field(default_factory=list)  # other disks, not counted
+    snapshots: int = 0  # of Btrfs, not counted
+    snapshot_names: list[str] = field(default_factory=list)
+    unfinished: list[str] = field(default_factory=list)  # folders at the first level
+    stopped: str = ""  # why it is not all
+    failed: str = ""  # the disk itself could not be read
+    done: bool = False
+    deadline: float = 0.0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def copy(self) -> Walk:
+        with self.lock:
+            return replace(
+                self,
+                sizes=dict(self.sizes),
+                unreadable_names=list(self.unreadable_names),
+                elsewhere=list(self.elsewhere),
+                snapshot_names=list(self.snapshot_names),
+                lock=threading.Lock(),
+            )
+
+
+# -- what is mounted where --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Mount:
+    point: str
+    device: str
+    root: str  # the folder of the file system that is shown there
+    kind: str  # "ext4", "btrfs", "overlay" ...
+    source: str
+
+
+def _mounts(mountinfo: str) -> dict[str, Mount]:
+    """By mount point. Where several are on top of each other the last one is what is seen."""
+    mounts: dict[str, Mount] = {}
+    try:
+        with open(mountinfo, encoding="utf-8", errors="surrogateescape") as f:
+            for line in f:
+                before, _, after = line.rstrip("\n").partition(" - ")
+                parts, more = before.split(" "), after.split(" ")
+                if len(parts) > 4:
+                    root, point = (
+                        re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), p) for p in parts[3:5]
+                    )
+                    source = more[1] if len(more) > 1 else ""
+                    mounts[point] = Mount(point, parts[2], root, more[0], source)
+    except OSError:
+        return {}
+    return mounts
+
+
+def _within(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def _above(path: str, mounts: dict[str, Mount]) -> list[Mount]:
+    """The mounts that a path is on, the nearest first."""
+    found = [m for m in mounts.values() if _within(path, m.point)]
+    return sorted(found, key=lambda m: len(m.point), reverse=True)
+
+
+def disk_root(path: str, mountinfo: str = MOUNTINFO) -> str:
+    """Where the file system of a watched path is mounted: the walk starts there, as a watched
+    folder alone does not say what fills its disk. Read from the list of mounts: asking the
+    disk itself could hang."""
+    above = _above(os.path.abspath(path), _mounts(mountinfo))
+    if not above:
+        return path
+    root = above[0]
+    for mount in above[1:]:
+        # A service's own mounts of a part of the same disk do not count.
+        if mount.device != root.device:
+            break
+        root = mount
+    return root.point
+
+
+def holds_containers(path: str, mountinfo: str = MOUNTINFO) -> bool:
+    """Asked inside a container, where the folder of Docker or Podman cannot be seen: whether it
+    is on the disk of `path`. The container's own files and the volumes are in that folder."""
+    mounts = _mounts(mountinfo)
+    above = _above(os.path.abspath(path), mounts)
+    if not above:
+        return False
+    if above[0].kind == "overlay":
+        return True
+    return any(m.device == above[0].device and _VOLUME.search(m.root) for m in mounts.values())
+
+
+@dataclass
+class _Below:
+    """The mount points below the start of a walk. They are known before it starts: a dead
+    network drive would hold it if it were asked."""
+
+    elsewhere: dict[str, bool] = field(default_factory=dict)  # -> whether it is worth a word
+    again: set[str] = field(default_factory=set)  # folders that are counted in another place
+    more: set[str] = field(default_factory=set)  # other parts of this disk: subvolumes
+    btrfs: bool = False
+
+
+def _below(path: str, mountinfo: str) -> _Below:
+    out = _Below()
+    mounts = _mounts(mountinfo)
+    start = os.path.abspath(path)
+    above = _above(start, mounts)
+    if not above:
+        return out
+    top = above[0]
+    out.btrfs = top.kind == "btrfs"
+    shown = [top]
+    below = [m for m in mounts.values() if m.point != start and _within(m.point, start)]
+    for mount in sorted(below, key=lambda m: (len(m.root), m.point)):
+        if mount.device != top.device:
+            # /proc, a tmpfs or a snap package take nothing of a disk.
+            out.elsewhere[mount.point] = "/" in mount.source and mount.kind != "squashfs"
+            continue
+        places = [
+            os.path.normpath(os.path.join(s.point, os.path.relpath(mount.root, s.root)))
+            for s in shown
+            if _within(mount.root, s.root)
+        ]
+        if mount.point in places:
+            continue  # the same folder in its own place, such as a read-only /nix/store
+        if any(_within(place, start) for place in places):
+            out.again.add(mount.point)
+        else:
+            out.more.add(mount.point)
+            shown.append(mount)
+    return out
+
+
+# -- the walk (in a thread of its own) ----------------------------------------------------------
+
+
+class _TimeIsUp(Exception):
+    pass
+
+
+Folder = tuple[str, tuple[str, ...], int]  # its path, its first two names, its device
+
+
+def walk_folders(
+    state: Walk, clock: Callable[[], float] = time.monotonic, mountinfo: str = MOUNTINFO
+) -> None:
+    """Fill `state`. Stops at `state.deadline`."""
+    try:
+        _Walker(state, clock, mountinfo).run()
+    except Exception:
+        state.stopped = "it failed; the log of monaitoring says why"
+        raise
+    finally:
+        state.done = True
+
+
+class _Walker:
+    def __init__(self, state: Walk, clock: Callable[[], float], mountinfo: str) -> None:
+        self.state = state
+        self.clock = clock
+        self.below = _below(state.path, mountinfo)
+        self.linked: set[tuple[int, int]] = set()
+        # One pile for each folder at the first level, looked at in turns. On a slow drive the
+        # time is over long before the end, and then each of them has had its share.
+        self.piles: deque[list[Folder]] = deque()
+        self.waiting = 0
+        self.unfinished: set[str] = set()
+
+    def run(self) -> None:
+        state = self.state
+        try:
+            device = os.stat(state.path).st_dev
+            space = os.statvfs(state.path)
+        except OSError as exc:
+            state.failed = exc.strerror or type(exc).__name__
+            return
+        state.used = (space.f_blocks - space.f_bfree) * space.f_frsize
+        self._push([], (state.path, (), device))
+        now: tuple[str, ...] = ()
+        try:
+            while self.piles:
+                pile = self.piles[0]
+                for _ in range(TURN):
+                    if not pile:
+                        break
+                    folder, now, device = pile.pop()
+                    self.waiting -= 1
+                    self._on_time()
+                    self._look(folder, now, device, pile)
+                self.piles.rotate(-1)
+                if not pile:
+                    self.piles.pop()
+        except _TimeIsUp:
+            state.stopped = f"stopped after {WALK_S:g} s"
+            self.unfinished.update(now[:1], *(names[:1] for p in self.piles for _, names, _ in p))
+        state.unfinished = sorted(self.unfinished)
+
+    def _on_time(self) -> None:
+        if self.clock() > self.state.deadline:
+            raise _TimeIsUp
+
+    def _push(self, pile: list[Folder], folder: Folder) -> None:
+        if self.waiting >= MAX_FOLDERS:
+            self.state.stopped = "there are too many folders"
+            self.unfinished.update(folder[1][:1])
+            return
+        self.waiting += 1
+        if len(folder[1]) < 2:  # the start, and each folder right below it
+            self.piles.append([folder])
+        else:
+            pile.append(folder)
+
+    def _look(self, folder: str, above: tuple[str, ...], device: int, pile: list[Folder]) -> None:
+        flags = os.O_RDONLY | os.O_DIRECTORY | (os.O_NOFOLLOW if above else 0)
+        try:
+            fd = os.open(folder, flags)
+        except FileNotFoundError:
+            return  # removed since it was listed
+        except OSError:
+            self._unreadable(folder)
+            return
+        try:
+            if os.fstat(fd).st_dev != device:  # mounted since it was listed
+                self._name(self.state.elsewhere, folder)
+                return
+            with os.scandir(fd) as entries:
+                for number, entry in enumerate(entries):
+                    if number % 200 == 199:
+                        self._on_time()
+                    self._count(os.path.join(folder, entry.name), entry, above, device, pile)
+        except OSError:
+            self._unreadable(folder)
+        finally:
+            os.close(fd)
+
+    def _count(
+        self,
+        path: str,
+        entry: os.DirEntry[str],
+        above: tuple[str, ...],
+        device: int,
+        pile: list[Folder],
+    ) -> None:
+        if path in self.below.again:
+            return
+        if (worth_a_word := self.below.elsewhere.get(path)) is not None:
+            if worth_a_word:
+                self._name(self.state.elsewhere, path)
+            return
+        try:
+            found = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        except OSError:
+            self._unreadable(path)
+            return
+        is_dir = stat.S_ISDIR(found.st_mode)
+        if found.st_dev != device and path not in self.below.more:
+            if is_dir and self.below.btrfs and found.st_ino == SUBVOLUME_INODE:
+                self.state.snapshots += 1
+                self._name(self.state.snapshot_names, path)
+            elif is_dir:
+                self._name(self.state.elsewhere, path)
+            return
+        if not is_dir and found.st_nlink > 1:
+            file = found.st_dev, found.st_ino
+            if file in self.linked:
+                return
+            if len(self.linked) < MAX_LINKS:
+                self.linked.add(file)
+        names = (*above, entry.name) if is_dir else above
+        self._add(names, found.st_blocks * 512)
+        if is_dir:
+            self._push(pile, (path, names[:2], found.st_dev))
+
+    def _add(self, names: tuple[str, ...], amount: int) -> None:
+        state = self.state
+        with state.lock:
+            state.total += amount
+            for depth in range(1, min(2, len(names)) + 1):
+                key = names[:depth]
+                if key in state.sizes or len(state.sizes) < MAX_FOLDERS:
+                    state.sizes[key] = state.sizes.get(key, 0) + amount
+
+    def _unreadable(self, folder: str) -> None:
+        self.state.unreadable += 1
+        self._name(self.state.unreadable_names, folder)
+
+    def _name(self, names: list[str], folder: str) -> None:
+        with self.state.lock:
+            if len(names) < NAMED:
+                names.append(folder)
+
+
+# -- the answer -----------------------------------------------------------------------------------
+
+
+def _printable(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _some(names: list[str], count: int) -> str:
+    shown = ", ".join(map(_printable, names))
+    return shown + (f" and {count - len(names)} more" if count > len(names) else "")
+
+
+def describe_walk(state: Walk, extras: list[str]) -> list[str]:
+    """Lines, the most telling first: a reader that takes only the start loses the least."""
+    path = _printable(state.path)
+    if state.failed:
+        return [f"disk {path} could not be read: {state.failed}. Check that it is mounted."]
+    partial = bool(state.stopped) or not state.done
+    least = "at least " if partial else ""
+    notes = []
+    if partial:
+        notes.append(state.stopped or "no answer yet: is the disk still there?")
+    if state.unreadable:
+        notes.append(f"{state.unreadable} folders could not be read")
+    head = f"disk {path}: {least}{size(state.total)} counted"
+    if state.used:
+        head += f", {size(state.used)} in use"
+    out = [head + (f" ({'; '.join(notes)})" if notes else "")]
+    if in_image():
+        out.append(
+            "monaitoring runs in a container: of this disk it sees only what is mounted into it"
+        )
+    elif not partial and not state.unreadable and _much_is_missing(state):
+        out.append(
+            "the rest can be deleted files that a program still has open (sudo lsof +L1 lists "
+            "them) or snapshots"
+        )
+    if state.unfinished:
+        folders = [os.path.join(state.path, name) for name in state.unfinished]
+        out.append(f"not finished: {_some(folders[:NAMED], len(folders))}")
+    out += extras
+    out.append("biggest folders (each with everything in it):")
+    biggest = heapq.nsmallest(TOP, state.sizes.items(), key=lambda item: (-item[1], item[0]))
+    for parts, bytes_ in biggest:
+        folder = _printable(os.path.join(state.path, *parts))
+        whole = state.unfinished and parts[0] not in state.unfinished
+        out.append(f"  {folder}: {'' if whole else least}{size(bytes_)}")
+    if not biggest:
+        out.append("  (none counted)")
+    if state.elsewhere:
+        out.append(f"not counted, another disk: {_some(state.elsewhere, 0)}")
+    if state.snapshots:
+        names = _some(state.snapshot_names, state.snapshots)
+        out.append(f"not counted, snapshots or subvolumes of Btrfs: {names}")
+    if state.unreadable:
+        names = _some(state.unreadable_names, 0)
+        out.append(f"could not be read (without root that is normal), for example: {names}")
+    if partial or state.unreadable:
+        out.append(
+            f"to see all, run: sudo du -xh --max-depth=2 {shlex.quote(path)} | sort -h | tail"
+        )
+    return out
+
+
+def _much_is_missing(state: Walk) -> bool:
+    return state.used - state.total > max(2**30, state.used // 10)
+
+
+class DiskWalker:
+    """One walk at a time in the whole program; an answer is good for five minutes."""
+
+    def __init__(
+        self,
+        paths: list[str],
+        containers: ContainerClient | None = None,
+        *,
+        nix_profiles: Path = NIX_PROFILES,
+        journalctl: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        walk: Callable[[Walk], None] = walk_folders,
+        root: Callable[[str], str] = disk_root,
+    ) -> None:
+        self.root = root
+        self.paths = paths
+        self.containers = containers
+        self.nix_profiles = nix_profiles
+        self.journalctl = journalctl or shutil.which("journalctl")
+        self.clock = clock
+        self.walk = walk
+        self._done: dict[str, tuple[float, list[str]]] = {}  # path -> (when, the answer)
+        self._walks: dict[str, tuple[Walk, asyncio.Future[None]]] = {}  # that run or hang
+
+    async def describe(self, path: str) -> list[str]:
+        """The answer about one of `paths`, within about ten seconds."""
+        if path not in self.paths:
+            raise ValueError(path)
+        root = self.root(path)
+        head = [] if root == path else [f"{path} is on the disk mounted at {root}:"]
+        return head + await self._describe(root)
+
+    async def _describe(self, path: str) -> list[str]:
+        if (known := self._done.get(path)) and self.clock() - known[0] < GOOD_FOR_S:
+            return known[1]
+        running = self._walks.get(path)
+        if running is None or running[1].done():
+            busy = [
+                s.path
+                for s, call in self._walks.values()
+                # One that is long past its time hangs in the kernel: it walks no more.
+                if not call.done() and self.clock() <= s.deadline + 1
+            ]
+            if busy:
+                return [f"another disk ({busy[0]}) is being looked at; ask again in a moment."]
+            running = self._start(path)
+        state, call = running
+        extras = asyncio.create_task(self._extras(path))
+        try:
+            await asyncio.wait({call}, timeout=max(0.0, state.deadline + 0.5 - self.clock()))
+            found = state.copy()
+            added = await extras
+        finally:
+            extras.cancel()
+        lines = describe_walk(found, added)
+        if found.done:  # a walk that hangs is not an answer to keep
+            self._done[path] = self.clock(), lines
+        if call.done() and call.exception() is not None:
+            log.error("walking %s failed", path, exc_info=call.exception())
+        return lines
+
+    def _start(self, path: str) -> tuple[Walk, asyncio.Future[None]]:
+        state = Walk(path, deadline=self.clock() + WALK_S)
+
+        def work() -> None:
+            with suppress(OSError):  # the lowest priority, for this thread only
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+            self.walk(state)
+
+        running = self._walks[path] = state, in_thread(work, f"walk {path}")
+        return running
+
+    async def _extras(self, path: str) -> list[str]:
+        """The big things that need no walk, of those that are on this disk."""
+        out: list[str] = []
+        try:
+            async with asyncio.timeout(EXTRAS_S):
+                device = await await_stat(path)
+                if device is None:
+                    return out
+                out += await self._journal(device)
+                out += await self._engine(device, path)
+                out += await self._generations(device)
+        except TimeoutError:
+            out.append("(more was not read: it took too long)")
+        return out
+
+    async def _on_disk(self, folder: str, device: int) -> bool:
+        return await await_stat(folder) == device
+
+    async def _journal(self, device: int) -> list[str]:
+        if self.journalctl is None:
+            return []
+        for folder in JOURNAL_DIRS:
+            if await self._on_disk(folder, device):
+                break
+        else:
+            return []
+        try:
+            out = await run_bounded(
+                [self.journalctl, "--disk-usage"], timeout_s=5, max_line=2000, max_lines=5
+            )
+        except (OSError, TimeoutError):
+            return []
+        said = " ".join(b.decode(errors="replace") for b in out.lines if isinstance(b, bytes))
+        # With only a part of the files in sight the number would be too small.
+        found = _TAKE_UP.search(said)
+        if out.returncode != 0 or any(word in out.errors for word in _PARTIAL) or not found:
+            return []
+        return [f"system log: {found[1]} (sudo journalctl --vacuum-size=500M makes it smaller)"]
+
+    async def _engine(self, device: int, path: str) -> list[str]:
+        client = self.containers
+        if client is None or not client.available:
+            return []
+        try:
+            await client.ps()  # says which engine it is
+            folder = ENGINE_DIRS.get(client.engine)
+            if folder is None:
+                return []
+            if (client.endpoint or "").startswith("/run/user/"):
+                return []  # a user's Podman keeps its files elsewhere
+            if in_image():
+                here = holds_containers(path)
+            else:
+                here = await self._on_disk(folder, device)
+            return describe_df(client.engine, await client.system_df()) if here else []
+        except (httpx.HTTPError, ValueError) as exc:  # also an older proxy that refuses it
+            log.debug("no disk use of containers (%s)", type(exc).__name__)
+            return []
+
+    async def _generations(self, device: int) -> list[str]:
+        if not await self._on_disk("/nix/store", device):
+            return []
+        count = len(await asyncio.to_thread(nixos_generations, self.nix_profiles))
+        if not count:
+            return []
+        return [
+            f"NixOS generations: {count} (old ones keep their packages: "
+            "sudo nix-collect-garbage --delete-older-than 30d)"
+        ]
+
+
+def await_stat(path: str) -> asyncio.Future[int | None]:
+    """The device of a path, asked in a thread of its own: it may hang."""
+
+    def device() -> int | None:
+        try:
+            return os.stat(path).st_dev
+        except OSError:
+            return None
+
+    return in_thread(device, f"stat {path}")
+
+
+def _number(value: object) -> int:
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def describe_df(engine: str, data: dict[str, object]) -> list[str]:
+    """One line of `/system/df`, as Docker and Podman answer it. Docker has two ways to say it:
+    since API 1.52 a sum for each kind, and the lists before, which are going to be left out."""
+
+    def rows(key: str) -> list[dict[str, object]]:
+        found = data.get(key)
+        return [r for r in found if isinstance(r, dict)] if isinstance(found, list) else []
+
+    def volume(row: dict[str, object]) -> int:
+        used = row.get("UsageData")
+        return _number(used.get("Size")) if isinstance(used, dict) else 0
+
+    shared_once = _number(data.get("LayersSize"))
+    listed = {
+        "images": shared_once or sum(_number(r.get("Size")) for r in rows("Images")),
+        "containers": sum(_number(r.get("SizeRw")) for r in rows("Containers")),
+        "volumes": sum(map(volume, rows("Volumes"))),
+        "build cache": sum(_number(r.get("Size")) for r in rows("BuildCache")),
+    }
+    words = []
+    for (what, amount), key in zip(listed.items(), _SUMS, strict=True):
+        unused = 0
+        if isinstance(summed := data.get(key), dict):
+            amount, unused = _number(summed.get("TotalSize")), _number(summed.get("Reclaimable"))
+        if amount or what != "build cache":
+            not_used = f" ({size(unused)} not in use)" if unused >= 2**20 else ""
+            words.append(f"{what} {size(amount)}{not_used}")
+    return [f"{engine}: {', '.join(words)}; {engine.lower()} system df -v shows each"]
+
+
+_SUMS = ("ImageUsage", "ContainerUsage", "VolumeUsage", "BuildCacheUsage")

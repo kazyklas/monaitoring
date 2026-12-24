@@ -139,6 +139,32 @@ export interface Vitals {
   pressure: Pressure | null;
 }
 
+/** A service or container and what it uses. null = not known. */
+export interface UsageEntry {
+  name: string;
+  kind: "service" | "container" | "other";
+  /** Bytes that cannot be given back: without the file cache. */
+  memory: number | null;
+  cache: number | null;
+  swap: number | null;
+  limit: number | null;
+  peak: number | null;
+  processes: number | null;
+  oom_kills: number | null;
+  /** Processors in use. */
+  cpu: number | null;
+  read_bps: number | null;
+  write_bps: number | null;
+}
+
+export interface UsageReport {
+  at: string;
+  processors: number;
+  /** Why `entries` is empty, and what to do. */
+  reason: string;
+  entries: UsageEntry[];
+}
+
 /** A check or loop of monaitoring itself that stopped working. */
 export interface BrokenCheck {
   check: string;

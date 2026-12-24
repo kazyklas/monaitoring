@@ -10,7 +10,7 @@ Links (where a person opens a service) match by name: see `link_key`.
 from __future__ import annotations
 
 import socket
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
@@ -34,6 +34,7 @@ from .models import (
 )
 from .selfwatch import BrokenCheck
 from .store import Store
+from .usage import Usage
 
 Status = Literal["ok", "degraded", "down", "muted", "unknown"]
 ACTIVE = [IncidentState.OPEN, IncidentState.DIAGNOSED]
@@ -52,6 +53,59 @@ class IncidentRow(Incident):
     probable_cause: str | None = None
     confidence: float | None = None
     diagnosis_tier: int | None = None
+
+
+USAGE_EACH = 30  # the biggest of each kind that `/api/usage` answers
+
+
+class UsageEntry(BaseModel):
+    """A service or container. None: not known."""
+
+    name: str
+    kind: Literal["service", "container", "other"]
+    memory: int | None  # bytes that cannot be given back: without file cache
+    cache: int | None
+    swap: int | None
+    limit: int | None
+    peak: int | None
+    processes: int | None
+    oom_kills: int | None
+    cpu: float | None  # processors in use
+    read_bps: float | None
+    write_bps: float | None
+
+
+class UsageReport(BaseModel):
+    at: datetime
+    processors: int
+    reason: str = ""  # why `entries` is empty, and what to do
+    entries: list[UsageEntry]
+
+
+def usage_report(usage: Usage, redact: Callable[[str], str]) -> UsageReport:
+    top = {e.path: e for by in ("memory", "cpu", "io", "swap") for e in usage.top(by, USAGE_EACH)}
+    return UsageReport(
+        at=usage.at,
+        processors=usage.processors,
+        reason=usage.reason,
+        entries=[
+            UsageEntry(
+                name=redact(e.name),
+                kind=e.kind,
+                memory=e.memory,
+                cache=e.cache,
+                swap=e.swap,
+                limit=e.limit,
+                peak=e.peak,
+                processes=e.processes,
+                oom_kills=e.oom_kills,
+                cpu=e.cpu,
+                read_bps=e.read_bps,
+                write_bps=e.write_bps,
+            )
+            for e in sorted(top.values(), key=lambda e: (-(e.memory or 0), e.name))
+        ],
+    )
 
 
 class UptimeBucket(BaseModel):

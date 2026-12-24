@@ -850,11 +850,12 @@ class FakeHost:
         (self.proc / "pressure" / "io").write_text(text(io, io))
         (self.proc / "pressure" / "cpu").write_text(text(cpu, 0))
 
-    def unit(self, path: str, current: int, inactive_file: int = 0) -> None:
+    def unit(self, path: str, current: int, cache: int = 0) -> None:
+        (self.cgroups / "cgroup.controllers").write_text("memory\n")
         d = self.cgroups / path
         d.mkdir(parents=True, exist_ok=True)
         (d / "memory.current").write_text(f"{current}\n")
-        (d / "memory.stat").write_text(f"anon 1\ninactive_file {inactive_file}\n")
+        (d / "memory.stat").write_text(f"anon 1\nfile {cache}\nshmem 0\n")
 
     def detector(self, store: Store | None = None) -> PressureDet:
         return PressureDet(
@@ -985,9 +986,9 @@ async def test_counter_that_starts_again_after_a_reboot(tmp_path: Path) -> None:
 
 async def test_filling_the_memory_opens_one_incident_that_names_the_user(tmp_path: Path) -> None:
     host = FakeHost(tmp_path)
-    host.unit("system.slice/jellyfin.service", 7 * GIB, inactive_file=GIB // 10 * 9)
+    host.unit("system.slice/jellyfin.service", 7 * GIB, cache=GIB // 10 * 9)
     host.unit("system.slice/postgres.service", 3 * GIB)
-    host.unit("system.slice/backup.service", 9 * GIB, inactive_file=8 * GIB)  # file cache
+    host.unit("system.slice/backup.service", 9 * GIB, cache=8 * GIB)  # file cache
     host.pressure(memory=45)
     host.swap(total_kb=8_000_000, used_kb=7_900_000)
     store = Store(":memory:")

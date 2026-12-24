@@ -24,9 +24,10 @@ from ..memstat import (
     read_swap,
     read_swap_devices,
 )
-from ..memusers import CGROUP_ROOT, describe_memory_users
+from ..memusers import describe_memory_users
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..store import Store
+from ..usage import CGROUP_ROOT
 
 log = logging.getLogger(__name__)
 
