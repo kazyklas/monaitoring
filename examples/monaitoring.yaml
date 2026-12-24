@@ -209,6 +209,12 @@
 #heartbeat:
 #  url_file: /etc/monaitoring/heartbeat-url   # e.g. https://hc-ping.com/<uuid> (a secret)
 
+## How long history is kept, in days (1 to 3650), or `forever` to delete nothing.
+#retention:
+#  probe_days: 7                 # single probe results; older ones are summed up per hour
+#  probe_hourly_days: 90         # the hourly values
+#  incident_days: 365            # resolved incidents, daily summaries, sent messages
+
 ## The Images page: container images, the containers using them, containers still running an
 ## older image than their tag, and (opt-in) whether the registry has a newer image for a tag
 ## or a newer version tag.

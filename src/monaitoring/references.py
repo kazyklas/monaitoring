@@ -588,6 +588,70 @@ class _Check:
             ", ".join(containers.sockets),
         )
 
+    def windows(self) -> None:
+        """Values that are each allowed and together make one of them useless."""
+        detectors = self.config.detectors
+        for name in ("systemd", "containers"):
+            cfg = getattr(detectors, name)
+            if cfg.enabled and cfg.interval_s >= cfg.restart_window_s:
+                self.add(
+                    "warning",
+                    ("detectors", name, "restart_window_s"),
+                    "this is not longer than `interval_s`, so restarts cannot be counted and "
+                    "crash loops are missed; make it longer, or `interval_s` shorter.",
+                )
+        journal = detectors.journal
+        if journal.enabled and journal.window_s < journal.interval_s:
+            self.add(
+                "warning",
+                ("detectors", "journal", "window_s"),
+                "this is shorter than `interval_s`, so errors are counted over the time between "
+                "two checks instead; make it at least as long as `interval_s`.",
+            )
+        tls = detectors.tls
+        if tls.enabled and tls.interval_s >= tls.warn_days * 86400:
+            self.add(
+                "warning",
+                ("detectors", "tls", "interval_s"),
+                "this is not shorter than `warn_days`, so a certificate can run out before it "
+                "is looked at; check more often, or raise `warn_days`.",
+            )
+        pressure = detectors.pressure
+        if pressure.enabled and pressure.memory_critical_percent <= pressure.memory_percent:
+            self.add(
+                "warning",
+                ("detectors", "pressure", "memory_critical_percent"),
+                "this is not above `memory_percent`, so every memory pressure problem is "
+                "critical; set it higher than `memory_percent`.",
+            )
+        rules = self.config.notify_rules
+        if rules.recovery_holddown_s > rules.reopen_window_s:
+            self.add(
+                "warning",
+                ("notify_rules", "recovery_holddown_s"),
+                'this is longer than `reopen_window_s`, and "Recovered" never waits longer '
+                "than that; make it shorter, or `reopen_window_s` longer.",
+            )
+        keep = self.config.retention
+        if keep.probe_hourly_days is None:
+            return
+        if keep.probe_days is None:
+            # Not for the default: somebody who keeps everything did not ask about this key.
+            if "probe_hourly_days" in keep.model_fields_set:
+                self.add(
+                    "warning",
+                    ("retention", "probe_hourly_days"),
+                    "`probe_days` is forever, so no new hourly values are made and this only "
+                    "deletes the ones made before; write forever here too to keep them.",
+                )
+        elif keep.probe_hourly_days <= keep.probe_days:
+            self.add(
+                "warning",
+                ("retention", "probe_hourly_days"),
+                "this is not longer than `probe_days`, so hourly values are deleted as soon as "
+                "they are made; make it longer, or shorten `probe_days`.",
+            )
+
     def hints(self) -> None:
         config = self.config
         if not config.notify:
@@ -635,7 +699,7 @@ def check_references(
     `service`: called by the running monaitoring, whose PATH is the one that counts.
     `document` gives the lines in the config file. `skip`: keys not to report."""
     check = _Check(config, service)
-    parts = [check.hints, check.topics]  # these two need no file
+    parts = [check.hints, check.topics, check.windows]  # these need no file
     if files:
         parts += [
             check.server,

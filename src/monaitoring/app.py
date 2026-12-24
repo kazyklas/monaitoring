@@ -107,8 +107,6 @@ LIST_AFTER_S = 60
 MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
-# Longest wait for a diagnosis; a larger notify_wait_s (even `.inf`) is no usable time.
-MAX_HOLD_S = 24 * 3600
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 SELFCHECK_INTERVAL_S = 15
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
@@ -784,7 +782,7 @@ class Monitor:
             # Hold only while a diagnosis is actually on its way; a reopen of an incident
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
-            wait = min(self.config.diagnosis.notify_wait_s, MAX_HOLD_S)
+            wait = self.config.diagnosis.notify_wait_s  # at most a day (config.py)
             if event.notify and coming and wait > 0:
                 self._enqueue(event, utcnow() + timedelta(seconds=wait))
             elif event.notify:

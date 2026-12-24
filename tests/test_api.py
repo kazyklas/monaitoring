@@ -916,3 +916,10 @@ async def test_the_overview_says_what_is_left_to_set_up(tmp_path: Path) -> None:
     async with live_server(config) as live:
         async with httpx.AsyncClient(base_url=live.url) as client:
             assert (await client.get("/api/overview")).json()["hints"] == []
+
+
+async def test_settings_show_retention_as_written() -> None:
+    config = Config.model_validate({"retention": {"incident_days": "forever"}})
+    async with live_server(config) as live, httpx.AsyncClient(base_url=live.url) as c:
+        retention = (await c.get("/api/settings")).json()["retention"]
+    assert retention == {"probe_days": 7, "probe_hourly_days": 90, "incident_days": "forever"}

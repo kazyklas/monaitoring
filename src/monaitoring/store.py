@@ -1929,30 +1929,48 @@ class Store:
     # -- retention -----------------------------------------------------------------------
 
     def prune(
-        self, now: datetime, *, probe_days: int, probe_hourly_days: int, incident_days: int
+        self,
+        now: datetime,
+        *,
+        probe_days: int | None,
+        probe_hourly_days: int | None,
+        incident_days: int | None,
     ) -> dict[str, int]:
-        """Roll old probe results into hourly aggregates, then delete what has aged out."""
-        raw_cutoff = _ts(now - timedelta(days=probe_days))
-        hourly_cutoff = _ts(now - timedelta(days=probe_hourly_days))
-        incident_cutoff = _ts(now - timedelta(days=incident_days))
+        """Roll old probe results into hourly aggregates, then delete what has aged out.
+        None keeps everything: nothing is rolled up or deleted for that key."""
+
+        def cutoff(days: int | None) -> str | None:
+            return None if days is None else _ts(now - timedelta(days=days))
+
+        raw_cutoff = cutoff(probe_days)
+        hourly_cutoff = cutoff(probe_hourly_days)
+        incident_cutoff = cutoff(incident_days)
+        raw = hourly = incidents = 0
         with self._tx() as c:
-            c.execute(
-                "INSERT INTO probe_hourly(service, hour, n, ok_n, avg_latency_ms, max_latency_ms)"
-                " SELECT service, substr(ts,1,13)||':00:00+00:00', COUNT(*), SUM(ok),"
-                " AVG(latency_ms), MAX(latency_ms) FROM probe_results WHERE ts<?"
-                " GROUP BY service, substr(ts,1,13)"
-                " ON CONFLICT(service, hour) DO UPDATE SET"
-                " avg_latency_ms=(COALESCE(avg_latency_ms,0)*n"
-                " + COALESCE(excluded.avg_latency_ms,0)*excluded.n) / (n+excluded.n),"
-                " n=n+excluded.n, ok_n=ok_n+excluded.ok_n,"
-                " max_latency_ms=MAX(max_latency_ms, excluded.max_latency_ms)",
-                (raw_cutoff,),
-            )
-            raw = c.execute("DELETE FROM probe_results WHERE ts<?", (raw_cutoff,)).rowcount
-            hourly = c.execute("DELETE FROM probe_hourly WHERE hour<?", (hourly_cutoff,)).rowcount
-            incidents = c.execute(
-                "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?", (incident_cutoff,)
-            ).rowcount
+            if raw_cutoff is not None:
+                c.execute(
+                    "INSERT INTO probe_hourly"
+                    "(service, hour, n, ok_n, avg_latency_ms, max_latency_ms)"
+                    " SELECT service, substr(ts,1,13)||':00:00+00:00', COUNT(*), SUM(ok),"
+                    " AVG(latency_ms), MAX(latency_ms) FROM probe_results WHERE ts<?"
+                    " GROUP BY service, substr(ts,1,13)"
+                    " ON CONFLICT(service, hour) DO UPDATE SET"
+                    " avg_latency_ms=(COALESCE(avg_latency_ms,0)*n"
+                    " + COALESCE(excluded.avg_latency_ms,0)*excluded.n) / (n+excluded.n),"
+                    " n=n+excluded.n, ok_n=ok_n+excluded.ok_n,"
+                    " max_latency_ms=MAX(max_latency_ms, excluded.max_latency_ms)",
+                    (raw_cutoff,),
+                )
+                raw = c.execute("DELETE FROM probe_results WHERE ts<?", (raw_cutoff,)).rowcount
+            if hourly_cutoff is not None:
+                hourly = c.execute(
+                    "DELETE FROM probe_hourly WHERE hour<?", (hourly_cutoff,)
+                ).rowcount
+            if incident_cutoff is not None:
+                incidents = c.execute(
+                    "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?",
+                    (incident_cutoff,),
+                ).rowcount
             restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
             c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
             c.execute("DELETE FROM mutes WHERE until<?", (_ts(now),))
@@ -1962,12 +1980,14 @@ class Store:
                 "DELETE FROM unheard WHERE incident_id IN"
                 " (SELECT id FROM incidents WHERE state='resolved')"
             )
-            # Sent notifications of live incidents are history too; keep a year like incidents.
-            c.execute(
-                "DELETE FROM notifications WHERE state!='pending' AND ts<?", (incident_cutoff,)
-            )
-            c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
-            c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
+            if incident_cutoff is not None:
+                # Sent notifications of live incidents are history too, kept like incidents.
+                c.execute(
+                    "DELETE FROM notifications WHERE state!='pending' AND ts<?",
+                    (incident_cutoff,),
+                )
+                c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
+                c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
 
     # -- image registry checks -----------------------------------------------------------

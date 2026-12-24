@@ -501,8 +501,10 @@ why anything that looks relevant was skipped. The PR template
 
 ### A new or changed config key
 
-- [ ] `src/monaitoring/config.py`: field with a safe default and bounds; secrets as a
-      `*_file` key; kept out of `/api/settings` if secret.
+- [ ] `src/monaitoring/config.py`: field with a safe default and bounds (every number has a
+      lower and an upper one, `tests/test_config_limits.py` checks it); secrets as a
+      `*_file` key; kept out of `/api/settings` if secret. A key that can make another one
+      useless gets a warning in `references.py` (`windows`).
 - [ ] `tests/test_config.py`: default, validation, and the unknown-key warning still right.
 - [ ] A key that names a file, folder or program: its check in `references.py`, and its line
       in `tests/test_references.py` (a test fails for a `Path` key without one).

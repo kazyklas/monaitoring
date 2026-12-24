@@ -103,6 +103,29 @@ def test_14_old_resolved_incidents_are_deleted_with_their_signals() -> None:
     assert store._all("SELECT * FROM incident_subjects") == []
 
 
+def test_prune_with_forever_keeps_everything() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    engine.process(
+        Signal(source="probe", subject="a", status=SignalStatus.FAILING, message="x", ts=T0)
+    )
+    engine.resolve_by_hand(1, T0)
+    store.add_probe_result("svc", T0, True, 5.0, 200, None)
+    store.add_digest(T0, "title", "body", {})
+
+    later = T0 + timedelta(days=20 * 365)
+    deleted = store.prune(later, probe_days=None, probe_hourly_days=None, incident_days=None)
+
+    assert deleted == {"probe_results": 0, "probe_hourly": 0, "incidents": 0}
+    assert len(store.list_incidents()) == 1
+    assert len(store._all("SELECT * FROM probe_results")) == 1
+    assert len(store._all("SELECT * FROM digests")) == 1
+    assert store._all("SELECT * FROM probe_hourly") == []
+    # Hourly values are kept too, once they are made.
+    store.prune(later, probe_days=1, probe_hourly_days=None, incident_days=None)
+    assert len(store._all("SELECT * FROM probe_hourly")) == 1
+
+
 def test_open_incidents_are_never_pruned() -> None:
     store = Store(":memory:")
     Engine(store, NotifyRules()).process(

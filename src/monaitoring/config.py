@@ -26,6 +26,7 @@ from pydantic import (
     HttpUrl,
     StringConstraints,
     ValidationError,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -43,13 +44,18 @@ log = logging.getLogger(__name__)
 # Sections the design describes but this version does not implement yet. Accepted silently.
 RESERVED_KEYS: set[str] = set()
 
+# Upper limits that no real use reaches; they stop a typing mistake from switching a check off.
+_HOUR, _DAY, _WEEK, _MONTH = 3600, 86400, 7 * 86400, 30 * 86400
+MAX_RETENTION_DAYS = 3650
+
 Token = Annotated[str, StringConstraints(min_length=16, max_length=256)]
 LinkName = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 
 
 class _Section(BaseModel):
     # Never echo input values in validation errors: they can be tokens.
-    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True)
+    # `.nan` and `.inf` are numbers to YAML, and would slip through or switch a check off.
+    model_config = ConfigDict(extra="ignore", hide_input_in_errors=True, allow_inf_nan=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -232,7 +238,7 @@ class ProbeConfig(_Section):
     name: str = Field(min_length=1, max_length=100)
     url: HttpUrl
     severity: Severity = Severity.MAJOR
-    expect_status: int | None = None  # None = any status up to max_ok_status
+    expect_status: int | None = Field(default=None, ge=100, le=999)  # None: up to max_ok_status
     max_ok_status: int = Field(default=399, ge=200, le=599)
     # Where a person opens this service (the dashboard shows it as a link). Replaces the
     # URL found by discovery. Not probed.
@@ -261,9 +267,9 @@ class ProbeConfig(_Section):
 
 class ProbesDetector(_Section):
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
-    failures_to_open: int = Field(default=2, ge=1)
-    timeout_s: float = Field(default=10, gt=0)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
+    failures_to_open: int = Field(default=2, ge=1, le=1000)
+    timeout_s: float = Field(default=10, gt=0, le=_HOUR)
 
 
 class DnsDetector(_Section):
@@ -273,20 +279,20 @@ class DnsDetector(_Section):
     public_resolvers: Annotated[list[str], Words] = Field(
         default_factory=lambda: ["1.1.1.1", "9.9.9.9"]
     )
-    interval_s: float = Field(default=60, ge=1)
-    failures_to_open: int = Field(default=2, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
+    failures_to_open: int = Field(default=2, ge=1, le=1000)
 
 
 class SystemdDetector(_Section):
     """Failed-unit scan, recovery and crash-loop detection, all over D-Bus."""
 
     enabled: bool = True
-    interval_s: float = Field(default=30, ge=1)
-    restarts_to_open: int = Field(default=3, ge=2)
-    restart_window_s: int = 600
+    interval_s: float = Field(default=30, ge=1, le=_WEEK)
+    restarts_to_open: int = Field(default=3, ge=2, le=1000)
+    restart_window_s: int = Field(default=600, ge=60, le=_DAY)
     # Without a restart counter (old systemd), a unit must sit in auto-restart this many
     # polls in a row to count as a crash loop.
-    auto_restart_polls: int = Field(default=3, ge=2)
+    auto_restart_polls: int = Field(default=3, ge=2, le=1000)
     # Units (fnmatch patterns) that are known to be broken and must never be reported,
     # neither by the scan nor by the OnFailure hook.
     ignore_units: Annotated[list[str], Words] = Field(default_factory=list)
@@ -296,12 +302,12 @@ class ResourcesDetector(_Section):
     """Disk, memory, GPU temperature and kernel OOM kills."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # Mount points to watch; the state directory is always added.
     disks: list[str] = Field(default_factory=lambda: ["/"])
     disk_percent: float = Field(default=90, gt=0, le=100)
     memory_percent: float = Field(default=95, gt=0, le=100)
-    gpu_temp_c: float = Field(default=85, gt=0)
+    gpu_temp_c: float = Field(default=85, gt=0, le=200)
     oom: bool = True  # report OOM kills from the kernel journal
 
 
@@ -330,15 +336,15 @@ class TlsDetector(_Section):
     """Certificate expiry of every https probe target."""
 
     enabled: bool = True
-    interval_s: float = Field(default=6 * 3600, ge=60)
-    warn_days: int = Field(default=14, ge=1)
+    interval_s: float = Field(default=6 * 3600, ge=60, le=_MONTH)
+    warn_days: int = Field(default=14, ge=1, le=MAX_RETENTION_DAYS)
 
 
 class NetworkDetector(_Section):
     """Default route, and optionally that VPN interfaces are up."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # Interfaces that must exist and be up, e.g. tailscale0, wg0.
     vpn_interfaces: Annotated[list[str], Words] = Field(default_factory=list)
 
@@ -347,9 +353,9 @@ class JournalDetector(_Section):
     """Error bursts and known-bad patterns in the journal (priority <= err)."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=5)
-    window_s: int = Field(default=300, ge=60)
-    errors_to_open: int = Field(default=10, ge=1)
+    interval_s: float = Field(default=60, ge=5, le=_WEEK)
+    window_s: int = Field(default=300, ge=60, le=_WEEK)
+    errors_to_open: int = Field(default=10, ge=1, le=100_000)
     # Case-insensitive substrings that open an incident on their own.
     patterns: list[str] = Field(
         default_factory=lambda: ["Name or service not known", "Out of memory", "I/O error"]
@@ -363,7 +369,7 @@ class JournalDetector(_Section):
     container_stderr: Literal["level", "count", "ignore"] = "level"
     # An incident clears after this long without a burst of its own lines (of any lines if
     # it is `info`) and without a pattern match; see detectors/journal.py.
-    quiet_s: int = Field(default=900, ge=60)
+    quiet_s: int = Field(default=900, ge=60, le=_MONTH)
 
 
 class ContainersDetector(_Section):
@@ -371,7 +377,7 @@ class ContainersDetector(_Section):
     socket read-only, or better, point this at a read-only socket proxy."""
 
     enabled: bool = True
-    interval_s: float = Field(default=60, ge=1)
+    interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # The first usable one is used; while there is none, monaitoring keeps looking (the
     # engine may start later). An http(s) URL is used as-is (a proxy).
     sockets: list[str] = Field(
@@ -381,8 +387,8 @@ class ContainersDetector(_Section):
             "/var/run/docker.sock",
         ]
     )
-    restarts_to_open: int = Field(default=3, ge=1)
-    restart_window_s: int = 600
+    restarts_to_open: int = Field(default=3, ge=1, le=1000)
+    restart_window_s: int = Field(default=600, ge=60, le=_DAY)
     ignore: Annotated[list[str], Words] = Field(default_factory=list)  # container names, fnmatch
 
 
@@ -418,7 +424,7 @@ class TraefikDiscovery(ProxyDiscovery):
 class DiscoveryConfig(_Section):
     """Probe targets found in a reverse proxy's routes, refreshed periodically."""
 
-    interval_s: float = Field(default=300, ge=10)
+    interval_s: float = Field(default=300, ge=10, le=_WEEK)
     caddy: CaddyDiscovery = Field(default_factory=CaddyDiscovery)
     traefik: TraefikDiscovery = Field(default_factory=TraefikDiscovery)
 
@@ -548,7 +554,7 @@ class NotifierConfig(_Section):
     source: str | None = Field(default=None, min_length=1, max_length=100)
     # telegram: a numeric chat id (-100... for channels and groups) or @channelname.
     chat_id: str | None = Field(default=None, pattern=r"^(-?\d{1,20}|@[A-Za-z0-9_]{4,32})$")
-    thread_id: int | None = Field(default=None, ge=1)  # telegram forum topic
+    thread_id: int | None = Field(default=None, ge=1, le=2**63 - 1)  # telegram forum topic
     # pushover: the user or group key (a secret, so `user_key_file` is preferred).
     user_key: str | None = None
     user_key_file: Path | None = None
@@ -679,8 +685,9 @@ class AppConfig(_Section):
     name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,64}$")
     token: Token
     max_severity: Severity = Severity.MAJOR  # events are clamped to this
-    rate_limit_per_min: int = Field(default=60, ge=1)
-    expire_after_s: int | None = 3600  # push-style: auto-recover after this much silence
+    rate_limit_per_min: int = Field(default=60, ge=1, le=100_000)
+    # Push-style: auto-recover after this much silence; null: never.
+    expire_after_s: int | None = Field(default=3600, ge=60, le=MAX_RETENTION_DAYS * _DAY)
 
     @field_validator("token")
     @classmethod
@@ -692,18 +699,18 @@ class AppConfig(_Section):
 
 
 class NotifyRules(_Section):
-    reopen_window_s: int = 30 * 60
+    reopen_window_s: int = Field(default=30 * 60, ge=0, le=_WEEK)
     # The 2nd reopen within the window counts as flapping: one notice, then silence.
-    flap_threshold: int = 2
-    flap_window_s: int = 3600
-    cause_window_s: int = 5 * 60
+    flap_threshold: int = Field(default=2, ge=1, le=100)
+    flap_window_s: int = Field(default=3600, ge=60, le=_WEEK)
+    cause_window_s: int = Field(default=5 * 60, ge=0, le=_DAY)
     # A recovery push waits this long, so a service that bounces back and forth in
     # minutes never leaves the user's last push saying "Recovered" while it is down.
     # It doubles with every recent reopen (capped at reopen_window_s).
-    recovery_holddown_s: int = 120
+    recovery_holddown_s: int = Field(default=120, ge=0, le=_DAY)
     # Keep retrying a notification (backoff capped at 15 min), also after refusals, for this
     # long, then give up and report it in /api/health.
-    delivery_ttl_s: int = 24 * 3600
+    delivery_ttl_s: int = Field(default=_DAY, ge=60, le=_MONTH)
 
 
 class ProviderConfig(_Section):
@@ -722,15 +729,16 @@ class ProviderConfig(_Section):
     # Or the name of an environment variable that holds the key (e.g. OPENAI_API_KEY, from a
     # systemd EnvironmentFile). `api_key_file` wins when both are set.
     api_key_env: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
-    timeout_s: float = Field(default=120, gt=0)  # a busy local server may queue the request
+    # A busy local server may queue the request.
+    timeout_s: float = Field(default=120, gt=0, le=_DAY)
     # openai only (anthropic asks for at least 16000, claude-code sets none). A cap, not a
     # price: only used tokens are paid. Models that think first spend them on thinking too.
-    max_tokens: int = Field(default=4000, ge=100)
+    max_tokens: int = Field(default=4000, ge=100, le=10_000_000)
     # Read-only tools (unit_logs, http_check, ...). "auto": on for tier 2, off for tier 1,
     # where small local models do better with one pass over the evidence; but when tier 1 may
     # propose NixOS fixes (nixos.pr_tiers), "auto" gives it the nixos_* tools, and only those.
     tools: bool | Literal["auto"] = "auto"
-    max_tool_calls: int = Field(default=15, ge=0)
+    max_tool_calls: int = Field(default=15, ge=0, le=1000)
     # claude-code only: the CLI to run (default: `claude` on PATH).
     command: str | None = None
     # claude-code only: a Claude Code config folder holding a subscription login
@@ -819,8 +827,9 @@ class EscalationConfig(ModelConfig):
     the same fingerprint within 24 h, or on request."""
 
     min_confidence: float = Field(default=0.6, ge=0, le=1)
-    daily_budget: int = Field(default=20, ge=0)  # runs per UTC day; fallbacks are free
-    timeout_s: float = Field(default=300, gt=0)  # the whole run, tool calls included
+    # Runs per UTC day; fallbacks are free.
+    daily_budget: int = Field(default=20, ge=0, le=1_000_000)
+    timeout_s: float = Field(default=300, gt=0, le=_DAY)  # the whole run, tool calls included
 
 
 class ModelsConfig(_Section):
@@ -830,7 +839,7 @@ class ModelsConfig(_Section):
 
 class DiagnosisConfig(_Section):
     # Hold the "opened" push this long for the diagnosis, then send it plain. At most a day.
-    notify_wait_s: float = Field(default=90, ge=0)
+    notify_wait_s: float = Field(default=90, ge=0, le=_DAY)
 
 
 class RedactConfig(_Section):
@@ -862,7 +871,7 @@ class HeartbeatConfig(_Section):
 
     url: HttpUrl | None = None
     url_file: Path | None = None  # file holding the URL, read at ping time
-    interval_s: float = Field(default=60, ge=10)
+    interval_s: float = Field(default=60, ge=10, le=_WEEK)
 
 
 Forge = Literal["github", "gitlab", "gitea"]
@@ -921,7 +930,7 @@ class NixosConfig(_Section):
     # https://HOST/api/v1 (Gitea/Forgejo).
     api_url: HttpUrl | None = None
     max_prs_per_day: int = Field(default=3, ge=1, le=50)
-    refresh_s: float = Field(default=900, ge=60)  # how often the checkout is fetched
+    refresh_s: float = Field(default=900, ge=60, le=_MONTH)  # how often the checkout is fetched
 
     @field_validator("repo")
     @classmethod
@@ -1039,7 +1048,7 @@ class ImagesConfig(_Section):
     HEAD requests for manifests and reads tag lists."""
 
     enabled: bool = False
-    interval_s: float = Field(default=300, ge=30)  # local image list refresh
+    interval_s: float = Field(default=300, ge=30, le=_WEEK)  # local image list refresh
     # Opt-in: ask the registry (Docker Hub, GHCR, Quay, ...) for the tag's current digest.
     # The only part of this feature that talks to the internet.
     registry_check: bool = False
@@ -1075,9 +1084,27 @@ class SettleConfig(_Section):
 
 
 class RetentionConfig(_Section):
-    probe_days: int = 7
-    probe_hourly_days: int = 90
-    incident_days: int = 365
+    """How long history is kept, in days. None, written as `forever`: nothing is deleted."""
+
+    probe_days: int | None = Field(default=7, ge=1, le=MAX_RETENTION_DAYS)
+    probe_hourly_days: int | None = Field(default=90, ge=1, le=MAX_RETENTION_DAYS)
+    incident_days: int | None = Field(default=365, ge=1, le=MAX_RETENTION_DAYS)
+
+    @field_validator("probe_days", "probe_hourly_days", "incident_days", mode="before")
+    @classmethod
+    def _forever(cls, value: Any) -> Any:
+        # A key with nothing behind it must not mean "forever": nobody wrote that.
+        if value is None:
+            raise ValueError("nothing is written here. Add the value, or remove the line.")
+        if isinstance(value, bool):  # `yes` would be 1 day: nearly the whole history deleted
+            raise ValueError("write a number of days, for example 14 or 14d, or forever.")
+        if isinstance(value, str) and value.strip().lower() == "forever":
+            return None
+        return value
+
+    @field_serializer("probe_days", "probe_hourly_days", "incident_days", when_used="json")
+    def _as_written(self, days: int | None) -> int | str:
+        return "forever" if days is None else days
 
 
 class Config(_Section):
