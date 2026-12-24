@@ -76,6 +76,7 @@
         <ul>
           <li><a href="#configuration">Configuration file</a></li>
           <li><a href="#cfg-values">How to write values</a></li>
+          <li><a href="#check">Checking the config</a></li>
           <li><a href="#cfg-server">server &amp; auth</a></li>
           <li><a href="#home-network">Open to your home network</a></li>
           <li><a href="#cfg-probes">probes</a></li>
@@ -219,7 +220,7 @@ docker run --rm --no-healthcheck -p 127.0.0.1:9131:9131 ghcr.io/kazyklas/monaito
 uv sync
 cp examples/monaitoring.yaml config.yaml
 $EDITOR config.yaml                             # optional now: the three blocks at the top
-uv run monaitoring check-config config.yaml
+uv run monaitoring check-config --send-test config.yaml   # sends a real test message
 uv run monaitoring run --config config.yaml</pre>
           </div>
           <p>
@@ -256,7 +257,8 @@ models:                       # 3. which AI should explain problems?
           <p>
             Open <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>. Then send a test message: paste the
             admin token (<code>cat ~/.local/state/monaitoring/admin-token</code>; the log says where it is) under <b>Settings</b> and press <b>Send test</b>. With no
-            notifier it answers "No notifiers configured".
+            notifier it answers "No notifiers configured". <code>check-config --send-test</code> does the same
+            without the dashboard, see <a href="#check">checking the config</a>.
           </p>
         </section>
 
@@ -305,7 +307,22 @@ services.monaitoring = {
 };</pre>
           </div>
           <p>
-            Fill in what you want, then run <code>nixos-rebuild switch</code>. Then send a test message: open
+            Fill in what you want, then run <code>nixos-rebuild switch</code>. The build checks the config made from
+            <code>settings</code> (<code>check-config --no-files</code>): a mistake that would keep monaitoring from
+            loading it fails the build. Everything else, such as an unknown key or an ntfy address without a topic,
+            is only printed. A <code>configFile</code> is not checked,
+            and neither is anything when the computer that builds cannot run programs of the computer it builds for.
+            After the switch, check the files and send a test message:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo /run/current-system/sw/bin/monaitoring check-config --send-test \
+  "$(systemctl cat monaitoring | grep -oP '(?<= run --config ).*')"</pre>
+          </div>
+          <p>
+            This shell does not have the variables of <code>environmentFile</code>: a model with
+            <code>api_key_env</code> then fails here, although the service has its key. You can also send the test
+            message in the dashboard: open
             <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>, paste the admin token
             (<code>sudo cat /var/lib/monaitoring/admin-token</code>) under <b>Settings</b> and press <b>Send test</b>.
             To open the dashboard from another computer, see <a href="#home-network">home network</a>.
@@ -443,16 +460,18 @@ sudo docker compose restart monaitoring</pre>
           <p><b>6. Prove that it works.</b> Send a test message. With Docker:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre id="container-docker-test" data-lang="sh">curl -sS -X POST -H "Authorization: Bearer $(sudo docker exec monaitoring cat /data/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
+<pre id="container-docker-test" data-lang="sh">sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml</pre>
           </div>
           <p>With Podman:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre id="container-podman-test" data-lang="sh">curl -sS -X POST -H "Authorization: Bearer $(sudo podman exec monaitoring cat /data/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
+<pre id="container-podman-test" data-lang="sh">sudo podman exec monaitoring monaitoring check-config --send-test /config/config.yaml</pre>
           </div>
-          <p>You should now see the test message arrive. <code>[]</code> means that no notifier is switched on yet (step 5).</p>
+          <p>
+            You should now see the test message arrive, and a line such as <code>ntfy: ok</code> for each channel.
+            <code>no channel to test: notify is empty</code> means that no notifier is switched on yet (step 5).
+            <code>config ok</code> at the end means that nothing is wrong (<a href="#check">checking the config</a>).
+          </p>
           <div class="note warn">
             <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
             <p>
@@ -579,12 +598,14 @@ sudo ln -s /dev/null /etc/systemd/system/monaitoring.service.d/10-monaitoring.co
 sudo systemctl daemon-reload
 sudo systemctl enable --now monaitoring</pre>
           </div>
-          <p><b>5. Send a test message</b> (<code>[]</code> means no notifier is switched on).</p>
+          <p>
+            <b>5. Check and send a test message.</b> Run it with <code>sudo</code>: it looks at the files with the
+            rights of the <code>monaitoring</code> user, sends one message through every channel and asks every model.
+            With the example config it says <code>no channel to test</code>.
+          </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre id="install-test" data-lang="sh">sleep 3
-curl -X POST -H "Authorization: Bearer $(sudo cat /var/lib/monaitoring/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
+<pre id="install-test" data-lang="sh">sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre>
           </div>
           <p>
             To open the dashboard from another computer, see <a href="#home-network">home network</a>.
@@ -746,12 +767,12 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
             pushes and makes no diagnoses.
           </p>
           <ul>
-            <li>Validate before restarting: <code>monaitoring check-config /etc/monaitoring/config.yaml</code> (exit code 2 on errors).</li>
+            <li>Check before restarting: <code>monaitoring check-config /etc/monaitoring/config.yaml</code>, see <a href="#check">checking the config</a>.</li>
             <li>A mistake is reported with the line of the file and what to do about it. All wrong values are listed together, in the order of the file (at most 50).</li>
             <li>Unknown keys are ignored with a warning, not rejected, so rolling back to an older version with a newer config still starts. The warning catches typos, in every section, and names the key you probably meant.</li>
             <li>A key that is written twice gets a warning too: YAML only keeps the last one, so a second <code>notify:</code> further down switches off the first.</li>
             <li>Messages never show a value from the file, since it can be a token. A line of the file is shown with its key only, and <code>...</code> for the rest.</li>
-            <li>Keep secrets out of the file where you can: <code>token_file</code>, <code>url_file</code> and <code>api_key_file</code> are read at use time, so rotation needs no restart.</li>
+            <li>Keep secrets out of the file where you can: <code>token_file</code>, <code>url_file</code> and <code>api_key_file</code> are read at use time, so rotation needs no restart. Each is a normal file of at most 64 KiB; anything else, such as a pipe or a device, counts as a file that cannot be read.</li>
             <li>Severities are <code>info</code>, <code>minor</code>, <code>major</code> and <code>critical</code> (<a href="#severities">what they mean</a>).</li>
           </ul>
           <p>The complete annotated example lives in <a href="https://github.com/kazyklas/monaitoring/blob/main/examples/monaitoring.yaml"><code>examples/monaitoring.yaml</code></a>.</p>
@@ -764,6 +785,33 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
             <li><b>Lists:</b> where a list is expected, one value (or one entry with its keys) is a list with that one entry: <code>names: nas.lan</code>. Write several values as <code>[one.lan, two.lan]</code>, or each on its own line behind <code>- </code> (a dash and a space). Several values without either, such as <code>names: one.lan two.lan</code>, are a mistake: a message says so, and nothing is guessed.</li>
             <li><b>Nothing below a section or a list</b>, for example because all its lines are commented out, is the same as leaving the key out: the default is used. A single value with nothing behind it, such as <code>disk_percent:</code> or <code>listen:</code>, is a mistake, because monaitoring cannot know what you meant.</li>
           </ul>
+          <h3 id="check">Checking the config</h3>
+          <p>
+            A config can be well written and still not able to send a single message: a file is missing, or a program
+            is not installed. <code>check-config</code> looks for that:
+          </p>
+<div class="code"><pre data-lang="sh">sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>It says</th><th>When</th></tr></thead>
+            <tbody>
+              <tr><td><code>error</code>: this part cannot work</td><td>A file or folder that the config names is not there or is the wrong kind, or a file is empty, is not text or is too large. An address in a <code>url_file</code> is not one full <code>http://</code> or <code>https://</code> address, or an ntfy address has no topic. <code>apprise</code> or <code>anthropic</code> is needed and not installed. The <code>claude</code> program given in <code>command</code> with its path is not there. A <code>claude-code</code> folder has no login.</td></tr>
+              <tr><td><code>warning</code>: probably wrong, or it cannot be known here</td><td>This user may not read a file. A relative path. <code>claude</code> or <code>git</code> is not on the PATH of the check (the service can have another one). A file in <code>redact.files</code> that cannot be used. An address from an example, or a short <code>ntfy.sh</code> topic. A disk or container socket that you listed and that is not there. A key that monaitoring does not know.</td></tr>
+              <tr><td><code>hint</code>: allowed, but good to know</td><td>No <code>notify</code>, every channel only for <code>major</code> and above, no <code>models.default</code>, no <code>heartbeat</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li>No content of a file and no address from a <code>url_file</code> is ever printed.</li>
+            <li><b>Whose rights?</b> <code>root</code> can read every file, the service cannot. So when you run it with <code>sudo</code> and the user <code>monaitoring</code> exists, it becomes that user (with the group <code>systemd-journal</code>) before it looks at the files, and says so. <code>--as-user NAME</code> takes another user, <code>--as-user root</code> stays root. A <code>root</code> that may not change its user, as in a container, checks as <code>root</code> and says so.</li>
+            <li><b><code>--send-test</code></b> sends one real test message through every channel, the same one as the button <b>Send test</b>. Then it asks every model, also the fallbacks, one tiny question. That can cost a little money with a paid model. Each gets one line, such as <code>ntfy: ok</code> or <code>telegram: HTTP 401 Unauthorized</code>. It leaves the data folder of the service as it was. So a <code>claude-code</code> login that is kept in that folder is not tried; the line says so.</li>
+            <li>The last line is <code>config ok</code>, <code>config ok, but 2 warnings (see above)</code> or <code>the config can be read, but 2 things in it cannot work (see above)</code>.</li>
+            <li>Exit code: <code>2</code> the config cannot be loaded, <code>1</code> an error or a failed test, <code>0</code> all else. Hints never change it. <code>--strict</code> gives <code>1</code> for warnings too.</li>
+            <li><code>--no-files</code> leaves out files, folders, programs and packages: for a computer that does not have the secrets, such as a CI job. It also does not ask whether this computer has the <code>server.listen</code> address. It cannot be used together with <code>--as-user</code>.</li>
+          </ul>
+          <p>
+            <code>monaitoring run</code> makes the same check once at the start and writes errors and warnings into its
+            log. It starts in every case. The dashboard shows them under <b>Settings</b>, without paths. There they go
+            away when you fix the file: it is looked at again at most every 10 s.
+          </p>
 
           <h3 id="cfg-server">server</h3>
           <div class="table-wrap"><table>
@@ -1084,7 +1132,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>redact.files</code></td><td><code>[]</code></td><td>Secrets in these files (<code>KEY=value</code> env files or whole secret files) become <code>«redacted:NAME»</code> before any prompt, the database, the dashboard or a push. Clearly harmless values such as <code>LOG_LEVEL=warning</code> stay readable, and so do values under 6 characters. A changed file is read again within 60 s. See <a href="#security">what is cleaned</a>.</td></tr>
+              <tr><td><code>redact.files</code></td><td><code>[]</code></td><td>Secrets in these files (<code>KEY=value</code> env files or whole secret files) become <code>«redacted:NAME»</code> before any prompt, the database, the dashboard or a push. Clearly harmless values such as <code>LOG_LEVEL=warning</code> stay readable, and so do values under 6 characters. A changed file is read again within 60 s. Only a normal file of at most 256 KiB is read; anything else is skipped with a warning. See <a href="#security">what is cleaned</a>.</td></tr>
               <tr><td><code>redact.values_from_all_keys</code></td><td><code>false</code></td><td>Remove every value of 6 characters or more from these files, the harmless ones too.</td></tr>
               <tr><td><code>redact.emails</code></td><td>automatic</td><td>Replace the part of an e-mail address before the <code>@</code>. Unset: on when any model or fallback is hosted (<code>anthropic</code>, <code>claude-code</code>, or an <code>openai</code> address outside your network), else off. In your network means: an address that is not public (loopback, private, or <code>100.64.0.0/10</code> as used by Tailscale), a name without a dot, or a name that ends in <code>.local</code>, <code>.lan</code>, <code>.internal</code>, <code>.home.arpa</code> or <code>.ts.net</code>.</td></tr>
               <tr><td><code>digest.enabled</code></td><td><code>false</code></td><td>Send a daily summary.</td></tr>
@@ -2048,7 +2096,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/settle</code></td><td>open</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
               <tr><td><code>GET /api/host-events</code></td><td>open</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
-              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed.</td></tr>
+              <tr><td><code>GET /api/settings</code></td><td>open</td><td>Effective settings, secrets removed. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
               <tr><td><code>GET /api/digests</code></td><td>open</td><td>Past digests.</td></tr>
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
@@ -2243,14 +2291,14 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring</code></td><td>Print the help and exit with 2.</td></tr>
               <tr><td><code>monaitoring run [--config PATH] [--state-dir PATH] [--port N]</code></td><td>Run the monitor, API and dashboard. Without <code>--config</code>, all defaults. <code>--state-dir</code> (the folder for the data) and <code>--port</code> win over the config and the environment. <code>health</code> and <code>report</code> do not know about <code>--port</code>: give them the same config, or <code>report --url</code>. If nobody chose a folder (no option, no <code>server.state_dir</code>, no <code>$MONAITORING_STATE_DIR</code> or <code>$STATE_DIRECTORY</code>) and this user cannot use <code>/var/lib/monaitoring</code>, the data goes to <code>$XDG_STATE_HOME/monaitoring</code> (<code>~/.local/state/monaitoring</code>). Not for root, and not with a config in <code>/etc/monaitoring</code>: there you see why the folder cannot be used.</td></tr>
               <tr><td><code>monaitoring demo [--listen ADDRESS] [--port N]</code></td><td>Show the dashboard with made-up data on <code>127.0.0.1:9131</code>. It reads no config, keeps everything in memory, watches and sends nothing and opens no connection. The buttons ask for the key <code>demo</code>. See <a href="#quickstart">look at it first</a>.</td></tr>
-              <tr><td><code>monaitoring check-config PATH</code></td><td>Validate a config file and exit (2 on errors). Warnings go to standard error and do not change the exit code; the last line is then <code>config ok, but 3 warnings (see above)</code>. It warns about unknown keys, keys written twice, a config with secrets that other users can read, a <code>redact.files</code> file it cannot use, <code>nixos.enabled</code> without <code>git</code> on the PATH, and a <code>server.listen</code> address that this computer does not have. <code>run</code> writes the same texts about the config into its log. See <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
+              <tr><td><code>monaitoring check-config PATH [--strict] [--as-user NAME] [--no-files | --send-test]</code></td><td>Check a config file and what it names, then exit: <code>0</code> fine, <code>1</code> something cannot work, <code>2</code> it cannot be loaded. Errors, warnings and hints go to standard error. It also warns about unknown keys, keys written twice, a config with secrets that other users can read and a <code>server.listen</code> address that this computer does not have. See <a href="#check">checking the config</a> and <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring gen-token [--topic]</code></td><td>Print a random token for an app. With <code>--topic</code>, a random ntfy.sh topic URL such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>.</td></tr>
             </tbody>
           </table></div>
           <p>Exit codes: <code>0</code> all went well, or <code>run</code> or <code>demo</code> was stopped by <code>SIGTERM</code> (<code>systemctl stop</code>).
-          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, or <code>health</code> or <code>report</code> failed.
+          <code>1</code> <code>run</code> or <code>demo</code> cannot use its port, <code>health</code> or <code>report</code> failed, or <code>check-config</code> found something that cannot work.
           <code>2</code> a mistake in the config or in the command line. <code>130</code> you pressed Ctrl+C.
           A problem with the data folder or the database does not end <code>run</code>: it says what is wrong,
           <a href="#cannot-start">waits and tries again</a>.</p>
@@ -2309,6 +2357,10 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p><code>this looks like several values</code>: <code>names: a.lan, b.lan</code> is one text. Write <code>names: [a.lan, b.lan]</code>. <code>this must be a list</code>: the lines below the key have no <code>- </code> in front, or no space behind the dash. <code>Start each entry with "- "</code>: you wrote a name in front of each entry (<code>nextcloud:</code>). Write <code>- name: nextcloud</code> instead. More in <a href="#cfg-values">how to write values</a>.</p>
           <p><code>notify[0]</code> is the first entry of the list <code>notify</code>. A misspelled key does not stop monaitoring, but the setting you meant is not used:</p>
 <div class="code"><pre data-lang="text">monaitoring: warning: config.yaml, line 2, models.default.modle: unknown key, ignored. Did you mean "model"?</pre></div>
+          <h4 id="no-messages">No message arrives</h4>
+          <p>Run <code>sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</code> (<a href="#check">checking the config</a>). It names the file that is missing or cannot be read, and shows for each channel what the service answered.</p>
+          <h4>The log says "the ntfy address has no topic"</h4>
+          <p>An ntfy address ends with the name of a topic, such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>. A server of your own can have a path before it: <code>https://home.example/ntfy/alerts</code>. <code>monaitoring gen-token --topic</code> makes a safe one. monaitoring starts without the topic, but that channel cannot send, and <code>check-config</code> calls it an error.</p>
           <h4>The dashboard answers 503</h4>
           <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
           <h4 id="refused-name">"monaitoring does not answer to the name ..."</h4>

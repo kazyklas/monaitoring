@@ -13,24 +13,35 @@ import secrets
 import signal
 import string
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import __version__
 from .config import (
     SYSTEM_STATE_DIR,
     Config,
     ConfigError,
+    ProviderConfig,
     ServerOptions,
-    load_config,
+    load_config_document,
     load_server_address,
     server_options,
 )
+from .files import read_secret_file
 
+if TYPE_CHECKING:
+    import httpx
+
+    from .config_errors import Document
+    from .redact import Redactor
+    from .references import Problem, References
+
+SERVICE_USER = "monaitoring"  # as in references.py, which is imported late
 DEFAULT_URL = "http://127.0.0.1:9130"
 MAX_REASON = 300  # characters of the server's answer in the error of `report`
 SERVICE_CONFIG = Path("/etc/monaitoring")  # a config in here belongs to an installed service
@@ -116,12 +127,12 @@ def missing_image_config(path: Path | None) -> bool:
     return False
 
 
-def _load_for_run(args: argparse.Namespace) -> Config:
+def _load_for_run(args: argparse.Namespace) -> tuple[Config, Document | None]:
     options = ServerOptions(
         state_dir=args.state_dir, port=args.port, fallback_state_dir=_own_folder(args.config)
     )
     with server_options(options):
-        config = load_config(args.config)
+        config, document = load_config_document(args.config)
     if options.fell_back:
         folder = config.server.state_dir
         with contextlib.suppress(OSError):  # the start says what is wrong with it
@@ -131,7 +142,7 @@ def _load_for_run(args: argparse.Namespace) -> Config:
             SYSTEM_STATE_DIR,
             folder,
         )
-    return config
+    return config, document
 
 
 def _serve(server: Any, app: Any, sockets: Any) -> int:
@@ -191,7 +202,7 @@ def _run(args: argparse.Namespace) -> int:
             missing,
         )
         args.config = None
-    config = _load_for_run(args)
+    config, document = _load_for_run(args)
     try:
         # Before the database and the monitor: a port that is taken ends the start at once.
         sockets = listener.open_sockets(config.server)
@@ -208,7 +219,12 @@ def _run(args: argparse.Namespace) -> int:
                 raise
             log.info("dashboard and API: %s", " and ".join(listener.urls(sockets)))
             app = create_app(
-                config, store=store, told=told, watchdog=watchdog, missing_config=missing
+                config,
+                store=store,
+                told=told,
+                watchdog=watchdog,
+                missing_config=missing,
+                references=_references(args, config, document),
             )
             return _serve(uvicorn.Server(server_config(app, config)), app, sockets)
         finally:
@@ -226,57 +242,242 @@ def _demo(args: argparse.Namespace) -> int:
     return run(args.listen, args.port, args.at)
 
 
-def _check_config(args: argparse.Namespace) -> int:
-    from . import listener
-    from .nixos_repo import NO_GIT, git_available  # lazy: `report` must stay light
+def _references(args: argparse.Namespace, config: Config, document: Document | None) -> References:
+    from .references import References
 
+    # A relative folder from the command line is meant relative to where it was typed.
+    skip = ("server.state_dir",) if args.state_dir else ()
+    return References(config, args.config, document, skip)
+
+
+def _check_config(args: argparse.Namespace) -> int:
     warned = _Warnings()
     package = logging.getLogger(__package__)
     package.addHandler(warned)  # what loading the config warns about
     try:
-        config = load_config(args.config)
+        config, document = load_config_document(args.config, check_rights=not args.no_files)
+        problems = _problems(args, config, document)
+    except ConfigError:
+        for level, text in warned.lines:  # an unknown key may be the reason
+            print(f"monaitoring: {level}: {text}", file=sys.stderr)
+        raise
+    finally:
+        package.removeHandler(warned)
+    found: dict[str, list[str]] = {"error": [], "warning": [], "hint": []}
+    for level, text in warned.lines:
+        found[level].append(text)
+    for problem in problems:
+        found[problem.level].append(problem.shown(args.config))
+    for level, texts in found.items():
+        for text in texts:
+            print(f"monaitoring: {level}: {text}", file=sys.stderr)
+    sys.stderr.flush()
+    failed = _send_tests(config) if args.send_test else 0
+
+    wrong, warnings = len(found["error"]), len(found["warning"])
+    parts = []
+    if wrong:
+        parts.append(f"{wrong} thing{'' if wrong == 1 else 's'} in it cannot work")
+    if failed:
+        parts.append(f"{failed} test{'' if failed == 1 else 's'} failed")
+    if parts:
+        print(f"the config can be read, but {' and '.join(parts)} (see above)")
+        return 1
+    if not warnings:
+        print("config ok")
+        return 0
+    strict = "; with --strict this is a failure" if args.strict else ""
+    print(f"config ok, but {warnings} warning{'' if warnings == 1 else 's'} (see above){strict}")
+    return 1 if args.strict else 0
+
+
+def _problems(args: argparse.Namespace, config: Config, document: Document | None) -> list[Problem]:
+    """Becomes the user whose rights count, then looks at what the config names."""
+    # Imported before root is given up: that user may not be able to read this program.
+    from . import clients, listener, notifiers, providers, redact  # noqa: F401
+    from .nixos_repo import NO_GIT, git_available  # lazy: `report` must stay light
+    from .references import Problem, StillRoot, become, check_references, user_to_check_as
+
+    package = logging.getLogger(__package__)
+    path = Path(os.path.abspath(args.config))
+    found: list[Problem] = []
+    if not args.no_files:
+        regular = os.path.isfile(path)  # asked as who we are now; a pipe has no such rights
+        user = user_to_check_as(args.as_user)
+        if user is not None:
+            try:
+                become(user)
+            except StillRoot:
+                if args.as_user is not None:
+                    raise
+                print(
+                    f"checking the files as root: it may not become the user {user.name} here. "
+                    "That user may not be able to read them.",
+                    flush=True,
+                )
+            else:
+                os.environ["HOME"] = user.home
+                print(f"checking the files with the rights of the user {user.name}", flush=True)
+                if regular and not os.access(path, os.R_OK):
+                    text = (
+                        f"the user {user.name} may not read it, so monaitoring cannot start with "
+                        "it; change its owner or rights, and those of the folders above it."
+                    )
+                    found.append(Problem("warning", "the config file", text))
+        elif os.geteuid() == 0 and args.as_user is None:
+            print(
+                f"checking the files as root: there is no user {SERVICE_USER}. The service's "
+                "user may not be able to read them; name it with --as-user.",
+                flush=True,
+            )
+    found += check_references(config, files=not args.no_files, document=document)
+    if not args.no_files:
         if config.nixos.enabled and not git_available():
             # A warning, not a failure: check-config may run where the service does not (a CI
             # job, a shell without the unit's PATH), and the config itself is valid.
             package.warning("nixos.enabled: %s", NO_GIT)
         _report_redact_files(config)
+        # About the computer that runs the check, so not with --no-files either.
         for problem in listener.problems(config.server):
             package.warning("%s", problem)
+    return found
+
+
+def _send_tests(config: Config) -> int:
+    """A test message through every channel and a tiny question to every model. Prints a
+    line for each; returns how many failed."""
+    import asyncio
+
+    return asyncio.run(_tests(config))
+
+
+async def _tests(config: Config) -> int:
+    from .clients import new_client
+    from .notifiers import build_notifiers, send_test
+    from .redact import Redactor
+
+    folder = _scratch_folder(config.server.state_dir)
+    if folder is None:
+        print(
+            "nothing was sent: the test needs a folder it can write to, and neither the "
+            f"temporary folder of this computer nor {config.server.state_dir} is one"
+        )
+        return 1
+    redact = Redactor.from_config(config)
+    failed = 0
+    home = os.environ.get("HOME", "")
+    with folder as scratch:
+        async with new_client() as send, new_client() as ai:
+            os.environ["HOME"] = scratch
+            try:
+                notifiers = build_notifiers(config.notify, send)
+                results = await send_test(notifiers, "by check-config --send-test", redact)
+            finally:
+                os.environ["HOME"] = home
+            for notifier, error in results:
+                print(f"{notifier.name}: {error or 'ok'}", flush=True)
+                failed += error is not None
+            if not results:
+                print("no channel to test: notify is empty")
+            for tier, model in (
+                ("default", config.models.default),
+                ("escalation", config.models.escalation),
+            ):
+                for i, cfg in enumerate(model.chain() if model else []):
+                    name = f"AI {tier}" + (f" fallback {i}" if i else "")
+                    name += f" ({cfg.provider}, {cfg.model or 'default model'})"
+                    if why := _not_asked(cfg, config, home):
+                        print(f"{name}: not asked: {why}", flush=True)
+                        continue
+                    error = await _ask(cfg, config, ai, redact, scratch)
+                    print(f"{name}: {error or 'ok'}", flush=True)
+                    failed += error is not None
+    return failed
+
+
+def _scratch_folder(state_dir: Path) -> tempfile.TemporaryDirectory[str] | None:
+    """A folder for whatever a library keeps (Apprise, the claude CLI), removed after the
+    test: nothing may be written among the files of the running service. In our container
+    Docker has no writable /tmp, so there it is a folder of its own inside the data folder."""
+    for place in (None, state_dir):
+        with contextlib.suppress(OSError):
+            return tempfile.TemporaryDirectory(prefix="monaitoring-test-", dir=place)
+    return None
+
+
+def _not_asked(cfg: ProviderConfig, config: Config, home: str) -> str | None:
+    """Why a claude-code provider cannot be tried without writing where the service writes."""
+    if cfg.provider != "claude-code" or cfg.api_key_file or cfg.api_key_env:
+        return None
+    folder = cfg.config_dir or (Path(home) / ".claude" if home else None)
+    if folder is None:
+        return None
+    if folder.resolve().is_relative_to(config.server.state_dir.resolve()):
+        return (
+            "its login is in the data folder of monaitoring, and asking would write there; "
+            "the first diagnosis shows whether it works."
+        )
+    with contextlib.suppress(OSError):
+        if cfg.config_dir is not None and cfg.config_dir.stat().st_uid != os.geteuid():
+            return "its config folder belongs to another user; run this as that user."
+    return None
+
+
+async def _ask(
+    cfg: ProviderConfig,
+    config: Config,
+    client: httpx.AsyncClient,
+    redact: Redactor,
+    scratch: str,
+) -> str | None:
+    """One tiny question, with the provider's own time limit. What went wrong, or None."""
+    from .providers import ProviderError, build_provider
+
+    server = config.server.model_copy(update={"state_dir": Path(scratch)})
+    # The seed is not copied: that would write into the folder of the login.
+    cfg = cfg.model_copy(update={"credentials_seed_file": None})
+    home = os.environ.get("HOME", "")
+    if cfg.api_key_file or cfg.api_key_env:
+        os.environ["HOME"] = scratch
+    try:
+        provider = build_provider(cfg, client, server=server, redact=redact)
+        await provider.complete(
+            "This is a test of the connection.",
+            [{"role": "user", "content": "Answer with one word: ok"}],
+            json_output=False,
+        )
+    except ProviderError as exc:
+        return redact(str(exc))
+    except Exception as exc:  # the other providers are still to be asked
+        log.error("the test of a model failed unexpectedly: %s", type(exc).__name__)
+        return f"failed ({type(exc).__name__}); please report this as a bug"
     finally:
-        package.removeHandler(warned)
-    count = warned.count
-    plural = "" if count == 1 else "s"
-    print(f"config ok, but {count} warning{plural} (see above)" if count else "config ok")
-    return 0
+        os.environ["HOME"] = home
+    return None
 
 
 class _Warnings(logging.Handler):
-    """Prints each warning to standard error and counts them, for check-config."""
+    """Collects what is warned about, so that check-config can print it in order."""
 
     def __init__(self) -> None:
         super().__init__(logging.WARNING)
-        self.count = 0
+        self.lines: list[tuple[str, str]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.count += 1
-        print(f"monaitoring: warning: {record.getMessage()}", file=sys.stderr)
+        level = "error" if record.levelno >= logging.ERROR else "warning"
+        self.lines.append((level, record.getMessage()))
 
 
 def _report_redact_files(config: Config) -> None:
     """What each file of `redact.files` removes, so that nobody trusts a file that does
-    nothing. Names only, never values."""
+    nothing. Names only, never values. What is wrong with a file is said by references.py."""
     from .redact import read_redact_file
 
     for path in config.redact.files:
+        if not os.path.isfile(path) or not os.access(path, os.R_OK):  # never raises
+            continue
         found = read_redact_file(path, config.redact.values_from_all_keys)
-        if found.problem:
-            # Not an error: check-config may run as a user who cannot read the service's files.
-            log.warning(
-                "redact.files: %s %s; run check-config as the service's user to check this file",
-                path,
-                found.problem,
-            )
-        else:
+        if not found.problem:
             print(f"redact: {path.name}: {found.summary()}")
 
 
@@ -292,7 +493,7 @@ def _read_hook_token(args: argparse.Namespace) -> str:
     else:
         raise ConfigError("no hook token: pass --token-file or run under LoadCredential=")
     try:
-        return path.read_text().strip()
+        return read_secret_file(path)
     except (OSError, UnicodeError) as exc:
         why = exc.strerror if isinstance(exc, OSError) else "it is not text"
         raise ConfigError(
@@ -474,6 +675,21 @@ def main(argv: list[str] | None = None) -> None:
 
     check = sub.add_parser("check-config", help="validate a config file and exit")
     check.add_argument("config", type=Path)
+    check.add_argument("--strict", action="store_true", help="exit 1 also for warnings")
+    check.add_argument(
+        "--as-user",
+        metavar="NAME",
+        help="check the files with the rights of this user (root's default: monaitoring)",
+    )
+    what = check.add_mutually_exclusive_group()
+    what.add_argument(
+        "--no-files", action="store_true", help="do not look at files, programs and packages"
+    )
+    what.add_argument(
+        "--send-test",
+        action="store_true",
+        help="send a test message through every channel and ask every model",
+    )
     check.set_defaults(func=_check_config)
 
     health = sub.add_parser("health", help="exit 0 if the running monitor answers ok")
@@ -497,6 +713,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd is None:
         parser.print_help(sys.stderr)
         sys.exit(2)
+    # Not a group of argparse: --as-user goes with --send-test, --no-files with neither.
+    if args.cmd == "check-config" and args.no_files and args.as_user is not None:
+        check.error("argument --as-user: not allowed with argument --no-files")
     try:
         code = args.func(args)
     except KeyboardInterrupt:  # Ctrl+C, also during the start: no trace

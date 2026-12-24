@@ -1,4 +1,5 @@
-# Module evaluation test (no VM): `nix build .#checks.x86_64-linux.module-eval`.
+# Module evaluation test (no VM): `nix build .#checks.x86_64-linux.module-eval`. It builds the
+# package, which checks the generated config.
 # Evaluates a system with services.monaitoring.claudeCredentialsFile and checks what the
 # module derives from it: the claude-code keys injected into settings (tiers and fallbacks),
 # pkgs.claude-code on the service's PATH, the seed copy units, the folder and its access;
@@ -49,6 +50,22 @@ let
     nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
   };
   refused = eval { };
+  # Issue #58: a config that cannot be loaded must fail the build. One that loads but holds
+  # something that cannot work must not: monaitoring starts with it.
+  notifying =
+    entry:
+    eval {
+      nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
+      services.monaitoring.settings.notify = [ entry ];
+    };
+  broken = notifying { type = "webhook"; }; # neither `url` nor `url_file`
+  unsendable = notifying {
+    type = "ntfy";
+    url = "https://ntfy.sh/";
+  };
+  brokenBuild = pkgs.testers.testBuildFailure (
+    builtins.head broken.config.systemd.services.monaitoring.restartTriggers
+  );
   noOwner = eval {
     nixpkgs.config.allowUnfreePredicate = p: builtins.elem (lib.getName p) [ "claude-code" ];
     services.monaitoring.claudeCredentialsFile = lib.mkForce "/srv/claude/.credentials.json";
@@ -117,6 +134,8 @@ pkgs.runCommand "monaitoring-module-eval"
     shortYaml = builtins.head short.config.systemd.services.monaitoring.restartTriggers;
     yaml = builtins.head svc.restartTriggers;
     seed = c.systemd.services.monaitoring-claude-seed.serviceConfig.ExecStart;
+    unsendableYaml = builtins.head unsendable.config.systemd.services.monaitoring.restartTriggers;
+    inherit brokenBuild;
   }
   ''
     # The seed copy runs as root: it must refuse links and other owners, and read as the owner.
@@ -140,5 +159,9 @@ pkgs.runCommand "monaitoring-module-eval"
     test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$yaml")" = 3
     grep -q 'api_key_file: /run/token' "$yaml"
     test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$shortYaml")" = 1
+    # Issue #58: `yaml` above was built through check-config, so a good config passes. A
+    # broken one fails there, with the reason; one with an error in it is built.
+    grep -q 'webhook needs `url` or `url_file`' "$brokenBuild/testBuildFailure.log"
+    grep -q 'type: ntfy' "$unsendableYaml"
     touch $out
   ''

@@ -84,8 +84,12 @@ self: {
         "curl -sf http://127.0.0.1:9130/api/incidents | jq -e '.[] | select(.title | test(\"broken.service\"))'",
         timeout=60,
     )
-    # The report unit succeeded (it is collected, so look at the journal).
-    machine.succeed("journalctl -u 'monaitoring-report@broken.service.service' | grep -q 'Finished\\|Deactivated'")
+    # The report unit succeeded (it is collected, so look at the journal). It can still be
+    # running here: the scan of the units may have opened the incident first.
+    machine.wait_until_succeeds(
+        "journalctl -u 'monaitoring-report@broken.service.service' | grep -q 'Finished\\|Deactivated'",
+        timeout=60,
+    )
     machine.succeed("curl -sf http://127.0.0.1:9130/api/health | jq -e '.status == \"ok\"'")
     machine.succeed("curl -sf http://127.0.0.1:9130/ | grep -q '<div id=\"root\">'")
 

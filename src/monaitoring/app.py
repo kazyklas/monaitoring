@@ -54,6 +54,7 @@ from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
 from .fetch import fetch
+from .files import read_secret_file
 from .host import Journal, JournalError, Vitals, VitalsReader
 from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
@@ -76,7 +77,7 @@ from .models import (
 )
 from .nixos_repo import NixosRepo
 from .notifier_ids import known_notifiers, notifier_names
-from .notifiers import Notifier, Outbox, build_notifiers
+from .notifiers import Outbox, build_notifiers
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
@@ -85,6 +86,7 @@ from .providers import (
     credential_source,
 )
 from .redact import RedactorCache
+from .references import References
 from .scrub import scrub_history, scrub_live
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
 from .settle import Settle, SettleStatus, boot_id, boot_time
@@ -203,7 +205,8 @@ class Monitor:
             known_notifiers(config.notify, config.server.state_dir),
         )
         self.outbox.metrics = self.metrics
-        self.redaction = RedactorCache.from_config(config)
+        # Quiet about files it cannot read: the check of the config says that at the start.
+        self.redaction = RedactorCache.from_config(config, told_at_start=True)
         self.outbox.redact = self.redact
         # `told`: whom the start already warned that the database cannot be written.
         self.storage = StorageAlarm(
@@ -212,6 +215,7 @@ class Monitor:
         # Events whose push could not be stored; queued again once saving works.
         self._unqueued: list[Event] = []
         self._heartbeat_broken = ""  # the notifiers the last skipped heartbeat was about
+        self._heartbeat_file_read = False  # `heartbeat.url_file` could be read last time
         self._lists_from = time.monotonic() + LIST_AFTER_S
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
@@ -965,9 +969,15 @@ class Monitor:
         hb = self.config.heartbeat
         if hb.url_file is not None:
             try:
-                return hb.url_file.read_text().strip() or None
+                url = read_secret_file(hb.url_file)
+                self._heartbeat_file_read = True
+                return url or None
             except (OSError, UnicodeError) as exc:
-                log.warning("heartbeat: cannot read url_file (%s)", type(exc).__name__)
+                # Once, when it stops working. A file that never could be read is said by
+                # the check of the config at the start.
+                if self._heartbeat_file_read:
+                    log.warning("heartbeat: cannot read url_file (%s)", type(exc).__name__)
+                    self._heartbeat_file_read = False
                 return None
         return str(hb.url) if hb.url else None
 
@@ -1101,6 +1111,12 @@ class NotifierInfo(BaseModel):
     min_severity: Severity
 
 
+class ConfigProblem(BaseModel):
+    key: str
+    text: str  # what is wrong and what to do; never a value from the config
+    level: str  # "error", "warning" or "hint"
+
+
 class Settings(BaseModel):
     """What the Settings page shows. Never secrets: no URLs, tokens or key files."""
 
@@ -1127,6 +1143,7 @@ class Settings(BaseModel):
     nixos: dict[str, Any] | None = None
     settle: dict[str, Any] = {}
     pressure_available: bool = False  # the kernel reports pressure (PSI)
+    problems: list[ConfigProblem] = []  # what the config names and is not right
 
 
 class Digest(BaseModel):
@@ -1207,6 +1224,7 @@ def create_app(
     told: dict[str, Told] | None = None,
     watchdog: Watchdog | None = None,
     missing_config: Path | None = None,
+    references: References | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -1227,6 +1245,7 @@ def create_app(
             ai_client=clients.ai,
         )
         app.state.monitor = monitor
+        app.state.references = references or References(config)
         # Before anything is sent or served: titles and waiting pushes of an older version.
         scrub_live(db, monitor.redaction())
         with _storage_may_fail("give stored messages the names of the notifiers"):
@@ -1253,6 +1272,7 @@ def create_app(
         if watchdog is not None:  # the server is about to run: now the loop has to be alive
             tasks.append(asyncio.create_task(watchdog.run_beat()))
         if start_background:
+            app.state.references.start(tell=True)  # in a thread: it never holds up the start
             _say_what_is_set_up(monitor)
         try:
             yield
@@ -1467,7 +1487,8 @@ def build_app(
         return monitor.images.report()
 
     @app.get("/api/settings")
-    async def get_settings(monitor: MonitorDep) -> Settings:
+    async def get_settings(request: Request, monitor: MonitorDep) -> Settings:
+        problems = await request.app.state.references.current()
         cfg = monitor.config
         esc = cfg.models.escalation
 
@@ -1532,6 +1553,7 @@ def build_app(
             nixos=monitor.nixos.status() if monitor.nixos is not None else None,
             settle=cfg.settle.model_dump(mode="json"),
             pressure_available=monitor.pressure_available(),
+            problems=[ConfigProblem(key=p.key, text=p.text, level=p.level) for p in problems],
         )
 
     @app.get("/api/settle")
@@ -1546,28 +1568,17 @@ def build_app(
 
     @app.post("/api/notify/test")
     async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:
-        from .notifiers import Message, describe_error, send_within
+        from .notifiers import send_test
 
-        message = Message(
-            kind="test",
-            title="monaitoring test notification",
-            body=f"Sent from the dashboard by {actor}.",
-            priority="low",
-            incident_id=0,
-            payload={},
+        results = await send_test(
+            list(monitor.outbox.notifiers.values()),
+            f"from the dashboard by {actor}",
+            monitor.redact,
         )
-
-        async def attempt(notifier: Notifier) -> TestResult:
-            try:
-                await send_within(notifier, message)
-            except Exception as exc:
-                error = monitor.redact(describe_error(exc))
-                return TestResult(notifier=notifier.name, ok=False, error=error)
-            monitor.outbox.note_success(notifier.name)
-            return TestResult(notifier=notifier.name, ok=True)
-
-        # All at once, so a dead one does not hold up the answer; the order is the config's.
-        return list(await asyncio.gather(*map(attempt, monitor.outbox.notifiers.values())))
+        for notifier, error in results:
+            if error is None:
+                monitor.outbox.note_success(notifier.name)
+        return [TestResult(notifier=n.name, ok=e is None, error=e) for n, e in results]
 
     @app.get("/api/digests")
     async def list_digests(monitor: MonitorDep) -> list[Digest]:

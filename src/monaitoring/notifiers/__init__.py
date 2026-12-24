@@ -69,6 +69,7 @@ __all__ = [
     "describe_error",
     "is_refusal",
     "render",
+    "send_test",
     "send_within",
 ]
 
@@ -327,7 +328,8 @@ class AppriseNotifier:
             apprise: Any = importlib.import_module("apprise")
         except ImportError:
             raise AppriseError(
-                "apprise is not installed: monaitoring[apprise]", refused=True
+                "the package apprise is not installed; install monaitoring[apprise]",
+                refused=True,
             ) from None
         body = message.body
         click = click_url(self.cfg.base_url, message)
@@ -416,7 +418,7 @@ def describe_error(exc: BaseException) -> str:
     """A short error that is safe to store, log and serve: never the URL, which can hold a
     secret (a webhook token, a private ntfy topic). httpx puts the full URL in its messages;
     NotifierError messages are built from constants and scrubbed service replies."""
-    if isinstance(exc, NotifierError):
+    if isinstance(exc, NotifierError | AppriseError):  # AppriseError: our own sentences
         return str(exc)
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
@@ -462,6 +464,31 @@ def is_channel_error(exc: BaseException) -> bool:
     if isinstance(exc, NotifierError):
         return exc.channel or exc.retry_after is not None
     return isinstance(exc, AppriseError | httpx.HTTPStatusError | httpx.TransportError)
+
+
+async def send_test(
+    notifiers: list[Notifier], sent_from: str, redact: Callable[[str], str]
+) -> list[tuple[Notifier, str | None]]:
+    """One test message through each channel, for the button in the dashboard and for
+    `check-config --send-test`: with each what went wrong, or None. All at once, so that a
+    dead one does not hold up the others; the order is the one given."""
+    message = Message(
+        kind="test",
+        title="monaitoring test notification",
+        body=f"Sent {sent_from}.",
+        priority="low",
+        incident_id=0,
+        payload={},
+    )
+
+    async def attempt(notifier: Notifier) -> tuple[Notifier, str | None]:
+        try:
+            await send_within(notifier, message)
+        except Exception as exc:
+            return notifier, redact(describe_error(exc))
+        return notifier, None
+
+    return list(await asyncio.gather(*map(attempt, notifiers)))
 
 
 class Outbox:

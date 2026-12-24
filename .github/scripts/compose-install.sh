@@ -151,7 +151,8 @@ run "$engine-start"
 run health
 grep -q '"status":"ok"' <<<"$output" || die "the health answer is not ok"
 run "$engine-test"
-[ "$(tail -n 1 <<<"$output")" = "[]" ] || die "the test message did not answer []"
+grep -qx 'no channel to test: notify is empty' <<<"$output" || die "no line about the test message"
+grep -qx 'config ok' <<<"$output" || die "check-config --send-test did not say 'config ok'"
 if [ "$engine" = docker ]; then
   run docker-configure
   grep -q 'config ok' <<<"$output" || die "check-config did not say 'config ok'"

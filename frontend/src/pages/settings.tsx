@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ConfigProblems } from "@/components/config-problems";
 import { BrokenChecks, FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,6 +59,7 @@ export function SettingsPage() {
   const row = "flex justify-between gap-4 border-t border-border py-1.5 text-sm first:border-0 max-sm:flex-wrap max-sm:gap-y-0.5";
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <ConfigProblems problems={data.problems ?? []} />
       <Card>
         <CardHeader>
           <CardTitle>This browser</CardTitle>

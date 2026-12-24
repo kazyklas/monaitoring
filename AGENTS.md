@@ -42,11 +42,13 @@ Read the relevant section before changing behaviour.
 | --- | --- |
 | `src/monaitoring/` | The Python package (layout: `uv_build`, `src/`). |
 | `src/monaitoring/config.py` | The whole YAML config schema (pydantic). Every key has a default. |
+| `src/monaitoring/files.py` | Bounded reading of files the config names (a regular file only, no waiting). Every file that holds a secret is read through it. |
 | `src/monaitoring/short_forms.py` | Turns short ways of writing a value into the long way before pydantic checks it: empty sections, one value for a list, `90%`, `5m`, `14d`. |
 | `src/monaitoring/config_errors.py` | Reads the config file and words its mistakes: line numbers, unknown and doubled keys, YAML and value errors. No message may show a value from the file. |
 | `src/monaitoring/app.py` | `Monitor` (wires detectors, engine, notifiers, diagnosis) and the FastAPI app with every `/api/...` route. |
 | `src/monaitoring/cli.py` | `monaitoring run`, `demo`, `check-config`, `health`, `report`, `gen-token`. |
 | `src/monaitoring/demo.py` | `monaitoring demo`: the API and dashboard on made-up data, without detectors, clients, notifiers or models. **A new field or route that a page shows also gets a value here** (`tests/test_demo.py` opens every route). |
+| `src/monaitoring/references.py` | What the config names outside itself (files, folders, programs, extras): `check_references()` for `check-config`, `run` and Settings, and giving up root for `check-config`. A problem's `text` never holds a config value. |
 | `src/monaitoring/fetch.py` | `fetch()`: one HTTP request with a hard limit on total time and body size. Use it to read from any address the user configured; httpx's own timeout is per read, so it never ends an endless reply. It keeps cookies only for the redirects of one call. |
 | `src/monaitoring/clients.py` | The only place that makes HTTP clients (`new_client()`, no stored cookies; a test enforces it). The app has three: `checks` (probes, `http_check`, discovery, registry check; no keep-alive, sends the monaitoring user agent), `send` (notifiers, heartbeat, pull requests) and `ai` (model provider). |
 | `src/monaitoring/redact.py`, `scrub.py` | Secrets are removed at the entrance (`Monitor.emit()`; text that does not pass it is redacted where it is made). `scrub.py` cleans rows of older versions, once per migration that sets its mark (add one when the rules find more). |
@@ -175,7 +177,7 @@ or Prettier config: **do not run Prettier** (or any formatter) over `frontend/` 
 ```sh
 nix build .#monaitoring -L                       # the package, dashboard included (CI runs this)
 nix build .#checks.x86_64-linux.module -L        # NixOS VM test: fails a unit, expects the incident (nixos.yml)
-nix build .#checks.x86_64-linux.module-eval -L   # module evaluation only (seconds): claude-code wiring (CI)
+nix build .#checks.x86_64-linux.module-eval -L   # no VM: claude-code wiring, config check; builds the package once (CI)
 nix flake check                                  # all checks
 ```
 
@@ -500,6 +502,8 @@ why anything that looks relevant was skipped. The PR template
 - [ ] `src/monaitoring/config.py`: field with a safe default and bounds; secrets as a
       `*_file` key; kept out of `/api/settings` if secret.
 - [ ] `tests/test_config.py`: default, validation, and the unknown-key warning still right.
+- [ ] A key that names a file, folder or program: its check in `references.py`, and its line
+      in `tests/test_references.py` (a test fails for a `Path` key without one).
 - [ ] `examples/monaitoring.yaml`: a commented example with a one-line explanation.
 - [ ] `packaging/container/config.yaml` if the container needs a different default.
 - [ ] The docs feature section and the configuration reference (`#cfg-server`, `#cfg-probes`, `#cfg-detectors`, `#cfg-discovery`, `#cfg-notify`,

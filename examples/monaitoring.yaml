@@ -1,6 +1,7 @@
 ## monaitoring configuration. Safe as it is: it sends nothing to anyone, probes no web
 ## service and asks no AI until you fill in the three blocks below. Everything has a default.
-## Check your changes with `monaitoring check-config <this file>`.
+## Check your changes with `monaitoring check-config --send-test <this file>`: it also looks
+## at the files named here and sends a real test message.
 ##
 ## In this file, lines with `##` explain. Lines with one `#` are settings: remove that `#`
 ## (only that one) to switch them on, then put in your own values. A setting inside a block

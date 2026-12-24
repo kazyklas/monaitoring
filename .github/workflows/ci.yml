@@ -95,7 +95,8 @@ jobs:
       - run: >-
           nix run --inputs-from . nixpkgs#nixfmt --
           --check flake.nix nix/module.nix nix/package.nix
-      # What the module makes of its options: settings, units, rights. Takes seconds.
+      # What the module makes of its options: settings, units, rights. It also builds the
+      # package, which checks the config of the host in the test.
       - run: nix build .#checks.x86_64-linux.module-eval -L
       # The VM test itself runs in nixos.yml, which is not required. This only evaluates it,
       # so that a module that refuses the test's configuration fails here.

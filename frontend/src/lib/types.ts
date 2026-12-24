@@ -325,7 +325,15 @@ export interface Digest {
   data: Record<string, unknown>;
 }
 
+/** Something in the config that is not right: a missing file, say. Never holds a value. */
+export interface ConfigProblem {
+  key: string;
+  text: string;
+  level: "error" | "warning" | "hint";
+}
+
 export interface Settings {
+  problems: ConfigProblem[];
   version: string;
   detectors: Record<string, Record<string, unknown>>;
   notify_rules: Record<string, number>;
