@@ -23,8 +23,9 @@ COPY --from=dashboard /dashboard src/monaitoring/web
 RUN uv sync --frozen --no-dev --no-editable --extra anthropic --extra apprise
 
 FROM docker.io/library/python:3.12-slim-bookworm
-# journalctl reads the host's journal from the mounted /var/log/journal; git checks out a
-# linked NixOS configuration repository (nixos: in the config).
+# journalctl reads the host's journal from the mounted /var/log and /run/log; git checks out a
+# linked NixOS configuration repository (nixos: in the config). Keep the number 9130: the volumes
+# of existing installs belong to it, and the documented setup creates it on the host for D-Bus.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
@@ -32,7 +33,9 @@ RUN apt-get update \
  && mkdir -p /data /config && chown monaitoring /data
 COPY --from=build /app /app
 COPY packaging/container/config.yaml /config/config.yaml
-ENV PATH=/app/bin:$PATH HOME=/data MONAITORING_STATE_DIR=/data
+# MONAITORING_IMAGE_CONFIG: the one config path that may be missing (an empty ./config mount).
+ENV PATH=/app/bin:$PATH HOME=/data MONAITORING_STATE_DIR=/data \
+    MONAITORING_IMAGE_CONFIG=/config/config.yaml
 USER monaitoring
 VOLUME /data
 EXPOSE 9130

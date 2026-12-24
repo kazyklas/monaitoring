@@ -49,6 +49,7 @@ class LogRead:
         self.failures = 0  # in a row
         self.good = 0  # in a row
         self.error = ""
+        self.advice = ""  # what to do about `error`, if the journal knows
         self.late = False  # this read is of lines that are not new
         self.complete = False  # the last read worked and reached the present
         self.lost = False  # lines were given up; the caller may reset it
@@ -104,7 +105,7 @@ class LogRead:
                 self._give_up("this part cannot be read")
             return None
         self.since = until
-        self.failures, self.error = 0, ""
+        self.failures, self.error, self.advice = 0, "", ""
         self.good += 1
         if self._said_failing and self.good >= GOOD_TO_CLEAR:
             self._said_failing = False
@@ -120,10 +121,11 @@ class LogRead:
     def _failed(self, exc: JournalError, since: datetime, until: datetime) -> None:
         self.failures += 1
         self.good = 0
-        self.error = str(exc)
+        self.error, self.advice = str(exc), exc.advice
         if self.failures >= FAILS_TO_REPORT and not self._said_failing:
             self._said_failing = True
-            log.warning("cannot read the system log (%s): %s", self.what, exc)
+            said = f"{str(exc).rstrip('.')}. {exc.advice}" if exc.advice else str(exc)
+            log.warning("cannot read the system log (%s): %s", self.what, said)
         # One failure is not yet a reason to read less. While catching up in pieces it is.
         if self.failures < 2 and self.piece is None:
             return
@@ -287,6 +289,7 @@ class JournalWatchDetector:
             self._reported = False
         if not self._reported and not recovered:
             return []
+        details = {"error": worst.error, "advice": worst.advice}
         return [
             Signal(
                 source=SOURCE,
@@ -296,6 +299,6 @@ class JournalWatchDetector:
                 if self._reported
                 else "the system log can be read again",
                 severity=Severity.MAJOR,
-                details={"error": worst.error} if worst.error else {},
+                details={k: v for k, v in details.items() if v},
             )
         ]

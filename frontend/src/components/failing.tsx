@@ -1,4 +1,4 @@
-import { BellOff, EyeOff, type LucideIcon } from "lucide-react";
+import { BellOff, EyeOff, Info, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { clock } from "@/lib/format";
@@ -76,6 +76,25 @@ export function BrokenChecks({ checks = [] }: { checks?: BrokenCheck[] }) {
         Look at the log of monaitoring (<code className="num">journalctl -u monaitoring</code>, or the log of its
         container); if it stays, report it as a bug.
       </ProblemBox>
+    </div>
+  );
+}
+
+/** What is left to set up: the sentences say what is wrong and what to do. */
+// Empty also when an older monaitoring answers, without the field.
+export function SetupHints({ hints = [] }: { hints?: string[] }) {
+  if (hints.length === 0) return null;
+  return (
+    <div role="alert" className="flex items-start gap-3 rounded-2xl border border-warn/30 bg-warn/10 p-4">
+      <Info className="mt-0.5 size-5 shrink-0 text-warn" aria-hidden />
+      <div className="min-w-0 break-words">
+        <div className="font-semibold">Setup is not finished</div>
+        {hints.map((hint) => (
+          <p key={hint} className="mt-1 text-sm">
+            {hint}
+          </p>
+        ))}
+      </div>
     </div>
   );
 }

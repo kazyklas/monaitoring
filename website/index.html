@@ -463,19 +463,16 @@ services.monaitoring = {
             </div>
 
             <div class="tabpanel" role="tabpanel" id="p-ctr" aria-labelledby="t-ctr" hidden>
-              <p>Host networking, read-only journal and D-Bus, and a read-only socket proxy for the container API that opens no port. Put your <code>config.yaml</code> in <code>./config</code>.</p>
+              <p>For Docker or Podman, as root, on <code>amd64</code> and <code>arm64</code>. Host networking, the log and D-Bus read-only, and a read-only socket proxy for the container API that opens no port. <a href="/docs/#install-container">All steps</a></p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
 cd monaitoring/packaging/container
 mkdir -p config && cp ../../examples/monaitoring.yaml config/config.yaml
-export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-export CONTAINER_SOCKET=/run/podman/podman.sock   # only with Podman
-$EDITOR config/config.yaml            # first: alerts, checks, AI (all optional)
-podman compose up -d                  # or: docker compose up -d
-# then send a test message (no notifier: the answer is [])
-curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat /data/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'
+sudo docker compose up -d
+# Podman, and everything step by step: see the docs</pre>
               </div>
             </div>
 

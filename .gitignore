@@ -8,6 +8,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 state/
+.env
 
 # Dashboard build output (npm run build in frontend/)
 src/monaitoring/web/

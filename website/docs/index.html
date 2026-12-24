@@ -173,7 +173,7 @@
           <h2 id="requirements">Requirements</h2>
           <ul>
             <li>Linux with <b>systemd</b> (the systemd, journal and OOM detectors use D-Bus and journald; the others work anywhere).</li>
-            <li><b>Python 3.12+</b> for the package, or Podman/Docker for the container, or NixOS for the module. Tested with 3.12 to 3.15. For the <a href="#install-systemd">systemd service</a> you do not have to install Python: <code>uv</code> brings its own (3.14, about 100 MB). Your system's Python is not used, so an upgrade of the distribution cannot break the service.</li>
+            <li><b>Python 3.12+</b> for the package, or Docker or Podman for the container (run as root, on <code>amd64</code> or <code>arm64</code>), or NixOS for the module. Tested with 3.12 to 3.15. For the <a href="#install-systemd">systemd service</a> you do not have to install Python: <code>uv</code> brings its own (3.14, about 100 MB). Your system's Python is not used, so an upgrade of the distribution cannot break the service.</li>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
             <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
@@ -242,7 +242,7 @@ models:                       # 3. which AI should explain problems?
               </thead>
               <tbody>
                 <tr><td><a href="#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
-                <tr><td><a href="#install-container">Container</a></td><td><code>podman compose -f packaging/container/compose.yaml up -d</code></td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
+                <tr><td><a href="#install-container">Container</a></td><td><code>sudo docker compose up -d</code> (or <code>sudo podman compose up -d</code>)</td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
                 <tr><td><a href="#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then the systemd units</td><td>from the first tagged release</td></tr>
                 <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
               </tbody>
@@ -326,61 +326,142 @@ services.monaitoring = {
           </div>
 
           <h3 id="install-container">Container</h3>
+          <p>
+            <b>You need <code>sudo</code>.</b> Only a container that root started can read the log of the system.
+            Without root (rootless Podman) monaitoring starts, but it cannot read the log: errors in the log and
+            programs killed for lack of memory are not reported.
+          </p>
+          <p>
+            The steps work with Docker and with Podman. You edit no file to get a monitor that sees failed
+            services, the log and stopped containers. Images exist for <code>amd64</code> and <code>arm64</code> (for
+            example a Raspberry Pi with a 64-bit system). The image is published from the first tagged release.
+            Until then, build it in the folder of the checkout, after step 2:
+            <code>sudo docker build -t ghcr.io/kazyklas/monaitoring:latest -f ../../Containerfile ../..</code>
+            (Podman: <code>sudo podman build</code> with the same arguments).
+          </p>
+          <p><b>1. Get the programs.</b> You need <code>git</code>, <code>curl</code> and one of these two:</p>
+          <ul>
+            <li><b>Docker</b> with its compose plugin (<a href="https://docs.docker.com/engine/install/">how to install it</a>).</li>
+            <li><b>Podman</b> 4.7 or newer, and the program <code>podman-compose</code>, which <code>podman compose</code> needs. Fedora: <code>sudo dnf install podman podman-compose git curl</code>. Debian and Ubuntu: <code>sudo apt install podman podman-compose git curl</code>.</li>
+          </ul>
+          <p>You should now see a version from <code>sudo docker compose version</code> (Podman: <code>sudo podman compose version</code>).</p>
+          <p><b>2. Get the files.</b></p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-get" data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
+cd monaitoring/packaging/container</pre>
+          </div>
+          <p>You should now see <code>compose.yaml</code> when you run <code>ls</code>.</p>
+          <p>
+            <b>3. Write the settings, once.</b> The file <code>.env</code> next to <code>compose.yaml</code> holds the
+            number of the group that may read the log. It differs from system to system. Compose reads the file
+            by itself, also after you log in again. With Docker:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-docker-setup" data-lang="sh">mkdir -p config
+test -e config/config.yaml || cp ../../examples/monaitoring.yaml config/config.yaml
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
+          </div>
+          <p>With Podman, which also has to switch on its socket and the start after a reboot:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-podman-setup" data-lang="sh">sudo systemctl enable --now podman.socket
+sudo systemctl enable podman-restart.service
+mkdir -p config
+test -e config/config.yaml || cp ../../examples/monaitoring.yaml config/config.yaml
+echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
+echo "CONTAINER_SOCKET=/run/podman/podman.sock" &gt;&gt; .env
+sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
+          </div>
+          <p>
+            The last line makes the user that the container runs as known to your computer. Debian and Ubuntu let only
+            known users ask for failed services. The user has no password and cannot log in. You should now see
+            <code>JOURNAL_GID=</code> with a number when you run <code>cat .env</code>.
+          </p>
+          <p><b>4. Start.</b> With Docker:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-docker-start" data-lang="sh">sudo docker compose up -d</pre>
+          </div>
+          <p>With Podman:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-podman-start" data-lang="sh">sudo podman compose up -d</pre>
+          </div>
+          <p>Then ask whether it runs:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-health" data-lang="sh">curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:9130/api/health</pre>
+          </div>
+          <p>
+            You should now see <code>"status":"ok"</code>, and <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>
+            shows the dashboard. To open it from another computer, see <a href="#home-network">home network</a>. If the
+            dashboard says "Setup is not finished", do what it says.
+          </p>
+          <p>
+            <b>5. Say where messages go</b> (you can do this later). Open <code>config/config.yaml</code> in an editor
+            and fill in <code>notify</code>, as in the <a href="#quickstart">quick start</a>. For a random ntfy topic run
+            <code>sudo docker exec monaitoring monaitoring gen-token --topic</code>. Then check the file and restart:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-docker-configure" data-lang="sh">sudo docker exec monaitoring monaitoring check-config /config/config.yaml
+sudo docker compose restart monaitoring</pre>
+          </div>
+          <p>With Podman, write <code>sudo podman</code> in place of <code>sudo docker</code>. You should now see <code>config ok</code>.</p>
+          <p><b>6. Prove that it works.</b> Send a test message. With Docker:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-docker-test" data-lang="sh">curl -sS -X POST -H "Authorization: Bearer $(sudo docker exec monaitoring cat /data/admin-token)" \
+  http://127.0.0.1:9130/api/notify/test</pre>
+          </div>
+          <p>With Podman:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="container-podman-test" data-lang="sh">curl -sS -X POST -H "Authorization: Bearer $(sudo podman exec monaitoring cat /data/admin-token)" \
+  http://127.0.0.1:9130/api/notify/test</pre>
+          </div>
+          <p>You should now see the test message arrive. <code>[]</code> means that no notifier is switched on yet (step 5).</p>
           <div class="note warn">
             <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
             <p>
               <b>Used an earlier <code>compose.yaml</code>? Change it now.</b> It opened port 2375 to the whole network:
               anybody there could read the settings, passwords and files of your containers. Take the new
               <code>compose.yaml</code> <em>and</em> <code>socket-proxy.cfg</code>, and run
-              <code>podman compose up -d --force-recreate</code> (with Podman, set <code>CONTAINER_SOCKET</code> first, see below). Then <code>ss -ltn</code> must show no port 2375.
+              <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>; do step 3 first). Then <code>ss -ltn</code> must show no port 2375.
               If others could reach your machine, also change the passwords your containers get as environment variables.
               Also edit <code>config.yaml</code>: the old address <code>http://127.0.0.1:2375</code> no longer exists.
               The current <code>compose.yaml</code> uses a socket file: remove <code>detectors.containers.sockets</code>
               from <code>config.yaml</code>, or set it to <code>["/run/proxy/api.sock"]</code>.
             </p>
           </div>
-          <p>
-            <code>packaging/container/compose.yaml</code> runs the image with <b>host networking</b> (required: DNS checks
-            must use the host's resolver, and probes must reach loopback services), the journal,
-            <code>/etc/machine-id</code> and the D-Bus socket mounted read-only, and a <code>/data</code> volume for state.
-            The container runs read-only with every capability dropped.
-          </p>
-          <div class="code">
-            <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
-cd monaitoring/packaging/container
-mkdir -p config
-cp ../../examples/monaitoring.yaml config/config.yaml
-export JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)
-export CONTAINER_SOCKET=/run/podman/podman.sock         # only with Podman
-
-# 1. Edit first: the three blocks at the top. A random ntfy topic:
-podman compose run --rm --no-deps monaitoring gen-token --topic
-$EDITOR config/config.yaml
-podman compose run --rm --no-deps monaitoring check-config /config/config.yaml
-
-# 2. Then start.
-podman compose up -d                                     # or: docker compose up -d
-
-# 3. Send a test message ([] means no notifier is switched on).
-curl -X POST -H "Authorization: Bearer $(podman compose exec -T monaitoring cat /data/admin-token)" \
-  http://127.0.0.1:9130/api/notify/test</pre>
-          </div>
-          <p>
-            You do not have to set a state folder: the image keeps the database in the <code>/data</code> volume. After a
-            later change to the config, run <code>podman compose restart monaitoring</code>. To open the dashboard from
-            another computer, see <a href="#home-network">home network</a>.
-          </p>
+          <h4 id="container-about">What the compose file does</h4>
           <ul>
-            <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>.</li>
-            <li>Set <code>JOURNAL_GID</code> to the host's <code>systemd-journal</code> group id.</li>
-            <li>The Podman/Docker socket is <b>never</b> mounted into monaitoring: the compose file runs a small proxy in front of it. monaitoring finds it without any setting.</li>
-            <li>The proxy opens no port and has no network. It answers on a socket file that only the two containers see. It lets through four reads: the container list, one container's details, its log, and the image list. Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>, next to <code>compose.yaml</code>.</li>
-            <li><code>CONTAINER_SOCKET</code> is the socket the proxy reads. The default is Docker's. Rootful Podman: <code>/run/podman/podman.sock</code>. Rootless Podman: <code>$XDG_RUNTIME_DIR/podman/podman.sock</code>. Podman creates its socket only after <code>systemctl enable --now podman.socket</code> (rootless: add <code>--user</code>). monaitoring does not wait for the proxy: it starts at once and finds the socket within about a minute.</li>
-            <li>Recorded changes: also mount <code>/nix/var/nix/profiles</code> or <code>/var/log/apt</code> read-only, whichever your distribution has.</li>
+            <li>monaitoring runs with <b>host networking</b>, so that DNS checks use the host's resolver and probes reach services on <code>127.0.0.1</code>. Its file system is read-only, it runs as a normal user and has no capabilities. The database is in the <code>/data</code> volume, so you set no state folder.</li>
+            <li>It reads the log from <code>/var/log</code> and <code>/run/log</code>, mounted read-only. These folders exist on every system, also where the log is kept only in memory (RHEL and its clones, Raspberry Pi OS), and no folder is made on the host. Files in <code>/var/log</code> that only root may read stay closed. The history of <code>apt</code> and <code>dnf</code> in there is used to say what changed.</li>
+            <li>It talks to systemd through <code>/run/dbus</code>. The D-Bus of Debian, Ubuntu and Raspberry Pi OS refuses a user number that the computer does not know, so step 3 creates the user <code>monaitoring-container</code> with the number of the image's user, 9130. Other systems do not need it, and it does no harm there. To remove it: <code>sudo userdel monaitoring-container</code>.</li>
+            <li>Two protections of the system are switched off for it, because it could not do its work with them: <code>label=disable</code> (SELinux on Fedora and RHEL; also for the socket proxy) and <code>apparmor=unconfined</code> (AppArmor on Ubuntu and Debian, which forbids D-Bus in Docker containers). Nothing on the host is relabelled.</li>
+            <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>. With no <code>config.yaml</code> in it, monaitoring runs with its defaults (it sends nothing) and the overview page says so. A file with a mistake is an error. If Docker made the folder, it belongs to root: use <code>sudo</code> to put the file there. After a change run <code>sudo docker compose restart monaitoring</code>.</li>
+            <li>The container socket is <b>never</b> mounted into monaitoring: a small proxy stands in front of it. It opens no port and has no network. It answers on a socket file that only the two containers see, and lets through four reads: the container list, one container's details, its log, and the image list. Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>. monaitoring finds it without any setting.</li>
+            <li><code>CONTAINER_SOCKET</code> in <code>.env</code> is the socket the proxy reads. The default is Docker's, <code>/var/run/docker.sock</code>. Podman run by root: <code>/run/podman/podman.sock</code>.</li>
+          </ul>
+          <h4 id="container-disks">Watch another disk</h4>
+          <p>The container sees only the disk on which its own files are. For another disk, add a mount to the <code>volumes</code> of <code>monaitoring</code> in <code>compose.yaml</code>:</p>
+<div class="code"><pre data-lang="yaml">      - /mnt/data:/mnt/data:ro</pre></div>
+          <p>and name it in <code>config/config.yaml</code>:</p>
+<div class="code"><pre data-lang="yaml">detectors:
+  resources:
+    disks: ["/", "/mnt/data"]</pre></div>
+          <p>Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
+          <h4 id="container-more">More</h4>
+          <ul>
+            <li>Update: <code>git pull</code>, then <code>sudo docker compose pull</code> and <code>sudo docker compose up -d</code>. If your <code>compose.yaml</code> is from before the file <code>.env</code> existed, do step 3 once first; <code>export JOURNAL_GID=...</code> is no longer needed. The last line of step 3 is new for everybody: without it, Debian and Ubuntu do not let the container see failed services.</li>
+            <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, to see rebuilds.</li>
             <li>GPU metrics: <code>--gpus all</code> with Docker, or a CDI device with Podman.</li>
             <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. It fails while monaitoring is <code>degraded</code>, also when <a href="#self-checks">one of its checks stopped working</a>. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
-            <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or use the units in <code>packaging/systemd</code>.</li>
+            <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or use the units in <code>packaging/systemd</code>. Without it a failed service is found within 30 s.</li>
             <li>The <code>claude-code</code> provider: the image does not bundle the proprietary <code>claude</code> CLI; mount it, plus your login as a Podman secret (the block in <code>compose.yaml</code>), see <a href="#claude-subscription">Claude subscription</a>.</li>
           </ul>
           <p>
@@ -1418,7 +1499,7 @@ services.monaitoring = {
             <li>Mount the native installer's binary read-only: <code>/home/me/.local/bin/claude:/usr/local/bin/claude:ro</code>
               (on a NixOS host also mount <code>/nix/store</code> read-only and use the store path).</li>
             <li>Hand your login over as a Podman secret readable by the image's user (uid 9130), so no uid mapping is needed:
-              <code>podman secret create --replace claude-credentials ~/.claude/.credentials.json</code>, with
+              <code>sudo podman secret create --replace claude-credentials ~/.claude/.credentials.json</code>, with
               <code>secrets: [{source: claude-credentials, uid: "9130", mode: 0400}]</code> on the service and
               <code>secrets: {claude-credentials: {external: true}}</code> at the top of <code>compose.yaml</code>.</li>
             <li>In <code>config.yaml</code>, on the claude-code provider: <code>command: /usr/local/bin/claude</code> and
@@ -2006,7 +2087,7 @@ LoadCredential=monaitoring-proxy-secret:/var/lib/monaitoring/proxy-secret</pre><
             <b>Caddy in a container, or started another way:</b> set the environment variable
             <code>MONAITORING_PROXY_SECRET</code> for Caddy and write <code>{env.MONAITORING_PROXY_SECRET}</code> in place of
             the <code>{file....}</code> text below. With the <a href="#install-container">compose file</a>,
-            <code>podman compose exec monaitoring cat /data/proxy-secret</code> prints the secret.
+            <code>sudo docker exec monaitoring cat /data/proxy-secret</code> (Podman: <code>sudo podman exec ...</code>) prints the secret.
           </p>
           <p>nginx and Traefik are explained with their examples. The examples are tested with Caddy 2.11, nginx 1.30 and Traefik 3.8.</p>
 
@@ -2264,13 +2345,19 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <h4>Resolve returns 409</h4>
           <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
           <h4>"monaitoring cannot see systemd" (systemd is not watched)</h4>
-          <p>monaitoring asks systemd over D-Bus. It has had no answer for 5 minutes, so it may not notice failed units (the <code>OnFailure=</code> hook, where installed, still reports them). It keeps trying, at most 60 s apart, and needs no restart: the incident closes by itself. If systemd had answered before, open unit incidents stay open until it answers again. The incident and <code>journalctl -u monaitoring | grep "systemd D-Bus"</code> name the error. Check that D-Bus runs (<code>systemctl status dbus</code>). In a container, check that <code>/run/dbus/system_bus_socket</code> is mounted. If the error is <code>AccessDenied</code> there, the host forbids it: Docker's AppArmor profile (Ubuntu, for example) does not let containers use D-Bus. Then install monaitoring on the host itself, or watch without systemd. If you do not want systemd watched, set <code>detectors.systemd.enabled: false</code>; the incident then closes within an hour. A host without systemd does not get this incident.</p>
+          <p>monaitoring asks systemd over D-Bus. It has had no answer for 5 minutes, so it may not notice failed units (the <code>OnFailure=</code> hook, where installed, still reports them). It keeps trying, at most 60 s apart, and needs no restart: the incident closes by itself. If systemd had answered before, open unit incidents stay open until it answers again. The incident and <code>journalctl -u monaitoring | grep "systemd D-Bus"</code> name the error. Check that D-Bus runs (<code>systemctl status dbus</code>). In a container, check that <code>/run/dbus</code> is mounted. If the error is <code>ConnectionResetError</code> there, the computer does not know the user number of the container: run <code>sudo systemd-sysusers --inline 'u monaitoring-container 9130'</code> once (step 3 of <a href="#install-container">Container</a>). If the error is <code>AccessDenied</code> there, the host forbids it: Docker's AppArmor profile (Ubuntu, for example) does not let containers use D-Bus. The current <code>compose.yaml</code> switches it off with <code>apparmor=unconfined</code>; with <code>docker run</code>, add <code>--security-opt apparmor=unconfined</code>. If you do not want systemd watched, set <code>detectors.systemd.enabled: false</code>; the incident then closes within an hour. A host without systemd does not get this incident.</p>
+          <h4 id="compose-errors">Compose stops before it starts the containers</h4>
+          <ul>
+            <li><b>"required variable JOURNAL_GID is missing a value"</b>: the file <code>.env</code> is not there, or you are in another folder. Do step 3 of <a href="#install-container">Container</a>. <code>podman-compose</code> says it as a <code>RuntimeError</code> with the same advice.</li>
+            <li><b>"statfs /var/run/docker.sock: no such file or directory"</b> (Podman): <code>CONTAINER_SOCKET</code> is not in <code>.env</code>. Do step 3 with the Podman commands.</li>
+            <li><b>"/run/dbus: no such file or directory"</b> (Podman): the system has no D-Bus. Install it (<code>sudo apt install dbus</code>).</li>
+          </ul>
           <h4>"monaitoring cannot read the system log"</h4>
           <p>monaitoring runs <code>journalctl</code> to read the log, and it failed 3 times in a row. Until it works again, problems in the log and the names of programs killed for lack of memory are not reported. The incident and <code>journalctl -u monaitoring | grep "system log"</code> name the error. "no answer in 15 s" usually means that the drive is very busy or the journal very large: see <code>journalctl --disk-usage</code> and <code>journalctl --verify</code>. The incident closes by itself after 3 good reads. A computer without <code>journalctl</code> does not get this incident.</p>
-          <p>"No journal files were opened due to insufficient permissions" means that the user who runs monaitoring may not read the log: it must be in the group <code>systemd-journal</code>. The <a href="#install-systemd">systemd service</a> and the <a href="#install-nixos">NixOS module</a> do this already. The <a href="#install-container">compose file</a> does too, once <code>JOURNAL_GID</code> is the id of that group on the host (rootless Podman: see <a href="#claude-subscription">keep-groups</a>). From source, run <code>sudo usermod -aG systemd-journal "$USER"</code>, then log out and in again.</p>
+          <p>"No journal files were opened due to insufficient permissions" means that the user who runs monaitoring may not read the log: it must be in the group <code>systemd-journal</code>. The <a href="#install-systemd">systemd service</a> and the <a href="#install-nixos">NixOS module</a> do this already. The <a href="#install-container">compose file</a> does too, once <code>JOURNAL_GID</code> in <code>.env</code> is the id of that group on the host. If it is wrong, the overview page and the log name the right number. A container started without root cannot read the log (rootless Podman: see <a href="#claude-podman">keep-groups</a>). From source, run <code>sudo usermod -aG systemd-journal "$USER"</code>, then log out and in again.</p>
           <h4>Containers are not watched</h4>
           <p>Look at <b>Containers</b> on the Settings page. "no socket found": the engine is not running, or its socket is elsewhere; set <code>detectors.containers.sockets</code>. "no permission": the service may not use the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy. "does not answer": something is there, but the list of containers cannot be read; the reason is in brackets (HTTP 403: a socket proxy needs <code>CONTAINERS=1</code>). With the default settings a new socket is found within about a minute; no restart is needed. A new group membership does need a restart.</p>
-          <p>With the compose file no setting is needed. Check that the proxy runs (<code>podman compose ps</code>); with Podman, set <code>CONTAINER_SOCKET</code> (see <a href="#install-container">Container</a>). Once the proxy runs, monaitoring finds it within about a minute.</p>
+          <p>With the compose file no setting is needed. Check that the proxy runs (<code>sudo docker compose ps</code>); with Podman, <code>.env</code> needs <code>CONTAINER_SOCKET</code> (step 3 of <a href="#install-container">Container</a>). Once the proxy runs, monaitoring finds it within about a minute.</p>
           <p>The log says "containers are not watched: no container API answers": your <code>config.yaml</code> still has an address such as <code>http://127.0.0.1:2375</code> where nothing answers. The current <code>compose.yaml</code> uses a socket file: remove <code>detectors.containers.sockets</code> from <code>config.yaml</code>, or set it to <code>["/run/proxy/api.sock"]</code>.</p>
           <h4>Docker starts again after you stopped it</h4>
           <p>With socket activation, any request to <code>docker.socket</code> starts Docker, also a read by monaitoring. Stop both: <code>systemctl stop docker.socket docker.service</code>. Podman works the same way with <code>podman.socket</code>.</p>

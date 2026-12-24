@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 import yaml
 
-from monaitoring import __version__
+from monaitoring import __version__, cli
 from monaitoring.cli import main
 from monaitoring.config import Config
 
@@ -339,3 +339,32 @@ def test_check_config_says_what_a_redact_file_removes(
     ) in out
     assert "not-a-real-value" not in out + err
     assert "cannot be read" in err
+
+
+# -- the container image starts without a config --------------------------------------------
+
+
+def test_the_image_starts_without_a_config_and_only_at_its_own_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "config.yaml"
+    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", str(path))
+    assert cli.missing_image_config(path)
+    assert not cli.missing_image_config(tmp_path / "other.yaml")
+    path.write_text("server: {port: nonsense}\n")
+    assert not cli.missing_image_config(path)  # broken is an error, as before
+    path.unlink()
+    path.symlink_to(tmp_path / "not-there")
+    assert not cli.missing_image_config(path)  # a link to nothing is a mistake
+    path.unlink()
+    monkeypatch.delenv("MONAITORING_IMAGE_CONFIG")
+    assert not cli.missing_image_config(path)
+
+
+def test_health_of_the_image_without_a_config_says_nothing_about_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "config.yaml"
+    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", str(path))
+    assert cli._config_url(path, "health") == cli.DEFAULT_URL
+    assert capsys.readouterr().err == ""
