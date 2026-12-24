@@ -119,6 +119,8 @@ class Event:
     # Opened or reopened during a settle period: no diagnosis yet (it starts when the
     # period ends and the incident is still failing).
     quiet: bool = False
+    # A line for the message of a new problem, e.g. why no AI explanation comes with it.
+    note: str = ""
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)

@@ -13,11 +13,13 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
+from .aiuse import next_day
 from .host import in_image
 from .store import is_storage_error
 
@@ -43,6 +45,7 @@ class Area(BaseModel):
     detail: str = ""  # what exactly is watched, in a few words
     reason: str = ""  # one short sentence, for all that is not watched as it could be
     fix: str = ""  # what to do, in one sentence
+    until: datetime | None = None  # until when `reason` holds, shown in the reader's time
     docs: str = ""  # an anchor of the docs page
     told: bool = False  # who is told: nothing is watched here, the area is set up or not
 
@@ -467,7 +470,21 @@ def _ai(m: Monitor) -> dict[str, Any]:
     if m.claude_problem:
         return _is("failing", reason="Claude Code is not ready.", fix=_sentence(m.claude_problem))
     second = " and a second model" if models.escalation else ""
-    return _is("watching", "a model" + second)
+    watching = _is("watching", "a model" + second)
+    now = m.now()
+    limit = m.diagnoser.daily_limit(now)
+    if limit is None or not limit.reached:
+        return watching
+    if limit.number == 0:
+        return _is("watching", "a model" + second + ", asked only on request")
+    left_out = "new problems get no AI explanation"
+    if not limit.every:
+        left_out = "models that cost money are not asked"
+    return watching | {
+        "reason": f"The limit of {limit.number} for today is used up, so {left_out}.",
+        "fix": "To ask more often, raise models.default.daily_budget.",
+        "until": next_day(now),
+    }
 
 
 def _messages(m: Monitor) -> dict[str, Any]:

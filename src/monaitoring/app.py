@@ -13,7 +13,13 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -24,7 +30,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import __version__, coverage, dashboard, listeners
+from . import __version__, aiuse, coverage, dashboard, listeners
 from . import digest as digest_mod
 from .auth import Auth, bearer, check_same_origin
 from .clients import Clients, app_clients
@@ -112,6 +118,7 @@ FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 LISTENERS_EVERY_S = 300  # which service listens on which port
+EVIDENCE_AT_ONCE = 4  # so many incidents have their evidence collected at the same time
 SELFCHECK_INTERVAL_S = 15
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
 # For a message that is on its way at the stop. Part of STOP_WAIT_S, not on top of it: the
@@ -347,6 +354,8 @@ class Monitor:
         # The last heartbeat: (why it did not go out, what to do), both empty when it did.
         self.heartbeat_last: tuple[str, str] | None = None
         self._running: set[int] = set()  # incidents with an investigation in progress
+        # A hundred problems at once must not start a hundred readers of the system log.
+        self._collecting = asyncio.Semaphore(EVIDENCE_AT_ONCE)
         self._tasks: set[asyncio.Task[None]] = set()
         # Looks at a unit the hook reports before believing it is down. Only with the scan,
         # which counts the restarts; without it every report is an incident.
@@ -894,7 +903,13 @@ class Monitor:
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
             wait = self.config.diagnosis.notify_wait_s  # at most a day (config.py)
-            if event.notify and coming and wait > 0:
+            # The daily limit leaves nobody to ask: no point in waiting, say why instead.
+            left_out = ""
+            if fresh and inc_id not in self._running:
+                left_out = self.diagnoser.left_out_now(utcnow()) or ""
+            if event.notify and left_out:
+                self._enqueue(replace(event, note=left_out))
+            elif event.notify and coming and wait > 0:
                 self._enqueue(event, utcnow() + timedelta(seconds=wait))
             elif event.notify:
                 known = latest.result if latest and not fresh else None
@@ -923,11 +938,16 @@ class Monitor:
         self.metrics.incident_events.labels(event.kind.value, event.incident.severity.value).inc()
 
     def _release(
-        self, incident_id: int, diagnosis: dict[str, Any] | None, *, send: bool = True
+        self,
+        incident_id: int,
+        diagnosis: dict[str, Any] | None,
+        *,
+        send: bool = True,
+        note: str = "",
     ) -> None:
         """Send the waiting push now, or with `send=False` only write it again."""
         try:
-            self.outbox.rewrite_held(incident_id, diagnosis, send=send)
+            self.outbox.rewrite_held(incident_id, diagnosis, send=send, note=note)
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
@@ -962,30 +982,37 @@ class Monitor:
             self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
 
     async def _investigate(self, incident_id: int, tier: int | None) -> None:
-        now = utcnow()
-        incident = self.store.get_incident(incident_id, now)
+        auto = tier is None  # else a person asked, who is never limited and never in line
         self.bus.publish("diagnosis", {"id": incident_id, "state": "collecting"})
-        parts = await self.collector.collect(incident, now)
+        async with self._collecting if auto else nullcontext():
+            now = utcnow()
+            incident = self.store.get_incident(incident_id, now)
+            parts = await self.collector.collect(incident, now)
         self.store.save_evidence(incident_id, parts, now)
         previous = self.store.latest_diagnosis(incident_id)
 
         first = tier or 1
         self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": first})
-        result = await self.diagnoser.diagnose(incident, parts, first, utcnow())
+        result = await self.diagnoser.diagnose(incident, parts, first, utcnow(), auto=auto)
+        left_out = ""
+        if auto and result is None:
+            left_out = self.diagnoser.left_out_note(incident_id)
         if result is not None:
             self.store.mark_diagnosed(incident_id)
             self.claude_problem = ""  # a model answers, whatever was missing at the start
         payload = result.model_dump(mode="json") if result else None
-        self._release(incident_id, payload)
+        self._release(incident_id, payload, note=left_out)
         self.bus.publish("incident", {"id": incident_id, "kind": "diagnosed"})
+        if left_out:
+            return  # no second AI in place of the first one
 
-        if tier is None:
+        if auto:
             reason = self.diagnoser.should_escalate(incident, result, utcnow())
             if reason is None:
                 return
             log.info("escalating #%d to tier 2: %s", incident_id, reason)
             self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": 2})
-            better = await self.diagnoser.diagnose(incident, parts, 2, utcnow())
+            better = await self.diagnoser.diagnose(incident, parts, 2, utcnow(), auto=True)
             if better is not None:
                 self.store.mark_diagnosed(incident_id)
                 self._announce_improved(incident_id, result, better.model_dump(mode="json"))
@@ -1044,6 +1071,7 @@ class Monitor:
             cert_warn_days=cfg.detectors.tls.warn_days,
             disk_warn_percent=cfg.detectors.resources.disk_percent,
             redact=self.redact,
+            ai_line=aiuse.digest_line(self.store, aiuse.configured_models(self.diagnoser), now),
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]
@@ -1282,6 +1310,7 @@ class Settings(BaseModel):
     models: dict[str, Any]
     tier2_budget: int | None
     tier2_used_today: int
+    ai: aiuse.AiUse = aiuse.AiUse()  # the daily limit of the first AI, and what was used
     mutes: list[MuteRecord]
     site_notes: bool
     discovered_probes: int = 0
@@ -1718,6 +1747,7 @@ def build_app(
             tier2_used_today=(esc.daily_budget - monitor.diagnoser.budget_left(monitor.now()))
             if esc
             else 0,
+            ai=aiuse.summary(monitor.store, cfg.models.default, monitor.diagnoser, monitor.now()),
             mutes=monitor.store.list_mutes(monitor.now()),
             site_notes=cfg.site_notes is not None,
             discovered_probes=len(monitor.discovery.probes),

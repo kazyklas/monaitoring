@@ -116,6 +116,14 @@ DOWN_EVENTS = frozenset(
 
 
 def render(event: Event) -> tuple[str, str, str]:
+    """(title, body, priority) of a message."""
+    title, body, priority = _render(event)
+    if event.note and event.kind in (EventKind.OPENED, EventKind.REOPENED):
+        body = f"{body}\n{event.note}"
+    return title, body, priority
+
+
+def _render(event: Event) -> tuple[str, str, str]:
     """Return (title, body, priority) for an event."""
     inc = event.incident
     # A title written before the fix can still carry line breaks (old database rows); no
@@ -676,7 +684,12 @@ class Outbox:
         return row
 
     def rewrite_held(
-        self, incident_id: int, diagnosis: dict[str, Any] | None = None, *, send: bool
+        self,
+        incident_id: int,
+        diagnosis: dict[str, Any] | None = None,
+        *,
+        send: bool,
+        note: str = "",
     ) -> None:
         """Write the waiting alert of an incident again from the incident as it is now, with
         the diagnosis if there is one. `send` makes it due now; else it keeps waiting. Too
@@ -687,7 +700,9 @@ class Outbox:
             return
         incident = self.store.get_incident(incident_id)
         for row in held:
-            event = Event(EventKind(row.kind), incident, notify=True, diagnosis=diagnosis)
+            event = Event(
+                EventKind(row.kind), incident, notify=True, diagnosis=diagnosis, note=note
+            )
             title, body, priority = render(event)
             self.store.rewrite_notification(
                 row.id,

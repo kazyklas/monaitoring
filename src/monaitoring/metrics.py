@@ -162,9 +162,14 @@ class Metrics:
             ["tier", "provider", "model"],
             registry=r,
         )
+        self.diagnosis_left_out = Counter(
+            "monaitoring_diagnosis_left_out_total",
+            "Problems that got no AI explanation because the daily limit of tier 1 was used up.",
+            registry=r,
+        )
         self.diagnosis_tokens_by_kind = Counter(
             "monaitoring_diagnosis_tokens_by_kind_total",
-            "The same tokens by kind, for providers that count them apart (anthropic).",
+            "The same tokens by kind, as far as the provider or the server tells them apart.",
             ["tier", "provider", "model", "kind"],
             registry=r,
         )
@@ -387,6 +392,19 @@ class StateCollector(Collector):
                 if status.expires is not None:
                     expiry.add_metric([target], status.expires.timestamp())
             yield expiry
+
+        limit = m.diagnoser.daily_limit(m.now())
+        if limit is not None:
+            yield GaugeMetricFamily(
+                "monaitoring_diagnosis_daily_limit",
+                "Tier 1 runs monaitoring starts by itself per UTC day (only when limited).",
+                value=limit.number,
+            )
+            yield GaugeMetricFamily(
+                "monaitoring_diagnosis_daily_limit_remaining",
+                "Runs of that limit left today.",
+                value=max(0, limit.number - limit.used),
+            )
 
         esc = cfg.models.escalation
         if esc is not None and 2 in m.diagnoser.tiers:

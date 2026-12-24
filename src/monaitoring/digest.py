@@ -70,6 +70,7 @@ def build(
     cert_warn_days: int,
     disk_warn_percent: float,
     redact: Callable[[str], str] = str,
+    ai_line: str = "",  # what the AI used (aiuse.digest_line)
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
@@ -104,6 +105,8 @@ def build(
     restarts = dict(sorted(store.restarts_since(since).items(), key=lambda r: (-r[1], r[0])))
     if restarts:
         lines.append(_restarted(restarts))
+    if ai_line:
+        lines.append(ai_line)
     older_open = [i for i in open_now if i.opened_at < since]
     if older_open:
         lines.append(

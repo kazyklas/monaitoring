@@ -1091,7 +1091,7 @@ links:
           </table></div>
 
           <h3 id="cfg-models">models</h3>
-          <p><code>models.default</code> is tier 1 (every incident). <code>models.escalation</code> is tier 2, off unless configured. Any provider can serve either tier, and each tier can list <code>fallbacks</code> (see <a href="#providers">Model providers</a>).</p>
+          <p><code>models.default</code> is tier 1 (every incident, up to the <a href="#ai-cost">daily limit</a> for a paid model). <code>models.escalation</code> is tier 2, off unless configured. Any provider can serve either tier, and each tier can list <code>fallbacks</code> (see <a href="#providers">Model providers</a>).</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -1109,7 +1109,10 @@ links:
               <tr><td><code>command</code></td><td><code>claude</code></td><td>claude-code only: the CLI to run.</td></tr>
               <tr><td><code>config_dir</code></td><td>none</td><td>claude-code only: a Claude Code config folder holding a subscription login (<code>.credentials.json</code>). The CLI runs with <code>CLAUDE_CONFIG_DIR</code> set to it and inherited API key / token variables dropped. Must be writable and owned by the user monaitoring runs as. Not with <code>api_key_file</code> or <code>api_key_env</code>. See <a href="#claude-subscription">Claude subscription</a>.</td></tr>
               <tr><td><code>credentials_seed_file</code></td><td>none</td><td>claude-code only: a <code>.credentials.json</code> (your own login) copied into <code>config_dir</code> when it has none or the seed holds a new login; never written to. Without <code>config_dir</code> the copy goes to <code>&lt;state_dir&gt;/claude</code> (an explicit <code>config_dir</code> wins).</td></tr>
+              <tr><td><code>price_per_million</code></td><td>none</td><td>What the model costs per million tokens: <code>{input: 4, output: 20, cache_read: 0.2, cache_write: 5}</code>. <code>input</code> and <code>output</code> are needed; the two cache prices default to the price of <code>input</code>. 0 to 100000, in any currency. Only for the <a href="#ai-cost">estimate</a>; ignored for claude-code. Set it on each provider of a chain.</td></tr>
               <tr><td><code>fallbacks</code></td><td><code>[]</code></td><td>Up to five more providers (same keys as above, without <code>fallbacks</code>), tried in order when the one before fails. Unset <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> come from the tier; an <code>anthropic</code> fallback takes <code>effort</code> too.</td></tr>
+              <tr><td colspan="3"><b>default only</b></td></tr>
+              <tr><td><code>daily_budget</code></td><td>not set</td><td>How often a day (UTC) monaitoring asks tier 1 by itself. Not set: at most 50 runs that ask a model which can cost money, and no limit for a model at home. A number: at most that many runs, whatever the model is. <code>0</code>: only when you ask. 0 to 1000000. See <a href="#ai-cost">What it costs</a>.</td></tr>
               <tr><td colspan="3"><b>escalation only</b></td></tr>
               <tr><td><code>min_confidence</code></td><td><code>0.6</code></td><td>Tier 1 answers below this escalate.</td></tr>
               <tr><td><code>daily_budget</code></td><td><code>20</code></td><td>Tier 2 runs per UTC day. A run counts once, however many fallbacks it took. 0 to 1000000.</td></tr>
@@ -1423,7 +1426,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <p>A recovery of a muted incident still resolves a page that was raised before the mute, so nothing stays open in an on-call tool.</p>
 
           <h2 id="ai">AI diagnosis</h2>
-          <p>With <code>models.default</code> set, every new incident gets a diagnosis: what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
+          <p>With <code>models.default</code> set, every new incident gets a diagnosis (for a paid model up to a <a href="#ai-cost">daily limit</a>): what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
           <ul>
             <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="#ai-size">a part of it</a>.</li>
             <li id="ai-website"><b>A website that is down.</b> monaitoring looks up which service answers it, and collects that service's state and log too. See <a href="#ai-behind">behind a website</a>.</li>
@@ -1449,6 +1452,20 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Neighbours.</b> For a Compose service, the state of the other containers of its project (at most 20).</li>
           </ul>
           <p>All of this takes at most 15 seconds of extra time. What does not come in time is marked as not collected. Services are found by their ports only on Linux 5.7 or newer with cgroup v2, and not inside the monaitoring container. There containers are still found by their published ports.</p>
+
+          <h3 id="ai-cost">What it costs</h3>
+          <p><b>Which models count as paid.</b> <code>anthropic</code> and <code>claude-code</code>, and every <code>openai</code> server with a public address or name. A server at home does not count: an address of this computer or of a private network (also a Tailscale one), a name without a dot, or a name that ends in <code>.local</code>, <code>.lan</code>, <code>.internal</code>, <code>.home.arpa</code> or <code>.ts.net</code>.</p>
+          <p><b>The daily limit.</b> monaitoring asks a paid model by itself at most 50 times a day. So when a hundred things break in one night, you pay for 50 questions, not for a hundred. Change the number with <code>models.default.daily_budget</code>. <code>0</code> means: only when you ask. The day is the UTC day, and a restart does not start it anew.</p>
+          <ul>
+            <li>A run is one new problem. Tool calls, retries and fallbacks are part of the same run.</li>
+            <li>When the limit is used up, the message goes out at once and ends with <code>No AI explanation: the limit of 50 for today is used up.</code> The incident page says the same and has the button <b>Ask now</b>. No second model (tier 2) is asked in its place.</li>
+            <li>With a model at home and a paid one in one chain, only the paid one is left out when the limit is used up. If you set a number yourself, all of them are.</li>
+            <li>What you ask yourself always works and does not use up the limit: <b>Ask now</b>, <b>Investigate deeper</b> and the chat. It is counted in the use.</li>
+            <li>Tier 2 has its own limit, <code>models.escalation.daily_budget</code> (20).</li>
+            <li>Many problems at once are asked about two at a time, the others wait. What you ask yourself does not wait behind them.</li>
+          </ul>
+          <p><b>The use.</b> <b>Settings</b> lists every model that is configured or was used in the last 30 days: runs, tokens in and out (tokens are the pieces of words a model counts), today (UTC) and for 30 days. A run here is one question to one model, so a fallback shows as a run of its own. <i>tokens not told by the server</i> means that the server sends no counts. The numbers are kept for 400 days. The <a href="#digest">daily digest</a> has one line about the last full UTC day. <code>check-config --send-test</code> and <code>monaitoring eval</code> are not counted: they write nothing into the data of the running service.</p>
+          <p><b>Money.</b> Only if you give the price yourself, with <code>price_per_million</code> on a provider. monaitoring has no price list, it would soon be wrong. The amount is an estimate: it is worked out when it is shown, from the prices in your config now, also for older days. It does not include tools of the provider, taxes, or requests that broke off before the provider told the count. Tokens the server did not split into in and out are priced at the higher of the two. For <code>claude-code</code> there is no amount: a subscription is not paid by the token.</p>
 
           <h3 id="changes">What was changed</h3>
           <p>The AI is told which packages were installed, updated or removed, and when NixOS was switched, in the last 24 hours. Each update is one line, with the old and the new version where the system records them. A big update names the first 40 packages with versions, then only names, and ends with "and N more". Times are local, with the offset.</p>
@@ -1591,7 +1608,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             and list <code>fallbacks</code>: they are tried in order when the provider before them fails (an error, a timeout,
             no login, a used-up subscription limit, or a reply that is not a usable diagnosis). Each fallback gets the same
             evidence; every attempt is stored and shown under the incident's <b>All runs</b>, marked <code>fallback</code>, and
-            Settings shows each chain. A tier 2 run counts once against <code>daily_budget</code>. Follow-up questions use
+            Settings shows each chain. A run counts once against <code>daily_budget</code>, however many providers it took. Follow-up questions use
             the same chain. Fallbacks work for tier 1 too.
           </p>
 <div class="code"><pre data-lang="yaml">models:
@@ -2169,6 +2186,12 @@ heartbeat:
             (<code>when_quiet: false</code> skips it).
           </p>
           <p>
+            When the AI was used, one line says what it used on the last full day (UTC), for example
+            <code>AI yesterday (UTC): 12 explanations, 340,000 tokens read, 8,000 written.</code> With
+            <a href="#ai-cost">prices</a> in the config it adds an estimate of the money. A full day, so that two digests
+            never count the same question twice.
+          </p>
+          <p>
             The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every minute while monaitoring is healthy, and stops while
             a notifier is not working, notifications are being given up, monaitoring cannot save to its database or <a href="#self-checks">one of its own checks stopped working</a>, so the outside service raises the alarm when monaitoring cannot.
             The health check, the log and the digest name the notifiers that gave messages up. Given-up notifications stop counting when that notifier delivers a later message, when its <b>Send test</b> gets through, or when you remove it from <code>notify</code>.
@@ -2225,10 +2248,12 @@ scrape_configs:
               <tr><td><code>monaitoring_diagnosis_runs_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>outcome</code> (success, failure)</td><td>AI diagnosis attempts; each provider tried in a fallback chain counts once.</td></tr>
               <tr><td><code>monaitoring_diagnosis_duration_seconds</code></td><td>histogram</td><td><code>tier</code></td><td>Wall time of a run, tool calls included.</td></tr>
               <tr><td><code>monaitoring_diagnosis_tokens_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code></td><td>Tokens processed (input, cached input included, plus output, as the provider reports them).</td></tr>
-              <tr><td><code>monaitoring_diagnosis_tokens_by_kind_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>kind</code></td><td>The same tokens split by <code>kind</code>: <code>input</code> (full price), <code>cache_write</code>, <code>cache_read</code>, <code>output</code>. Only the <code>anthropic</code> provider counts them apart. Like the total, it counts finished diagnosis runs, not chat questions or failed runs.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_tokens_by_kind_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>kind</code></td><td>The same tokens split by <code>kind</code>: <code>input</code> (full price), <code>cache_write</code>, <code>cache_read</code>, <code>output</code>. A server that does not tell them apart adds none. Like the total, it counts finished diagnosis runs, not chat questions or failed runs.</td></tr>
               <tr><td><code>monaitoring_diagnosis_tool_calls_total</code></td><td>counter</td><td><code>tier</code></td><td>Read-only tool calls made by the model.</td></tr>
               <tr><td><code>monaitoring_diagnosis_confidence_ratio</code></td><td>histogram</td><td><code>tier</code></td><td>Confidence of successful diagnoses after the quote check, 0 to 1.</td></tr>
               <tr><td><code>monaitoring_diagnoses_in_progress</code></td><td>gauge</td><td></td><td>Investigations running now.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_daily_limit</code>, <code>monaitoring_diagnosis_daily_limit_remaining</code></td><td>gauge</td><td></td><td>The <a href="#ai-cost">daily limit</a> of tier 1 and what is left of it today. Only when there is a limit.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_left_out_total</code></td><td>counter</td><td></td><td>Runs that got no explanation because the limit was used up.</td></tr>
               <tr><td><code>monaitoring_escalation_daily_budget</code>, <code>monaitoring_escalation_budget_remaining</code></td><td>gauge</td><td></td><td>Tier 2 runs per UTC day, and left today (only with <code>models.escalation</code>).</td></tr>
               <tr><td><code>monaitoring_notification_deliveries_total</code></td><td>counter</td><td><code>notifier</code> (the <a href="#notifier-names">name</a>: <code>ntfy</code>, ...), <code>outcome</code> (sent, retry, dropped)</td><td>Delivery attempts.</td></tr>
               <tr><td><code>monaitoring_notifications_pending</code></td><td>gauge</td><td></td><td>Queued, not delivered yet. Includes alerts that wait for the AI diagnosis or for a retry; that alone is not a problem.</td></tr>
@@ -2318,7 +2343,7 @@ scrape_configs:
             vitals. A service with a <a href="#links">link</a> has an open button that opens it in a new tab; the tile
             itself opens the service's page, which lists its links under <b>Open</b>. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
             evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
-            keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers and the admin token
+            keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers, <a href="#ai-cost">what the AI used</a> and the admin token
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
           </p>
           <p>
@@ -2682,6 +2707,8 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
 <div class="code"><pre data-lang="text">monaitoring: warning: config.yaml, line 2, models.default.modle: unknown key, ignored. Did you mean "model"?</pre></div>
           <h4 id="config-limits">monaitoring does not start after an update: "write a number of days" or "write at least"</h4>
           <p>Some numbers that used to be accepted are now refused, for example <code>incident_days: 0</code>, which deleted the whole history at the next start. The message names the line and the allowed range. To keep everything, write <code>forever</code>. An app's <code>expire_after_s: 0</code> meant "never": write <code>null</code> instead.</p>
+          <h4 id="ai-limit">"No AI explanation: the limit of 50 for today is used up"</h4>
+          <p>monaitoring asked a paid model 50 times today and stops there, so that a bad night cannot cost more. It starts again at midnight UTC. To get this one explanation now, open the incident and press <b>Ask now</b>. To ask more often every day, set <code>models.default.daily_budget</code> and restart. See <a href="#ai-cost">What it costs</a>.</p>
           <h4 id="no-messages">No message arrives</h4>
           <p>Run <code>sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</code> (<a href="#check">checking the config</a>). It names the file that is missing or cannot be read, and shows for each channel what the service answered.</p>
           <h4>The log says "the ntfy address has no topic"</h4>
