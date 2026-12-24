@@ -4,12 +4,14 @@ import { cleanup, render } from "@testing-library/react";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { afterEach, vi } from "vitest";
+import { resetSession } from "@/lib/session";
 import { routes } from "@/routes";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   localStorage.clear();
+  resetSession();
 });
 
 class SilentEventSource {

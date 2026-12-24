@@ -1,8 +1,12 @@
 import { Activity, Boxes, LayoutGrid, ScrollText, Settings, Siren, type LucideIcon } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { Part } from "@/components/errors";
+import { ExposedBar } from "@/components/exposed";
+import { LoginPage } from "@/components/login";
 import { SettleBanner } from "@/components/settle";
 import { useConnection } from "@/lib/live";
+import { useSession } from "@/lib/session";
+import type { SessionInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
@@ -45,6 +49,13 @@ function LivePill({ live }: { live: boolean }) {
 }
 
 export function Layout() {
+  const { needsLogin, notice, epoch, info } = useSession();
+  // The address stays, so the login leads back to the page that was opened.
+  if (needsLogin) return <LoginPage notice={notice} />;
+  return <Shell key={epoch} session={info} />;
+}
+
+function Shell({ session }: { session: SessionInfo | null }) {
   const live = useConnection();
   const location = useLocation();
   return (
@@ -100,6 +111,7 @@ export function Layout() {
 
         {/* wrap-anywhere: a path or error without spaces breaks, instead of pushing the page wider. */}
         <main className="mx-auto w-full max-w-[1400px] px-3 pt-4 pb-28 wrap-anywhere sm:px-5 lg:px-6 lg:py-6">
+          <ExposedBar session={session} />
           <Part resetKey={location.key}>
             <SettleBanner />
           </Part>

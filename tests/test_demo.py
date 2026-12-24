@@ -198,6 +198,12 @@ async def test_every_route_and_page_answers() -> None:
             await call(method, path, f"{url}/{action}", ok=ok, headers=AUTH, json=body)
         await call("POST", "/api/notify/test", headers=AUTH)
         await call("POST", "/api/digest/send", ok=202, headers=AUTH)
+        # Open, and nothing to warn about, also for a visitor without the key.
+        session = (await call("GET", "/api/session")).json()
+        assert session == {"read": "open", "signed_in": True, "actor": "demo", "exposed": False}
+        await call("POST", "/api/session", ok=401, json={"token": "no"})
+        await call("POST", "/api/session", ok=204, json={"token": "demo"})
+        await call("DELETE", "/api/session", ok=204)
         await call("POST", "/api/mutes", headers=AUTH, json={"key": "probe:gitea"})
         await call(
             "DELETE", "/api/mutes/{key:path}", "/api/mutes/probe:gitea", ok=204, headers=AUTH

@@ -3,8 +3,8 @@ import { expect, test } from "vitest";
 import { fakeApi, incidentDetail, open, serviceDetail } from "./support";
 
 const overview = { status: 404, body: { detail: "not found" } };
-// Every page asks whether the host is settling after a boot.
-const notTheBanner = (path: string) => path !== "/api/settle";
+// Every page asks whether the host is settling after a boot, and whether it is logged in.
+const notTheBanner = (path: string) => path !== "/api/settle" && path !== "/api/session";
 
 test("an unknown service says so and links back", async () => {
   fakeApi(() => ({ status: 404, body: { detail: "no such service" } }));

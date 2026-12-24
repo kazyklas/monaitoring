@@ -716,3 +716,13 @@ def test_what_http_check_may_open(tmp_path: Path) -> None:
         assert load_config(path).diagnosis.http_check == mode
     with pytest.raises(ConfigError, match="probes, loopback, off"):
         parse_config({"diagnosis": {"http_check": True}})
+
+
+def test_auth_read_and_frame_ancestors_defaults() -> None:
+    config = parse_config({})
+    assert config.auth.read is None and config.read_mode == "open" and not config.exposed
+    assert config.server.frame_ancestors == []
+    assert parse_config({"server": {"listen": "0.0.0.0"}}).exposed
+    assert parse_config({"auth": {"read": None}}).auth.read is None
+    with pytest.raises(ConfigError):
+        parse_config({"auth": {"read": "yes"}})

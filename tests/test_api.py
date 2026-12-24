@@ -888,9 +888,10 @@ async def test_41_health_overview_and_settings_name_a_broken_check(tmp_path: Pat
             assert (await c.get("/api/health")).json()["status"] == "ok"
             assert (await c.get("/api/settings")).json()["checks"] == []
             now[0] = 301
+            token = {"Authorization": f"Bearer {live.token('admin-token')}"}
             answer = await c.get("/api/health")
             overview = (await c.get("/api/overview")).json()
-            settings = (await c.get("/api/settings")).json()
+            settings = (await c.get("/api/settings", headers=token)).json()
     assert answer.status_code == 503
     body = answer.json()
     assert body["reason"] == "monaitoring cannot check the containers: RuntimeError"

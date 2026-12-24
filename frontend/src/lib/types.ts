@@ -385,7 +385,17 @@ export interface DashboardLinks {
   own: string[];
 }
 
+/** GET /api/session */
+export interface SessionInfo {
+  read: "open" | "login"; // whether reading needs a login
+  signed_in: boolean;
+  actor: string | null; // "admin-token", or the name from the user's proxy
+  exposed: boolean; // the network can read it, and nobody decided that
+}
+
 export interface Settings {
+  /** Nobody is logged in: addresses, paths and error texts read "log in to see this". */
+  limited?: boolean;
   problems: ConfigProblem[];
   version: string;
   detectors: Record<string, Record<string, unknown>>;
@@ -400,7 +410,7 @@ export interface Settings {
   models: Record<string, ModelInfo | null>;
   tier2_budget: number | null;
   tier2_used_today: number;
-  ai?: AiUse;
+  ai?: AiUse | null; // null: nobody is logged in
   mutes: Mute[];
   site_notes: boolean;
   discovered_probes: number;

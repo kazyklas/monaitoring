@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, getToken, setToken } from "@/lib/api";
 import { clock } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
+import { signIn, signOut, useSession } from "@/lib/session";
 import type { ContextSource, Settings } from "@/lib/types";
 
 /** The type is added when the name does not say it: "phone (ntfy)", but "ntfy-2". */
@@ -32,6 +33,8 @@ export function SettingsPage() {
   const { data, error, reload } = useLiveQuery<Settings>("/api/settings", ["incident", "vitals"]);
   const [token, setTok] = useState(getToken());
   const [saved, setSaved] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const { info } = useSession();
   const [test, setTest] = useState<string | null>(null);
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "system");
 
@@ -45,6 +48,29 @@ export function SettingsPage() {
       setTest(out.length ? out.map((r) => `${r.notifier}: ${r.ok ? "sent" : r.error}`).join("\n") : "No notifiers configured.");
     } catch (e) {
       setTest(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** Keeps the token for the buttons, and logs in with it to see what needs a login. */
+  async function save() {
+    setRefused(null);
+    setToken(token);
+    setSaved(true);
+    if (!token.trim()) return;
+    try {
+      await signIn(token);
+    } catch (e) {
+      const text = e instanceof Error ? e.message : String(e);
+      setRefused(`Saved, but the login did not work: ${text}. Check the token and save it again.`);
+    }
+  }
+
+  async function leave() {
+    setRefused(null);
+    try {
+      await signOut();
+    } catch (e) {
+      setRefused(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -97,16 +123,25 @@ export function SettingsPage() {
                 className="h-9 min-w-0 flex-1 rounded-full border border-border bg-bg/50 px-4 outline-none focus:border-accent"
                 autoComplete="off"
               />
-              <Button
-                onClick={() => {
-                  setToken(token);
-                  setSaved(true);
-                }}
-              >
-                {saved ? "Saved" : "Save"}
-              </Button>
+              <Button onClick={() => void save()}>{saved ? "Saved" : "Save"}</Button>
             </div>
           </label>
+          {refused && (
+            <p role="alert" className="text-bad">
+              {refused}
+            </p>
+          )}
+          {data.limited && (
+            <p className="text-fg-2">
+              Addresses, paths and error texts are only shown to who is logged in. Save the admin
+              token here to see them.
+            </p>
+          )}
+          {(getToken() || info?.actor === "admin-token") && (
+            <Button className="self-start" onClick={() => void leave()}>
+              Sign out
+            </Button>
+          )}
           <label className="flex items-center justify-between gap-2">
             <span className="text-fg-2">Theme</span>
             <select
@@ -141,7 +176,13 @@ export function SettingsPage() {
             <FailingChannels failing={data.failing} inSettings />
           </div>
           {test && <pre className="mt-2 text-xs whitespace-pre-wrap text-fg-2">{test}</pre>}
-          <DashboardAddress links={data.links} channels={data.notifiers.length} />
+          {data.limited ? (
+            <p className="mt-2 border-t border-border pt-2 text-sm text-fg-2">
+              Address for the links in messages: log in to see this
+            </p>
+          ) : (
+            <DashboardAddress links={data.links} channels={data.notifiers.length} />
+          )}
         </CardContent>
       </Card>
 
@@ -212,6 +253,17 @@ export function SettingsPage() {
                 })
               : [],
           )}
+          {data.limited &&
+            Object.entries(data.models).flatMap(([tier, m]) =>
+              m && [m, ...(m.fallbacks ?? [])].some((p) => p.provider === "claude-code")
+                ? [
+                    <div key={`cc-${tier}`} className={row}>
+                      <span>Claude Code ({tier === "default" ? "Tier 1" : "Tier 2"})</span>
+                      <span className="text-fg-2">log in to see this</span>
+                    </div>,
+                  ]
+                : [],
+            )}
           {data.tier2_budget != null && (
             <div className={row}>
               <span>Tier 2 runs today</span>
@@ -221,6 +273,12 @@ export function SettingsPage() {
             </div>
           )}
           {data.ai && <AiUsage ai={data.ai} />}
+          {data.limited && data.models.default && (
+            <div className={row}>
+              <span>What the AI used</span>
+              <span className="text-fg-2">log in to see this</span>
+            </div>
+          )}
           <div className={row}>
             <span className="shrink-0">Site notes</span>
             <span className="text-fg-2">{data.site_notes ? "configured" : "none"}</span>

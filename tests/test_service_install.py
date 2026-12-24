@@ -837,3 +837,16 @@ def test_a_failed_step_says_what_to_do(fake: FakeHost, capsys: pytest.CaptureFix
     fake.fail = "systemd-sysusers"
     fake.install()
     assert "run the same command again" in capsys.readouterr().err
+
+
+def test_a_degraded_answer_without_a_reason_says_where_to_look(
+    fake: FakeHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With `auth.read: login` the health answer names no services."""
+    fake.install()
+
+    def health(base: str) -> dict[str, Any]:
+        return {"status": "degraded", "version": __version__}
+
+    fake.install(health=health)
+    assert "something is wrong: log in to the dashboard to see why" in capsys.readouterr().out

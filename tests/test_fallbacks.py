@@ -236,8 +236,10 @@ async def test_the_app_builds_the_chain_and_shows_it(tmp_path: Path, hits: Hits)
         assert [p.name for _, p in d.chain(2)] == ["claude-code", "openai", "anthropic"]
         assert [c.provider for c, _ in d.chain(2) if c] == ["claude-code", "openai", "anthropic"]
         assert 1 not in d.fallbacks
+        token = (tmp_path / "admin-token").read_text().strip()
         async with client(app) as c:
-            data = (await c.get("/api/settings")).json()
+            headers = {"Authorization": f"Bearer {token}"}
+            data = (await c.get("/api/settings", headers=headers)).json()
     status = data["models"]["escalation"].pop("status")
     assert status["cli"] is None and status["copy"] == "missing" and status["seed"] is None
     assert status["problems"] == [

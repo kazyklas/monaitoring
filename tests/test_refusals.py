@@ -399,7 +399,7 @@ async def test_health_overview_settings_metrics_and_a_test_that_gets_through(
             [failing] = health.json()["failing"]
             assert failing["notifier"] == "ntfy" and failing["waiting"] == 1
             for path in ("/api/overview", "/api/settings"):
-                answer = await c.get(path)
+                answer = await c.get(path, headers=admin)
                 assert answer.json()["failing"] == [failing]
                 assert TOPIC not in answer.text
             metrics = (await c.get("/metrics")).text

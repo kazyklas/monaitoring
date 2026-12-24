@@ -406,6 +406,7 @@ def config(server: ServerConfig) -> Config:
     """What Settings shows. Built here, never read; the addresses are never used."""
     cfg = Config.model_validate(
         {
+            "auth": {"read": "open"},  # nothing here is real, also with --listen 0.0.0.0
             "probes": [{"name": n, "url": u, "link": link} for n, u, link, _ in SERVICES],
             "detectors": {
                 "dns": {"names": DNS_NAMES},
@@ -500,6 +501,18 @@ class _Auth:
 
     def admin_actor(self, request: Request) -> str | None:
         return "demo" if hmac.compare_digest(bearer(request).encode(), KEY.encode()) else None
+
+    cookie = "monaitoring_demo"
+    token_usable = True
+
+    def viewer(self, request: Request) -> str | None:
+        return "demo"  # everything is made up, so there is nothing to hide from anybody
+
+    def login(self, request: Request, given: str) -> str | None:
+        return KEY if hmac.compare_digest(given.encode(), KEY.encode()) else None
+
+    def session_ok(self, value: str) -> bool:
+        return False
 
     def proxy_refusal(self, request: Request, redact: object) -> str | None:
         return None

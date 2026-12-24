@@ -185,7 +185,14 @@ start
 # A stopped container is reported only when monaitoring has seen it running.
 step="a container that runs"
 sudo "$engine" run -d --name "$victim" --entrypoint sleep "$image" 3600 >/dev/null
-wait_for "the engine is used" says /api/settings 'at /run/proxy/api.sock"'
+token=$(sudo "$engine" exec monaitoring cat /data/admin-token)
+owner_says() {
+  local answer
+  answer=$(curl -fsS --max-time 10 -H "Authorization: Bearer $token" "$url$1") &&
+    grep -qF -- "$2" <<<"$answer"
+}
+wait_for "the engine is used" owner_says /api/settings 'at /run/proxy/api.sock"'
+if says /api/settings /run/proxy; then die "the settings name a path without a login"; fi
 seen=$(checks)
 wait_for "two more checks of the containers" checks_done $((seen + 1))
 sudo "$engine" stop -t 1 "$victim" >/dev/null

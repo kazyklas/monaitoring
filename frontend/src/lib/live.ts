@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "./api";
+import { api, ApiError, loginRequired } from "./api";
+import type { SessionInfo } from "./types";
 
 // One EventSource for the whole app; components subscribe to event kinds.
 type Listener = (kind: string, data: Record<string, unknown>) => void;
@@ -30,9 +31,12 @@ function ensureSource() {
     // Anything may have changed while we were away.
     listeners.forEach((l) => l("resync", {}));
   };
+  const mine = source;
   source.onerror = () => {
     connected = false;
     statusListeners.forEach((l) => l(false));
+    // 2: closed for good, which is what a refusal does. It may be the end of the session.
+    if (mine.readyState === 2) void checkLogin();
   };
   for (const kind of KINDS) {
     source.addEventListener(kind, (e) => {
@@ -45,6 +49,23 @@ function ensureSource() {
       listeners.forEach((l) => l(kind, data));
     });
   }
+}
+
+async function checkLogin() {
+  try {
+    const session = await api.get<SessionInfo>("/api/session");
+    if (session.read === "login" && !session.signed_in) loginRequired();
+  } catch {
+    /* not reachable: the pages say so */
+  }
+}
+
+/** Forget the stream; the next page that listens opens a new one. */
+export function closeLive() {
+  source?.close?.();
+  source = null;
+  connected = false;
+  statusListeners.forEach((l) => l(false));
 }
 
 export function useLive(listener: Listener) {

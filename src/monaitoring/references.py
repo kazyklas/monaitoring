@@ -4,8 +4,9 @@ A config can be well written and still not able to send a single message. `check
 finds that: `check-config` prints it, `run` logs it once and Settings shows it until it is
 fixed. It only looks: it writes nothing, sends nothing and asks no server.
 
-A problem's `text` never holds a value of the config, so the dashboard can show it. The path
-is kept apart, for the terminal and the log. The content of a file is never printed.
+A problem's `text` never holds a value of the config, so the dashboard can show it (the one
+exception is `server.listen`, an address that whoever reads it has just used). The path is
+kept apart, for the terminal and the log. The content of a file is never printed.
 """
 
 from __future__ import annotations
@@ -698,6 +699,26 @@ class _Check:
                         f"used as it is written, but check it: {exc}.",
                     )
 
+    def reading(self) -> None:
+        """Who can read the dashboard (`auth.read`)."""
+        config = self.config
+        if config.exposed:
+            self.add(
+                "warning",
+                ("server", "listen"),
+                f"`server.listen` is {config.server.listen}, so everybody in your network can "
+                "read the dashboard (names, addresses and log lines). Set `auth.read: login`, "
+                "or `auth.read: open` if you want that.",
+            )
+        metrics = config.metrics
+        if config.read_mode == "login" and metrics.enabled and metrics.token_file is None:
+            self.add(
+                "warning",
+                ("metrics", "enabled"),
+                "`/metrics` needs no login and holds names of your services; set "
+                "`metrics.token_file` to close it.",
+            )
+
     def hints(self) -> None:
         config = self.config
         if not config.notify:
@@ -760,7 +781,13 @@ def check_references(
     `service`: called by the running monaitoring, whose PATH is the one that counts.
     `document` gives the lines in the config file. `skip`: keys not to report."""
     check = _Check(config, service)
-    parts = [check.hints, check.topics, check.links, check.windows]  # these need no file
+    parts = [
+        check.hints,
+        check.reading,
+        check.topics,
+        check.links,
+        check.windows,
+    ]  # these need no file
     if files:
         parts += [
             check.server,

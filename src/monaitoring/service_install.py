@@ -739,7 +739,8 @@ def wait_until_it_answers(host: Host) -> str | None:
             answer = host.health(base)
             if answer is not None and _active(host) and _pid(host) == pid:
                 if answer.get("status") != "ok":
-                    reason = Redactor()(str(answer.get("reason")))[:500]
+                    why = answer.get("reason") or "log in to the dashboard to see why"
+                    reason = Redactor()(str(why))[:500]
                     print(f"monaitoring runs, but says that something is wrong: {reason}")
                 return None
         host.sleep(1)

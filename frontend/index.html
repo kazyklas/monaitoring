@@ -7,15 +7,12 @@
     <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23338ced'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/themes/theme.css" />
+    <!-- Not a module and not deferred: it has to run before the page is painted. -->
+    <script src="/theme.js"></script>
     <title>monaitoring</title>
   </head>
   <body>
     <div id="root"></div>
-    <script>
-      // Apply a saved theme before first paint.
-      const t = localStorage.getItem("monaitoring.theme");
-      if (t) document.documentElement.dataset.theme = t;
-    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

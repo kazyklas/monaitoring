@@ -407,6 +407,12 @@ Observed in the code; follow them.
   report `ok` for healthy subjects, not only `failing` ones (see
   `detectors/__init__.py`). A detector switches itself off when its source is missing; it
   must never crash the monitor.
+- A new route is closed to people who are not logged in (`auth.read: login`) unless its path
+  is in `OPEN` in `security.py`, with the reason. Put it there only when it shows no data or
+  has a token of its own. A route that changes something takes `ActorDep`: the session cookie
+  must never be enough for a change.
+- The dashboard runs under a strict Content-Security-Policy: no scripts inside the page, no
+  resources from other servers.
 - Everything is read-only towards the host. The model never gets a shell; tools are fixed
   operations with every argument checked in code. Never add anything that acts on the host.
   One command writes to the system, `monaitoring install-service` (`service_install.py`):
@@ -583,7 +589,7 @@ why anything that looks relevant was skipped. The PR template
 
 ### A new or changed API endpoint
 
-- [ ] Route in `app.py`, with the right auth (open read, admin action, or app token).
+- [ ] Route in `app.py`, with the right auth (read, admin action, or app token; `OPEN` in `security.py` only with a reason).
 - [ ] Tests in `tests/test_api.py`.
 - [ ] `frontend/src/lib/types.ts` if a response shape changed, and the dashboard pages that
       use it.

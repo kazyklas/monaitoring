@@ -728,9 +728,9 @@ async def test_settings_and_the_test_message_use_the_address(tmp_path: Path) -> 
         ) as live,
         httpx.AsyncClient() as client,
     ):
-        data = (await client.get(f"{live.url}/api/settings")).json()
-        assert data["links"] == {"url": BASE, "source": "config", "own": ["two"]}
         admin = {"Authorization": f"Bearer {live.token('admin-token')}"}
+        data = (await client.get(f"{live.url}/api/settings", headers=admin)).json()
+        assert data["links"] == {"url": BASE, "source": "config", "own": ["two"]}
         assert (await client.post(f"{live.url}/api/notify/test", headers=admin)).is_success
         assert sorted(s["url"] for s in sent) == [BASE, "https://own.test"]
         named = await client.get(f"{live.url}/api/health", headers={"Host": "mon.test"})

@@ -697,10 +697,14 @@ def _health(args: argparse.Namespace) -> int:
 def _reason(answer: urllib.error.HTTPError) -> str | None:
     """The `reason` of a degraded health answer, if it is one of ours."""
     try:
-        reason = json.loads(answer.read(64 * 1024)).get("reason")
+        body = json.loads(answer.read(64 * 1024))
+        status, reason = body.get("status"), body.get("reason")
     except (OSError, ValueError, AttributeError):
         return None
-    return " ".join(reason.split()) if isinstance(reason, str) else None
+    if isinstance(reason, str):
+        return " ".join(reason.split())
+    # With `auth.read: login` the answer names no services.
+    return "degraded; log in to the dashboard to see why" if status == "degraded" else None
 
 
 def _report(args: argparse.Namespace) -> int:

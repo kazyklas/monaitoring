@@ -204,7 +204,10 @@ async def test_investigate_reruns_and_refuses_while_running(app: FastAPI) -> Non
 
 async def test_settings_never_expose_secrets(app: FastAPI) -> None:
     async with client(app) as c:
+        anonymous = (await c.get("/api/settings")).text
+    async with client(app, admin(app)) as c:
         text = (await c.get("/api/settings")).text
+    assert "secret-path" not in anonymous and "hook.invalid" not in anonymous
     data = json.loads(text)
     assert "secret-path" not in text and "hook.invalid" not in text
     assert data["notifiers"] == [{"name": "webhook", "type": "webhook", "min_severity": "minor"}]
