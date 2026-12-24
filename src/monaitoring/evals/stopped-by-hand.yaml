@@ -1,0 +1,59 @@
+title: A person stopped the service, and its exit code counts as a failure
+incident:
+  source: systemd
+  subject: wiki.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-20T14:14:59+01:00'
+evidence:
+  signals: |
+    incident: wiki.service: unit entered failed state
+    severity: major
+    affected: wiki.service
+    2026-11-20T13:14:59+00:00 systemd:wiki.service failing unit entered failed state
+  unit_state: |
+    ## wiki.service
+    Id=wiki.service
+    Description=Wiki
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/wiki.service
+    ActiveEnterTimestamp=2026-11-20T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-20T14:14:59+01:00
+    Result=exit-code
+    ExecMainStatus=143
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/bin/java -jar /opt/wiki/wiki.jar']
+  unit_logs: |
+    ## wiki.service
+    2026-11-20T10:02:11+0100 myhost wiki[1450]: 10:02:11.204 INFO  c.e.wiki.Web - GET /en/Home 200
+    2026-11-20T14:02:40+0100 myhost wiki[1450]: 14:02:40.118 WARN  c.e.wiki.Search - index is 2 days old, rebuild planned at night
+    2026-11-20T14:14:58+0100 myhost systemd[1]: Stopping wiki.service - Wiki...
+    2026-11-20T14:14:58+0100 myhost wiki[1450]: 14:14:58.961 INFO  c.e.wiki.Main - received SIGTERM, closing 2 connections
+    2026-11-20T14:14:59+0100 myhost systemd[1]: wiki.service: Main process exited, code=exited, status=143/n/a
+    2026-11-20T14:14:59+0100 myhost systemd[1]: wiki.service: Failed with result 'exit-code'.
+    2026-11-20T14:14:59+0100 myhost systemd[1]: Stopped wiki.service - Wiki.
+  dependencies: |
+    ## wiki.service
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [systemctl, stopped on purpose, stopped intentionally, stopped by, was stopped, stop command, stop request, asked to stop, requested to stop, manual, by hand, deliberate, intentional, SIGTERM, someone, operator, administrator, SuccessExitStatus]
+  cause_not: [disk]
+  affected: [wiki.service]

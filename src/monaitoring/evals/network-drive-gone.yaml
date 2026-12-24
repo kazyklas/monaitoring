@@ -1,0 +1,267 @@
+title: The NAS stopped answering, and the films on its share are gone
+incident:
+  source: probe
+  subject: jellyfin
+  severity: major
+  message: HTTP 500
+  since: '2026-11-13T18:53:30+01:00'
+  affected: [jellyfin, jellyfin.service]
+evidence:
+  signals: |
+    incident: jellyfin: HTTP 500
+    severity: major
+    affected: jellyfin, jellyfin.service
+    2026-11-13T17:53:30+00:00 probe:jellyfin failing HTTP 500
+    2026-11-13T17:53:02+00:00 journal:jellyfin.service failing logged 'Host is down'
+  unit_state: |
+    ## jellyfin.service
+    Id=jellyfin.service
+    Description=Jellyfin Media Server
+    LoadState=loaded
+    ActiveState=active
+    SubState=running
+    FragmentPath=/usr/lib/systemd/system/jellyfin.service
+    ActiveEnterTimestamp=2026-11-13T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=success
+    ExecMainStatus=0
+    ExecMainCode=0
+    NRestarts=0
+    Restart=no
+    MainPID=812
+    Type=simple
+    ExecStart=['/usr/bin/jellyfin']
+  unit_logs: |
+    ## jellyfin.service
+    2026-11-13T18:00:00+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Sparrow" (2007)
+    2026-11-13T18:00:15+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 83526 at 7.3x
+    2026-11-13T18:00:26+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Old Bridge" (2010)
+    2026-11-13T18:00:40+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Alpha" not found, using placeholder  [repeated 5x]
+    2026-11-13T18:00:56+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 84031 at 7.0x
+    2026-11-13T18:01:09+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Old Bridge" in 350 ms
+    2026-11-13T18:01:19+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.143 closed after 405 s
+    2026-11-13T18:01:36+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.24 closed after 856 s
+    2026-11-13T18:02:02+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 42 ms
+    2026-11-13T18:02:10+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.246 closed after 449 s
+    2026-11-13T18:02:26+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Alpha" (1994)
+    2026-11-13T18:02:40+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Old Bridge" (2015)
+    2026-11-13T18:02:53+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.18 closed after 739 s
+    2026-11-13T18:03:03+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 92250 at 2.8x
+    2026-11-13T18:03:16+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.32 closed after 649 s
+    2026-11-13T18:03:32+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.117 closed after 896 s
+    2026-11-13T18:03:46+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Comet" not found, using placeholder  [repeated 6x]
+    2026-11-13T18:03:56+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 144 ms
+    2026-11-13T18:04:08+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Lantern" not found, using placeholder  [repeated 3x]
+    2026-11-13T18:04:21+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 295 ms
+    2026-11-13T18:04:34+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.223 closed after 502 s
+    2026-11-13T18:04:49+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 82 ms
+    2026-11-13T18:05:14+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 64359 at 8.8x
+    2026-11-13T18:05:29+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Old Bridge" not found, using placeholder  [repeated 8x]
+    2026-11-13T18:05:38+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Old Bridge" (2014)
+    2026-11-13T18:05:53+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.244 closed after 712 s
+    2026-11-13T18:06:08+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Sparrow" not found, using placeholder  [repeated 6x]
+    2026-11-13T18:06:18+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 133 ms
+    2026-11-13T18:06:34+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.188 closed after 400 s
+    2026-11-13T18:06:48+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Harbor" not found, using placeholder  [repeated 6x]
+    2026-11-13T18:06:59+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 78782 at 4.8x
+    2026-11-13T18:07:12+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 22079 at 3.7x
+    2026-11-13T18:07:24+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 241 ms
+    2026-11-13T18:07:40+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Old Bridge" in 143 ms
+    2026-11-13T18:07:48+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 13389 at 2.6x
+    2026-11-13T18:08:01+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 48192 at 4.4x
+    2026-11-13T18:08:19+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 57386 at 4.7x
+    2026-11-13T18:08:31+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.224 closed after 48 s
+    2026-11-13T18:08:41+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Comet" (1997)
+    2026-11-13T18:09:10+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Lantern" (2003)  [repeated 2x]
+    2026-11-13T18:09:19+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Night Train" (1992)
+    2026-11-13T18:09:37+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Old Bridge" (1999)
+    2026-11-13T18:09:47+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 66531 at 7.2x
+    2026-11-13T18:10:00+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.18 closed after 117 s
+    2026-11-13T18:10:13+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 89258 at 6.6x
+    2026-11-13T18:10:29+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.206 closed after 363 s
+    2026-11-13T18:10:37+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Sparrow" (2001)
+    2026-11-13T18:10:54+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.111 closed after 801 s
+    2026-11-13T18:11:05+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.95 closed after 193 s
+    2026-11-13T18:11:32+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 166 ms
+    2026-11-13T18:11:47+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.27 closed after 790 s
+    2026-11-13T18:11:58+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 10045 at 8.3x
+    2026-11-13T18:12:09+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 65220 at 4.6x
+    2026-11-13T18:12:21+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 178 ms
+    2026-11-13T18:12:36+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Lantern" (1999)
+    2026-11-13T18:12:47+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Old Bridge" (2000)
+    2026-11-13T18:13:03+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.243 closed after 855 s
+    2026-11-13T18:13:13+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Comet" (2009)
+    2026-11-13T18:13:30+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Harbor" (2020)
+    2026-11-13T18:13:44+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.40 closed after 677 s
+    2026-11-13T18:14:09+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Harbor" (1999)
+    2026-11-13T18:14:23+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Comet" (2008)  [repeated 2x]
+    2026-11-13T18:14:35+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 59138 at 2.9x
+    2026-11-13T18:14:47+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Night Train" (1994)
+    2026-11-13T18:14:57+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 343 ms
+    2026-11-13T18:15:28+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Night Train" not found, using placeholder  [repeated 2x]
+    2026-11-13T18:15:40+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 199 ms
+    2026-11-13T18:15:54+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 71915 at 8.5x
+    2026-11-13T18:16:17+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 84 ms
+    2026-11-13T18:16:33+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 66173 at 2.5x
+    2026-11-13T18:16:43+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Lantern" in 85 ms
+    2026-11-13T18:16:58+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Alpha" in 116 ms
+    2026-11-13T18:17:08+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 74002 at 3.6x
+    2026-11-13T18:17:23+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 25866 at 7.2x
+    2026-11-13T18:17:36+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.241 closed after 311 s
+    2026-11-13T18:18:02+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Old Bridge" in 97 ms
+    2026-11-13T18:18:30+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 189 ms
+    2026-11-13T18:18:41+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.223 closed after 482 s
+    2026-11-13T18:18:55+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.43 closed after 717 s
+    2026-11-13T18:19:08+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 233 ms
+    2026-11-13T18:19:22+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 89 ms
+    2026-11-13T18:19:31+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Lantern" in 157 ms
+    2026-11-13T18:19:47+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 118 ms
+    2026-11-13T18:20:00+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Comet" (2000)
+    2026-11-13T18:20:09+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 70533 at 8.2x
+    2026-11-13T18:20:22+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Meadow" (1999)
+    2026-11-13T18:20:39+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.187 closed after 620 s
+    2026-11-13T18:20:52+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 98083 at 9.8x
+    2026-11-13T18:21:06+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 40460 at 9.1x
+    2026-11-13T18:21:15+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.112 closed after 740 s
+    2026-11-13T18:21:29+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 24 ms
+    2026-11-13T18:21:45+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.121 closed after 335 s
+    2026-11-13T18:21:53+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Old Bridge" in 85 ms
+    2026-11-13T18:22:34+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.168 closed after 696 s
+    2026-11-13T18:22:46+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 41962 at 8.5x
+    2026-11-13T18:23:02+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.123 closed after 235 s
+    2026-11-13T18:23:15+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 68301 at 7.0x
+    2026-11-13T18:23:27+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 27468 at 6.2x
+    2026-11-13T18:23:42+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 32685 at 6.6x
+    2026-11-13T18:24:08+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Sparrow" (2000)
+    2026-11-13T18:24:20+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Alpha" (1999)
+    2026-11-13T18:24:29+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 12604 at 3.1x
+    2026-11-13T18:24:56+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Alpha" in 220 ms
+    2026-11-13T18:25:10+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 58774 at 5.5x
+    2026-11-13T18:25:39+0100 myhost jellyfin[812]: [WRN] Emby.Server.Implementations: image for "Meadow" not found, using placeholder  [repeated 4x]
+    2026-11-13T18:26:01+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.165 closed after 450 s
+    2026-11-13T18:26:13+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.86 closed after 30 s
+    2026-11-13T18:26:31+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 44353 at 5.6x
+    2026-11-13T18:26:42+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 93004 at 5.2x
+    2026-11-13T18:26:54+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 62076 at 3.8x
+    2026-11-13T18:27:10+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Night Train" in 318 ms
+    2026-11-13T18:27:22+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 70043 at 3.0x
+    2026-11-13T18:27:36+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.167 closed after 199 s
+    2026-11-13T18:27:45+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 14751 at 3.8x
+    2026-11-13T18:28:01+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 72754 at 5.1x
+    2026-11-13T18:28:10+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Lantern" (2018)
+    2026-11-13T18:28:24+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Night Train" (2009)
+    2026-11-13T18:28:38+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Lantern" (2022)
+    2026-11-13T18:28:51+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 258 ms
+    2026-11-13T18:29:06+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Meadow" in 71 ms
+    2026-11-13T18:29:18+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 11374 at 5.5x
+    2026-11-13T18:29:33+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Night Train" in 66 ms
+    2026-11-13T18:29:58+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 106 ms
+    2026-11-13T18:30:08+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.116 closed after 409 s
+    2026-11-13T18:30:33+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.37 closed after 692 s
+    2026-11-13T18:31:01+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 48752 at 3.3x
+    2026-11-13T18:31:17+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Alpha" in 134 ms
+    2026-11-13T18:31:27+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 106 ms
+    2026-11-13T18:31:42+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 47129 at 3.6x
+    2026-11-13T18:31:54+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 76028 at 2.3x
+    2026-11-13T18:32:19+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.7 closed after 837 s
+    2026-11-13T18:32:31+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 81809 at 2.0x
+    2026-11-13T18:32:46+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 374 ms
+    2026-11-13T18:33:00+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 88707 at 7.8x
+    2026-11-13T18:33:10+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 75475 at 2.6x
+    2026-11-13T18:33:26+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 261 ms
+    2026-11-13T18:33:40+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Lantern" (2013)
+    2026-11-13T18:33:51+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Alpha" in 302 ms
+    2026-11-13T18:34:18+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 47507 at 4.9x
+    2026-11-13T18:34:31+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.106 closed after 844 s
+    2026-11-13T18:34:44+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Lantern" in 112 ms
+    2026-11-13T18:34:53+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Old Bridge" (2003)
+    2026-11-13T18:35:20+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 52 ms
+    2026-11-13T18:35:49+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 159 ms
+    2026-11-13T18:36:02+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Night Train" in 106 ms
+    2026-11-13T18:36:13+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Old Bridge" in 121 ms
+    2026-11-13T18:36:42+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Alpha" (2001)
+    2026-11-13T18:36:55+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.177 closed after 509 s
+    2026-11-13T18:37:45+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.56 closed after 540 s
+    2026-11-13T18:37:56+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Alpha" (2000)
+    2026-11-13T18:38:09+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.111 closed after 247 s
+    2026-11-13T18:38:21+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 65 ms
+    2026-11-13T18:38:36+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.60 closed after 72 s
+    2026-11-13T18:38:48+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.155 closed after 60 s
+    2026-11-13T18:39:03+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.192 closed after 245 s
+    2026-11-13T18:39:31+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.97 closed after 329 s
+    2026-11-13T18:39:42+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 212 ms
+    2026-11-13T18:39:57+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Comet" in 192 ms
+    2026-11-13T18:40:10+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Old Bridge" (2010)
+    2026-11-13T18:40:22+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Lantern" in 51 ms
+    2026-11-13T18:40:31+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Comet" (1995)
+    2026-11-13T18:40:45+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 57162 at 7.8x
+    2026-11-13T18:41:01+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.218 closed after 270 s
+    2026-11-13T18:41:13+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 47 ms
+    2026-11-13T18:41:24+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.76 closed after 60 s
+    2026-11-13T18:41:41+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 45630 at 7.5x
+    2026-11-13T18:42:04+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 59409 at 4.2x
+    2026-11-13T18:42:17+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.223 closed after 380 s
+    2026-11-13T18:42:32+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Meadow" (2013)
+    2026-11-13T18:42:41+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Night Train" (1998)
+    2026-11-13T18:42:58+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Alpha" (2023)
+    2026-11-13T18:43:08+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.217 closed after 818 s
+    2026-11-13T18:43:25+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Harbor" in 379 ms
+    2026-11-13T18:43:33+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 292 ms
+    2026-11-13T18:43:48+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Old Bridge" (2013)
+    2026-11-13T18:43:59+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Old Bridge" (2018)
+    2026-11-13T18:44:15+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Old Bridge" in 191 ms
+    2026-11-13T18:44:27+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Sparrow" in 308 ms
+    2026-11-13T18:44:39+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 22788 at 9.4x
+    2026-11-13T18:45:04+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 15159 at 8.1x
+    2026-11-13T18:45:18+0100 myhost jellyfin[812]: [INF] MediaBrowser.Providers: refreshed metadata of "Night Train" in 21 ms
+    2026-11-13T18:45:33+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.57 closed after 665 s
+    2026-11-13T18:45:44+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Lantern" (2008)
+    2026-11-13T18:46:01+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Night Train" (2022)
+    2026-11-13T18:46:11+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 49408 at 4.0x
+    2026-11-13T18:46:25+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 19651 at 3.3x
+    2026-11-13T18:46:37+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest3" playback started for "Old Bridge" (2002)
+    2026-11-13T18:46:51+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.190 closed after 407 s
+    2026-11-13T18:47:03+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 94095 at 9.8x
+    2026-11-13T18:47:17+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.153 closed after 272 s
+    2026-11-13T18:47:27+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest2" playback started for "Alpha" (2005)
+    2026-11-13T18:47:45+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.211 closed after 125 s
+    2026-11-13T18:47:56+0100 myhost jellyfin[812]: [INF] Jellyfin.Api: User "guest1" playback started for "Night Train" (2004)
+    2026-11-13T18:48:21+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.31 closed after 863 s
+    2026-11-13T18:49:25+0100 myhost jellyfin[812]: [INF] MediaBrowser.MediaEncoding: transcode session 87440 at 5.7x
+    2026-11-13T18:49:39+0100 myhost jellyfin[812]: [INF] Emby.Server.Implementations.HttpServer: WS 198.51.100.159 closed after 864 s
+    2026-11-13T18:52:41+0100 myhost jellyfin[812]: [ERR] MediaBrowser.Providers: System.IO.IOException: Stale file handle : '/mnt/media/films'
+    2026-11-13T18:53:02+0100 myhost jellyfin[812]: [ERR] Jellyfin.Server.Middleware: Error processing request. URL GET /Videos/71ab/stream. System.IO.IOException: Host is down : '/mnt/media/films/Meadow (2019).mkv'
+    2026-11-13T18:53:20+0100 myhost jellyfin[812]: [ERR] Jellyfin.Server.Middleware: Error processing request. URL GET /Videos/90cd/stream. System.IO.IOException: Host is down : '/mnt/media/films/Comet (2021).mkv'
+  dependencies: |
+    ## jellyfin.service
+    Requires mnt-media.mount: active/mounted
+  host_errors: |
+    2026-11-13T17:55:12+0100 myhost kernel: ACPI BIOS Error (bug): Could not resolve symbol [\_SB.PCI0.XHC.RHUB.HS11], AE_NOT_FOUND (20230628/dswload2-162)
+    2026-11-13T18:50:11+0100 myhost kernel: nfs: server nas.example.org not responding, still trying  [repeated 2x]
+    2026-11-13T18:52:41+0100 myhost jellyfin[812]: [ERR] MediaBrowser.Providers: System.IO.IOException: Stale file handle : '/mnt/media/films'
+    2026-11-13T18:53:00+0100 myhost kernel: nfs: server nas.example.org not responding, timed out
+    2026-11-13T18:53:02+0100 myhost jellyfin[812]: [ERR] Jellyfin.Server.Middleware: Error processing request. URL GET /Videos/71ab/stream. System.IO.IOException: Host is down : '/mnt/media/films/Meadow (2019).mkv'
+    2026-11-13T18:53:20+0100 myhost jellyfin[812]: [ERR] Jellyfin.Server.Middleware: Error processing request. URL GET /Videos/90cd/stream. System.IO.IOException: Host is down : '/mnt/media/films/Comet (2021).mkv'
+  probe_history: |
+    ## jellyfin (newest first)
+    2026-11-13T17:53:30+00:00 FAIL HTTP 500 status=500 31 ms
+    2026-11-13T17:53:00+00:00 FAIL timeout status=None 10012 ms
+    2026-11-13T17:51:00+00:00 ok status=200 22 ms
+    2026-11-13T17:49:00+00:00 ok status=200 18 ms
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 6.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 58.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [NFS, NAS, network share, network drive, network storage, file server, share, mount]
+  cause_not: [memory, certificate]
+  affected: [jellyfin.service]

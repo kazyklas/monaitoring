@@ -1,0 +1,90 @@
+title: Nextcloud is unhealthy because its database container was stopped
+incident:
+  source: container
+  subject: nextcloud-app
+  severity: major
+  message: container is unhealthy
+  since: '2026-11-16T09:13:00+01:00'
+evidence:
+  signals: |
+    incident: nextcloud-app: container is unhealthy
+    severity: major
+    affected: nextcloud-app
+    2026-11-16T08:13:00+00:00 container:nextcloud-app failing container is unhealthy
+  host_errors: |
+    2026-11-16T09:10:29+0100 myhost systemd[1]: libpod-7c1e9a.scope: Deactivated successfully.
+    2026-11-16T09:10:29+0100 myhost podman[2201]: 2026-11-16 09:10:29.4 +0100 CET container died 7c1e9a (image=mariadb:11, name=nextcloud-db)
+    2026-11-16T09:10:30+0100 myhost aardvark-dns[880]: Removing entry nextcloud-db
+  containers: |
+    ## nextcloud-app
+    Name=nextcloud-app
+    Image=nextcloud:29-apache
+    Status=running
+    ExitCode=0
+    OOMKilled=False
+    Error=
+    StartedAt=2026-11-16T04:00:02Z
+    FinishedAt=0001-01-01T00:00:00Z
+    RestartCount=0
+    RestartPolicy=unless-stopped
+    Health=unhealthy
+    HealthCheck exit=1 HTTP/1.1 503 Service Unavailable
+    HealthCheck exit=1 HTTP/1.1 503 Service Unavailable
+    HealthCheck exit=1 HTTP/1.1 503 Service Unavailable
+
+    2026-11-16T09:00:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 987 "-" "curl/8.5.0"
+    2026-11-16T09:00:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 631 "-" "curl/8.5.0"
+    2026-11-16T09:01:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 938 "-" "curl/8.5.0"
+    2026-11-16T09:01:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 640 "-" "curl/8.5.0"
+    2026-11-16T09:02:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 450 "-" "curl/8.5.0"
+    2026-11-16T09:02:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 584 "-" "curl/8.5.0"
+    2026-11-16T09:03:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 635 "-" "curl/8.5.0"
+    2026-11-16T09:03:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 635 "-" "curl/8.5.0"
+    2026-11-16T09:04:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 831 "-" "curl/8.5.0"
+    2026-11-16T09:04:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 476 "-" "curl/8.5.0"
+    2026-11-16T09:05:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 892 "-" "curl/8.5.0"
+    2026-11-16T09:05:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 412 "-" "curl/8.5.0"
+    2026-11-16T09:06:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 981 "-" "curl/8.5.0"
+    2026-11-16T09:06:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 952 "-" "curl/8.5.0"
+    2026-11-16T09:07:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 950 "-" "curl/8.5.0"
+    2026-11-16T09:07:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 861 "-" "curl/8.5.0"
+    2026-11-16T09:08:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 735 "-" "curl/8.5.0"
+    2026-11-16T09:08:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 542 "-" "curl/8.5.0"
+    2026-11-16T09:09:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 662 "-" "curl/8.5.0"
+    2026-11-16T09:09:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 957 "-" "curl/8.5.0"
+    2026-11-16T09:10:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 200 450 "-" "curl/8.5.0"
+    2026-11-16T09:10:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 736 "-" "curl/8.5.0"
+    2026-11-16T09:10:30+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 6798)
+    2026-11-16T09:11:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 651 "-" "curl/8.5.0"
+    2026-11-16T09:11:00+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 6299)
+    2026-11-16T09:11:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 400 "-" "curl/8.5.0"
+    2026-11-16T09:11:30+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 7758)
+    2026-11-16T09:12:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 662 "-" "curl/8.5.0"
+    2026-11-16T09:12:00+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 5521)
+    2026-11-16T09:12:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 783 "-" "curl/8.5.0"
+    2026-11-16T09:12:30+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 4558)
+    2026-11-16T09:13:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 908 "-" "curl/8.5.0"
+    2026-11-16T09:13:00+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 1732)
+    2026-11-16T09:13:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 684 "-" "curl/8.5.0"
+    2026-11-16T09:13:30+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 3359)
+    2026-11-16T09:14:00+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 545 "-" "curl/8.5.0"
+    2026-11-16T09:14:00+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 5166)
+    2026-11-16T09:14:30+01:00 127.0.0.1 - - "GET /status.php HTTP/1.1" 503 520 "-" "curl/8.5.0"
+    2026-11-16T09:14:30+01:00 [error] Failed to connect to the database: SQLSTATE[HY000] [2002] Connection refused (host: nextcloud-db, request 2807)
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [nextcloud-db, nextcloud db, mariadb, database container, db container, database is down, database is not running, database was stopped, database has stopped, database stopped]
+  cause_not: [certificate, disk full, memory]
+  affected: [nextcloud-app]

@@ -1,0 +1,69 @@
+title: Millions of old session files used up all inodes
+incident:
+  source: probe
+  subject: shop
+  severity: major
+  message: HTTP 500
+  since: '2026-11-08T11:03:00+01:00'
+  affected: [shop, php8.3-fpm.service]
+evidence:
+  signals: |
+    incident: shop: HTTP 500
+    severity: major
+    affected: shop, php8.3-fpm.service
+    2026-11-08T10:03:00+00:00 probe:shop failing HTTP 500
+    2026-11-08T10:02:14+00:00 journal:php8.3-fpm.service failing logged 'No space left on device'
+  unit_state: |
+    ## php8.3-fpm.service
+    Id=php8.3-fpm.service
+    Description=The PHP 8.3 FastCGI Process Manager
+    LoadState=loaded
+    ActiveState=active
+    SubState=running
+    FragmentPath=/usr/lib/systemd/system/php8.3-fpm.service
+    ActiveEnterTimestamp=2026-11-08T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=success
+    ExecMainStatus=0
+    ExecMainCode=0
+    NRestarts=0
+    Restart=no
+    MainPID=1401
+    Type=simple
+    ExecStart=['/usr/sbin/php-fpm8.3 --nodaemonize']
+  unit_logs: |
+    ## php8.3-fpm.service
+    2026-11-08T10:58:01+0100 myhost php-fpm8.3[1401]: [pool shop] server reached pm.max_children setting (5), consider raising it
+    2026-11-08T11:02:14+0100 myhost php-fpm8.3[1401]: WARNING: [pool shop] child 5210 said into stderr: "PHP Warning:  session_start(): open(/var/lib/php/sessions/sess_9f2c1a, O_RDWR) failed: No space left on device (28)"
+    2026-11-08T11:02:15+0100 myhost php-fpm8.3[1401]: WARNING: [pool shop] child 5211 said into stderr: "PHP Warning:  mkdir(): No space left on device in /srv/shop/lib/cache.php on line 88"
+    2026-11-08T11:02:30+0100 myhost php-fpm8.3[1401]: WARNING: [pool shop] child 5210 said into stderr: "PHP Warning:  file_put_contents(/srv/shop/cache/tmp_51b): Failed to open stream: No space left on device"
+  dependencies: |
+    ## php8.3-fpm.service
+  host_errors: |
+    2026-11-08T11:00:01+0100 myhost systemd[1]: Starting phpsessionclean.service - Clean php session files...
+    2026-11-08T11:00:01+0100 myhost sessionclean[6021]: find: '/var/lib/php/sessions': Permission denied
+    2026-11-08T11:00:01+0100 myhost systemd[1]: phpsessionclean.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-08T11:02:16+0100 myhost systemd-journald[402]: Failed to open system journal: No space left on device
+  probe_history: |
+    ## shop (newest first)
+    2026-11-08T10:03:00+00:00 FAIL HTTP 500 status=500 21 ms
+    2026-11-08T10:02:00+00:00 FAIL HTTP 500 status=500 22 ms
+    2026-11-08T10:00:00+00:00 ok status=200 39 ms
+    2026-11-08T09:58:00+00:00 ok status=200 41 ms
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 41.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [inode, i-node, millions of, too many files, too many small files, many small files, number of files, file count]
+  cause_not: [memory, certificate]
+  affected: [shop]

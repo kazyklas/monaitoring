@@ -1,0 +1,37 @@
+title: The disk is full and the nightly backup stops
+incident:
+  source: disk
+  subject: /
+  severity: critical
+  message: disk / is 100% full
+  since: '2026-11-07T03:42:30+01:00'
+evidence:
+  signals: |
+    incident: /: disk / is 100% full
+    severity: critical
+    affected: /
+    2026-11-07T02:42:30+00:00 disk:/ failing disk / is 100% full
+  host_errors: |
+    2026-11-07T03:38:10+0100 myhost smartd[655]: Device: /dev/sda [SAT], SMART Usage Attribute: 194 Temperature_Celsius changed from 112 to 111
+    2026-11-07T03:41:55+0100 myhost systemd-journald[402]: Failed to write entry (21 items, 612 bytes), ignoring: No space left on device
+    2026-11-07T03:41:55+0100 myhost backup.sh[30112]: gzip: stdout: No space left on device
+    2026-11-07T03:41:55+0100 myhost backup.sh[30112]: error: dump of "media" failed
+    2026-11-07T03:41:56+0100 myhost systemd[1]: nightly-backup.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-07T03:41:56+0100 myhost systemd[1]: nightly-backup.service: Failed with result 'exit-code'.
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 100.0% used of 116 GiB
+  recent_changes: |
+    2026-11-06T06:12:11+01:00 apt: upgraded curl (8.5.0-2 -> 8.5.0-2ubuntu1)
+expected:
+  cause_any: [full, no space, space]
+  cause_not: [memory, certificate]
+  affected: [nightly-backup.service]

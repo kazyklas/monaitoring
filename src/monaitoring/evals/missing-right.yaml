@@ -1,0 +1,60 @@
+title: Grafana may not write its database file
+incident:
+  source: systemd
+  subject: grafana-server.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-15T08:12:11+01:00'
+evidence:
+  signals: |
+    incident: grafana-server.service: unit entered failed state
+    severity: major
+    affected: grafana-server.service
+    2026-11-15T07:12:11+00:00 systemd:grafana-server.service failing unit entered failed state
+  unit_state: |
+    ## grafana-server.service
+    Id=grafana-server.service
+    Description=Grafana instance
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    FragmentPath=/usr/lib/systemd/system/grafana-server.service
+    ActiveEnterTimestamp=2026-11-15T06:00:00+01:00
+    InactiveEnterTimestamp=2026-11-15T08:12:11+01:00
+    Result=exit-code
+    ExecMainStatus=1
+    ExecMainCode=1
+    NRestarts=0
+    Restart=no
+    MainPID=0
+    Type=simple
+    ExecStart=['/usr/share/grafana/bin/grafana server']
+  unit_logs: |
+    ## grafana-server.service
+    2026-11-15T08:12:10+0100 myhost grafana[3340]: logger=settings level=info msg="Config loaded from" file=/usr/share/grafana/conf/defaults.ini
+    2026-11-15T08:12:11+0100 myhost grafana[3340]: logger=sqlstore level=warn msg="SQLite database file has broader permissions than it should" path=/var/lib/grafana/grafana.db mode=-rw-r--r-- expected=-rw-r-----
+    2026-11-15T08:12:11+0100 myhost grafana[3340]: logger=migrator level=error msg="Executing migration failed" error="open /var/lib/grafana/grafana.db: permission denied"
+    2026-11-15T08:12:11+0100 myhost grafana[3340]: Error: ✗ migration failed: open /var/lib/grafana/grafana.db: permission denied
+    2026-11-15T08:12:11+0100 myhost systemd[1]: grafana-server.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-15T08:12:11+0100 myhost systemd[1]: grafana-server.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## grafana-server.service
+  host_errors: |
+    2026-11-15T08:09:40+0100 myhost kernel: usb 1-4: reset high-speed USB device number 3 using xhci_hcd
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [permission, owner, ownership, readonly, read-only, read only, owned, not writable, cannot write, may not write, access denied, access rights, chown, chmod]
+  cause_not: [memory, network, certificate]
+  affected: [grafana-server.service]

@@ -1,0 +1,305 @@
+title: A report job opens new connection pools and never closes them
+incident:
+  source: probe
+  subject: shop-api
+  severity: major
+  message: HTTP 503
+  since: '2026-11-21T12:00:30+01:00'
+  affected: [shop-api, shop-api.service]
+evidence:
+  signals: |
+    incident: shop-api: HTTP 503
+    severity: major
+    affected: shop-api, shop-api.service
+    2026-11-21T11:00:30+00:00 probe:shop-api failing HTTP 503
+    2026-11-21T11:00:10+00:00 journal:shop-api.service failing logged 'sorry, too many clients already'
+  unit_state: |
+    ## shop-api.service
+    Id=shop-api.service
+    Description=Shop API
+    LoadState=loaded
+    ActiveState=active
+    SubState=running
+    FragmentPath=/usr/lib/systemd/system/shop-api.service
+    ActiveEnterTimestamp=2026-11-21T06:00:00+01:00
+    InactiveEnterTimestamp=-
+    Result=success
+    ExecMainStatus=0
+    ExecMainCode=0
+    NRestarts=0
+    Restart=no
+    MainPID=1100
+    Type=simple
+    ExecStart=['/usr/bin/shop-api']
+  unit_logs: |
+    ## shop-api.service
+    2026-11-21T11:00:00+0100 myhost report-worker[2900]: job 5000 started, opening a new pool (size 20)
+    2026-11-21T11:00:15+0100 myhost shop-api[1100]: GET /report/day 200 131ms req=835675
+    2026-11-21T11:00:30+0100 myhost shop-api[1100]: GET /login 200 148ms req=870575
+    2026-11-21T11:00:45+0100 myhost shop-api[1100]: GET /stock 200 50ms req=776838
+    2026-11-21T11:01:00+0100 myhost shop-api[1100]: GET /orders/next 200 152ms req=984451
+    2026-11-21T11:01:15+0100 myhost shop-api[1100]: GET /orders/next 200 171ms req=852842
+    2026-11-21T11:01:30+0100 myhost shop-api[1100]: GET /report/day 200 163ms req=901010
+    2026-11-21T11:01:45+0100 myhost shop-api[1100]: GET /search 200 11ms req=706811
+    2026-11-21T11:02:00+0100 myhost shop-api[1100]: GET /search 200 11ms req=813568
+    2026-11-21T11:02:15+0100 myhost report-worker[2900]: job 5009 started, opening a new pool (size 20)
+    2026-11-21T11:02:30+0100 myhost shop-api[1100]: GET /search 200 63ms req=981784
+    2026-11-21T11:02:45+0100 myhost shop-api[1100]: GET /login 200 117ms req=575540
+    2026-11-21T11:03:00+0100 myhost shop-api[1100]: GET /stock 200 15ms req=261675
+    2026-11-21T11:03:15+0100 myhost shop-api[1100]: GET /report/day 200 27ms req=789765
+    2026-11-21T11:03:30+0100 myhost shop-api[1100]: GET /stock 200 41ms req=688220
+    2026-11-21T11:03:45+0100 myhost shop-api[1100]: GET /search 200 179ms req=673560
+    2026-11-21T11:04:00+0100 myhost shop-api[1100]: GET /stock 200 113ms req=845747
+    2026-11-21T11:04:15+0100 myhost shop-api[1100]: GET /orders/next 200 114ms req=942207
+    2026-11-21T11:04:30+0100 myhost report-worker[2900]: job 5018 started, opening a new pool (size 20)
+    2026-11-21T11:04:45+0100 myhost shop-api[1100]: GET /search 200 202ms req=249854
+    2026-11-21T11:05:00+0100 myhost shop-api[1100]: GET /orders/next 200 77ms req=765798
+    2026-11-21T11:05:15+0100 myhost shop-api[1100]: GET /orders 200 219ms req=110050
+    2026-11-21T11:05:30+0100 myhost shop-api[1100]: GET /stock 200 143ms req=170951
+    2026-11-21T11:05:45+0100 myhost shop-api[1100]: GET /orders 200 206ms req=595859
+    2026-11-21T11:06:00+0100 myhost shop-api[1100]: GET /stock 200 163ms req=114518
+    2026-11-21T11:06:15+0100 myhost shop-api[1100]: GET /search 200 24ms req=753370
+    2026-11-21T11:06:30+0100 myhost shop-api[1100]: GET /orders 200 172ms req=284017
+    2026-11-21T11:06:45+0100 myhost report-worker[2900]: job 5027 started, opening a new pool (size 20)
+    2026-11-21T11:07:00+0100 myhost shop-api[1100]: GET /search 200 178ms req=517652
+    2026-11-21T11:07:15+0100 myhost shop-api[1100]: GET /search 200 49ms req=974036
+    2026-11-21T11:07:30+0100 myhost shop-api[1100]: GET /report/day 200 76ms req=739597
+    2026-11-21T11:07:45+0100 myhost shop-api[1100]: slow query (1580 ms) on /login
+    2026-11-21T11:08:00+0100 myhost shop-api[1100]: GET /stock 200 23ms req=437423
+    2026-11-21T11:08:15+0100 myhost shop-api[1100]: GET /search 200 145ms req=398019
+    2026-11-21T11:08:30+0100 myhost shop-api[1100]: GET /orders 200 215ms req=991997
+    2026-11-21T11:08:45+0100 myhost shop-api[1100]: GET /search 200 208ms req=245900
+    2026-11-21T11:09:00+0100 myhost report-worker[2900]: job 5036 started, opening a new pool (size 20)
+    2026-11-21T11:09:15+0100 myhost shop-api[1100]: GET /stock 200 220ms req=112425
+    2026-11-21T11:09:30+0100 myhost shop-api[1100]: GET /report/day 200 210ms req=330369
+    2026-11-21T11:09:45+0100 myhost shop-api[1100]: GET /stock 200 41ms req=165888
+    2026-11-21T11:10:00+0100 myhost shop-api[1100]: GET /report/day 200 98ms req=323098
+    2026-11-21T11:10:15+0100 myhost shop-api[1100]: GET /login 200 43ms req=936795
+    2026-11-21T11:10:30+0100 myhost shop-api[1100]: GET /orders/next 200 189ms req=908099
+    2026-11-21T11:10:45+0100 myhost shop-api[1100]: GET /login 200 140ms req=744917
+    2026-11-21T11:11:00+0100 myhost shop-api[1100]: GET /report/day 200 194ms req=903542
+    2026-11-21T11:11:15+0100 myhost report-worker[2900]: job 5045 started, opening a new pool (size 20)
+    2026-11-21T11:11:30+0100 myhost shop-api[1100]: GET /login 200 219ms req=134963
+    2026-11-21T11:11:45+0100 myhost shop-api[1100]: GET /search 200 153ms req=907393
+    2026-11-21T11:12:00+0100 myhost shop-api[1100]: GET /stock 200 191ms req=930014
+    2026-11-21T11:12:15+0100 myhost shop-api[1100]: GET /orders 200 117ms req=222988
+    2026-11-21T11:12:30+0100 myhost shop-api[1100]: GET /search 200 133ms req=897445
+    2026-11-21T11:12:45+0100 myhost shop-api[1100]: GET /orders 200 64ms req=813441
+    2026-11-21T11:13:00+0100 myhost shop-api[1100]: GET /report/day 200 192ms req=776538
+    2026-11-21T11:13:15+0100 myhost shop-api[1100]: GET /login 200 65ms req=199591
+    2026-11-21T11:13:30+0100 myhost report-worker[2900]: job 5054 started, opening a new pool (size 20)
+    2026-11-21T11:13:45+0100 myhost shop-api[1100]: GET /stock 200 121ms req=393913
+    2026-11-21T11:14:00+0100 myhost shop-api[1100]: GET /orders/next 200 208ms req=720164
+    2026-11-21T11:14:15+0100 myhost shop-api[1100]: GET /stock 200 214ms req=441472
+    2026-11-21T11:14:30+0100 myhost shop-api[1100]: GET /search 200 78ms req=793888
+    2026-11-21T11:14:45+0100 myhost shop-api[1100]: GET /orders/next 200 210ms req=735150
+    2026-11-21T11:15:00+0100 myhost shop-api[1100]: GET /stock 200 67ms req=900073
+    2026-11-21T11:15:15+0100 myhost shop-api[1100]: GET /orders 200 229ms req=872381
+    2026-11-21T11:15:30+0100 myhost shop-api[1100]: slow query (2149 ms) on /orders
+    2026-11-21T11:15:45+0100 myhost report-worker[2900]: job 5063 started, opening a new pool (size 20)
+    2026-11-21T11:16:00+0100 myhost shop-api[1100]: GET /search 200 60ms req=596708
+    2026-11-21T11:16:15+0100 myhost shop-api[1100]: GET /orders 200 15ms req=763170
+    2026-11-21T11:16:30+0100 myhost shop-api[1100]: GET /stock 200 142ms req=449275
+    2026-11-21T11:16:45+0100 myhost shop-api[1100]: GET /report/day 200 57ms req=295227
+    2026-11-21T11:17:00+0100 myhost shop-api[1100]: GET /login 200 19ms req=769678
+    2026-11-21T11:17:15+0100 myhost shop-api[1100]: GET /orders/next 200 214ms req=332131
+    2026-11-21T11:17:30+0100 myhost shop-api[1100]: GET /report/day 200 192ms req=949391
+    2026-11-21T11:17:45+0100 myhost shop-api[1100]: GET /orders/next 200 13ms req=639474
+    2026-11-21T11:18:00+0100 myhost report-worker[2900]: job 5072 started, opening a new pool (size 20)
+    2026-11-21T11:18:15+0100 myhost shop-api[1100]: GET /search 200 188ms req=236330
+    2026-11-21T11:18:30+0100 myhost shop-api[1100]: GET /orders/next 200 65ms req=236522
+    2026-11-21T11:18:45+0100 myhost shop-api[1100]: GET /login 200 92ms req=346455
+    2026-11-21T11:19:00+0100 myhost shop-api[1100]: GET /orders/next 200 166ms req=951165
+    2026-11-21T11:19:15+0100 myhost shop-api[1100]: GET /orders 200 232ms req=841478
+    2026-11-21T11:19:30+0100 myhost shop-api[1100]: GET /login 200 174ms req=404350
+    2026-11-21T11:19:45+0100 myhost shop-api[1100]: GET /orders 200 16ms req=326506
+    2026-11-21T11:20:00+0100 myhost shop-api[1100]: GET /report/day 200 186ms req=859337
+    2026-11-21T11:20:15+0100 myhost report-worker[2901]: job 5081 started, opening a new pool (size 20)
+    2026-11-21T11:20:30+0100 myhost shop-api[1100]: GET /search 200 36ms req=736087
+    2026-11-21T11:20:45+0100 myhost shop-api[1100]: GET /stock 200 15ms req=893686
+    2026-11-21T11:21:00+0100 myhost shop-api[1100]: GET /orders/next 200 75ms req=276633
+    2026-11-21T11:21:15+0100 myhost shop-api[1100]: GET /orders/next 200 235ms req=570239
+    2026-11-21T11:21:30+0100 myhost shop-api[1100]: GET /report/day 200 131ms req=323472
+    2026-11-21T11:21:45+0100 myhost shop-api[1100]: GET /login 200 183ms req=201937
+    2026-11-21T11:22:00+0100 myhost shop-api[1100]: GET /orders 200 131ms req=830372
+    2026-11-21T11:22:15+0100 myhost shop-api[1100]: GET /stock 200 206ms req=706712
+    2026-11-21T11:22:30+0100 myhost report-worker[2901]: job 5090 started, opening a new pool (size 20)
+    2026-11-21T11:22:45+0100 myhost shop-api[1100]: GET /report/day 200 35ms req=937913
+    2026-11-21T11:23:00+0100 myhost shop-api[1100]: GET /orders 200 72ms req=931005
+    2026-11-21T11:23:15+0100 myhost shop-api[1100]: slow query (2642 ms) on /login
+    2026-11-21T11:23:30+0100 myhost shop-api[1100]: GET /login 200 190ms req=107856
+    2026-11-21T11:23:45+0100 myhost shop-api[1100]: GET /report/day 200 200ms req=290485
+    2026-11-21T11:24:00+0100 myhost shop-api[1100]: GET /orders/next 200 70ms req=708204
+    2026-11-21T11:24:15+0100 myhost shop-api[1100]: GET /orders/next 200 38ms req=627795
+    2026-11-21T11:24:30+0100 myhost shop-api[1100]: GET /orders/next 200 210ms req=530114
+    2026-11-21T11:24:45+0100 myhost report-worker[2901]: job 5099 started, opening a new pool (size 20)
+    2026-11-21T11:25:00+0100 myhost shop-api[1100]: GET /login 200 189ms req=408553
+    2026-11-21T11:25:15+0100 myhost shop-api[1100]: GET /stock 200 27ms req=226026
+    2026-11-21T11:25:30+0100 myhost shop-api[1100]: GET /login 200 94ms req=576469
+    2026-11-21T11:25:45+0100 myhost shop-api[1100]: GET /orders 200 62ms req=401819
+    2026-11-21T11:26:00+0100 myhost shop-api[1100]: GET /stock 200 210ms req=946408
+    2026-11-21T11:26:15+0100 myhost shop-api[1100]: GET /orders/next 200 41ms req=719142
+    2026-11-21T11:26:30+0100 myhost shop-api[1100]: GET /orders 200 211ms req=696799
+    2026-11-21T11:26:45+0100 myhost shop-api[1100]: GET /search 200 222ms req=916282
+    2026-11-21T11:27:00+0100 myhost report-worker[2901]: job 5108 started, opening a new pool (size 20)
+    2026-11-21T11:27:15+0100 myhost shop-api[1100]: GET /stock 200 122ms req=875074
+    2026-11-21T11:27:30+0100 myhost shop-api[1100]: GET /orders/next 200 118ms req=654903
+    2026-11-21T11:27:45+0100 myhost shop-api[1100]: GET /orders 200 30ms req=564348
+    2026-11-21T11:28:00+0100 myhost shop-api[1100]: GET /orders/next 200 192ms req=250465
+    2026-11-21T11:28:15+0100 myhost shop-api[1100]: GET /login 200 109ms req=604205
+    2026-11-21T11:28:30+0100 myhost shop-api[1100]: GET /orders 200 126ms req=121707
+    2026-11-21T11:28:45+0100 myhost shop-api[1100]: GET /report/day 200 23ms req=330148
+    2026-11-21T11:29:00+0100 myhost shop-api[1100]: GET /orders 200 111ms req=160440
+    2026-11-21T11:29:15+0100 myhost report-worker[2901]: job 5117 started, opening a new pool (size 20)
+    2026-11-21T11:29:30+0100 myhost shop-api[1100]: GET /login 200 192ms req=378323
+    2026-11-21T11:29:45+0100 myhost shop-api[1100]: GET /orders 200 69ms req=630114
+    2026-11-21T11:30:00+0100 myhost shop-api[1100]: GET /orders/next 200 46ms req=849729
+    2026-11-21T11:30:15+0100 myhost shop-api[1100]: GET /login 200 192ms req=596292
+    2026-11-21T11:30:30+0100 myhost shop-api[1100]: GET /orders/next 200 152ms req=850265
+    2026-11-21T11:30:45+0100 myhost shop-api[1100]: GET /login 200 164ms req=786049
+    2026-11-21T11:31:00+0100 myhost shop-api[1100]: slow query (2036 ms) on /orders/next
+    2026-11-21T11:31:15+0100 myhost shop-api[1100]: GET /orders/next 200 65ms req=435892
+    2026-11-21T11:31:30+0100 myhost report-worker[2901]: job 5126 started, opening a new pool (size 20)
+    2026-11-21T11:31:45+0100 myhost shop-api[1100]: GET /search 200 68ms req=532090
+    2026-11-21T11:32:00+0100 myhost shop-api[1100]: GET /login 200 207ms req=411395
+    2026-11-21T11:32:15+0100 myhost shop-api[1100]: GET /login 200 154ms req=865004
+    2026-11-21T11:32:30+0100 myhost shop-api[1100]: GET /orders/next 200 12ms req=284275
+    2026-11-21T11:32:45+0100 myhost shop-api[1100]: GET /orders 200 60ms req=323857
+    2026-11-21T11:33:00+0100 myhost shop-api[1100]: GET /orders/next 200 28ms req=180523
+    2026-11-21T11:33:15+0100 myhost shop-api[1100]: GET /orders 200 122ms req=756587
+    2026-11-21T11:33:30+0100 myhost shop-api[1100]: GET /orders/next 200 136ms req=199083
+    2026-11-21T11:33:45+0100 myhost report-worker[2901]: job 5135 started, opening a new pool (size 20)
+    2026-11-21T11:34:00+0100 myhost shop-api[1100]: GET /report/day 200 63ms req=745901
+    2026-11-21T11:34:15+0100 myhost shop-api[1100]: GET /report/day 200 57ms req=921950
+    2026-11-21T11:34:30+0100 myhost shop-api[1100]: GET /login 200 115ms req=853744
+    2026-11-21T11:34:45+0100 myhost shop-api[1100]: GET /search 200 23ms req=150494
+    2026-11-21T11:35:00+0100 myhost shop-api[1100]: GET /orders 200 27ms req=489085
+    2026-11-21T11:35:15+0100 myhost shop-api[1100]: GET /stock 200 227ms req=863885
+    2026-11-21T11:35:30+0100 myhost shop-api[1100]: GET /report/day 200 43ms req=266668
+    2026-11-21T11:35:45+0100 myhost shop-api[1100]: GET /search 200 208ms req=872664
+    2026-11-21T11:36:00+0100 myhost report-worker[2901]: job 5144 started, opening a new pool (size 20)
+    2026-11-21T11:36:15+0100 myhost shop-api[1100]: GET /orders/next 200 106ms req=156035
+    2026-11-21T11:36:30+0100 myhost shop-api[1100]: GET /login 200 88ms req=300549
+    2026-11-21T11:36:45+0100 myhost shop-api[1100]: GET /login 200 47ms req=566480
+    2026-11-21T11:37:00+0100 myhost shop-api[1100]: GET /report/day 200 96ms req=899676
+    2026-11-21T11:37:15+0100 myhost shop-api[1100]: GET /stock 200 197ms req=722912
+    2026-11-21T11:37:30+0100 myhost shop-api[1100]: GET /orders 200 33ms req=643150
+    2026-11-21T11:37:45+0100 myhost shop-api[1100]: GET /login 200 136ms req=675887
+    2026-11-21T11:38:00+0100 myhost shop-api[1100]: GET /login 200 219ms req=350099
+    2026-11-21T11:38:15+0100 myhost report-worker[2901]: job 5153 started, opening a new pool (size 20)
+    2026-11-21T11:38:30+0100 myhost shop-api[1100]: GET /report/day 200 84ms req=946159
+    2026-11-21T11:38:45+0100 myhost shop-api[1100]: slow query (1830 ms) on /orders/next
+    2026-11-21T11:39:00+0100 myhost shop-api[1100]: GET /report/day 200 95ms req=981273
+    2026-11-21T11:39:15+0100 myhost shop-api[1100]: GET /orders 200 185ms req=321714
+    2026-11-21T11:39:30+0100 myhost shop-api[1100]: GET /stock 200 221ms req=768995
+    2026-11-21T11:39:45+0100 myhost shop-api[1100]: GET /stock 200 87ms req=440533
+    2026-11-21T11:40:00+0100 myhost shop-api[1100]: GET /search 200 148ms req=607631
+    2026-11-21T11:40:15+0100 myhost shop-api[1100]: GET /orders 200 183ms req=135184
+    2026-11-21T11:40:30+0100 myhost report-worker[2902]: job 5162 started, opening a new pool (size 20)
+    2026-11-21T11:40:45+0100 myhost shop-api[1100]: GET /orders 200 153ms req=908042
+    2026-11-21T11:41:00+0100 myhost shop-api[1100]: GET /orders 200 221ms req=780978
+    2026-11-21T11:41:15+0100 myhost shop-api[1100]: GET /orders 200 189ms req=499580
+    2026-11-21T11:41:30+0100 myhost shop-api[1100]: GET /login 200 102ms req=187671
+    2026-11-21T11:41:45+0100 myhost shop-api[1100]: GET /login 200 43ms req=644612
+    2026-11-21T11:42:00+0100 myhost shop-api[1100]: GET /orders 200 45ms req=449656
+    2026-11-21T11:42:15+0100 myhost shop-api[1100]: GET /stock 200 20ms req=398782
+    2026-11-21T11:42:30+0100 myhost shop-api[1100]: GET /orders/next 200 128ms req=883577
+    2026-11-21T11:42:45+0100 myhost report-worker[2902]: job 5171 started, opening a new pool (size 20)
+    2026-11-21T11:43:00+0100 myhost shop-api[1100]: GET /orders/next 200 156ms req=982157
+    2026-11-21T11:43:15+0100 myhost shop-api[1100]: GET /stock 200 120ms req=108350
+    2026-11-21T11:43:30+0100 myhost shop-api[1100]: GET /search 200 125ms req=600654
+    2026-11-21T11:43:45+0100 myhost shop-api[1100]: GET /report/day 200 62ms req=166102
+    2026-11-21T11:44:00+0100 myhost shop-api[1100]: GET /orders/next 200 110ms req=206104
+    2026-11-21T11:44:15+0100 myhost shop-api[1100]: GET /login 200 153ms req=950442
+    2026-11-21T11:44:30+0100 myhost shop-api[1100]: GET /orders/next 200 201ms req=807885
+    2026-11-21T11:44:45+0100 myhost shop-api[1100]: GET /stock 200 98ms req=195382
+    2026-11-21T11:45:00+0100 myhost report-worker[2902]: job 5180 started, opening a new pool (size 20)
+    2026-11-21T11:45:15+0100 myhost shop-api[1100]: GET /login 200 224ms req=809625
+    2026-11-21T11:45:30+0100 myhost shop-api[1100]: GET /report/day 200 79ms req=540284
+    2026-11-21T11:45:45+0100 myhost shop-api[1100]: GET /orders 200 163ms req=897075
+    2026-11-21T11:46:00+0100 myhost shop-api[1100]: GET /stock 200 235ms req=628755
+    2026-11-21T11:46:15+0100 myhost shop-api[1100]: GET /report/day 200 55ms req=259026
+    2026-11-21T11:46:30+0100 myhost shop-api[1100]: slow query (2168 ms) on /report/day
+    2026-11-21T11:46:45+0100 myhost shop-api[1100]: GET /login 200 222ms req=808056
+    2026-11-21T11:47:00+0100 myhost shop-api[1100]: GET /orders 200 18ms req=419640
+    2026-11-21T11:47:15+0100 myhost report-worker[2902]: job 5189 started, opening a new pool (size 20)
+    2026-11-21T11:47:30+0100 myhost shop-api[1100]: GET /report/day 200 230ms req=502753
+    2026-11-21T11:47:45+0100 myhost shop-api[1100]: GET /report/day 200 105ms req=726994
+    2026-11-21T11:48:00+0100 myhost shop-api[1100]: GET /stock 200 201ms req=581782
+    2026-11-21T11:48:15+0100 myhost shop-api[1100]: GET /stock 200 219ms req=522116
+    2026-11-21T11:48:30+0100 myhost shop-api[1100]: GET /orders/next 200 140ms req=345266
+    2026-11-21T11:48:45+0100 myhost shop-api[1100]: GET /search 200 58ms req=126036
+    2026-11-21T11:49:00+0100 myhost shop-api[1100]: GET /orders 200 23ms req=434848
+    2026-11-21T11:49:15+0100 myhost shop-api[1100]: GET /orders/next 200 21ms req=908814
+    2026-11-21T11:49:30+0100 myhost report-worker[2902]: job 5198 started, opening a new pool (size 20)
+    2026-11-21T11:49:45+0100 myhost shop-api[1100]: GET /report/day 200 130ms req=476229
+    2026-11-21T11:50:00+0100 myhost shop-api[1100]: GET /report/day 200 228ms req=481709
+    2026-11-21T11:50:15+0100 myhost shop-api[1100]: GET /stock 200 110ms req=885580
+    2026-11-21T11:50:30+0100 myhost shop-api[1100]: GET /login 200 144ms req=421894
+    2026-11-21T11:50:45+0100 myhost shop-api[1100]: GET /orders 200 162ms req=346130
+    2026-11-21T11:51:00+0100 myhost shop-api[1100]: GET /orders/next 200 200ms req=752165
+    2026-11-21T11:51:15+0100 myhost shop-api[1100]: GET /orders/next 200 40ms req=698294
+    2026-11-21T11:51:30+0100 myhost shop-api[1100]: GET /report/day 200 151ms req=938986
+    2026-11-21T11:51:45+0100 myhost report-worker[2902]: job 5207 started, opening a new pool (size 20)
+    2026-11-21T11:52:00+0100 myhost shop-api[1100]: GET /orders 200 16ms req=258725
+    2026-11-21T11:52:15+0100 myhost shop-api[1100]: GET /stock 200 145ms req=518679
+    2026-11-21T11:52:30+0100 myhost shop-api[1100]: GET /search 200 87ms req=192567
+    2026-11-21T11:52:45+0100 myhost shop-api[1100]: GET /orders 200 190ms req=348144
+    2026-11-21T11:53:00+0100 myhost shop-api[1100]: GET /login 200 136ms req=724226
+    2026-11-21T11:53:15+0100 myhost shop-api[1100]: GET /search 200 103ms req=574329
+    2026-11-21T11:53:30+0100 myhost shop-api[1100]: GET /orders 200 211ms req=983014
+    2026-11-21T11:53:45+0100 myhost shop-api[1100]: GET /login 200 207ms req=739026
+    2026-11-21T11:54:00+0100 myhost report-worker[2902]: job 5216 started, opening a new pool (size 20)
+    2026-11-21T11:54:15+0100 myhost shop-api[1100]: slow query (2044 ms) on /report/day
+    2026-11-21T11:54:30+0100 myhost shop-api[1100]: GET /stock 200 139ms req=756943
+    2026-11-21T11:54:45+0100 myhost shop-api[1100]: GET /login 200 239ms req=188532
+    2026-11-21T11:55:00+0100 myhost shop-api[1100]: GET /orders 200 168ms req=482469
+    2026-11-21T11:55:15+0100 myhost shop-api[1100]: GET /search 200 58ms req=619193
+    2026-11-21T11:55:30+0100 myhost shop-api[1100]: GET /orders 200 138ms req=820716
+    2026-11-21T11:55:45+0100 myhost shop-api[1100]: GET /stock 200 15ms req=392447
+    2026-11-21T11:56:00+0100 myhost shop-api[1100]: GET /orders 200 112ms req=246639
+    2026-11-21T11:56:15+0100 myhost report-worker[2902]: job 5225 started, opening a new pool (size 20)
+    2026-11-21T11:56:30+0100 myhost shop-api[1100]: GET /orders 200 207ms req=543688
+    2026-11-21T11:56:45+0100 myhost shop-api[1100]: GET /stock 200 34ms req=231305
+    2026-11-21T11:57:00+0100 myhost shop-api[1100]: GET /report/day 200 204ms req=388210
+    2026-11-21T11:57:15+0100 myhost shop-api[1100]: GET /search 200 120ms req=116226
+    2026-11-21T11:57:30+0100 myhost shop-api[1100]: GET /stock 200 125ms req=426641
+    2026-11-21T11:57:45+0100 myhost shop-api[1100]: GET /report/day 200 158ms req=809022
+    2026-11-21T11:58:00+0100 myhost shop-api[1100]: GET /orders 200 233ms req=103165
+    2026-11-21T11:58:15+0100 myhost shop-api[1100]: GET /search 200 194ms req=853439
+    2026-11-21T11:58:30+0100 myhost report-worker[2902]: job 5234 started, opening a new pool (size 20)
+    2026-11-21T11:58:45+0100 myhost shop-api[1100]: GET /login 200 232ms req=820129
+    2026-11-21T11:59:00+0100 myhost shop-api[1100]: GET /orders/next 200 178ms req=763087
+    2026-11-21T11:59:15+0100 myhost shop-api[1100]: GET /orders 200 15ms req=330231
+    2026-11-21T11:59:30+0100 myhost shop-api[1100]: GET /stock 200 30ms req=421794
+    2026-11-21T11:59:45+0100 myhost shop-api[1100]: GET /report/day 200 65ms req=326143
+    2026-11-21T12:00:02+0100 myhost shop-api[1100]: psycopg.OperationalError: connection failed: FATAL:  sorry, too many clients already
+    2026-11-21T12:00:05+0100 myhost shop-api[1100]: GET /orders 503 12ms req=771204
+    2026-11-21T12:00:09+0100 myhost shop-api[1100]: psycopg.OperationalError: connection failed: FATAL:  remaining connection slots are reserved for roles with the SUPERUSER attribute
+  dependencies: |
+    ## shop-api.service
+  host_errors: |
+    2026-11-21T11:44:01+0100 myhost postgres[870]: [870] LOG:  duration: 2510.3 ms  statement: SELECT sum(total) FROM orders
+  probe_history: |
+    ## shop-api (newest first)
+    2026-11-21T11:00:30+00:00 FAIL HTTP 503 status=503 13 ms
+    2026-11-21T11:00:05+00:00 FAIL HTTP 503 status=503 12 ms
+    2026-11-21T10:59:00+00:00 ok status=200 25 ms
+    2026-11-21T10:58:00+00:00 ok status=200 20 ms
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 12.0% of 8
+    load: 0.42 0.38 0.31
+    memory: 5.1 of 15.5 GiB (32.9%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 47.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [report-worker, report worker, reports worker, report_worker, report job, reporting job, report process, reporting process]
+  cause_not: [disk, memory, certificate]
+  affected: [shop-api.service]
