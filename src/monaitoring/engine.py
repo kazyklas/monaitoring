@@ -48,6 +48,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from .config import NotifyRules
+from .crashrules import RESTART_KEY
 from .disks import FULL_MARKER
 from .models import (
     HostEvent,
@@ -75,6 +76,7 @@ log = logging.getLogger(__name__)
 TELLING = {
     "oom": 3,
     "job": 3,  # it knows the exit code and the output of the command
+    "crashes": 2,  # a program of the service crashed
     "container": 2,
     "systemd": 2,
     "systemd-restart": 2,
@@ -85,7 +87,8 @@ TELLING = {
 OF_A_DRIVE = {"drive": 2, "storage": 1, "disk": 1}
 # Sources that report what happened and seldom or never "ok": when the service is healthy
 # again they must not keep its incident open, and they never open it again by themselves.
-FOLLOWERS = ("journal", "oom")
+# Kills and crashes are often read after the service runs again.
+FOLLOWERS = ("journal", "oom", "crashes")
 # What runs behind a website.
 BEHIND = ("container", "systemd", "systemd-restart")
 
@@ -134,8 +137,10 @@ class Event:
     # period ends and the incident is still failing).
     quiet: bool = False
     # A line for the message of a new problem, e.g. why no AI explanation comes with it.
+    # BASELINE: the title of the incident about a restart, if the summary covers one.
     note: str = ""
-    # What the title cannot hold, from the signal: what to do, and what else is affected.
+    # What the title cannot hold, from the signal: what to do, and what else is affected. A
+    # message about a higher severity also names here what is new ("New: ...").
     more: str = ""
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
@@ -186,7 +191,9 @@ class Engine:
             return self._ok(signal)
         events = self._failing(signal)
         more = signal.details.get("more")
-        return [replace(e, more=more) for e in events] if isinstance(more, str) else events
+        if not isinstance(more, str):
+            return events
+        return [replace(e, more="\n".join(filter(None, (e.more, more)))) for e in events]
 
     # -- failing -------------------------------------------------------------------------
 
@@ -202,7 +209,7 @@ class Engine:
         if signal.source == "journal" and service and signal.since:
             if self._only_old_lines(signal, service, incident):
                 return []
-        if incident is None and signal.source == "oom" and service:
+        if incident is None and signal.source in ("oom", "crashes") and service:
             if not self.store.key_muted(key, now):
                 late = self._late_kill(signal, service)
                 if late is not None:
@@ -531,7 +538,11 @@ class Engine:
             elif not updated.muted:  # the summary at the end of the settle period tells it
                 self._hold_for_summary(incident.id)
                 self._worse.add(incident.id)
-            return [Event(EventKind.ESCALATED, updated, notify=notify)]
+            new = incident_title(signal.subject, signal.message)
+            said = normalise_message(new) == normalise_message(updated.title)
+            first = self.store.subjects_of(incident.id)[0][0] == signal.key
+            more = "" if said or first or not higher else f"New: {new}"
+            return [Event(EventKind.ESCALATED, updated, notify=notify, more=more)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
 
     def _first_word(self, incident: Incident, signal: Signal) -> Event:
@@ -783,8 +794,12 @@ class Engine:
                 told.append(incident)
         if not told:
             return []
+        # A channel gets the summary by the severity of its first incident: the worst.
+        told.sort(key=lambda i: -i.severity.rank)
         first = self.store.get_incident(told[0].id, now)
         subjects = tuple(i.affected[0] for i in told if i.affected)
+        # A restart is over, not "still failing": the summary says it in its own words.
+        restart = next((i for i in told if RESTART_KEY in self.store.failing_keys(i.id)), None)
         return [
             Event(
                 EventKind.BASELINE,
@@ -794,6 +809,7 @@ class Engine:
                 incident_ids=tuple(i.id for i in told),
                 settle=cause,
                 titles=tuple(i.title for i in told) if cause else (),
+                note=restart.title if restart else "",
             )
         ]
 

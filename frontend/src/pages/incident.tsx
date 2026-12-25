@@ -22,6 +22,7 @@ const PART_LABELS: Record<string, string> = {
   signals: "Signals",
   job: "Job",
   storage: "RAID and file systems",
+  previous_boot: "Before the restart",
   unit_logs: "Logs",
   host_errors: "Host errors",
   unit_state: "Unit state",

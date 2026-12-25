@@ -101,6 +101,7 @@
           <li><a href="#disks">Disks</a></li>
           <li><a href="#graphics-card">Graphics cards</a></li>
           <li><a href="#raid">RAID and file systems</a></li>
+          <li><a href="#crashes">Crashes</a></li>
           <li><a href="#engines">Docker and Podman</a></li>
           <li><a href="#images">Container images</a></li>
           <li><a href="#jobs">Jobs and backups</a></li>
@@ -245,7 +246,7 @@ Did it arrive? [Y/n]</pre>
             SQLite file, and serves an API and a dashboard on one port (<code>9130</code> by default).
           </p>
           <ul>
-            <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks and the health of drives, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
+            <li><b>Detect.</b> Detectors watch systemd units, the journal, crashes of the computer and of programs, HTTP probes, DNS, containers, disks and the health of drives, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
             <li><b>Collect.</b> Every new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted.</li>
             <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
             <li><b>Notify.</b> One push per incident to chat, phone or email (Slack, Teams, Discord, Telegram, Matrix, Pushover, email, ntfy, Gotify, Apprise, webhooks), or one alert in PagerDuty, incident.io, Jira Service Management or Splunk On-Call that resolves itself, with the diagnosis in it, retried for up to 24 hours.</li>
@@ -268,6 +269,7 @@ Did it arrive? [Y/n]</pre>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
             <li>Optional: <b>udisks2</b>, to hear when a drive is about to die (<a href="#drives">Drives</a>). Many systems have it already. On NixOS: <code>services.udisks2.enable = true;</code>. NVMe drives need UDisks 2.10 or newer.</li>
+            <li>To see why the computer crashed, the log must be kept over a restart. Run <code>journalctl --list-boots</code>: more than one line after a restart means it is kept. If not, set <code>Storage=persistent</code> in <code>/etc/systemd/journald.conf</code> (or a file in <code>journald.conf.d</code>) and restart <code>systemd-journald</code>. Raspberry Pi OS keeps the log only in memory.</li>
             <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
             <li>Node 22 only if you build the dashboard yourself (from source).</li>
           </ul>
@@ -1101,6 +1103,11 @@ links:
               <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td>Crash-loop window. <code>1m</code> to <code>1d</code>. Make it longer than <code>interval_s</code>, or restarts cannot be counted.</td></tr>
               <tr><td><code>auto_restart_polls</code></td><td><code>3</code></td><td>Without a restart counter (old systemd): polls in a row in auto-restart that count as a crash loop. 2 to 1000.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units (fnmatch patterns), ignored by the scan and the hook, e.g. <code>sshd-keygen@*.service</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.crashes</b> (see <a href="#crashes">Crashes</a>)</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Tell about restarts without a shutdown, crashed programs, and errors of the kernel and hardware.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>
+              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Rules to switch off: <code>restart</code>, <code>coredump</code> (crashed programs), <code>hung-task</code>, <code>lockup</code>, <code>oops</code>, <code>hardware</code>, <code>pcie</code>, <code>network-card</code>, <code>drive-timeout</code>. An ignored line is not reported by the <code>journal</code> detector either. An unknown word is reported as a warning.</td></tr>
+              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Services, programs, containers or devices to skip (fnmatch patterns), by the name in the message or the bare name, e.g. <code>["chromium*", "eth0", "ata1", "photos"]</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.journal</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads of the journal (<code>5s</code> to <code>7d</code>).</td></tr>
               <tr><td><code>window_s</code></td><td><code>5m</code></td><td>Window for counting errors (priority &lt;= err). <code>1m</code> to <code>7d</code>. Make it at least as long as <code>interval_s</code>: otherwise errors are counted over the time between two reads instead.</td></tr>
@@ -1156,6 +1163,7 @@ links:
   resources:  { disks_ignore: ["/mnt/scratch*"], disk_percent: 90, gpu_temp_c: 85 }
   storage:    { interval_s: 1m }
   drives:     { wear_percent: 90, ignore: ["Kingston*"] }
+  crashes:    { ignore: [hung-task], ignore_units: ["chromium*"] }
   pressure:   { memory_percent: 20, swap: true }
   network:    { vpn_interfaces: [tailscale0] }
   containers: { sockets: ["/run/podman/podman.sock"], ignore: ["*-backup"] }
@@ -1413,6 +1421,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>gpu</code></td><td>a <a href="#graphics-card">graphics card</a> is over 85 °C or its own lower limit, slows itself down for 5 minutes, or its fan stands still over 80 °C; with <code>gpu_memory_percent</code>, its memory is nearly full; an NVIDIA card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error</td><td>a reading says that it is over; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
               <tr><td><code>storage</code></td><td>a RAID array, ZFS pool or Btrfs file system lost a drive or does not work, or a file system counts or logs new errors (see <a href="#raid">RAID and file systems</a>)</td><td>the array or pool is whole again; errors of a file system after 24 h without new ones</td></tr>
               <tr><td><code>drives</code></td><td>a drive says that it is failing, has new bad sectors, is too hot or is worn (see <a href="#drives">Drives</a>)</td><td>the drive says it is fine again; what only happened once (bad sectors, wear) after 7 days</td></tr>
+              <tr><td><code>crashes</code></td><td>the computer restarted without a shutdown, a program crashed, or the kernel or hardware logged an error (see <a href="#crashes">Crashes</a>)</td><td>26 h after the last new one, without "Recovered"</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
@@ -1610,6 +1619,34 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>NAS systems</b> (Synology, QNAP) have mirrors with 8 or more places of which most are always empty. For those, monaitoring remembers how many are empty at the first look and reports only when there are more. A drive that was already missing then is not reported.</li>
             <li><b>Not watched yet:</b> when a scrub (the regular check of all data) ran last, RAID made with LVM, hardware RAID controllers, and the health of single drives.</li>
           </ul>
+          <h3 id="crashes">What happened when the computer crashed?</h3>
+          <p>If the computer restarts at night, everything runs again in the morning and nobody knows. A program can crash and be started again the same way. monaitoring reads the system log for this every 60 s and sends one message. A crash is over at once and nothing says when its cause is fixed. So the incident closes by itself 26 h after the last new crash, without "Recovered". That is a little more than a day, so something that happens every night stays one incident. You can also press Resolve.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What</th><th>How monaitoring knows</th><th>Severity</th></tr></thead>
+            <tbody>
+              <tr><td>The computer restarted without a shutdown (power cut, crash, power button held down)</td><td>the log of the boot before has no sign of a shutdown near its end (in its last 200 lines, or in the 15 minutes before it). Checked once after each boot</td><td>major; only shown (<code>info</code>) if the power went away while it was asleep</td></tr>
+              <tr><td>The kernel crashed</td><td>there is a new record in <code>/var/lib/systemd/pstore</code>. It is part of the same message</td><td>major</td></tr>
+              <tr><td>A service crashed</td><td>systemd says its main process died with a signal of its own fault (such as <code>SIGSEGV</code> or <code>SIGABRT</code>), or <code>systemd-coredump</code> saved a dump. A process that was stopped or killed (<code>SIGTERM</code>, <code>SIGKILL</code>) or that exits with an error is no crash</td><td>minor; major from 3 in 1 h</td></tr>
+              <tr><td>A program that a person started crashed</td><td><code>systemd-coredump</code></td><td>only shown (<code>info</code>)</td></tr>
+              <tr><td>A program was blocked (<code>hung-task</code>)</td><td>a line of the kernel</td><td>minor</td></tr>
+              <tr><td>The processor was stuck (<code>lockup</code>) or the kernel hit an error (<code>oops</code>)</td><td>a line of the kernel, also from a boot that is just starting</td><td>major</td></tr>
+              <tr><td>Hardware errors of processor or memory (<code>hardware</code>)</td><td>the reports of the kernel and the firmware (the whole report: its status says whether it was repaired), and the counters in <code>/sys/devices/system/edac</code></td><td>not repaired: major. Repaired: only shown; minor when seen in 3 checks within 24 h, or 100 errors in 24 h</td></tr>
+              <tr><td>A PCIe device (<code>pcie</code>), network card or drive that did not answer (<code>drive-timeout</code>)</td><td>a line of the kernel. Repaired PCIe errors are not reported</td><td>minor</td></tr>
+            </tbody>
+          </table></div>
+          <p><b>Where to look.</b> The end of the log before the restart: <code>journalctl -b -1 -e</code>. The record of a kernel crash: <code>sudo ls /var/lib/systemd/pstore/*/*</code>. A crashed program: <code>coredumpctl list</code> and <code>coredumpctl info NAME</code> (only where <code>systemd-coredump</code> is installed). The log of a service: <code>journalctl -u NAME</code>.</p>
+          <ul>
+            <li>An error of the processor or the memory that could not be repaired often explains a restart. When it is logged in the first 5 minutes of the new boot, both are one incident and the message says so. A firmware report about PCIe devices only is a <code>pcie</code> message, and nothing if it was repaired.</li>
+            <li><code>drive-timeout</code> is only shown, without a message, while the <a href="#drives">drive health</a> check has an open problem of severity major or worse: the drive is already reported as dying.</li>
+            <li>The kernel writes more lines after a report (<code>Not tainted</code>, <code>#PF</code>). The <code>journal</code> detector leaves out what the kernel logs within 2 seconds after a line of a report, but not lines of drives, file systems or other checks.</li>
+            <li>The last seconds before a crash are often not written to the drive. So the message says when <em>the log</em> ends, not when the computer crashed.</li>
+            <li>Without a kept log of the boot before (see <a href="#requirements">Requirements</a>), monaitoring only knows that it was not stopped cleanly. The message then says "it seems". If there may be a log but it cannot be read (no right to read it, <code>journalctl</code> fails or hangs), the message says that the log could not be read, and why.</li>
+            <li>The first run, and the first run after an update to this version, only remembers: an old crash is not reported.</li>
+            <li>After a restart the message comes with the summary at the end of the <a href="#settle">quiet time</a>. Restarts within an hour of the first one are one incident, so a computer that restarts again and again does not send a message every time.</li>
+            <li>A program that crashes all day is one incident with a count. It sends a message at first, and once more if it becomes major.</li>
+            <li>In a container the record of a kernel crash is not there, because <code>/var/lib/systemd/pstore</code> is not mounted. The restart is still seen in the log. For "the kernel crashed", install without a container.</li>
+            <li>monaitoring needs to read the log of the system (group <code>systemd-journal</code>), and only takes the lines of the kernel, of systemd and of <code>systemd-coredump</code>. A program cannot fake them. From a core dump it reads a few fields and never the environment or command line, which hold passwords.</li>
+          </ul>
           <h3 id="pressure">What is pressure?</h3>
           <p>A program that wants to work sometimes has to wait: for memory, for a drive, or for a free processor. Linux measures how much of the time programs spend waiting. This is called pressure (PSI). It shows an overloaded machine better than "memory 90 % used", which can be perfectly fine.</p>
           <p><b>Swap</b> is an area on a drive, or compressed memory (<code>zram</code>), that Linux uses when memory gets short. Swap that is used but quiet is normal and never alerts. A machine that keeps moving data in and out of swap gets slow.</p>
@@ -1751,7 +1788,7 @@ ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin
             <li id="severities"><b>Severities</b> are <code>info</code>, <code>minor</code>, <code>major</code> and <code>critical</code>. <code>info</code> is for things to know about, such as <a href="#log-errors">log errors that are not new</a>: by default no channel gets it, it is not an open incident on the overview, and it is not part of the summary after a start or a boot. An incident never gets a lower severity while it is open.</li>
             <li><b>A restart that works is only counted.</b> A systemd service that crashes and is running again within seconds sends nothing. You hear about it at the third restart within 10 minutes (<a href="#self-restart">details</a>).</li>
             <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
-            <li id="one-service"><b>One broken service is one incident.</b> Say the container <code>nextcloud</code> crashes. Its container, its systemd unit, its log and its website check all start to fail, one after the other. You get one incident and one message, and the incident page lists all four. One exception: if new log errors come first, they are a small (minor) problem, and the crash sends a second message, "Worse". Log errors that are not new send nothing, so then there is only the message about the crash.
+            <li id="one-service"><b>One broken service is one incident.</b> Say the container <code>nextcloud</code> crashes. Its container, its systemd unit, its log and its website check all start to fail, one after the other. You get one incident and one message, and the incident page lists all four. If an incident gets worse while its title still names the first problem, the message adds a line <code>New: …</code> that says what came. One exception: if new log errors come first, they are a small (minor) problem, and the crash sends a second message, "Worse". Log errors that are not new send nothing, so then there is only the message about the crash.
               <ul>
                 <li>The title names what says the most: an out-of-memory kill, then the container or unit, then the website check, then the log.</li>
                 <li>When the container, the unit and the website check are fine again, the log errors are closed too.</li>
@@ -2826,7 +2863,7 @@ scrape_configs:
             A check switches itself off when its source is missing, so a dashboard can look all green while part of the
             computer is not looked at. With two container engines it counts the containers of each, and says when one socket may not be used. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, RAID and file systems,
-            the health of drives, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
+            the health of drives, crashes and hardware errors, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
             exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
             says when the settings of the service hide one, when a container sees only its own disks, and which network
             and removable drives are left out.

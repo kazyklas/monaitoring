@@ -1174,6 +1174,10 @@ class Store:
         row = self._one("SELECT * FROM host_events WHERE id=?", (event_id,))
         return _host_event(row) if row else None
 
+    def host_event_time(self, ident: str) -> datetime | None:
+        row = self._one("SELECT ts FROM host_events WHERE ident=?", (ident,))
+        return datetime.fromisoformat(row["ts"]) if row else None
+
     def host_events(self, since: datetime | None = None, limit: int = 100) -> list[HostEvent]:
         """Newest first."""
         rows = self._all(

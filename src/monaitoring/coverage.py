@@ -676,6 +676,20 @@ def _storage(m: Monitor) -> dict[str, Any]:
     return _is("missing", reason="This computer has no RAID, ZFS or Btrfs.")
 
 
+def _crashes(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.crashes.enabled:
+        return _off("detectors.crashes.enabled")
+    if _failed(m, "crashes"):
+        return _broken()
+    found = _detector(m, "crashes")
+    if found is None or not found.checked:
+        return _is("starting")
+    if not found.journal.available:
+        reason = "The system log cannot be read, so a crash goes unnoticed."
+        return _is("missing", reason=reason, fix="Let monaitoring read the system log.")
+    return _is("watching", "restarts, crashed programs, kernel and hardware errors")
+
+
 def _pressure(m: Monitor) -> dict[str, Any]:
     cfg = m.config.detectors.pressure
     if not cfg.enabled:
@@ -816,6 +830,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
     "drives": ("Drive health", "#drives", False, _drives),
+    "crashes": ("Crashes and hardware errors", "#crashes", False, _crashes),
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
@@ -832,6 +847,7 @@ DETECTOR_AREAS = {
     "systemd": ("services",),
     "resources": ("disks", "memory", "gpu"),
     "storage": ("storage",),
+    "crashes": ("crashes",),
     "pressure": ("pressure",),
     "drives": ("drives",),
     "tls": ("certificates",),

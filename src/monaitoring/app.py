@@ -51,6 +51,9 @@ from .containers import Engines, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
 from .detectors.containers import ContainerDetector
+from .detectors.crashes import SOURCE as CRASHES_SOURCE
+from .detectors.crashes import TTL_S as CRASHES_TTL_S
+from .detectors.crashes import CrashesDetector
 from .detectors.dns import DnsDetector
 from .detectors.drives import DrivesDetector, DriveView
 from .detectors.gpu import GpuDetector
@@ -693,6 +696,23 @@ class Monitor:
             self.detectors.append(self.drives)
         else:  # nothing looks at the drives any more: their incidents end without a word
             self.engine.ttl["drive:"] = FALLBACK_SYSTEMD_TTL_S
+        # Also when switched off: what is open still closes.
+        self.engine.ttl[f"{CRASHES_SOURCE}:"] = CRASHES_TTL_S
+        if det.crashes.enabled:
+            self.detectors.append(
+                CrashesDetector(
+                    det.crashes,
+                    self.journal,
+                    self.store,
+                    self._close_quietly,
+                    boot=boot_id(),
+                    booted=boot_time(),
+                    containers=self.containers,
+                    redact=self.redact,
+                    health=self.log_reads,
+                    position=self.log_position,
+                )
+            )
         if det.pressure.enabled:
             self.detectors.append(
                 PressureDetector(det.pressure, self.store, containers=self.containers)
@@ -710,13 +730,14 @@ class Monitor:
                     kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
                     xids_reported_elsewhere=det.resources.enabled,
                     storage_reported_elsewhere=det.storage.enabled,
+                    crashes_reported_elsewhere=det.crashes.enabled,
                     position=self.log_position,
                 )
             )
         # "Cannot read the system log" is reported again on every check while true. If nothing
         # reads any more (journalctl gone, the detectors switched off), it closes quietly.
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
-        reads_log = det.journal.enabled or det.resources.enabled or det.storage.enabled
+        reads_log = any(d.enabled for d in (det.journal, det.resources, det.storage, det.crashes))
         if reads_log and self.journal.available:
             self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
@@ -1812,6 +1833,9 @@ def create_app(
         finally:
             # First: how far the log was read, and that this is a clean stop.
             monitor.log_position.stop(utcnow())
+            for detector in monitor.detectors:
+                if isinstance(detector, CrashesDetector):
+                    detector.stop()
             if watchdog is not None:
                 watchdog.disarm()
             tasks += list(monitor._tasks)

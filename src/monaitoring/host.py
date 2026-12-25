@@ -50,6 +50,11 @@ log = logging.getLogger(__name__)
 
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
 _MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+")
+_RECORD_MATCH_RE = re.compile(
+    r"\+|_PID=1|MESSAGE_ID=[0-9a-f]{32}|UNIT=(?:shutdown|multi-user)\.target|JOB_TYPE=stop"
+    r"|_SYSTEMD_UNIT=systemd-logind\.service"
+)
+_BOOT_RE = re.compile(r"-1|[0-9a-f]{32}")
 MATCH_FIELDS = frozenset(
     {"_TRANSPORT", "_SYSTEMD_USER_UNIT", "_SYSTEMD_OWNER_UID", "SYSLOG_IDENTIFIER"}
     | {"CONTAINER_NAME"}
@@ -325,6 +330,7 @@ class Journal:
         lines: int = 300,
         grep: str | None = None,
         matches: tuple[str, ...] = (),
+        boot: str | None = None,
     ) -> list[str]:
         if self.exe is None:
             raise JournalError("journalctl not found")
@@ -341,6 +347,10 @@ class Journal:
         if until is not None:
             # The second that has begun too: "until now" is often just after the failure.
             argv.append(f"--until=@{int(until.timestamp()) + 1}")
+        if boot is not None:
+            if not _BOOT_RE.fullmatch(boot):
+                raise ValueError("invalid boot")
+            argv.append(f"--boot={boot}")
         if unit is not None:
             if not _UNIT_RE.fullmatch(unit):
                 raise ValueError("invalid unit name")
@@ -388,7 +398,7 @@ class Journal:
             "--reverse",
             "--all",  # or a field over 4096 bytes is null
             "--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_SYSTEMD_OWNER_UID,SYSLOG_IDENTIFIER,"
-            "MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME",
+            "MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME,MESSAGE_ID",
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 5000))}",
         ]
@@ -412,6 +422,49 @@ class Journal:
         if long:
             self._say_once("long", "a journal line was longer than 64 KiB, its text is left out")
         return entries
+
+    async def records(
+        self,
+        *,
+        fields: tuple[str, ...],
+        since: datetime | None = None,
+        until: datetime | None = None,
+        matches: tuple[str, ...] = (),
+        boot: str | None = None,
+        lines: int = 2000,
+    ) -> list[dict[str, str]]:
+        """Only these fields of the entries, oldest first, with `ts` and `_BOOT_ID`. The
+        other fields are never read: a core dump entry holds passwords."""
+        if self.exe is None:
+            raise JournalError("journalctl not found")
+        most = max(1, min(lines, 5000))
+        argv = [
+            self.exe,
+            "--no-pager",
+            "--quiet",
+            "--output=json",
+            "--reverse",
+            "--all",
+            f"--output-fields={','.join(fields)}",
+            f"--lines={most}",
+        ]
+        if since is not None:
+            argv.append(f"--since=@{int(since.timestamp())}")
+        if until is not None:
+            argv.append(f"--until=@{int(until.timestamp()) + 1}")
+        if boot is not None:
+            if not _BOOT_RE.fullmatch(boot):
+                raise ValueError("invalid boot")
+            argv.append(f"--boot={boot}")
+        for match in matches:
+            if not _RECORD_MATCH_RE.fullmatch(match):
+                raise ValueError("invalid match")
+            argv.append(match)
+        out = await self._output(argv, MAX_JSON_LINE, most)
+        records = await asyncio.to_thread(_json_records, out.lines, fields)
+        if out.lines and not records:  # no answer is not the same as no entries
+            raise JournalError("journalctl gave an answer that cannot be read")
+        return records
 
     async def _output(self, argv: list[str], max_line: int, max_lines: int) -> Output:
         try:
@@ -494,11 +547,34 @@ def _json_entries(raw_lines: list[bytes | LongLine]) -> tuple[list[dict[str, str
                 "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
                 "transport": str(raw.get("_TRANSPORT") or ""),
                 "container": str(raw.get("CONTAINER_NAME") or ""),
+                "message_id": str(raw.get("MESSAGE_ID") or ""),
                 "message": message,
                 "ts": str(raw.get("__REALTIME_TIMESTAMP") or "0"),
             }
         )
     return entries[::-1], long
+
+
+def _json_records(
+    raw_lines: list[bytes | LongLine], fields: tuple[str, ...]
+) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    for line in raw_lines:
+        if isinstance(line, LongLine):
+            continue  # none of the few fields that are asked for is long
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(raw, dict):
+            continue
+        entry = {
+            name: clean(value)[:1024] if isinstance(value := raw.get(name), str) else ""
+            for name in (*fields, "_BOOT_ID")
+        }
+        entry["ts"] = str(raw.get("__REALTIME_TIMESTAMP") or "0")
+        records.append(entry)
+    return records[::-1]
 
 
 def describe(obj: Any) -> str:

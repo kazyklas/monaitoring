@@ -457,6 +457,17 @@ class DrivesDetector(_Section):
     ignore: list[str] = Field(default_factory=list)
 
 
+class CrashesDetector(_Section):
+    """The computer restarted without a shutdown, programs that crashed, and what the kernel
+    says about itself and the hardware."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=5, le=_WEEK)
+    # Rules that are switched off; the names are in crashrules.RULE_NAMES.
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)
+    ignore_units: Annotated[list[str], Words] = Field(default_factory=list)  # fnmatch
+
+
 class PressureDetector(_Section):
     """Swap and pressure (PSI): the share of time in which programs had to wait."""
 
@@ -545,6 +556,7 @@ class DetectorsConfig(_Section):
     resources: ResourcesDetector = Field(default_factory=ResourcesDetector)
     storage: StorageDetector = Field(default_factory=StorageDetector)
     drives: DrivesDetector = Field(default_factory=DrivesDetector)
+    crashes: CrashesDetector = Field(default_factory=CrashesDetector)
     pressure: PressureDetector = Field(default_factory=PressureDetector)
     tls: TlsDetector = Field(default_factory=TlsDetector)
     network: NetworkDetector = Field(default_factory=NetworkDetector)

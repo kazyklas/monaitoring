@@ -28,7 +28,7 @@ from .models import ServiceLink
 # Containers that are gone are remembered: `--rm` removes a container that crashed, and its
 # probe fails only after that. At most this many, the longest gone are forgotten first.
 GONE_LIMIT = 500
-UNIT_SOURCES = ("systemd", "systemd-restart", "journal", "oom")
+UNIT_SOURCES = ("systemd", "systemd-restart", "journal", "oom", "crashes")
 CONTAINER_PREFIXES = ("podman-", "docker-", "container-")
 _UP = ("running", "restarting", "paused")
 _ANY_ADDRESS = ("", "0.0.0.0", "::")
@@ -204,10 +204,10 @@ class Topology:
         """An id that is the same for all watched things of one service, or None."""
         if source == "container":
             return self._container(subject)
-        if source == "journal" and (name := container_of(subject)):
+        if source in ("journal", "crashes") and (name := container_of(subject)):
             # Two engines have a container of this name, and the log does not say whose line
-            # it was: it joins neither.
-            if any(other.startswith(f"{name} (") for other in self._containers):
+            # it was: it joins neither. A crash is named by the id of its container.
+            if source == "journal" and any(o.startswith(f"{name} (") for o in self._containers):
                 return None
             return self._container(name)
         if source in UNIT_SOURCES:
