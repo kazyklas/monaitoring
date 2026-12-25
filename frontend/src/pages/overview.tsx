@@ -8,6 +8,7 @@ import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
 import { WatchingLine } from "@/components/coverage";
 import { GraphicsCard } from "@/components/graphics";
+import { Temperatures } from "@/components/temperatures";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
@@ -397,6 +398,9 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
             <Part>
               <SwapMeter vitals={vitals} />
               <PressureValuesRow pressure={vitals.pressure} />
+            </Part>
+            <Part>
+              <Temperatures sensors={vitals.sensors ?? []} fans={vitals.fans ?? []} />
             </Part>
             <Part>
               <UsageList />

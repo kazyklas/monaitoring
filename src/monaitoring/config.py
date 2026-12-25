@@ -468,6 +468,22 @@ class CrashesDetector(_Section):
     ignore_units: Annotated[list[str], Words] = Field(default_factory=list)  # fnmatch
 
 
+class SensorsDetector(_Section):
+    """Temperatures and fans of the computer, from /sys/class/hwmon."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=10, le=3600)
+    # How long something must be too hot, or a fan stand still.
+    for_s: int = Field(default=300, ge=0, le=86400)
+    # A number of your own for a sensor, in °C: {"k10temp/Tctl": 90}.
+    limits: dict[str, Annotated[float, Field(ge=30, le=125)]] = Field(default_factory=dict)
+    # Sensors and fans that are not wanted, as shell patterns: ["nct6798/*"]. Names can
+    # have spaces ("coretemp/Package id 0").
+    ignore: list[str] = Field(default_factory=list)
+    # Fans that must always turn: ["nct6798/fan2"].
+    fans: list[str] = Field(default_factory=list)
+
+
 class PressureDetector(_Section):
     """Swap and pressure (PSI): the share of time in which programs had to wait."""
 
@@ -558,6 +574,7 @@ class DetectorsConfig(_Section):
     drives: DrivesDetector = Field(default_factory=DrivesDetector)
     crashes: CrashesDetector = Field(default_factory=CrashesDetector)
     pressure: PressureDetector = Field(default_factory=PressureDetector)
+    sensors: SensorsDetector = Field(default_factory=SensorsDetector)
     tls: TlsDetector = Field(default_factory=TlsDetector)
     network: NetworkDetector = Field(default_factory=NetworkDetector)
     journal: JournalDetector = Field(default_factory=JournalDetector)

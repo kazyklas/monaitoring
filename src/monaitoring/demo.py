@@ -48,7 +48,7 @@ from .jobs import Jobs
 from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
 from .metrics import Metrics
-from .models import FOREVER, GpuInfo, Severity, Signal, SignalStatus, utcnow
+from .models import FOREVER, FanInfo, GpuInfo, SensorInfo, Severity, Signal, SignalStatus, utcnow
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
@@ -835,6 +835,7 @@ class DemoMonitor(Monitor):
             "storage": "1 RAID array, errors of 2 file systems",
             "drives": "3 drives",
             "crashes": "restarts, crashed programs, kernel and hardware errors",
+            "sensors": "processor, 2 memory modules, 1 drive, 2 other chips, 2 fans",
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
             "gpu": f"temperature of {GPU}",
@@ -1197,6 +1198,21 @@ class DemoMonitor(Monitor):
                     slowed_power=False,
                 )
             ],
+            sensors=[
+                SensorInfo(
+                    key="k10temp/Tctl",
+                    group="processor",
+                    celsius=round(52 + 3 * wave, 1),
+                    limit=95,
+                ),
+                SensorInfo(key="spd5118@0051/temp1", group="memory", celsius=41, limit=85),
+                SensorInfo(key="spd5118@0053/temp1", group="memory", celsius=42, limit=85),
+                SensorInfo(key="nvme/Composite", group="drive", celsius=41, limit=85),
+                SensorInfo(key="drive/CT2000MX500SSD1 (…C9D4)", group="drive", celsius=38),
+                SensorInfo(key="drive/WDC WD40EFRX-68N32N0 (…A1B2)", group="drive", celsius=34),
+                SensorInfo(key="acpitz/temp1", group="other", celsius=33, aside=True),
+            ],
+            fans=[FanInfo(key="nct6798/fan1", rpm=920), FanInfo(key="nct6798/fan2", rpm=1140)],
             uptime_s=23 * 86400 + 4 * 3600,
             last_switch=None,
             swap_total_bytes=8 * gib,

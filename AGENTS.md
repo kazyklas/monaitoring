@@ -80,6 +80,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/watchdog.py` | The systemd watchdog thread (`WatchdogSec=` in the unit and the Nix module). Tests in `tests/test_watchdog.py`. |
 | `src/monaitoring/storage_alarm.py` | The alert sent without the database when it cannot be written (full disk, read-only, moved, damaged). Tests in `tests/test_store_unwritable.py`. |
 | `src/monaitoring/backup.py` | `monaitoring backup` and `restore`: the database and key files in one `.tar.gz`, the lock on the state folder, and finishing an interrupted restore. Tests in `tests/test_cli.py`. |
+| `src/monaitoring/sensors.py` | Temperatures and fans from `/sys/class/hwmon`, each chip read in a thread of its own; keys that stay the same after a reboot. `detectors/sensors.py` holds the rules (source `heat`). Tests in `tests/test_sensors.py` with made-up folders. |
 | `src/monaitoring/drives.py` | What drives say about their health (UDisks2 on the system bus, read only) and their names and folders; `detectors/drives.py` holds the rules. Tests in `tests/test_drives.py`. |
 | `src/monaitoring/store.py` | SQLite store; schema versioned with `PRAGMA user_version` and the `MIGRATIONS` list. |
 | `src/monaitoring/models.py` | Shared pydantic data shapes (`Signal`, `Incident`, ...). |

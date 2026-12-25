@@ -10,7 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from monaitoring import drives, gpu, listeners, settle, volumes
+from monaitoring import drives, gpu, listeners, sensors, settle, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -79,6 +79,17 @@ def engines_of(*clients: ContainerClient) -> Engines:
     engines.sockets = [c.entry for c in clients]
     engines.clients = list(clients)
     return engines
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sensors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Nor are its temperatures (test_sensors.py makes its own)."""
+    empty = tmp_path_factory.mktemp("no-sensors")
+    monkeypatch.setattr(sensors, "SYS_HWMON", empty)
+    monkeypatch.setattr(sensors, "SYS_CPU", empty)
+    monkeypatch.setattr(sensors, "PI_MODEL", empty / "model")
 
 
 @dataclass

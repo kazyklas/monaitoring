@@ -225,6 +225,16 @@ KERNEL_RULES = (
         r"(ata\d+)(?:\.\d+)?: failed command: ",
         r"nvme (nvme\d+): I/O (?:tag )?\d+ .*timeout, ",
     ),
+    _rule(
+        "power-supply",
+        "power supply",
+        Severity.MAJOR,
+        "is too weak, the voltage fell too low",
+        "This crashes a Raspberry Pi and breaks SD cards. Use its original power supply and a "
+        "short cable.",
+        r"\bhwmon\d+: Undervoltage detected!",
+        r"Under-voltage detected! \(0x[0-9a-f]+\)",  # its own kernels up to 4.19
+    ),
 )
 _HARDWARE = re.compile(r"\[Hardware Error\]: ")
 HARDWARE_SUBJECT = "processor and memory"
@@ -268,6 +278,7 @@ KERNEL_GREP = (
     r"|NETDEV WATCHDOG|Detected Hardware Unit Hang|Reset adapter|failed command: "
     r"|nvme nvme[0-9]+: I/O "
     r"|Uncorrected hardware memory error|Memory failure: 0x"
+    r"|Under-?voltage detected!"
 )
 RULE_NAMES = ("restart", "coredump", "hardware", *(r.name for r in KERNEL_RULES))
 

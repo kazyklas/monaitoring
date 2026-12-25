@@ -99,6 +99,7 @@
           <li><a href="#detectors">Detectors</a></li>
           <li><a href="#drives">Drives</a></li>
           <li><a href="#disks">Disks</a></li>
+          <li><a href="#temperatures">Temperatures and fans</a></li>
           <li><a href="#graphics-card">Graphics cards</a></li>
           <li><a href="#raid">RAID and file systems</a></li>
           <li><a href="#crashes">Crashes</a></li>
@@ -1106,7 +1107,7 @@ links:
               <tr><td colspan="3"><b>detectors.crashes</b> (see <a href="#crashes">Crashes</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Tell about restarts without a shutdown, crashed programs, and errors of the kernel and hardware.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>
-              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Rules to switch off: <code>restart</code>, <code>coredump</code> (crashed programs), <code>hung-task</code>, <code>lockup</code>, <code>oops</code>, <code>hardware</code>, <code>pcie</code>, <code>network-card</code>, <code>drive-timeout</code>. An ignored line is not reported by the <code>journal</code> detector either. An unknown word is reported as a warning.</td></tr>
+              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Rules to switch off: <code>restart</code>, <code>coredump</code> (crashed programs), <code>hung-task</code>, <code>lockup</code>, <code>oops</code>, <code>hardware</code>, <code>pcie</code>, <code>network-card</code>, <code>drive-timeout</code>, <code>power-supply</code>. An ignored line is not reported by the <code>journal</code> detector either. An unknown word is reported as a warning.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Services, programs, containers or devices to skip (fnmatch patterns), by the name in the message or the bare name, e.g. <code>["chromium*", "eth0", "ata1", "photos"]</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.journal</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads of the journal (<code>5s</code> to <code>7d</code>).</td></tr>
@@ -1139,6 +1140,13 @@ links:
               <tr><td><code>interval_s</code></td><td><code>10m</code></td><td>Time between readings. <code>10s</code> to <code>1d</code>. The drives themselves are read by UDisks2, about every ten minutes.</td></tr>
               <tr><td><code>wear_percent</code></td><td><code>90</code></td><td>Share of the planned life of an SSD that is used up before monaitoring says so. 50 to 100.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Drives that are not wanted: names as on the dashboard, with <code>*</code>, such as <code>["WDC*"]</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.sensors</b> (see <a href="#temperatures">Temperatures and fans</a>)</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch temperatures and fans.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between checks. <code>10s</code> to <code>1h</code>.</td></tr>
+              <tr><td><code>for_s</code></td><td><code>5m</code></td><td>How long something must be too hot, or a fan stand still. 0 to <code>1d</code>. Also how long it must be fine again.</td></tr>
+              <tr><td><code>limits</code></td><td><code>{}</code></td><td>A number of your own for a sensor, in °C, 30 to 125: <code>{"k10temp/Tctl": 90}</code>. It replaces the built-in rules for that sensor.</td></tr>
+              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Sensors and fans that are not wanted, with <code>*</code>: <code>["nct6798/*"]</code>. They are not shown either.</td></tr>
+              <tr><td><code>fans</code></td><td><code>[]</code></td><td>Fans that must always turn: <code>["nct6798/fan2"]</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.pressure</b> (see <a href="#pressure">What is pressure?</a>)</td></tr>
               <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between checks (5s to 5m).</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>10</code></td><td>Memory pressure that is a problem. All <code>_percent</code> values of this section are above 0 and at most 100.</td></tr>
@@ -1422,6 +1430,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>storage</code></td><td>a RAID array, ZFS pool or Btrfs file system lost a drive or does not work, or a file system counts or logs new errors (see <a href="#raid">RAID and file systems</a>)</td><td>the array or pool is whole again; errors of a file system after 24 h without new ones</td></tr>
               <tr><td><code>drives</code></td><td>a drive says that it is failing, has new bad sectors, is too hot or is worn (see <a href="#drives">Drives</a>)</td><td>the drive says it is fine again; what only happened once (bad sectors, wear) after 7 days</td></tr>
               <tr><td><code>crashes</code></td><td>the computer restarted without a shutdown, a program crashed, or the kernel or hardware logged an error (see <a href="#crashes">Crashes</a>)</td><td>26 h after the last new one, without "Recovered"</td></tr>
+              <tr><td><code>sensors</code></td><td>the processor is at its limit although it has little to do, or slows itself down (told once in 30 days); memory, a drive or a card is near its own limit; a fan that you named stands still (see <a href="#temperatures">Temperatures and fans</a>)</td><td>5 degrees below the number that counts, for 5 min</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
@@ -1467,6 +1476,40 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             knows and says nothing new. Wear of a SATA SSD is worked out from one of its values, so it says "about";
             a hard disk has no wear.
           </p>
+          <h3 id="temperatures">Temperatures and fans</h3>
+          <p>monaitoring reads the temperature and fan sensors that Linux shows in <code>/sys/class/hwmon</code>. It needs no root and no extra program. The box of the computer on the dashboard shows the hottest value of the processor, the memory, the drives and the rest. Press <b>All sensors and fans</b> to see every one with its name. A virtual machine usually has none, and then there is nothing to see.</p>
+          <p>A hot processor is often normal. Some processors run at 95 °C on purpose when they work hard, and small computers run at their limit in every long job. So <b>a busy processor that is only hot sends no message</b>. It is only marked on the dashboard. There are two exceptions: the first time that it slows itself down for minutes, and a number that you set yourself.</p>
+          <h4 id="temperature-alerts">When it sends a message</h4>
+          <p>Each of these must be true at every check for 5 minutes (<code>for_s</code>), except where the table names another time.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What</th><th>When</th><th>Severity</th></tr></thead>
+            <tbody>
+              <tr><td>The processor, its cooling seems to fail</td><td>it is at most 5 degrees below its limit (the one the processor reports, else 95 °C) although the computer has little to do. On a Raspberry Pi: 80 °C or more. "Little to do" means that on average less than one processor was busy, or less than a tenth of them if there are more than 10, and never half of them. Linux counts every thread as a processor.</td><td>major</td></tr>
+              <tr><td>The processor slows itself down because of the heat</td><td>Intel: for more than half of the last 10 minutes. A Raspberry Pi: 80 °C or more. This can happen while the computer only works hard, and some small computers do it in every long job. So you are told <b>once</b>. After that it is only shown (<code>info</code>), until it was gone for 30 days. A container may hide the count of Intel, and other processors have none: then there is no such message.</td><td>minor</td></tr>
+              <tr><td>Memory, a drive, a network card or another card</td><td>at most 5 degrees below the limit that the device reports itself. A device without such a limit never alerts.</td><td>major</td></tr>
+              <tr><td>A sensor in <code>limits</code></td><td>at or above your number. This replaces the rules above for that sensor.</td><td>major</td></tr>
+              <tr><td>A fan in <code>fans</code></td><td>it does not turn</td><td>major</td></tr>
+            </tbody>
+          </table></div>
+          <p>All that is too hot is <b>one incident</b>, "The computer is too hot", named after the worst part. A fan that stands still joins it; on its own the incident is called "A fan stands still". A problem is over when the value stays 5 degrees below the number that counts for 5 minutes. A value that cannot be read starts nothing and ends nothing. A short peak sends nothing.</p>
+          <h4 id="temperature-not">What it does not alert on</h4>
+          <ul>
+            <li>Sensors of a mainboard (<code>nct6…</code>, <code>it87…</code>, <code>acpitz</code> and others): inputs that are not connected show anything. Only a sensor that you list in <code>limits</code> counts.</li>
+            <li>Other places inside an NVMe drive (<code>Sensor 1</code> and so on). Only <code>Composite</code>, the temperature of the drive.</li>
+            <li>A drive whose <a href="#drives">health</a> is watched: that check says when it is too hot, so you are not told twice.</li>
+            <li>SATA drives: their sensor is never read, because reading it can keep a sleeping drive awake. The dashboard shows what <a href="#drives">drive health</a> knows.</li>
+            <li>Graphics cards: they have their <a href="#graphics-card">own check</a>.</li>
+            <li>A device that sleeps to save power: it is not woken.</li>
+          </ul>
+          <p>A Raspberry Pi whose <b>power supply is too weak</b> is reported too: see <a href="#crashes">Crashes and hardware errors</a>.</p>
+          <h4 id="fan-names">Fans, and how to find the name of one</h4>
+          <p>Many fans stop on purpose when it is cool, so a fan alerts only when you name it. Open <b>All sensors and fans</b> on the dashboard, find a fan that always turns, and write its name into the config:</p>
+<div class="code"><pre data-lang="yaml">detectors:
+  sensors:
+    fans: ["nct6798/fan2"]</pre></div>
+          <p>The name is the chip and the label. When two chips have the same name, it also has the address of the device, such as <code>spd5118@0051/temp1</code>. It stays the same after a restart.</p>
+          <p>Fans of a mainboard appear only when the driver of its sensor chip is loaded. The program <code>sensors-detect</code> of the package <code>lm-sensors</code> finds out which driver that is. A name that this computer does not show is said once in the log and on <a href="#watching">What is watched</a>.</p>
+
           <h3 id="disks">Disks</h3>
           <p>
             With <code>disks: auto</code> (the default) every disk of the computer is watched. The list is read again every
@@ -1632,6 +1675,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td>The processor was stuck (<code>lockup</code>) or the kernel hit an error (<code>oops</code>)</td><td>a line of the kernel, also from a boot that is just starting</td><td>major</td></tr>
               <tr><td>Hardware errors of processor or memory (<code>hardware</code>)</td><td>the reports of the kernel and the firmware (the whole report: its status says whether it was repaired), and the counters in <code>/sys/devices/system/edac</code></td><td>not repaired: major. Repaired: only shown; minor when seen in 3 checks within 24 h, or 100 errors in 24 h</td></tr>
               <tr><td>A PCIe device (<code>pcie</code>), network card or drive that did not answer (<code>drive-timeout</code>)</td><td>a line of the kernel. Repaired PCIe errors are not reported</td><td>minor</td></tr>
+              <tr><td>The power supply of a Raspberry Pi is too weak (<code>power-supply</code>)</td><td>a line of the kernel (<code>Undervoltage detected!</code>). This is a common reason for crashes and broken SD cards there</td><td>major</td></tr>
             </tbody>
           </table></div>
           <p><b>Where to look.</b> The end of the log before the restart: <code>journalctl -b -1 -e</code>. The record of a kernel crash: <code>sudo ls /var/lib/systemd/pstore/*/*</code>. A crashed program: <code>coredumpctl list</code> and <code>coredumpctl info NAME</code> (only where <code>systemd-coredump</code> is installed). The log of a service: <code>journalctl -u NAME</code>.</p>
@@ -2717,6 +2761,8 @@ scrape_configs:
               <tr><td><code>monaitoring_drive_temperature_celsius</code></td><td>gauge</td><td><code>drive</code> (its name)</td><td>Temperature of a <a href="#drives">drive</a>. Unknown values are left out; a drive that is gone loses its series. At most 64 drives.</td></tr>
               <tr><td><code>monaitoring_drive_wear_ratio</code></td><td>gauge</td><td><code>drive</code></td><td>Share of the planned life of an SSD that is used up, 0 to 1 and sometimes more.</td></tr>
               <tr><td><code>monaitoring_drive_bad_sectors</code></td><td>gauge</td><td><code>drive</code></td><td>Bad sectors of a SATA drive. The number can fall.</td></tr>
+              <tr><td><code>monaitoring_temperature_celsius</code></td><td>gauge</td><td><code>sensor</code> (the name, such as <code>k10temp/Tctl</code>)</td><td>A <a href="#temperatures">temperature</a> of the computer. A value that cannot be read has no series. At most 64 sensors.</td></tr>
+              <tr><td><code>monaitoring_fan_rpm</code></td><td>gauge</td><td><code>sensor</code></td><td>Turns per minute of a <a href="#temperatures">fan</a>. At most 32 fans.</td></tr>
               <tr><td><code>monaitoring_gpu_temperature_celsius</code></td><td>gauge</td><td><code>gpu</code> (its name; two equal cards have their address in it)</td><td>Temperature of a <a href="#graphics-card">graphics card</a>. Unknown values are left out; a card that is gone or asleep has no series. At most 16 cards.</td></tr>
               <tr><td><code>monaitoring_gpu_utilization_ratio</code></td><td>gauge</td><td><code>gpu</code></td><td>Share of the time the card was busy, 0 to 1.</td></tr>
               <tr><td><code>monaitoring_gpu_memory_used_bytes</code></td><td>gauge</td><td><code>gpu</code></td><td>Memory of the card in use.</td></tr>
@@ -2805,7 +2851,7 @@ scrape_configs:
           <p>
             <code>http://127.0.0.1:9130/</code>, on the same port as the API. The <b>Overview</b> banner says whether anything
             is wrong and why; below it are every watched service with its 24 h uptime, the open incidents and the host's
-            vitals. A service with a <a href="#links">link</a> has an open button that opens it in a new tab; the tile
+            vitals, with the <a href="#temperatures">temperatures</a> in the box of the computer. A service with a <a href="#links">link</a> has an open button that opens it in a new tab; the tile
             itself opens the service's page, which lists its links under <b>Open</b>. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
             evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
             keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers, <a href="#ai-cost">what the AI used</a> and the admin token
@@ -2863,7 +2909,7 @@ scrape_configs:
             A check switches itself off when its source is missing, so a dashboard can look all green while part of the
             computer is not looked at. With two container engines it counts the containers of each, and says when one socket may not be used. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, RAID and file systems,
-            the health of drives, crashes and hardware errors, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
+            the health of drives, temperatures, crashes and hardware errors, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
             exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
             says when the settings of the service hide one, when a container sees only its own disks, and which network
             and removable drives are left out.
@@ -2925,7 +2971,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/session</code></td><td>open</td><td>Whether you are logged in: <code>{"read": "open"|"login", "signed_in": bool, "actor": str|null, "exposed": bool}</code>. <code>exposed</code> is <code>true</code> when the network can read the dashboard and <code>auth.read</code> is not set.</td></tr>
               <tr><td><code>POST /api/session</code></td><td>admin token in the body</td><td>Log in: <code>{"token": "..."}</code> answers <code>204</code> with the cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, 30 days, <code>Secure</code> over HTTPS), else <code>401</code>. <code>DELETE</code> forgets the cookie.</td></tr>
               <tr><td><code>GET /api/health</code></td><td>open; less without a login</td><td>With <code>auth.read: login</code> and no login: only <code>status</code> and <code>version</code>. Else: <code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
-              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. Each entry of <code>vitals.disks</code> has <code>path</code>, <code>total_bytes</code>, <code>used_bytes</code>, <code>free_bytes</code>, <code>percent</code>, <code>inodes_percent</code> (or <code>null</code>), <code>read_only</code>, <code>failed</code> (it became read-only and could be written before), <code>state</code> (monaitoring keeps its data here) and <code>problem</code> (what is wrong, in words, or <code>null</code>). <code>vitals.disk_problems</code> lists the watched disks without numbers, each with <code>path</code>, <code>reason</code> and <code>kind</code>: <code>waiting</code> (no answer yet), <code>no-answer</code>, <code>error</code> or <code>missing</code> (should be mounted and is not). Each entry of <code>vitals.gpus</code> has <code>name</code>, <code>maker</code> (<code>nvidia</code>, <code>amd</code> or <code>intel</code>), <code>temperature_c</code>, <code>memory_temperature_c</code>, <code>temperature_limit_c</code>, <code>utilization_percent</code>, <code>memory_used_mb</code>, <code>memory_total_mb</code>, <code>power_w</code>, <code>power_limit_w</code>, <code>fan_percent</code>, <code>fan_rpm</code>, <code>slowed_heat</code>, <code>slowed_power</code>, <code>ecc_errors</code>, <code>integrated</code>, <code>asleep</code>, <code>model</code>, <code>index</code>, <code>uuid</code> and <code>bus</code>. A value that is not known is <code>null</code>. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
+              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. Each entry of <code>vitals.disks</code> has <code>path</code>, <code>total_bytes</code>, <code>used_bytes</code>, <code>free_bytes</code>, <code>percent</code>, <code>inodes_percent</code> (or <code>null</code>), <code>read_only</code>, <code>failed</code> (it became read-only and could be written before), <code>state</code> (monaitoring keeps its data here) and <code>problem</code> (what is wrong, in words, or <code>null</code>). <code>vitals.disk_problems</code> lists the watched disks without numbers, each with <code>path</code>, <code>reason</code> and <code>kind</code>: <code>waiting</code> (no answer yet), <code>no-answer</code>, <code>error</code> or <code>missing</code> (should be mounted and is not). Each entry of <code>vitals.gpus</code> has <code>name</code>, <code>maker</code> (<code>nvidia</code>, <code>amd</code> or <code>intel</code>), <code>temperature_c</code>, <code>memory_temperature_c</code>, <code>temperature_limit_c</code>, <code>utilization_percent</code>, <code>memory_used_mb</code>, <code>memory_total_mb</code>, <code>power_w</code>, <code>power_limit_w</code>, <code>fan_percent</code>, <code>fan_rpm</code>, <code>slowed_heat</code>, <code>slowed_power</code>, <code>ecc_errors</code>, <code>integrated</code>, <code>asleep</code>, <code>model</code>, <code>index</code>, <code>uuid</code> and <code>bus</code>. Each entry of <code>vitals.sensors</code> has <code>key</code> (the name of the sensor), <code>group</code> (<code>processor</code>, <code>memory</code>, <code>drive</code> or <code>other</code>), <code>celsius</code>, <code>limit</code> (the number that an alert compares with, or <code>null</code>), <code>hot</code> and <code>aside</code> (only for the full list: never the hottest of its group). Keys that start with <code>drive/</code> come from <a href="#drives">drive health</a>. Each entry of <code>vitals.fans</code> has <code>key</code> and <code>rpm</code>. A value that is not known is <code>null</code>. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
               <tr><td><code>GET /api/usage</code></td><td>read</td><td>What each service and container uses: <code>memory</code> and <code>cache</code>, <code>swap</code>, <code>limit</code> and <code>peak</code> in bytes, <code>cpu</code> in processors, <code>read_bps</code> and <code>write_bps</code> in bytes per second, <code>processes</code>, <code>oom_kills</code> (<code>null</code> = not known). Also <code>at</code>, <code>processors</code> and, when the list is empty, <code>reason</code>. At most the 30 biggest of memory, processor, disk traffic and swap each. One reading is shared and kept for 10 s; it takes about 1 s.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>read</td><td>Incident list: the newest 200 of severity <code>info</code> and the newest 200 others.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>read</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
@@ -3356,6 +3402,9 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             <li>Look into the folder on the disk below before you mount again. Files that programs wrote there while the disk was away are hidden once it is back.</li>
             <li>If you took the drive out on purpose, press <b>Resolve</b> on the incident, or remove its line from <code>/etc/fstab</code> (<a href="#disk-missing">all rules</a>).</li>
           </ol>
+          <h4 id="hot-no-message">The processor is hot and there was no message</h4>
+          <p>That is usually right. A processor that works hard is hot on purpose. monaitoring tells you about heat only when the processor is near its limit although it has little to do. When it slows itself down in a long job, you are told once, and again only after 30 days without it (Intel and Raspberry Pi). If you want a message at a certain number anyway, set it in <a href="#cfg-detectors"><code>detectors.sensors.limits</code></a>, for example <code>{"k10temp/Tctl": 90}</code>. See <a href="#temperatures">Temperatures and fans</a>.</p>
+
           <h4 id="drive-failing">My drive is failing, what now?</h4>
           <ol>
             <li><b>Save the data.</b> Copy what you need to another drive now, the most important files first. A failing drive can stop at any moment, so do not wait for a full backup to finish before you copy the important things.</li>

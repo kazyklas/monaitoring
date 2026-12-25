@@ -43,7 +43,7 @@ from .journaloutput import (
     run_bounded,
 )
 from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
-from .models import GpuInfo
+from .models import FanInfo, GpuInfo, SensorInfo
 from .mounts import Missing
 
 log = logging.getLogger(__name__)
@@ -90,6 +90,8 @@ class Vitals(BaseModel):
     swap_out_per_s: float | None = None
     swap_devices: list[str] = []  # "zram" or the device or file
     pressure: Pressure | None = None  # None: the kernel reports none (no PSI)
+    sensors: list[SensorInfo] = []  # of the last check of the temperatures (sensors.py)
+    fans: list[FanInfo] = []
     disk_problems: list[DiskProblem] = []  # watched paths that are not in `disks`
     # For the check and the coverage page, not for the API: every name that is watched (None:
     # the list of disks could not be made), the disks that the service cannot see, and those
@@ -99,6 +101,17 @@ class Vitals(BaseModel):
     disks_left_out: dict[str, str] = Field(default_factory=dict, exclude=True)
     disks_missing: list[Missing] = Field(default_factory=list, exclude=True)
     disks_serial: int = Field(default=0, exclude=True)
+
+
+def cpu_times(proc: Path) -> tuple[float, float] | None:
+    """(idle, total) time of all processors since the computer started, from /proc/stat."""
+    try:
+        fields = (proc / "stat").read_text().splitlines()[0].split()[1:]
+        values = [float(v) for v in fields]
+        idle = values[3] + (values[4] if len(values) > 4 else 0)
+    except (OSError, IndexError, ValueError):
+        return None
+    return idle, sum(values[:8])
 
 
 class VitalsReader:
@@ -112,6 +125,8 @@ class VitalsReader:
         gpu: GpuReader | None = None,
         gpu_wait_s: float | None = None,
     ) -> None:
+        # Set by the program when temperatures are watched: (sensors, fans).
+        self.temperatures: Callable[[], tuple[list[SensorInfo], list[FanInfo]]] | None = None
         self.proc = proc
         # Shared between readers, so that a hung path has one thread and not one per reader.
         self.disks = disks or DiskReader(disk_paths or ["/"])
@@ -122,13 +137,9 @@ class VitalsReader:
         self._swap_rate = SwapRate(min_s=5, max_age_s=120)
 
     def _cpu_percent(self) -> float | None:
-        try:
-            fields = (self.proc / "stat").read_text().splitlines()[0].split()[1:]
-        except (OSError, IndexError):
+        if (times := cpu_times(self.proc)) is None:
             return None
-        values = [float(v) for v in fields]
-        idle = values[3] + (values[4] if len(values) > 4 else 0)
-        total = sum(values[:8])
+        idle, total = times
         prev, self._last_cpu = self._last_cpu, (idle, total)
         if prev is None or total <= prev[1]:
             return None
@@ -161,7 +172,10 @@ class VitalsReader:
             uptime = None
         swap = read_swap(self.proc)
         rate = self._swap_rate.read(self.proc)
+        sensors, fans = self.temperatures() if self.temperatures else ([], [])
         return Vitals(
+            sensors=sensors,
+            fans=fans,
             swap_total_bytes=swap[0] if swap else None,
             swap_used_bytes=swap[1] if swap else None,
             swap_in_per_s=rate[0] if rate else None,

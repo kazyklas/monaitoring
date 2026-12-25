@@ -64,6 +64,7 @@ from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
+from .detectors.sensors import SensorsDetector
 from .detectors.storage import EVENT_PREFIX, EVENT_TTL_S, StorageDetector
 from .detectors.systemd import (
     DbusUnits,
@@ -105,10 +106,12 @@ from .metrics import Metrics
 from .models import (
     CHECKS_MARKER,
     FOREVER,
+    FanInfo,
     HostEvent,
     Incident,
     IncidentState,
     MuteRecord,
+    SensorInfo,
     Severity,
     Signal,
     SignalStatus,
@@ -132,6 +135,7 @@ from .references import References
 from .scrub import scrub_history, scrub_live
 from .security import ReadGate, SecurityHeaders
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
+from .sensors import SensorReader
 from .settle import Settle, SettleStatus, boot_id, boot_time
 from .storage_alarm import StorageAlarm, Told
 from .store import Store, is_storage_error
@@ -369,6 +373,7 @@ class Monitor:
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
         self.drives: DrivesDetector | None = None
+        self.sensors: SensorsDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
         self._build_detectors()
@@ -600,6 +605,33 @@ class Monitor:
     def drive_views(self) -> list[DriveView]:
         return [] if self.drives is None else self.drives.views
 
+    def sensor_views(self) -> tuple[list[SensorInfo], list[FanInfo]]:
+        """The temperatures and fans of the last check, for the dashboard and the model."""
+        if self.sensors is None:
+            return [], []
+        # SATA drives are not read from /sys: what their health says about heat is shown.
+        drives = [
+            SensorInfo(key=f"drive/{v.name}", group="drive", celsius=v.temperature_c)
+            for v in self.drive_views()
+            if v.temperature_c is not None
+            and v.health not in ("asleep", "unknown")
+            and not v.device.startswith("nvme")  # read from /sys already
+            and not self.sensors.ignored(f"drive/{v.name}")
+        ]
+        return [*self.sensors.sensors, *drives], self.sensors.fans
+
+    def _watched_drives(self) -> set[str] | None:
+        """The devices of the drives whose health (and heat) the drive check reports. None:
+        it has not looked yet."""
+        if self.drives is None:
+            return set()
+        reading = self.drives.reading
+        if reading is None:
+            return None
+        if reading.state != "ok":
+            return set()
+        return {device for drive in reading.drives for device in drive.devices}
+
     def drive_lines(self) -> list[str]:
         """For the evidence and the tools."""
         return [] if self.drives is None else self.drives.lines()
@@ -696,6 +728,18 @@ class Monitor:
             self.detectors.append(self.drives)
         else:  # nothing looks at the drives any more: their incidents end without a word
             self.engine.ttl["drive:"] = FALLBACK_SYSTEMD_TTL_S
+        if det.sensors.enabled:
+            self.sensors = SensorsDetector(
+                det.sensors,
+                SensorReader(),
+                self.store,
+                watched_drives=self._watched_drives,
+                close=self._close_quietly,
+            )
+            self.detectors.append(self.sensors)
+            self.vitals_reader.temperatures = self.sensor_views
+        else:  # the same for temperatures
+            self.engine.ttl["heat:"] = FALLBACK_SYSTEMD_TTL_S
         # Also when switched off: what is open still closes.
         self.engine.ttl[f"{CRASHES_SOURCE}:"] = CRASHES_TTL_S
         if det.crashes.enabled:

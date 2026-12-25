@@ -1594,12 +1594,12 @@ class Store:
         return [(r["key"], r["subject"], bool(r["failing"])) for r in rows]
 
     def service_keys(self) -> list[tuple[str, str]]:
-        """As `subject_keys`, without the log sources that only ever had `info` incidents:
-        their errors are no service of the host."""
+        """As `subject_keys`, without the log sources, programs and devices that only ever had
+        `info` incidents: they are no service of the host."""
         rows = self._all(
             "SELECT DISTINCT s.key, s.subject FROM incident_subjects s"
             " JOIN incidents i ON i.id=s.incident_id"
-            " WHERE NOT (substr(s.key,1,8)='journal:' AND i.severity=?)",
+            " WHERE NOT (substr(s.key,1,8) IN ('journal:','crashes:') AND i.severity=?)",
             (Severity.INFO.value,),
         )
         return [(r["key"], r["subject"]) for r in rows]

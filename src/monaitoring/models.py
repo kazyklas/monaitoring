@@ -309,6 +309,22 @@ def fingerprint(source: str, subject: str, message: str) -> str:
     return f"{source}|{subject}|{normalise_message(message)}"
 
 
+class SensorInfo(BaseModel):
+    """One temperature (sensors.py)."""
+
+    key: str  # "k10temp/Tctl": the name for `limits` and `ignore` in the config
+    group: Literal["processor", "memory", "drive", "other"]
+    celsius: float | None = None
+    limit: float | None = None  # the number that an alert compares with; None: none
+    hot: bool = False
+    aside: bool = False  # only for the full list: it is not taken as the hottest of its group
+
+
+class FanInfo(BaseModel):
+    key: str
+    rpm: int | None = None
+
+
 class GpuInfo(BaseModel):
     """A graphics card. Everything that a card cannot say is None."""
 
