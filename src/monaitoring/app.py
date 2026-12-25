@@ -196,6 +196,8 @@ STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
 # whole stop must stay below the 10 s after which `docker stop` kills.
 OUTBOX_WAIT_S = 3
 OUTBOX_TASK = "outbox"
+# The answer to a question that a restart left without one.
+LOST_ANSWER = "(no answer: monaitoring was restarted while the AI was working; please ask again)"
 # The subject of an incident about monaitoring itself is "check <name>": it must not start
 # like "journal" or "systemd", whose incidents expire (engine.ttl).
 CHECK_SUBJECT = "check "
@@ -525,6 +527,7 @@ class Monitor:
         }
         self._clock = time.monotonic
         self._running: set[int] = set()  # incidents with an investigation in progress
+        self.answering: dict[int, datetime] = {}  # incident: since when its question runs
         # A hundred problems at once must not start a hundred readers of the system log.
         self._collecting = asyncio.Semaphore(EVIDENCE_AT_ONCE)
         self._tasks: set[asyncio.Task[None]] = set()
@@ -1924,6 +1927,14 @@ class Monitor:
         self.bus.publish("incident", {"id": incident_id, "kind": "improved"})
 
     async def ask(self, incident_id: int, question: str) -> None:
+        """Answer the question that the route has entered in `answering`."""
+        try:
+            await self._answer(incident_id, question)
+        finally:  # also a stop or a full disk must not leave the page waiting
+            self.answering.pop(incident_id, None)
+            self.bus.publish("message", {"id": incident_id})
+
+    async def _answer(self, incident_id: int, question: str) -> None:
         try:
             answer = await self.diagnoser.answer(self.store.get_incident(incident_id), question)
         except Exception as exc:
@@ -1932,7 +1943,6 @@ class Monitor:
             answer = f"(no answer: {self.redact(reason or type(exc).__name__)})"
             log.warning("follow-up on #%d failed: %s", incident_id, type(exc).__name__)
         self.store.add_message(incident_id, "assistant", answer, utcnow())
-        self.bus.publish("message", {"id": incident_id})
 
     async def vitals_forever(self, interval_s: float = 15) -> None:
         while True:
@@ -2429,6 +2439,8 @@ def create_app(
         with _storage_may_fail("mark interrupted diagnoses as failed"):
             if db.interrupted_diagnoses():
                 log.info("marked diagnoses interrupted by the last restart as failed")
+        with _storage_may_fail("answer the questions that the last run left open"):
+            db.answer_lost_questions(LOST_ANSWER, utcnow())
         with _storage_may_fail("send the pushes that waited for a diagnosis"):
             # No answer can come for them any more, and one that failed gets a new try.
             db.release_waiting(utcnow())
@@ -2604,6 +2616,18 @@ def build_app(
         except KeyError:
             raise HTTPException(404, "no such incident") from None
 
+    def _ai_state(monitor: Monitor) -> dashboard.AiState:
+        diag = monitor.diagnoser
+        esc = monitor.config.models.escalation
+        if not diag.enabled or esc is None or 2 not in diag.tiers:
+            return dashboard.AiState(enabled=diag.enabled, deeper=False)
+        return dashboard.AiState(
+            enabled=True,
+            deeper=True,
+            deeper_left=diag.budget_left(monitor.now()),
+            deeper_limit=esc.daily_budget,
+        )
+
     @app.get("/api/incidents/{incident_id}")
     async def get_incident(incident_id: int, monitor: MonitorDep) -> IncidentDetail:
         incident = _require(monitor, incident_id)
@@ -2616,6 +2640,9 @@ def build_app(
             evidence=store.evidence_for(incident_id),
             messages=store.messages_for(incident_id),
             investigating=incident_id in monitor._running,
+            answering=monitor.answering.get(incident_id),
+            now=monitor.now(),
+            ai=_ai_state(monitor),
             job_outputs=monitor.jobs.outputs(
                 [s for k, s, _ in store.subjects_of(incident_id) if k.startswith(f"{JOB_SOURCE}:")],
                 incident.opened_at - timedelta(minutes=5),
@@ -2650,9 +2677,18 @@ def build_app(
         _require(monitor, incident_id)
         if not monitor.diagnoser.enabled:
             raise HTTPException(409, "no model configured (models.default)")
+        # No await from here to the entry: two questions at once cannot both pass.
+        if incident_id in monitor.answering:
+            raise HTTPException(
+                409,
+                "The AI is still answering your last question. Wait for the answer, then send"
+                " this one.",
+            )
         # Redacted before it is stored, shown or sent: people paste log lines with secrets.
         text = monitor.collector.redactor()(body.text)
         monitor.store.add_message(incident_id, "user", text, monitor.now())
+        # Before the answer to this request: the page may load again before the task runs.
+        monitor.answering[incident_id] = monitor.now()
         monitor.bus.publish("message", {"id": incident_id})
         monitor._spawn(monitor.ask(incident_id, text))
         return Accepted()

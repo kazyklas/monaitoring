@@ -406,6 +406,15 @@ export interface Message {
   text: string;
 }
 
+/** What the AI can do for one incident. */
+export interface AiState {
+  enabled: boolean;
+  /** There is a second, stronger AI. */
+  deeper: boolean;
+  deeper_left: number | null;
+  deeper_limit: number | null;
+}
+
 export interface IncidentDetail {
   incident: Incident;
   signals: SignalRecord[];
@@ -414,6 +423,11 @@ export interface IncidentDetail {
   evidence: Record<string, string>;
   messages: Message[];
   investigating: boolean;
+  /** Since when the AI works on a question, else null. */
+  answering: string | null;
+  /** The clock of the server when it answered. */
+  now: string;
+  ai: AiState;
   resolvable: boolean;
   job_outputs?: JobOutput[];
 }

@@ -374,3 +374,80 @@ def test_tiles_are_ordered_bad_first_and_else_as_in_the_config() -> None:
         "fine",
         "also-fine",
     ]
+
+
+async def test_a_question_that_lost_its_answer_gets_a_note_at_the_start(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    now = datetime.now(UTC)
+    ids = []
+    for name in ("lost", "answered"):
+        signal = Signal(source="probe", subject=name, status=SignalStatus.FAILING, message="x")
+        first = Monitor(make_config(tmp_path), store, httpx.AsyncClient(), None)
+        await first.emit(signal)
+        ids.append(max(i.id for i in store.list_incidents()))
+        store.add_message(ids[-1], "user", "why?", now)
+    store.add_message(ids[1], "assistant", "because", now)
+    application = create_app(make_config(tmp_path), start_background=False, store=store)
+    async with application.router.lifespan_context(application):
+        lost = [m.text for m in store.messages_for(ids[0])]
+        answered = [m.text for m in store.messages_for(ids[1])]
+    assert lost == ["why?", app_module.LOST_ANSWER]
+    assert answered == ["why?", "because"]
+
+
+async def test_one_question_at_a_time_and_answering_says_since_when(app: FastAPI) -> None:
+    m = mon(app)
+    inc_id = await open_incident(m)
+    fake = m.diagnoser.tiers[1]
+    fake.gate = asyncio.Event()  # type: ignore[attr-defined]
+    told: list[str] = []
+    publish = m.bus.publish
+    m.bus.publish = lambda kind, data: (told.append(kind), publish(kind, data))  # type: ignore[assignment, func-returns-value, method-assign]
+    url = f"/api/incidents/{inc_id}"
+    async with client(app, admin(app)) as c:
+        both = await asyncio.gather(
+            c.post(f"{url}/messages", json={"text": "why?"}),
+            c.post(f"{url}/messages", json={"text": "and?"}),
+        )
+        assert sorted(r.status_code for r in both) == [202, 409]
+        refused = next(r for r in both if r.status_code == 409)
+        assert "still answering" in refused.json()["detail"]
+        during = (await c.get(url)).json()
+        assert during["answering"] and during["now"] >= during["answering"]
+        fake.gate.set()  # type: ignore[attr-defined]
+        await asyncio.gather(*m._tasks)
+        after = (await c.get(url)).json()
+        assert after["answering"] is None and len(after["messages"]) == 2
+
+        async def broken(*args: object, **kwargs: object) -> Completion:
+            raise RuntimeError("boom")
+
+        fake.complete = broken  # type: ignore[attr-defined, method-assign]
+        assert (await c.post(f"{url}/messages", json={"text": "again"})).status_code == 202
+        await asyncio.gather(*m._tasks)
+        assert (await c.get(url)).json()["answering"] is None
+    # each question: asked, and answering is over (with the answer)
+    assert told.count("message") == 4
+
+
+async def test_the_incident_says_what_the_ai_can_do(app: FastAPI) -> None:
+    m = mon(app)
+    inc_id = await open_incident(m)
+    first = m.diagnoser.tiers[1]
+    m.config.models.escalation = ModelConfig(provider="anthropic", daily_budget=1)
+
+    async def ai() -> dict[str, object]:
+        async with client(app) as c:
+            got: dict[str, object] = (await c.get(f"/api/incidents/{inc_id}")).json()["ai"]
+        return got
+
+    none = {"enabled": False, "deeper": False, "deeper_left": None, "deeper_limit": None}
+    del m.diagnoser.tiers[1]
+    assert await ai() == none
+    m.diagnoser.tiers[1] = first
+    assert await ai() == none | {"enabled": True}
+    m.diagnoser.tiers[2] = Fake()
+    two = {"enabled": True, "deeper": True, "deeper_left": 1, "deeper_limit": 1}
+    assert await ai() == two
+    m.store.start_diagnosis(inc_id, 2, "anthropic", "m", datetime.now(UTC))
+    assert await ai() == two | {"deeper_left": 0}

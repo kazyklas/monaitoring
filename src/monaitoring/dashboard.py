@@ -253,6 +253,16 @@ class ServiceDetail(BaseModel):
     logs: list[str] | None
 
 
+class AiState(BaseModel):
+    """What the AI can do for one incident. No model names or addresses: this may be open
+    to everybody who can read."""
+
+    enabled: bool  # there is a first AI
+    deeper: bool  # and a second one
+    deeper_left: int | None = None  # runs of the second one left today (UTC)
+    deeper_limit: int | None = None  # its runs a day
+
+
 class IncidentDetail(BaseModel):
     incident: Incident
     signals: list[SignalRecord]
@@ -261,6 +271,9 @@ class IncidentDetail(BaseModel):
     evidence: dict[str, str] = {}
     messages: list[MessageRecord] = []
     investigating: bool = False
+    answering: datetime | None = None  # since when the AI works on a question
+    now: datetime  # the clock of the server, so that the page counts without its own
+    ai: AiState
     resolvable: bool = True
     job_outputs: list[JobOutput] = []  # of the failed runs
 

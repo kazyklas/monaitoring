@@ -1710,6 +1710,17 @@ class Store:
                 " WHERE status='running'"
             ).rowcount
 
+    def answer_lost_questions(self, note: str, when: datetime) -> int:
+        """A question that is still the newest message of its incident at the start gets
+        `note` as its answer: whoever was working on it is gone."""
+        with self._tx() as c:
+            return c.execute(
+                "INSERT INTO messages(incident_id, ts, role, text)"
+                " SELECT incident_id, ?, 'assistant', ? FROM messages WHERE role='user' AND id IN"
+                " (SELECT MAX(id) FROM messages GROUP BY incident_id)",
+                (_ts(when), note),
+            ).rowcount
+
     def opened_between(
         self, start: datetime, end: datetime, exclude_id: int
     ) -> list[tuple[int, datetime, str]]:
