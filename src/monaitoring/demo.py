@@ -801,6 +801,7 @@ class DemoMonitor(Monitor):
         self.upkeep = self._upkeep()
         self.probe_detector = None
         self._running = set()
+        self.answering = {}
         self._tasks = set()
         self._app_tokens = {}
         self._app_hits = {}
@@ -937,6 +938,7 @@ class DemoMonitor(Monitor):
 
     async def ask(self, incident_id: int, question: str) -> None:
         self.store.add_message(incident_id, "assistant", ANSWER, self.now())
+        self.answering.pop(incident_id, None)
         self.bus.publish("message", {"id": incident_id})
 
     # -- the data --------------------------------------------------------------------------

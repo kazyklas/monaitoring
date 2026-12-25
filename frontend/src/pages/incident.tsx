@@ -1,5 +1,5 @@
 import { Bell, BellOff, Check, CheckCheck, Loader2, Search, Send } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ConfidenceMeter } from "@/components/charts";
 import { CopyLine } from "@/components/copy";
@@ -14,7 +14,15 @@ import { api, ApiError } from "@/lib/api";
 import { clock, duration, full, ms } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { servicePath } from "@/lib/service-path";
-import type { Diagnosis, DiagnosisGroup, IncidentDetail, JobOutput, SeenInfo } from "@/lib/types";
+import type {
+  AiState,
+  Diagnosis,
+  DiagnosisGroup,
+  IncidentDetail,
+  JobOutput,
+  SeenInfo,
+  Severity,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
@@ -82,6 +90,9 @@ export function IncidentPage() {
   const active = inc.state === "open" || inc.state === "diagnosed";
   const latest = [...data.diagnoses].reverse().find((d) => d.status === "done" && d.result);
   const running = data.investigating || data.diagnoses.some((d) => d.status === "running");
+  const ai = data.ai;
+  const askLabel = ai.deeper ? "Investigate deeper" : latest ? "Ask the AI again" : "Ask the AI";
+  const budget = ai.enabled ? budgetNote(ai) : null;
 
   async function act(name: string, fn: () => Promise<unknown>) {
     setBusy(name);
@@ -154,14 +165,17 @@ export function IncidentPage() {
           )}
         </div>
         <div className="flex flex-wrap gap-2 pt-1">
-          <Button
-            variant="default"
-            disabled={running || busy != null}
-            onClick={() => act("investigate", () => api.post(`/api/incidents/${inc.id}/investigate`))}
-          >
-            {running ? <Loader2 className="animate-spin" /> : <Search />}
-            {running ? "Investigating..." : "Investigate deeper"}
-          </Button>
+          {ai.enabled && (
+            <Button
+              variant="default"
+              disabled={running || busy != null || ai.deeper_left === 0}
+              onClick={() => act("investigate", () => api.post(`/api/incidents/${inc.id}/investigate`))}
+            >
+              {running ? <Loader2 className="animate-spin" /> : <Search />}
+              {running ? "Investigating..." : askLabel}
+            </Button>
+          )}
+          {budget && <span className="min-w-0 self-center text-sm text-fg-2">{budget}</span>}
           {!inc.ack_by && active && (
             <Button
               disabled={busy != null}
@@ -227,6 +241,10 @@ export function IncidentPage() {
               running={running}
               diagnoses={data.diagnoses}
               incidentId={inc.id}
+              ai={ai}
+              severity={inc.severity}
+              resolved={inc.state === "resolved"}
+              hasEvidence={Object.keys(data.evidence).length > 0}
               busy={busy != null}
               onAsk={() => act("ask", () => api.post(`/api/incidents/${inc.id}/investigate`, { tier: 1 }))}
             />
@@ -322,6 +340,10 @@ function DiagnosisCard({
   running,
   diagnoses,
   incidentId,
+  ai,
+  severity,
+  resolved,
+  hasEvidence,
   busy,
   onAsk,
 }: {
@@ -329,12 +351,22 @@ function DiagnosisCard({
   running: boolean;
   diagnoses: Diagnosis[];
   incidentId: number;
+  ai: AiState;
+  severity: Severity;
+  resolved: boolean;
+  hasEvidence: boolean;
   busy: boolean;
   onAsk: () => void;
 }) {
   const failed = [...diagnoses].reverse().find((d) => d.status === "failed");
   const newest = diagnoses[diagnoses.length - 1];
   const leftOut = newest?.status === "limit" ? newest.result?.limit : undefined;
+  const below = hasEvidence ? " The evidence is below." : "";
+  const tryAgain = ai.enabled && (
+    <Button size="sm" className="text-fg" disabled={busy} onClick={onAsk}>
+      Try again
+    </Button>
+  );
   if (!latest) {
     return (
       <Card>
@@ -346,6 +378,18 @@ function DiagnosisCard({
             <span className="flex items-center gap-2">
               <Loader2 className="size-4 animate-spin" /> Reading the evidence...
             </span>
+          ) : !ai.enabled ? (
+            <p>
+              No AI is set up, so there is no explanation.{below}{" "}
+              <a
+                href={`${DOCS}#providers`}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="text-accent underline underline-offset-2"
+              >
+                How to set up an AI
+              </a>
+            </p>
           ) : leftOut != null ? (
             <div className="flex flex-col items-start gap-2">
               <p>
@@ -362,7 +406,19 @@ function DiagnosisCard({
               </Button>
             </div>
           ) : failed ? (
-            <>No diagnosis: {failed.error ?? "the model failed"}. The evidence is below.</>
+            <div className="flex flex-col items-start gap-2">
+              <p>
+                No diagnosis: {failed.error ?? "the model failed"}.{below}
+              </p>
+              {tryAgain}
+            </div>
+          ) : severity === "info" ? (
+            <>
+              This problem is only listed for information, so monaitoring does not ask the AI about it
+              by itself.
+            </>
+          ) : resolved ? (
+            <>The AI was not asked about this problem.</>
           ) : (
             <>No diagnosis yet.</>
           )}
@@ -383,6 +439,12 @@ function DiagnosisCard({
         </span>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {newest?.status === "failed" && !running && (
+          <div className="flex flex-col items-start gap-2 text-sm break-words">
+            <p className="text-warn">The last run failed: {newest.error ?? "no reason told"}.</p>
+            {tryAgain}
+          </div>
+        )}
         {r.group && r.group.count > 1 && <TogetherNote group={r.group} incidentId={incidentId} />}
         <div>
           <p className="text-lg leading-snug font-semibold">{r.summary}</p>
@@ -472,6 +534,19 @@ function DiagnosisCard({
   );
 }
 
+/** Why the button for the second AI is off, or soon will be. */
+function budgetNote({ deeper_left: left, deeper_limit: limit }: AiState): string | null {
+  if (left === null || limit === null || left > 3) return null;
+  if (limit === 0) {
+    return "The second AI may run 0 times a day, so this button is off. Raise models.escalation.daily_budget to use it.";
+  }
+  if (left === 0) {
+    const times = limit === 1 ? "once" : `${limit} times`;
+    return `The second AI was asked ${times} today, which is the limit. It starts again at midnight UTC.`;
+  }
+  return `${left} run${left === 1 ? "" : "s"} left today`;
+}
+
 /** Says that the answer is about several problems, with links to them. */
 function TogetherNote({ group, incidentId }: { group: DiagnosisGroup; incidentId: number }) {
   const n = group.count - 1;
@@ -529,7 +604,10 @@ function looksLikeCommand(s: string): boolean {
 /** A component, so that a crash while reading the tool calls stays in the evidence card. */
 function EvidenceWithToolCalls({ data }: { data: IncidentDetail }) {
   const calls = toolCallsText(data.diagnoses);
-  return <Evidence evidence={calls ? { ...data.evidence, tool_calls: calls } : data.evidence} />;
+  const evidence = calls ? { ...data.evidence, tool_calls: calls } : data.evidence;
+  // Without an AI none is collected, and the diagnosis card has said that there is no AI.
+  if (!data.ai.enabled && !Object.keys(evidence).length) return null;
+  return <Evidence evidence={evidence} />;
 }
 
 function stripTicks(s: string): string {
@@ -550,7 +628,7 @@ function Evidence({ evidence }: { evidence: Record<string, string> }) {
           <CardTitle>Evidence</CardTitle>
         </CardHeader>
         <CardContent className="text-sm text-fg-2">
-          No evidence collected (AI diagnosis is off, or it is still being gathered).
+          No evidence collected. It is collected when the AI is asked.
         </CardContent>
       </Card>
     );
@@ -591,10 +669,10 @@ function Chat({ data }: { data: IncidentDetail }) {
   const [text, setText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const waiting =
-    data.messages.length > 0 && data.messages[data.messages.length - 1].role === "user";
+  const { answering, ai } = data;
+  const unanswered = data.messages[data.messages.length - 1]?.role === "user";
   async function send() {
-    if (!text.trim()) return;
+    if (!text.trim() || answering) return;
     setSending(true);
     setErr(null);
     try {
@@ -606,10 +684,12 @@ function Chat({ data }: { data: IncidentDetail }) {
       setSending(false);
     }
   }
+  // Without an AI there is nobody to ask; what was asked before stays readable.
+  if (!ai.enabled && data.messages.length === 0) return null;
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Ask a follow-up</CardTitle>
+        <CardTitle>{ai.enabled ? "Ask a follow-up" : "Earlier questions"}</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
         {data.messages.map((m) => (
@@ -623,32 +703,52 @@ function Chat({ data }: { data: IncidentDetail }) {
             {m.text}
           </div>
         ))}
-        {waiting && (
-          <div className="mr-6 flex items-center gap-2 text-sm text-fg-2">
-            <Loader2 className="size-4 animate-spin" /> thinking...
-          </div>
+        {answering ? (
+          <Thinking since={answering} now={data.now} />
+        ) : (
+          unanswered &&
+          ai.enabled && <p className="text-sm text-fg-2">No answer came. Please ask again.</p>
         )}
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send();
-          }}
-        >
-          <input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="Why did it fail at 11:42?"
-            maxLength={4000}
-            className="h-9 min-w-0 flex-1 rounded-full border border-border bg-bg/50 px-4 text-sm outline-none focus:border-accent focus:shadow-glow"
-          />
-          <Button type="submit" size="icon" variant="default" disabled={sending || !text.trim()} aria-label="Send">
-            <Send />
-          </Button>
-        </form>
+        {ai.enabled && (
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
+            }}
+          >
+            <input
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Why did it fail at 11:42?"
+              maxLength={4000}
+              className="h-9 min-w-0 flex-1 rounded-full border border-border bg-bg/50 px-4 text-sm outline-none focus:border-accent focus:shadow-glow"
+            />
+            <Button type="submit" size="icon" variant="default" disabled={sending || !!answering || !text.trim()} aria-label="Send">
+              <Send />
+            </Button>
+          </form>
+        )}
         {err && <p className="text-xs text-bad">{err}</p>}
       </CardContent>
     </Card>
+  );
+}
+
+/** The spinner with the seconds since the question. `now` is the server's clock when it
+ * answered; from then on this browser counts, so their clocks need not agree. */
+function Thinking({ since, now }: { since: string; now: string }) {
+  const start = useMemo(() => Date.now() - (Date.parse(now) - Date.parse(since)), [since, now]);
+  const [tick, setTick] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="mr-6 flex items-center gap-2 text-sm text-fg-2">
+      <Loader2 className="size-4 animate-spin" /> thinking,{" "}
+      <span className="num">{Math.max(0, Math.round((tick - start) / 1000))} s</span>
+    </div>
   );
 }
 

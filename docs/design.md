@@ -352,7 +352,7 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 | --- | --- | --- |
 | Overview | Status banner (all good / N open incidents, `info` not counted); one line each for log sources with known errors and for the learning time; a grid of tiles with status dot, response time, 24 h uptime bar and an open button when the service has a link: every checked website and DNS name, and anything else only while it has an open problem (a green tile must have been checked a few minutes ago); open incidents with their one-line cause; host vitals (CPU, RAM, disk, the hottest temperature of each group, with all sensors and fans on click), each with a line of the last 24 h and a larger chart on click (24 h, 7 d, 30 d, with marks where problems began); a box for each graphics card (temperature, load, memory, power, fan, slowing down or asleep); last NixOS switch; certificate expiry; a needed restart and the end of support, when there is something to say; one line with how many areas are watched | Click any tile or incident; open a service's own page in a new tab |
 | Incidents | Open and past incidents, newest first; filters by service, severity, state, date | Bulk resolve, mute |
-| Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); a card with the values of the host around the start; timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
+| Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); a card with the values of the host around the start; timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper (with one model: Ask the AI), Acknowledge, Resolve, Mute, Ask a follow-up; without a model no AI control is shown |
 | Service | Its links (where to open it), 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
 | Images | Every Podman/Docker image: reference, image ID, age, size, containers using it (marked when one runs an older image than the tag), newer version (same major, and a higher major), status (`up_to_date`, `update_available`, `pinned`, `local`, `unchecked`, `unknown`) with the reason; filters all / newer image / newer versions / recreate / in use | None |
 | Digest | The daily digests as a feed | None |
@@ -361,7 +361,7 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 ### Interactions
 
 - Live: Server-Sent Events push new signals, state changes and streaming diagnosis text; no manual refresh.
-- Ask a follow-up: a chat panel on the incident page. Questions go to the same tier that diagnosed, with the evidence bundle and read-only tools.
+- Ask a follow-up: a chat panel on the incident page. Questions go to the same tier that diagnosed, with the evidence bundle and read-only tools. One question per incident at a time (409 else); the page shows how long the answer takes, and at the start a question whose answer a restart lost is answered with a note.
 - Deep links: every notification opens its incident page directly (see Notifications).
 
 ### Visual direction
@@ -428,7 +428,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `GET /api/host/history?key=&hours=&until=&points=` | The history of the host's values: at most 300 points a key, average and highest |
 | `GET /api/services`, `GET /api/services/{name}` | The tiles; one thing with a page, with health and history |
 | `GET /api/incidents?state=&service=&since=` | Incident list |
-| `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence |
+| `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence, whether a question is being answered and what the AI can do (no model names) |
 | `POST /api/incidents/{id}/investigate` | Run tier 2 now |
 | `POST /api/incidents/{id}/ack`, `/resolve`, `/mute`, `DELETE /api/incidents/{id}/mute` | State changes; need the admin token or a trusted-proxy identity header. An incident mute ends with the incident. Resolve answers 409 while a unit of the incident is still `failed` or crash-looping |
 | `GET /api/mutes`, `POST /api/mutes`, `DELETE /api/mutes/{key}` | List, add and clear mutes on a watched thing (`source:subject`); writes need credentials |

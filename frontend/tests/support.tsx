@@ -67,6 +67,9 @@ export function incidentDetail(over: Record<string, unknown> = {}, affected = ["
     evidence: { signals: "one line of evidence" },
     messages: [],
     investigating: false,
+    answering: null,
+    now,
+    ai: { enabled: true, deeper: false, deeper_left: null, deeper_limit: null },
     ...over,
   };
 }
