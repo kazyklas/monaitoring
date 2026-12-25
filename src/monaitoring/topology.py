@@ -23,7 +23,7 @@ from .config import ProbeConfig
 from .containers import ContainerInfo
 from .listeners import Listener
 from .logsources import SHARED_UNITS, container_of
-from .models import ServiceLink
+from .models import OTHER_UNITS, ServiceLink
 
 # Containers that are gone are remembered: `--rm` removes a container that crashed, and its
 # probe fails only after that. At most this many, the longest gone are forgotten first.
@@ -245,6 +245,8 @@ class Topology:
         return known.service if known is not None else f"container:{name}"
 
     def _unit(self, unit: str) -> str | None:
+        if unit.endswith(OTHER_UNITS):  # what the log says about a mount is about that mount
+            return f"unit:{unit}"
         if not unit.endswith(".service") or unit in SHARED_UNITS or unit.startswith("user@"):
             return None
         labelled = _listed_first(self._labelled.get(unit, []))

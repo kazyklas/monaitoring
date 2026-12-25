@@ -49,7 +49,7 @@ class FakeUnits:
     async def unit_state(self, unit: str) -> str | None:
         return "failed" if unit in self.failed else "active"
 
-    async def list_services(self) -> list[UnitInfo]:
+    async def list_units(self) -> list[UnitInfo]:
         units = [UnitInfo(n, "failed", "failed", 0) for n in sorted(self.failed)]
         units += [UnitInfo(n, "active", "running", r) for n, r in self.looping.items()]
         return units

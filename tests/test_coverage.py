@@ -34,7 +34,7 @@ class Units:
     async def unit_state(self, unit: str) -> str | None:
         return "active"
 
-    async def list_services(self) -> list[UnitInfo]:
+    async def list_units(self) -> list[UnitInfo]:
         return [UnitInfo(n, "active", "running", 0) for n in self.names]
 
 

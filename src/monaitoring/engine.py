@@ -64,6 +64,7 @@ from .models import (
     waits_for_summary,
     without_earlier_note,
 )
+from .mounts import MISSING_MARKER, mount_unit
 from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
 
 if TYPE_CHECKING:
@@ -99,6 +100,15 @@ def _source(key: str, subject: str) -> str:
 
 def _no_service(source: str, subject: str) -> str | None:
     return None
+
+
+def _named_in_summary(incident: Incident) -> list[str]:
+    """What the summary of the start counts for an incident: its first subject. Drives of one
+    server that is off are one incident, and each of them is named."""
+    if incident.cause_marker != MISSING_MARKER:
+        return incident.affected[:1]
+    units = set(incident.affected)
+    return [s for s in incident.affected if not (s.startswith("/") and mount_unit(s) in units)]
 
 
 class EventKind(StrEnum):
@@ -215,6 +225,8 @@ class Engine:
                 if late is not None:
                     return late
 
+        if incident is None and signal.cause_marker == MISSING_MARKER:
+            incident = self._other_half(signal)
         if incident is None and signal.cause_marker:
             since = now - timedelta(seconds=self.rules.cause_window_s)
             incident = self.store.find_active_by_marker(
@@ -469,12 +481,28 @@ class Engine:
         if incident_id not in self._baseline:
             self._baseline.append(incident_id)
 
+    def _other_half(self, signal: Signal) -> Incident | None:
+        """A disk that is not mounted and the unit that could not mount it are one problem,
+        however long ago the first of the two was told."""
+        disk = signal.source == "disk"
+        others = self.store.active_failing_keys("systemd:" if disk else "disk:")
+        for incident_id, _key, other in others:
+            path, unit = (signal.subject, other) if disk else (other, signal.subject)
+            if mount_unit(path) == unit:
+                incident = self.store.get_incident(incident_id, signal.ts)
+                if incident.cause_marker == MISSING_MARKER:  # not one about a full disk
+                    return incident
+        return None
+
     def _another_disk(self, incident: Incident, signal: Signal) -> bool:
         """A full disk explains nothing about a second one, and it can stay full for weeks:
         nobody would hear of the second. Disks that fail in the same moment (one cable, one
         controller) are one problem. The same holds for RAID arrays and pools: a degraded one
         reports again at every check, and would take in every later failure without a word."""
         drives = ("disk", "storage")
+        young = signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
+        if signal.cause_marker == MISSING_MARKER:
+            return not young
         if signal.source not in drives:
             return False
         keys = self.store.failing_keys(incident.id)
@@ -482,7 +510,6 @@ class Engine:
             # Only lines of the log so far ("I/O error"), which say less than the array does.
             # It joins them when that is told as worse, else it needs a message of its own.
             return signal.source == "storage" and signal.severity.rank <= incident.severity.rank
-        young = signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
         return signal.cause_marker == FULL_MARKER or not young
 
     def _another_drive(self, incident: Incident, signal: Signal) -> bool:
@@ -797,7 +824,7 @@ class Engine:
         # A channel gets the summary by the severity of its first incident: the worst.
         told.sort(key=lambda i: -i.severity.rank)
         first = self.store.get_incident(told[0].id, now)
-        subjects = tuple(i.affected[0] for i in told if i.affected)
+        subjects = tuple(s for i in told for s in _named_in_summary(i))
         # A restart is over, not "still failing": the summary says it in its own words.
         restart = next((i for i in told if RESTART_KEY in self.store.failing_keys(i.id)), None)
         return [

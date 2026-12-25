@@ -72,7 +72,7 @@ class FakeUnits:
     async def unit_state(self, unit: str) -> str | None:
         return self.states.get(unit)
 
-    async def list_services(self):  # type: ignore[no-untyped-def]
+    async def list_units(self):  # type: ignore[no-untyped-def]
         return self.services
 
 

@@ -49,6 +49,8 @@ class UserState(StrEnum):
 # The shared cause marker of "monaitoring cannot check ...": several broken checks are one
 # incident, and its push says what to do.
 CHECKS_MARKER = "monaitoring:checks"
+# Units of systemd that can fail and are no services.
+OTHER_UNITS = (".mount", ".automount", ".swap", ".socket", ".timer", ".path")
 
 
 class Signal(BaseModel):

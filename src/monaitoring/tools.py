@@ -53,7 +53,9 @@ MAX_RESULT_CHARS = 12_000
 SEARCH_READ = 1000  # matches read for one search
 SEARCH_RESULTS = 200  # matches given to the model
 HTTP_BODY_BYTES = 8 * 1024  # enough for the 1500 characters that http_check shows
-_UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}\.(service|socket|timer|mount|target|path)$")
+_UNIT_RE = re.compile(
+    r"^[A-Za-z0-9:_.\\@-]{1,256}\.(service|socket|timer|mount|automount|swap|target|path)$"
+)
 _HOST_RE = re.compile(
     r"^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)*"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$"

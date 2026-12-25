@@ -56,7 +56,7 @@ async def test_the_scan_counts_each_restart_once() -> None:
         async def unit_state(self, unit: str) -> str:
             return "active"
 
-        async def list_services(self) -> list[UnitInfo]:
+        async def list_units(self) -> list[UnitInfo]:
             return [UnitInfo("app.service", "active", "running", self.n)]
 
     store, units = Store(":memory:"), Units()
@@ -77,7 +77,7 @@ async def test_restarts_after_a_start_by_hand_are_a_loop_at_once() -> None:
         async def unit_state(self, unit: str) -> str:
             return "active"
 
-        async def list_services(self) -> list[UnitInfo]:
+        async def list_units(self) -> list[UnitInfo]:
             return [UnitInfo("app.service", "active", "running", self.n)]
 
     units = Units()
@@ -95,7 +95,7 @@ async def test_a_full_database_does_not_stop_the_scan(monkeypatch: pytest.Monkey
         async def unit_state(self, unit: str) -> str:
             return "active"
 
-        async def list_services(self) -> list[UnitInfo]:
+        async def list_units(self) -> list[UnitInfo]:
             return [UnitInfo("app.service", "active", "running", self.n)]
 
     def full(counts: dict[str, int], now: object) -> None:

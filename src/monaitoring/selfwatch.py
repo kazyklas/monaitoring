@@ -52,8 +52,9 @@ CANNOT = {
     "journal-watch": "check that the system log can be read",
     "containers": "check the containers",
     "systemd-watch": "check that systemd answers",
-    "systemd-recovery": "check whether failed services came back",
+    "systemd-recovery": "check whether failed units came back",
     "systemd-scan": "check the services",
+    "systemd-timers": "check the timers",
     "jobs": "check whether backups and other jobs ran",
     # loops
     "sweep": "follow up on open incidents",

@@ -28,7 +28,7 @@ from ..disks import FULL_MARKER, STATE_NOTE, DiskProblem, DiskUsage, judge, word
 from ..host import Journal, Vitals, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow
-from ..mounts import Missing, printable, within
+from ..mounts import MISSING_MARKER, Missing, mount_unit, printable, within
 from ..oomkills import (
     GREP,
     KERNEL_GREP,
@@ -48,7 +48,6 @@ log = logging.getLogger(__name__)
 OOM_SOURCE = "oom"
 OOM_TTL_S = 1800  # an OOM kill is an event: its incident closes quietly after 30 min
 CONTEXTS = 200  # lines about kills that wait for their "Killed process" line
-MISSING_MARKER = "disk-missing"  # one cable or one USB case is one alert
 FAILS_TO_OPEN = 3  # checks in a row
 USERS_S = 5.0  # waited for the container API and for systemd, each
 USERS_NAMED = 5
@@ -125,16 +124,6 @@ def _state_of_missing(m: Missing, users: list[str], since: datetime, now: dateti
         details=details,
         retitle=True,
     )
-
-
-def mount_unit(path: str) -> str:
-    """The name of the systemd unit that mounts `path`, as `systemd-escape -p` writes it."""
-    out = []
-    for i, byte in enumerate(path.strip("/").encode("utf-8", "surrogateescape")):
-        char = chr(byte)
-        plain = byte < 128 and (char.isalnum() or char in ":_" or (char == "." and i > 0))
-        out.append("-" if char == "/" else char if plain else f"\\x{byte:02x}")
-    return "".join(out) + ".mount"
 
 
 def _state_of_disk(d: DiskUsage, cfg: ResourcesSettings, now: datetime) -> Signal:

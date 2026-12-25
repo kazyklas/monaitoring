@@ -384,7 +384,7 @@ async def test_the_journal_says_when_its_lines_were_written() -> None:
 
 async def test_the_detectors_tell_the_topology_what_they_see(tmp_path: Path) -> None:
     class Units:
-        async def list_services(self) -> list[UnitInfo]:
+        async def list_units(self) -> list[UnitInfo]:
             return [UnitInfo(WEB, "active", "running", 0)]
 
         async def unit_state(self, unit: str) -> str:

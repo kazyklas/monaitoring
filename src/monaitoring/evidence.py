@@ -79,7 +79,7 @@ CHANGE_LINES = 200
 CONTAINER_LOG_LINES = 100
 PROBE_ROWS = 60
 HISTORY = 5
-UNIT_SOURCES = ("systemd", "systemd-restart", "journal")
+UNIT_SOURCES = ("systemd", "systemd-restart", "systemd-timer", "journal")
 BOOT_LINES = 100  # of the boot before a restart
 # What is collected for websites on top of the rest may take this long, all together.
 WEB_BUDGET_S = 15.0
@@ -457,6 +457,9 @@ class Collector:
         # What the kernel says was killed for memory: its state and log, like any other.
         signals = self.store.signals_for(incident.id)
         for signal in signals:
+            job = signal.details.get("job")  # of a timer: its log says why it hangs
+            if signal.source == "systemd-timer" and isinstance(job, str) and job not in units:
+                units.append(job)
             of = signal.details.get("of")
             if signal.source == "oom" and isinstance(of, str):
                 found = containers if signal.details.get("of_kind") == "container" else units
@@ -777,7 +780,8 @@ class Collector:
                     "BoundBy",
                 }:
                     continue
-                shown = _usec(value) if key.endswith("Timestamp") else value
+                timed = key.endswith(("Timestamp", "USec", "USecRealtime"))
+                shown = _usec(value) if timed else value
                 lines.append(f"{key}={shown}")
             out.append("\n".join(lines))
         return "\n\n".join(out)

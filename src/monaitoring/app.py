@@ -68,13 +68,18 @@ from .detectors.sensors import SensorsDetector
 from .detectors.storage import EVENT_PREFIX, EVENT_TTL_S, StorageDetector
 from .detectors.systemd import (
     DbusUnits,
+    SystemdUnavailable,
     SystemdWatchDetector,
     UnitRecoveryDetector,
     UnitScanDetector,
     UnitSource,
     is_ignored,
+    unit_signal,
 )
+from .detectors.timers import SOURCE as TIMER_SOURCE
+from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector
+from .detectors.unitwords import describe_all
 from .diagnosis import Diagnoser
 from .discovery import AddressSource, Discovery, dashboard_address
 from .disks import DiskList, DiskReader
@@ -106,6 +111,7 @@ from .metrics import Metrics
 from .models import (
     CHECKS_MARKER,
     FOREVER,
+    OTHER_UNITS,
     FanInfo,
     HostEvent,
     Incident,
@@ -372,6 +378,7 @@ class Monitor:
         self.detectors: list[Detector] = []
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
+        self.timers: TimersDetector | None = None
         self.drives: DrivesDetector | None = None
         self.sensors: SensorsDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
@@ -473,15 +480,16 @@ class Monitor:
         return self.dashboard_address()[0]
 
     async def unit_failed(self, unit: str, message: str) -> None:
-        await self.emit(
-            Signal(
-                source="systemd",
-                subject=unit,
-                status=SignalStatus.FAILING,
-                message=message,
-                cause_marker=f"unit:{unit}",
-            )
-        )
+        words = None
+        if unit.endswith(OTHER_UNITS):
+            try:
+                found, _ = await describe_all(self.units, [(unit, "")], self.redact)
+            except SystemdUnavailable:
+                found = {}
+            if unit in found and found[unit] is None:
+                return  # a mount that no person set up
+            words = found.get(unit)
+        await self.emit(unit_signal(unit, message, words, ts=utcnow()))
 
     # What the routes ask about time and about this computer. The demo (demo.py) answers
     # them with made-up values, so that nothing real shows up in it.
@@ -504,7 +512,7 @@ class Monitor:
 
     async def _unit_names(self) -> list[str]:
         assert self.units is not None
-        return [u.name for u in await self.units.list_services()]
+        return [u.name for u in await self.units.list_units()]
 
     def problem_reach(self, incident_id: int) -> Problem:
         """The websites, container ports and proxied addresses of an incident, for the
@@ -806,13 +814,24 @@ class Monitor:
                 self.detectors.append(SystemdWatchDetector(self.units, self.engine.ttl))  # type: ignore[arg-type]
             self.detectors.append(UnitRecoveryDetector(self.units, self.store, det.systemd))
             self.unit_scan = UnitScanDetector(
-                self.units, self.store, det.systemd, self.topology.saw_units
+                self.units, self.store, det.systemd, self.topology.saw_units, self.redact
             )
             self.detectors.append(self.unit_scan)
+            if hasattr(self.units, "properties"):
+                self.timers = TimersDetector(
+                    self.units,  # type: ignore[arg-type]
+                    self.store,
+                    det.systemd,
+                    self._close_quietly,
+                )
+                self.detectors.append(self.timers)
         elif det.systemd.enabled:  # only without background tasks (tests)
             # Without D-Bus we cannot see a unit come back, so let reports expire.
             log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
+
+        if self.timers is None:  # nothing looks at the timers: their incidents end quietly
+            self.engine.ttl[f"{TIMER_SOURCE}:"] = FALLBACK_SYSTEMD_TTL_S
 
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
@@ -831,7 +850,10 @@ class Monitor:
         if advice:
             hints.append(f"monaitoring cannot read the system log. {advice}")
         if advice := getattr(self.units, "advice", ""):
-            hints.append(f"monaitoring cannot ask systemd, so it sees no failed services. {advice}")
+            blind = (
+                "monaitoring cannot ask systemd, so it sees no failed services, mounts or timers."
+            )
+            hints.append(f"{blind} {advice}")
         return hints
 
     def coverage(self, names: bool = True) -> coverage.Coverage:
@@ -882,6 +904,16 @@ class Monitor:
             elif source == scan.RESTART_SOURCE and unit in scan.looping:
                 broken.append(unit)
         return broken
+
+    def timers_still_broken(self, incident_id: int) -> list[str]:
+        """Timers of an incident that the next look would report again."""
+        broken = self.timers.broken if self.timers is not None else set()
+        keys = self.store.failing_keys(incident_id)
+        return [
+            unit
+            for source, _, unit in (key.partition(":") for key in keys)
+            if source == TIMER_SOURCE and unit in broken
+        ]
 
     # -- jobs that are expected to report ------------------------------------------------
 
@@ -2385,6 +2417,14 @@ def build_app(
                 "systemd scan would open a new incident and push again. Fix the unit and clear "
                 f"its failed state (`systemctl reset-failed {broken[0]}`) first; to stay quiet "
                 "instead, mute the incident or add the unit to detectors.systemd.ignore_units.",
+            )
+        if timers := monitor.timers_still_broken(incident_id):
+            raise HTTPException(
+                409,
+                f"cannot resolve: {', '.join(timers)} still does not start its job, so "
+                "monaitoring would report it again within 5 minutes. Do what the message says; "
+                "to stay quiet instead, mute the incident or add the timer to "
+                "detectors.systemd.ignore_units.",
             )
         if jobs := monitor.jobs_still_broken(incident_id):
             raise HTTPException(

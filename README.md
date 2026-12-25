@@ -9,7 +9,8 @@ once per problem.
 
 ## What it does
 
-- **Detects** failed and crash-looping systemd units, journal errors (only new ones send a
+- **Detects** failed and crash-looping systemd services, failed mounts, sockets and timers,
+  timers that no longer start their job, journal errors (only new ones send a
   message), failing HTTP probes,
   DNS, containers, every disk (full, read-only, hanging or missing), broken RAID and file system errors, drives about to die, a computer whose cooling fails, memory, swap and system pressure, graphics card heat and slowdowns, OOM kills, crashes of the computer and of programs, hardware errors,
   expiring TLS certificates and network loss. It watches Docker and Podman side by side and tells

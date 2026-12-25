@@ -1,5 +1,9 @@
 """systemd over D-Bus: failed-unit scan, recovery and crash-loop detection.
 
+Failed units are reported for every kind that can fail (`KINDS`): services, mounts, sockets,
+timers and so on. Restarts are only counted for services. Timers that do not start their job
+have a detector of their own (timers.py).
+
 The `OnFailure=` hook reports a unit when it enters `failed`. It is missed while monaitoring
 is down, and nothing tells us when the unit is healthy again. A unit that systemd restarts
 goes through `failed` on every crash (and not at all with `RestartMode=direct`), so its
@@ -21,15 +25,17 @@ import sqlite3
 import stat
 import time
 from collections import deque
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from ..config import SystemdDetector as SystemdSettings
 from ..host import START_WITH_ROOT, in_image, without_root
-from ..models import Severity, Signal, SignalStatus, utcnow
+from ..models import OTHER_UNITS, Severity, Signal, SignalStatus, utcnow
+from ..mounts import MISSING_MARKER, NOT_BELOW, mount_unit
 from ..store import Store, is_storage_error
+from .unitwords import Words, clean_what, describe_all
 
 log = logging.getLogger(__name__)
 
@@ -102,9 +108,42 @@ def denied_advice() -> str:
 BUILTIN_IGNORED = ("monaitoring-report@*.service",)
 
 
+# The kinds of units that can fail. Devices, scopes, slices and targets are left out.
+KINDS = (".service", *OTHER_UNITS)
+# What no person set up or can repair: the kernel's own file systems (they fail in every
+# unprivileged container, and after a kernel update), and the audit socket in a container.
+_SYSTEM_MOUNTS = ("proc-", "sys-", "dev-", "run-")  # below /proc, /sys, /dev and /run
+_NOT_REPAIRABLE = ("proc-sys-fs-binfmt_misc.automount", "systemd-journald-audit.socket")
+# Mounts of containers and snaps: not counted as drives in "What is watched".
+_NOT_DRIVES = tuple(mount_unit(p).removesuffix(".mount") + "-" for p in NOT_BELOW)
+
+
 def is_ignored(unit: str, patterns: list[str]) -> bool:
-    """True for monaitoring's own report units and for units matching `ignore_units`."""
+    """True for units that are never reported and for units matching `ignore_units`."""
+    if unit in _NOT_REPAIRABLE or (unit.endswith(".mount") and unit.startswith(_SYSTEM_MOUNTS)):
+        return True
     return any(fnmatch.fnmatchcase(unit, p) for p in (*BUILTIN_IGNORED, *patterns))
+
+
+def unit_signal(
+    unit: str, message: str, words: Words | None, *, ts: datetime, baseline: bool = False
+) -> Signal:
+    """A unit in `failed`. `words` says it better than `message` for a unit that is not a
+    service (unitwords.py)."""
+    words = words or Words()
+    details = {"what_to_do": words.what_to_do, "more": words.what_to_do}
+    return Signal(
+        source="systemd",
+        subject=unit,
+        status=SignalStatus.FAILING,
+        message=words.message or message,
+        ts=ts,
+        # A mount that failed and the missing disk are one problem (engine.py).
+        cause_marker=MISSING_MARKER if unit.endswith(".mount") else f"unit:{unit}",
+        details=details if words.what_to_do else {},
+        retitle=bool(words.message),
+        baseline=baseline,
+    )
 
 
 UNIT_PROPERTIES: dict[str, tuple[str, ...]] = {
@@ -135,14 +174,32 @@ UNIT_PROPERTIES: dict[str, tuple[str, ...]] = {
         "Type",
         "ExecStart",
     ),
+    "org.freedesktop.systemd1.Mount": ("Where", "What", "Type", "Result"),
+    "org.freedesktop.systemd1.Automount": ("Where", "Result"),
+    "org.freedesktop.systemd1.Swap": ("What", "Result"),
+    "org.freedesktop.systemd1.Socket": ("Result",),
+    "org.freedesktop.systemd1.Path": ("Result",),
+    "org.freedesktop.systemd1.Timer": (
+        "Result",
+        "Unit",
+        "LastTriggerUSec",
+        "NextElapseUSecRealtime",
+    ),
 }
 
 
 def _plain(value: object) -> object:
     """D-Bus values to plain text-friendly Python (ExecStart is a list of structs)."""
     if isinstance(value, list):
-        if value and isinstance(value[0], list) and value[0] and isinstance(value[0][0], str):
-            return [" ".join(str(a) for a in v[1]) if len(v) > 1 else v[0] for v in value]
+        first = value[0] if value else None
+        # A struct is a tuple in newer versions of dbus-fast and a list in older ones.
+        if isinstance(first, list | tuple) and first and isinstance(first[0], str):
+            return [
+                " ".join(str(a) for a in v[1])  # ExecStart: (path, arguments, ...)
+                if len(v) > 1 and isinstance(v[1], list)
+                else v[0]  # TimersMonotonic, TimersCalendar: (name, ...)
+                for v in value
+            ]
         return [_plain(v) for v in value]
     return value
 
@@ -153,6 +210,8 @@ class UnitInfo:
     active_state: str
     sub_state: str
     n_restarts: int | None
+    path: str = ""  # its D-Bus object
+    load_state: str = "loaded"
 
 
 class UnitSource(Protocol):
@@ -160,8 +219,9 @@ class UnitSource(Protocol):
         """ActiveState of a unit, UNKNOWN if systemd could not be asked, or None if systemd
         answered with an error."""
 
-    async def list_services(self) -> list[UnitInfo]:
-        """Raises SystemdUnavailable if systemd could not be asked."""
+    async def list_units(self) -> list[UnitInfo]:
+        """Units of the `KINDS`, and the targets. Raises SystemdUnavailable if systemd could
+        not be asked."""
 
 
 def _runs_systemd() -> bool:
@@ -368,36 +428,62 @@ class DbusUnits:
         try:
             [path] = await self._call(self.PATH, self.MANAGER, "LoadUnit", "s", [unit])
             out: dict[str, object] = {}
+            kind = unit.rpartition(".")[2].capitalize()
             for interface, keys in UNIT_PROPERTIES.items():
+                if interface.rpartition(".")[2] not in ("Unit", kind):
+                    continue
                 try:
                     [props] = await self._call(
                         str(path), "org.freedesktop.DBus.Properties", "GetAll", "s", [interface]
                     )
                 except SystemdError:
-                    continue  # e.g. no Service interface on a .timer
+                    continue
                 for key in keys:
                     if key in props:  # type: ignore[operator]
                         out[key] = _plain(props[key].value)  # type: ignore[index]
+            if isinstance(what := out.get("What"), str):
+                out["What"] = clean_what(what)
             return out
         except (SystemdUnavailable, SystemdError):
             return None
 
-    async def list_services(self) -> list[UnitInfo]:
+    async def properties(
+        self, unit: str, wanted: Mapping[str, Sequence[str]], path: str = ""
+    ) -> dict[str, object]:
+        """The properties `wanted`, by interface ("Unit", "Timer"). Raises SystemdError for a
+        unit that is gone and SystemdUnavailable if systemd could not be asked."""
+        if not path:
+            [path] = await self._call(self.PATH, self.MANAGER, "LoadUnit", "s", [unit])  # type: ignore[assignment]
+        out: dict[str, object] = {}
+        for interface, keys in wanted.items():
+            [props] = await self._call(
+                str(path),
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                "s",
+                [f"org.freedesktop.systemd1.{interface}"],
+            )
+            for key in keys:
+                if key in props:  # type: ignore[operator]
+                    out[key] = _plain(props[key].value)  # type: ignore[index]
+        return out
+
+    async def list_units(self) -> list[UnitInfo]:
         [units] = await self._call(self.PATH, self.MANAGER, "ListUnits")
         out: list[UnitInfo] = []
         for u in units:  # type: ignore[attr-defined]
-            name, _desc, _load, active, sub, _following, path = u[:7]
-            if not name.endswith(".service"):
+            name, _desc, load, active, sub, _following, path = u[:7]
+            if not name.endswith((*KINDS, ".target")):
                 continue
             restarts: int | None = None
-            if active != "inactive":
+            if name.endswith(".service") and active != "inactive":
                 try:
                     restarts = int(
                         await self._get(path, "org.freedesktop.systemd1.Service", "NRestarts")  # type: ignore[call-overload]
                     )
                 except (SystemdError, TypeError, ValueError):
                     restarts = None  # SystemdUnavailable ends the scan: no half answers
-            out.append(UnitInfo(name, active, sub, restarts))
+            out.append(UnitInfo(name, active, sub, restarts, str(path), load))
         return out
 
 
@@ -450,8 +536,13 @@ class UnitScanDetector:
         store: Store,
         cfg: SystemdSettings,
         listed: Callable[[list[str]], None] | None = None,
+        redact: Callable[[str], str] = str,
     ) -> None:
-        self.listed = listed  # gets all unit names after every good poll (topology.py)
+        self.listed = listed  # gets all service names after every good poll (topology.py)
+        self.redact = redact
+        self.timers = 0  # of the last good scan, for "What is watched"
+        self.drives = 0
+        self._words: dict[str, Words | None] = {}  # of the other units that are failed
         self.source = source
         self.store = store
         self.cfg = cfg
@@ -509,17 +600,45 @@ class UnitScanDetector:
         if self._first_try is None:
             self._first_try = time.monotonic()
         try:
-            units = await self.source.list_services()  # a failed call is not the baseline
+            listed = await self.source.list_units()  # a failed call is not the baseline
+            vanished = await self._describe(listed)
         except SystemdUnavailable:
             self._missed = True
             self.looping = set()  # not known now, so a resolve by hand is allowed
             return []
+        units = [u for u in listed if u.name.endswith(".service")]
+        others = [
+            u
+            for u in listed
+            if u.name.endswith(OTHER_UNITS)
+            and u.name not in vanished
+            and u.load_state != "not-found"
+            and not self._ignored(u.name)
+        ]
+        self.timers = sum(u.name.endswith(".timer") for u in others)
+        self.drives = sum(
+            u.name.endswith(".mount") and not u.name.startswith(_NOT_DRIVES) for u in others
+        )
         if self.listed is not None:
             self.listed([u.name for u in units])
         # After a long blind start "already failed when monaitoring started" may not be true.
         baseline = self._first_scan and time.monotonic() - self._first_try < BLIND_AFTER_S
         self._first_scan = False
         missed, self._missed = self._missed, False
+        for unit in listed:
+            if not unit.name.endswith(OTHER_UNITS) or unit.name in vanished:
+                continue
+            if unit.active_state != "failed" or unit.name in self.reporting:
+                continue
+            words = self._words.get(unit.name, Words())
+            if self._ignored(unit.name) or words is None:
+                continue
+            message = (
+                "unit was already failed when monaitoring started"
+                if baseline
+                else "unit entered failed state"
+            )
+            signals.append(unit_signal(unit.name, message, words, ts=now, baseline=baseline))
         for unit in units:
             if self._ignored(unit.name):
                 continue
@@ -528,19 +647,12 @@ class UnitScanDetector:
             # Not the short step before an automatic restart; a reported unit says it itself.
             failed &= not unit.sub_state.endswith("-before-auto-restart")
             if failed and unit.name not in self.reporting:
-                signals.append(
-                    Signal(
-                        source="systemd",
-                        subject=unit.name,
-                        status=SignalStatus.FAILING,
-                        message="unit was already failed when monaitoring started"
-                        if baseline
-                        else "unit entered failed state",
-                        ts=now,
-                        cause_marker=f"unit:{unit.name}",
-                        baseline=baseline,
-                    )
+                message = (
+                    "unit was already failed when monaitoring started"
+                    if baseline
+                    else "unit entered failed state"
                 )
+                signals.append(unit_signal(unit.name, message, None, ts=now, baseline=baseline))
             old = self._history.get(unit.name)
             if missed and old and unit.n_restarts is not None and unit.n_restarts > old[-1][1]:
                 self._hold_ok[unit.name] = now + window
@@ -586,6 +698,22 @@ class UnitScanDetector:
                     )
                 )
         return signals
+
+    async def _describe(self, listed: list[UnitInfo]) -> set[str]:
+        """Ask what each newly failed unit that is not a service is. Returns the units that
+        disappeared while we asked."""
+        failed = {
+            u.name: u.path
+            for u in listed
+            if u.name.endswith(OTHER_UNITS)
+            and u.active_state == "failed"
+            and not self._ignored(u.name)
+        }
+        self._words = {name: w for name, w in self._words.items() if name in failed}
+        new = [(name, path) for name, path in failed.items() if name not in self._words]
+        found, slow = await describe_all(self.source, new, self.redact)
+        self._words.update(found)  # what took too long is asked again at the next scan
+        return {name for name, _ in new} - found.keys() - slow
 
     def _is_looping(self, unit: UnitInfo, now: datetime, window: timedelta) -> bool:
         """A single restart is normal. It takes several restarts inside the window."""

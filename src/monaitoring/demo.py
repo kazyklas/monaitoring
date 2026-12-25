@@ -753,6 +753,7 @@ class DemoMonitor(Monitor):
         self.detectors = []
         self.units = None
         self.unit_scan = None
+        self.timers = None
         self.unit_reports = None
         self.nixos = None
         self.drives = None
@@ -823,7 +824,7 @@ class DemoMonitor(Monitor):
 
     def coverage(self, names: bool = True) -> Coverage:
         watched = {
-            "services": "46 services",
+            "services": "46 services, 5 timers, 3 drives and shares",
             "log": "errors and known problems",
             "containers": f"{len(IMAGES)} containers",
             "images": f"{len(IMAGES)} images, newer ones looked for",

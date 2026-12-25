@@ -22,6 +22,7 @@ from .host import Vitals
 from .jobs import JobOutput
 from .logsources import is_covered
 from .models import (
+    OTHER_UNITS,
     DiagnosisRecord,
     Incident,
     IncidentState,
@@ -44,6 +45,7 @@ KINDS = {
     "dns": "dns",
     "systemd": "unit",
     "systemd-restart": "unit",
+    "systemd-timer": "unit",
 }
 # Sources that use the severity `info` for what is worth a look, but no failure.
 ONLY_SHOWN = ("journal:", "crashes:", "heat:")
@@ -342,6 +344,10 @@ def services(
             continue
         seen.add(key)
         status, inc_id = status_for(key, True)
+        # A mount, timer or socket is no service: in the grid only while it has an incident.
+        if inc_id is None and not quiet_logs and _kind(key) == "unit":
+            if subject.endswith(OTHER_UNITS):
+                continue
         out.append(
             ServiceSummary(
                 name=subject, key=key, kind=_kind(key), status=status, open_incident=inc_id
