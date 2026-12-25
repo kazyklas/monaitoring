@@ -19,7 +19,7 @@ import logging
 import math
 import secrets
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -820,6 +820,9 @@ class DemoMonitor(Monitor):
 
     def host_name(self) -> str:
         return HOST
+
+    def dns_looks(self) -> Mapping[str, tuple[datetime, bool]]:
+        return {name: (self.now(), True) for name in self.config.detectors.dns.names}
 
     def pressure_available(self) -> bool:
         return True

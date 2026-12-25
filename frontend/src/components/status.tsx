@@ -18,10 +18,13 @@ const STATUS: Record<
 export function StatusMark({
   status,
   showLabel = true,
+  label,
   className,
 }: {
   status: ServiceStatus;
   showLabel?: boolean;
+  /** Instead of the usual word for the status. */
+  label?: string;
   className?: string;
 }) {
   const s = STATUS[status];
@@ -30,9 +33,9 @@ export function StatusMark({
     <span className={cn("status-mark inline-flex shrink-0 items-center gap-1 whitespace-nowrap", s.color, className)}>
       <Icon className="size-3.5 shrink-0" aria-hidden />
       {showLabel ? (
-        <span className="text-xs font-medium">{s.label}</span>
+        <span className="text-xs font-medium">{label ?? s.label}</span>
       ) : (
-        <span className="sr-only">{s.label}</span>
+        <span className="sr-only">{label ?? s.label}</span>
       )}
     </span>
   );

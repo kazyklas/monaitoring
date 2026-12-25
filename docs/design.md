@@ -342,7 +342,7 @@ The dashboard answers one question at a glance: is anything wrong right now, and
 + GRAPHICS
 + temperature · load · memory · power · fan
 
-The banner carries the answer; the service grid and host panel confirm everything else is fine. On a phone the same parts stack: banner, open incidents, then the grid.
+The banner carries the answer; the service grid and host panel confirm the rest. The grid does not list everything that is watched: the line about what is watched counts that. On a phone the same parts stack: banner, open incidents, then the grid.
 
 Service links come from the same reverse-proxy routes as the probes: each route keeps its public URL (scheme as the proxy serves it, host, path prefix) next to the upstream it probes. A link belongs to the probes of that upstream and, by exact case-insensitive name (a unit's `.service` left off), to the unit and the container of the same name; there is no fuzzy matching, since a wrong link is worse than none. `link:` on a probe and the `links:` map in the config replace discovered links for a name. Only http(s) URLs are shown, without user names or passwords.
 
@@ -350,7 +350,7 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 
 | Page | Shows | Actions |
 | --- | --- | --- |
-| Overview | Status banner (all good / N open incidents, `info` not counted); one line each for log sources with known errors and for the learning time; a grid of every service with status dot, response time, 24 h uptime bar and an open button when the service has a link; open incidents with their one-line cause; host vitals (CPU, RAM, disk, the hottest temperature of each group, with all sensors and fans on click), each with a line of the last 24 h and a larger chart on click (24 h, 7 d, 30 d, with marks where problems began); a box for each graphics card (temperature, load, memory, power, fan, slowing down or asleep); last NixOS switch; certificate expiry; a needed restart and the end of support, when there is something to say; one line with how many areas are watched | Click any tile or incident; open a service's own page in a new tab |
+| Overview | Status banner (all good / N open incidents, `info` not counted); one line each for log sources with known errors and for the learning time; a grid of tiles with status dot, response time, 24 h uptime bar and an open button when the service has a link: every checked website and DNS name, and anything else only while it has an open problem (a green tile must have been checked a few minutes ago); open incidents with their one-line cause; host vitals (CPU, RAM, disk, the hottest temperature of each group, with all sensors and fans on click), each with a line of the last 24 h and a larger chart on click (24 h, 7 d, 30 d, with marks where problems began); a box for each graphics card (temperature, load, memory, power, fan, slowing down or asleep); last NixOS switch; certificate expiry; a needed restart and the end of support, when there is something to say; one line with how many areas are watched | Click any tile or incident; open a service's own page in a new tab |
 | Incidents | Open and past incidents, newest first; filters by service, severity, state, date | Bulk resolve, mute |
 | Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); a card with the values of the host around the start; timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
 | Service | Its links (where to open it), 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
@@ -426,7 +426,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `GET /api/session`, `POST`, `DELETE` | Whether reading needs a login; log in and out |
 | `GET /api/overview` | Banner, service grid, open incidents, vitals |
 | `GET /api/host/history?key=&hours=&until=&points=` | The history of the host's values: at most 300 points a key, average and highest |
-| `GET /api/services`, `GET /api/services/{name}` | Services with health and history |
+| `GET /api/services`, `GET /api/services/{name}` | The tiles; one thing with a page, with health and history |
 | `GET /api/incidents?state=&service=&since=` | Incident list |
 | `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence |
 | `POST /api/incidents/{id}/investigate` | Run tier 2 now |

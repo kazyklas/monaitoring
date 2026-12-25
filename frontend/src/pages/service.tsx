@@ -49,7 +49,10 @@ export function ServicePage() {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">{s.name}</h1>
-        <StatusMark status={s.status} />
+        <StatusMark
+          status={s.status}
+          label={s.status === "ok" && !s.own_check ? "No open problem" : undefined}
+        />
         <span className="text-xs text-fg-2">
           {s.kind} · <span className="num">{s.key}</span>
         </span>

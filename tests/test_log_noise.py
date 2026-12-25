@@ -930,7 +930,7 @@ def test_a_unit_with_known_errors_is_not_down_but_a_failing_info_probe_is() -> N
     [shop] = dashboard.services(store, now, [("shop", "http://192.0.2.1/")], [])
     assert (shop.name, shop.status) == ("shop", "down")
     # The page of a log source can still be opened.
-    every = dashboard.services(store, now, [], [], quiet_logs=True)
+    every = dashboard.services(store, now, [], [], pages=True)
     assert {s.name: s.status for s in every} == {"shop": "down", "web.service": "ok"}
 
 
