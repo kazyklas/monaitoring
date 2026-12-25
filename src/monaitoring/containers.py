@@ -27,6 +27,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from .clients import new_client
+from .journaloutput import clean
 
 log = logging.getLogger(__name__)
 
@@ -542,7 +543,7 @@ class ContainerClient:
             tail=str(max(1, min(tail, 500 if since is None else 2000))),
             **window,
         )
-        return demux(resp.content).splitlines()
+        return [clean(line) for line in demux(resp.content).splitlines()]
 
 
 def demux(raw: bytes) -> str:

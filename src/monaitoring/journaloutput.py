@@ -15,6 +15,8 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass, field
 
+from .models import DIRECTION
+
 log = logging.getLogger(__name__)
 
 # journald itself allows 48 KiB for a line of standard output.
@@ -38,11 +40,12 @@ _FIELD = re.compile(
 )
 # Colours and other terminal sequences, then whatever control characters are left.
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_CONTROL = re.compile(rf"[\x00-\x08\x0b-\x1f\x7f-\x9f{DIRECTION}]")
 
 
 def clean(text: str) -> str:
-    """Without terminal colours and control characters. Tabs and newlines stay."""
+    """Without terminal colours, control characters and those that turn the reading direction.
+    Tabs and newlines stay."""
     if text.isprintable():
         return text
     return _CONTROL.sub("", _ESCAPES.sub("", text))

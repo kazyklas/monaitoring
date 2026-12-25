@@ -221,6 +221,11 @@ _NUM = re.compile(r"\b\d+\b")
 _WS = re.compile(r"\s+")
 # C0 and C1 control characters (line breaks, tabs, bell, ...): never part of a title.
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+# Invisible characters that turn the reading direction of what follows. A program that logs one
+# could make "report from xml.exe" read as "report from exe.lmx" in a title or in a message.
+# Text in Arabic or Hebrew does not need them.
+DIRECTION = "\u202a-\u202e\u2066-\u2069"
+_DIRECTION = re.compile(f"[{DIRECTION}]")
 
 
 # What a message says about a log line that was written before this start of monaitoring.
@@ -266,11 +271,12 @@ def normalise_message(message: str) -> str:
 
 def one_line(text: str, limit: int) -> str:
     """`text` as one clean line: control characters and runs of white space become one
-    space, the ends are stripped, and the result is cut with "…" at `limit` characters.
+    space, characters that turn the reading direction are left out, the ends are stripped,
+    and the result is cut with "…" at `limit` characters.
     Incident titles are made from messages that may carry line breaks (an app reports a
     trace), but no channel accepts a title with one: email headers (smtplib) refuse it
     outright, and chat channels cut it mid-markup."""
-    text = _WS.sub(" ", _CONTROL.sub(" ", text)).strip()
+    text = _WS.sub(" ", _CONTROL.sub(" ", _DIRECTION.sub("", text))).strip()
     if limit < 1:
         return ""
     if len(text) <= limit:

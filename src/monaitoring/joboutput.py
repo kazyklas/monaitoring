@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 
+from .models import DIRECTION
+
 MAX_OUTPUT_BYTES = 10_000  # of one run
 MAX_OUTPUT_LINES = 50  # what `monaitoring job` sends
 # Read before the redaction and the cut: a secret that the start of this window splits is
@@ -16,7 +18,7 @@ MAX_OUTPUT_LINES = 50  # what `monaitoring job` sends
 WINDOW_BYTES = 64 * 1024
 
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_CONTROL = re.compile(rf"[\x00-\x08\x0b-\x1f\x7f-\x9f{DIRECTION}]")
 _KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 
 
