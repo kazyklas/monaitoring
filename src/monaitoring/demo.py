@@ -47,7 +47,7 @@ from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
 from .host import Vitals
-from .images import Images, build_rows
+from .images import Images, build_rows, parse_version
 from .jobs import Jobs
 from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
@@ -1362,6 +1362,7 @@ class DemoMonitor(Monitor):
                 None,
                 newer=special if special[:1].isdigit() else None,
                 newer_major="18" if tag == "17" else None,
+                tags_error="" if parse_version(tag) else None,
             )
         images = Images(
             self.config.images,

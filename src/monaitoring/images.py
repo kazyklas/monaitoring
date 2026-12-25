@@ -9,7 +9,8 @@ Two answers per image tag, from two places:
 
 Also opt-in with the registry check: for a version tag (`postgres:16.4`, `v1.65.1-noble`),
 the repository's tag list says whether a newer version exists, in the same major or a new
-one. A version tag never moves, so the digest check alone calls it up to date forever.
+one. A version tag never moves, so the digest check alone calls it up to date forever. A
+tag whose version cannot be read is reported as such, so that it never looks up to date.
 
 The remote digest may be a multi-arch index or a single-platform manifest, depending on
 the registry; Docker and Podman both keep the index digest of an image pulled by tag
@@ -70,7 +71,11 @@ ERROR_RETRY_S = 3600  # a failed check is retried sooner than a good one is repe
 CHECK_KEEP = timedelta(days=30)
 NO_SOCKET = "no usable container socket (detectors.containers.sockets)"
 TAGS_PAGE_SIZE = 1000
-MAX_TAG_PAGES = 20  # 20,000 tags: more than any public image has
+MAX_TAG_PAGES = 60  # 60,000 tags; a longer list is read that far and said to be cut off
+# Kept in `tags_error`, where "" says that the list was read to its end.
+TAGS_CUT_OFF = (
+    "the tag list is too long to read to its end; look on the registry's page for newer versions"
+)
 
 _COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 _REPO_RE = re.compile(rf"^{_COMPONENT}(?:/{_COMPONENT})*$")
@@ -80,7 +85,30 @@ _DIGEST_RE = re.compile(r"^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[0-9a-f]{32,}$")
 _IMAGE_ID_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{12,64}$")
 _AUTH_PARAM_RE = re.compile(r'(\w+)="([^"]*)"')
 _NEXT_LINK_RE = re.compile(r'<([^>]+)>\s*;\s*rel="?next"?')
-_VERSION_RE = re.compile(r"^(v?)(\d{1,9}(?:\.\d{1,9}){0,3})((?:[-_+.][A-Za-z0-9._+-]*)?)$")
+# Up to two words in front of the number, each with a separator (`release-`, `arm64v8-`,
+# `RELEASE.`, linuxserver.io's `amd64-version-`). A word with digits needs `-` or `_` after
+# it: in `php8.2` the dot is part of a number. `v2-` is version 2, not a word.
+_WORD = r"(?:[A-Za-z]+(?=[-_.])|(?!v\d)[A-Za-z][A-Za-z0-9]*(?=[-_]))[-_.]"
+_PREFIX = rf"(?P<words>(?:{_WORD}){{0,2}})"
+_VERSION_RE = re.compile(
+    rf"(?P<prefix>{_PREFIX}v?)(?P<numbers>\d{{1,9}}(?:\.\d{{1,9}}){{0,3}})"
+    # Never a number that goes on: in `10.9.11ubu2404` the 11 belongs to the version.
+    r"(?P<suffix>(?:(?!\.\d)[A-Za-z_+.-][A-Za-z0-9._+-]*)?)"
+)
+# 2025-01-20, 20250120, and MinIO's 2025-01-20T14-49-07Z. `20250120.1` is a version.
+_DATE_RE = re.compile(
+    rf"(?P<prefix>{_PREFIX}v?)"
+    r"(?P<year>20\d\d)(?P<dash>-?)(?P<month>\d\d)(?P=dash)(?P<day>\d\d)"
+    r"(?:T(?P<hour>\d\d)-(?P<minute>\d\d)-(?P<second>\d\d)Z)?"
+    r"(?P<suffix>(?:(?!\.\d)[-_+.][A-Za-z0-9._+-]*)?)"
+)
+_NOT_VERSION_WORDS = frozenset({"sha", "commit", "git", "pr", "mr", "pull", "branch"})
+# The numbers of a suffix that may differ from release to release. Not the 16 of `-pg16`:
+# a PostgreSQL does not open the data of another major version, so that is no update.
+_FREE_NUMBER_RE = re.compile(r"(?<!\d)(?<![-_.+]pg)\d+")
+# A whole part of the suffix, between two separators, with at least one digit.
+_COMMIT_RE = re.compile(r"(?<=[-_.+])g?(?=[a-f]*\d)[0-9a-f]{7,40}(?![^-_.+])")
+_BETA_RE = re.compile(r"[ab]\d+(?![A-Za-z0-9])")
 _PRERELEASE_RE = re.compile(
     r"(?:^|[-_.+])(?:rc|alpha|beta|dev|pre|preview|snapshot|nightly|canary|test|edge|next|"
     r"unstable|experimental)\d*(?:$|[-_.+])",
@@ -263,12 +291,13 @@ async def list_tags(
     ref: Ref,
     timeout_s: float = REGISTRY_TIMEOUT_S,
     session: _Registry | None = None,
-) -> list[str]:
-    """Every tag of `ref`'s repository, following the registry's `Link: rel="next"` pages
-    (on the same host only)."""
+) -> tuple[list[str], bool]:
+    """The tags of `ref`'s repository, following the registry's `Link: rel="next"` pages
+    (on the same host only), and whether the list was cut off before its end."""
     reg = session or _Registry(http, ref, timeout_s)
     url = f"https://{ref.api_host}/v2/{ref.repository}/tags/list?n={TAGS_PAGE_SIZE}"
     tags: list[str] = []
+    cut_off = False
     try:
         for _ in range(MAX_TAG_PAGES):
             resp = await reg.request("GET", url, {"Accept": "application/json"})
@@ -276,7 +305,10 @@ async def list_tags(
             data = resp.json()
             page = data.get("tags") if isinstance(data, dict) else None
             tags += [t for t in page or [] if isinstance(t, str)]
-            next_url = _next_page(resp.headers.get("link", ""), url, ref.api_host)
+            link = resp.headers.get("link", "")
+            next_url = _next_page(link, url, ref.api_host)
+            # There is a next page that is not read: not followed, or one too many.
+            cut_off = _NEXT_LINK_RE.search(link) is not None
             if next_url is None:
                 break
             url = next_url
@@ -288,7 +320,10 @@ async def list_tags(
         ) from None
     except ValueError:
         raise RegistryError("the registry sent an invalid tag list") from None
-    return tags
+    return tags, cut_off
+
+
+TagList = tuple[list[str], bool] | RegistryError  # (names, cut off) or why there are none
 
 
 def _next_page(link: str, current: str, host: str) -> str | None:
@@ -319,59 +354,135 @@ def _raise_for(resp: httpx.Response, missing: str) -> None:
 @dataclass(frozen=True)
 class Version:
     """A version tag split up: `v1.65.1-noble` is prefix `v`, numbers (1, 65, 1), variant
-    `-noble`. Only tags of the same kind (prefix, precision, variant) are compared, so
-    `16-alpine` is never "updated" to `16.6-bookworm`, nor `3.12-slim` to `3.13.1-slim`."""
+    `-noble`. Only tags of the same kind (prefix, precision, variant, form of date) are
+    compared, so `16-alpine` is never "updated" to `16.6-bookworm`, nor `3.12-slim` to
+    `3.13.1-slim`."""
 
-    prefix: str
+    prefix: str  # what stands before the number: `v`, `release-`, `version-v`
     numbers: tuple[int, ...]
-    variant: str  # the suffix with its digits masked: -alpine3.20 and -alpine3.21 match
+    variant: str  # the suffix with digits and commits masked: -alpine3.20, -alpine3.21 match
     suffix_numbers: tuple[int, ...]  # those digits, so the newest of equal versions wins
+    date: str = ""  # the form of a date (then `numbers` is that one date), or ""
 
     @property
-    def kind(self) -> tuple[str, int, str]:
-        return (self.prefix, len(self.numbers), self.variant)
+    def style(self) -> tuple[str, str, str]:
+        return (self.prefix, self.variant, self.date)
+
+    @property
+    def kind(self) -> tuple[int, tuple[str, str, str]]:
+        return (len(self.numbers), self.style)
+
+    @property
+    def rank(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
+        return (self.numbers, self.suffix_numbers)
+
+
+def _suffix(suffix: str) -> tuple[str, tuple[int, ...]]:
+    """(the suffix as a pattern, its numbers). A commit is different in every release, so
+    it becomes one mark (`@`, which no tag holds). One of digits only may be a date: it
+    still counts, but after the other numbers."""
+    last: list[int] = []
+
+    def mark(match: re.Match[str]) -> str:
+        if match[0].isdigit():
+            last.append(int(match[0]))
+        return "@"
+
+    masked = _COMMIT_RE.sub(mark, suffix)
+    numbers = [int(n) for n in re.findall(r"\d+", masked)]
+    return _FREE_NUMBER_RE.sub("#", masked.lower()), (*numbers, *last)
+
+
+def _date(match: re.Match[str]) -> tuple[int, str] | None:
+    """(the date as one number, its form), None when there is no such day or time."""
+    clock = match["hour"] is not None
+    parts = [match[n] for n in ("year", "month", "day")]
+    if clock:
+        parts += [match[n] for n in ("hour", "minute", "second")]
+    try:
+        datetime(*(int(p) for p in parts))  # type: ignore[arg-type]
+    except ValueError:
+        return None
+    return int("".join(parts)), ("-" if match["dash"] else "8") + ("T" if clock else "")
 
 
 def parse_version(tag: str) -> Version | None:
     """None for tags that are no version (`latest`, `stable`, a commit hash) and for
     pre-releases (`rc1`, `beta`, `dev`, ...)."""
-    match = _VERSION_RE.fullmatch(tag)
+    if not _TAG_RE.fullmatch(tag):  # also bounds the work for a name from a registry
+        return None
+    date = None
+    match = _DATE_RE.fullmatch(tag)
+    if match is not None:
+        date = _date(match)
+    if date is None:
+        match = _VERSION_RE.fullmatch(tag)
     if match is None:
         return None
-    prefix, numbers, suffix = match.groups()
-    if _PRERELEASE_RE.search(suffix):
+    words, suffix = match["words"], match["suffix"]
+    # The words count like the suffix: `nightly-4.0.1` is a pre-release.
+    pre_release = _PRERELEASE_RE.search(suffix) or _PRERELEASE_RE.search(words)
+    if pre_release or _NOT_VERSION_WORDS.intersection(re.split(r"[-_.]", words.lower())):
         return None
-    return Version(
-        prefix,
-        tuple(int(n) for n in numbers.split(".")),
-        re.sub(r"\d+", "#", suffix.lower()),
-        tuple(int(n) for n in re.findall(r"\d+", suffix)),
-    )
+    variant, suffix_numbers = _suffix(suffix)
+    if date is not None:
+        return Version(match["prefix"], (date[0],), variant, suffix_numbers, date[1])
+    numbers = tuple(int(n) for n in match["numbers"].split("."))
+    # Letters right behind the number: `10.9.11ubu2404`, but not the commit `3f2a9c1` and
+    # not the pre-release `2026.12.0b5`.
+    if suffix[:1].isalpha() and (len(numbers) == 1 or _BETA_RE.match(suffix)):
+        return None
+    # `2025-04` or `2025-13-45`: a year and something that is no day. As a version it
+    # would be 2025 for ever, and look like the newest one.
+    if len(numbers) == 1 and 2000 <= numbers[0] <= 2099 and re.match(r"-\d", suffix):
+        return None
+    return Version(match["prefix"], numbers, variant, suffix_numbers)
 
 
 def newer_versions(tag: str, tags: Iterable[str]) -> tuple[str | None, str | None]:
     """(the newest version in the same major, the newest in a higher major), each None
-    when there is none. `tag` itself must be a version."""
+    when there is none. `tag` itself must be a version. A later date is never a new
+    major."""
     current = parse_version(tag)
     if current is None:
         return None, None
     same: tuple[Version, str] | None = None
     major: tuple[Version, str] | None = None
+    # Higher majors with fewer parts, by the number of parts: Jellyfin went from 10.11.11 to
+    # 12.0. They count when the list has a name of that length for the version in use too
+    # (10.11), else they are another numbering.
+    shorter: dict[int, tuple[Version, str]] = {}
+    related: set[int] = set()
     width = len(str(current.numbers[0]))
     for candidate_tag in tags:
         cand = parse_version(candidate_tag)
-        if cand is None or cand.kind != current.kind or cand.numbers <= current.numbers:
+        # A date written as a plain number that is no date (20241301) is no new major of
+        # `16` either: it is another numbering.
+        if cand is None or len(str(cand.numbers[0])) > width + 1:
             continue
-        # A date tag (20240601) is no new major of `16`: it is another numbering.
-        if len(str(cand.numbers[0])) > width + 1:
+        parts = len(cand.numbers)
+        if cand.kind != current.kind:
+            if parts < len(current.numbers) and cand.style == current.style:
+                if cand.numbers == current.numbers[:parts]:
+                    related.add(parts)
+                elif cand.numbers[0] > current.numbers[0]:
+                    shorter[parts] = _later(shorter.get(parts), cand, candidate_tag)
+        elif cand.numbers <= current.numbers:
             continue
-        rank = (cand.numbers, cand.suffix_numbers)
-        if cand.numbers[0] == current.numbers[0]:
-            if same is None or rank > (same[0].numbers, same[0].suffix_numbers):
-                same = (cand, candidate_tag)
-        elif major is None or rank > (major[0].numbers, major[0].suffix_numbers):
-            major = (cand, candidate_tag)
+        elif current.date or cand.numbers[0] == current.numbers[0]:
+            same = _later(same, cand, candidate_tag)
+        else:
+            major = _later(major, cand, candidate_tag)
+    for parts in sorted(related & shorter.keys(), reverse=True):
+        if major is None or shorter[parts][0].numbers[0] > major[0].numbers[0]:
+            major = shorter[parts]
     return (same[1] if same else None), (major[1] if major else None)
+
+
+def _later(best: tuple[Version, str] | None, cand: Version, name: str) -> tuple[Version, str]:
+    if best is None or cand.rank > best[0].rank:
+        return cand, name
+    return best
 
 
 # -- the local picture -----------------------------------------------------------------
@@ -469,6 +580,10 @@ class ImageRow(BaseModel):
     checked_at: datetime | None
     newer: str | None  # the newest version tag in the same major (version tags only)
     newer_major: str | None  # the newest in a higher major (with images.majors)
+    # Whether the tag names a version; None when that was not asked, or for a version tag
+    # whose tag list was never asked for.
+    versioned: bool | None
+    versions_error: str | None  # why the tag list was not read, or not to its end
 
 
 class ImagesReport(BaseModel):
@@ -492,11 +607,12 @@ class Check:
     error: str | None
     newer: str | None = None
     newer_major: str | None = None
-    tags_error: str | None = None
+    tags_error: str | None = None  # None: never asked; "": read to its end
 
     @property
     def failed(self) -> bool:
-        return bool(self.error or self.tags_error)
+        """Worth another try soon. A list that is too long stays too long."""
+        return bool(self.error or (self.tags_error and self.tags_error != TAGS_CUT_OFF))
 
 
 def status_of(
@@ -634,7 +750,15 @@ class Images:
             assert ref is not None and ref.tag_key is not None
             key = ref.tag_key
             check = self.checks.get(key)
-            if check is not None:
+            # A check stored by an earlier version may not have known this tag as a
+            # version: ask now instead of after the interval.
+            never_listed = (
+                check is not None
+                and check.tags_error is None
+                and ref.tag is not None
+                and parse_version(ref.tag) is not None
+            )
+            if check is not None and not never_listed:
                 wait = self.cfg.check_interval_s
                 if check.failed:
                     wait = min(wait, ERROR_RETRY_S)
@@ -650,7 +774,7 @@ class Images:
         self, now: datetime, limit: int = MAX_CHECKS_PER_PASS, pause_s: float = CHECK_PAUSE_S
     ) -> int:
         refs = self.due(now)[:limit]
-        tag_lists: dict[str, list[str] | RegistryError] = {}  # one listing per repository
+        tag_lists: dict[str, TagList] = {}  # one listing per repository
         for i, ref in enumerate(refs):
             if i:
                 await asyncio.sleep(pause_s)
@@ -668,7 +792,7 @@ class Images:
             self.checks[key] = check
         return len(refs)
 
-    async def _check(self, ref: Ref, tag_lists: dict[str, list[str] | RegistryError]) -> Check:
+    async def _check(self, ref: Ref, tag_lists: dict[str, TagList]) -> Check:
         assert ref.tag is not None
         session = _Registry(self.http, ref, REGISTRY_TIMEOUT_S)
         digest: str | None = None
@@ -691,7 +815,10 @@ class Images:
             if isinstance(tags, RegistryError):
                 tags_error = str(tags)
             else:
-                newer, newer_major = newer_versions(ref.tag, tags)
+                names, cut_off = tags
+                tags_error = TAGS_CUT_OFF if cut_off else ""
+                # A list of many thousand names takes a while: not on the event loop.
+                newer, newer_major = await asyncio.to_thread(newer_versions, ref.tag, names)
         return Check(utcnow(), digest, error, newer, newer_major, tags_error)
 
     async def run_forever(self) -> None:
@@ -731,8 +858,15 @@ class Images:
             newer_major = check.newer_major if on and check and majors else None
             newer_count += newer is not None
             major_count += newer_major is not None
-            if on and check and check.tags_error and status != "unknown":
-                detail = f"versions: {check.tags_error}"
+            versioned = versions_error = None
+            if on and check and row.ref and row.ref.tag:
+                if parse_version(row.ref.tag) is None:
+                    versioned = False
+                elif check.tags_error is not None:
+                    versioned = True
+                    versions_error = check.tags_error or None
+                    if versions_error and versions_error != TAGS_CUT_OFF:
+                        versions_error += "; tried again in about an hour"
             rows.append(
                 ImageRow(
                     reference=row.reference,
@@ -749,6 +883,8 @@ class Images:
                     checked_at=check.at if on and check else None,
                     newer=newer,
                     newer_major=newer_major,
+                    versioned=versioned,
+                    versions_error=versions_error,
                 )
             )
         return ImagesReport(

@@ -478,11 +478,26 @@ async def test_api_and_metrics_show_the_images(tmp_path: Path) -> None:
 def test_version_tags_are_parsed_and_prereleases_and_names_are_not() -> None:
     v = parse_version("v1.65.1-noble")
     assert v is not None and v.prefix == "v" and v.numbers == (1, 65, 1)
-    assert v.kind == ("v", 3, "-noble")
+    assert v.kind == (3, ("v", "-noble", ""))
     alpine = parse_version("16-alpine3.20")
     assert alpine is not None and alpine.variant == "-alpine#.#"
     assert alpine.suffix_numbers == (3, 20)
-    for tag in ["latest", "stable", "alpine", "3f2a9c1", "17-rc1", "2.0.0-beta.2", "1.2-dev"]:
+    no_versions = ["latest", "stable", "alpine", "3f2a9c1", "17-rc1", "2.0.0-beta.2", "1.2-dev"]
+    # A word that names a commit or a branch, a pre-release channel, an impossible date, a
+    # year and month (the month would not count), and names that are no valid tag.
+    no_versions += [
+        "sha-1234567",
+        "pr-123",
+        "nightly",
+        "nightly-4.0.1",
+        "2025-13-45",
+        "2025-04",
+        "php8.2-1.0",
+        "arm64v8-preview-3.0.5.1143",
+    ]
+    no_versions += ["1.2+3", "1.2-" + "x" * 130]
+    no_versions += ["2026.12.0b5", "1.2.3.4.5"]  # a beta; five parts are not compared rightly
+    for tag in no_versions:
         assert parse_version(tag) is None, tag
 
 
@@ -537,6 +552,71 @@ POSTGRES = [
             ["16-alpine3.20", "16-alpine3.21", "17-alpine3.20", "17-alpine3.21"],
             (None, "17-alpine3.21"),
         ),
+        (  # Plex (linuxserver.io): the commit differs from release to release
+            "1.41.3.9314-a0bfb8370-ls250",
+            [
+                "1.41.4.9463-630c9f557-ls258",
+                "version-1.41.5.9522-a96edc606",
+                "amd64-1.41.5.9522-a96edc606-ls260",
+                "latest",
+            ],
+            ("1.41.4.9463-630c9f557-ls258", None),
+        ),
+        (
+            "version-v2.1.0",
+            ["version-v2.2.0", "version-2.3.0", "v2.4.0", "amd64-version-v2.5.0"],
+            ("version-v2.2.0", None),
+        ),
+        (  # an architecture is a word with digits
+            "arm64v8-1.41.3",
+            ["arm64v8-1.41.4", "amd64-1.41.5", "1.41.6"],
+            ("arm64v8-1.41.4", None),
+        ),
+        (  # two words, as linuxserver.io writes most of its names
+            "amd64-version-4.0.17.2952",
+            ["amd64-version-4.0.20.3014", "version-4.0.21.1", "arm64v8-version-4.0.22.1"],
+            ("amd64-version-4.0.20.3014", None),
+        ),
+        ("release-2.5.0", ["release-2.6.0", "Release-2.7.0", "2.8.0"], ("release-2.6.0", None)),
+        ("alpine-3.20", ["alpine-3.21", "3.22"], ("alpine-3.21", None)),
+        (  # MinIO: a later date is never a new major
+            "RELEASE.2025-01-20T14-49-07Z",
+            [
+                "RELEASE.2025-04-22T22-12-26Z",
+                "RELEASE.2025-04-22T22-12-26Z-cpuv1",
+                "RELEASE.2026-01-02T00-00-00Z",
+                "RELEASE.2027-01-02T99-00-00Z",
+            ],
+            ("RELEASE.2026-01-02T00-00-00Z", None),
+        ),
+        (
+            "2025-01-20",
+            ["2025-04-22", "2026-02-01", "2027-02-30", "20270101", "2028"],
+            ("2026-02-01", None),
+        ),
+        (  # a commit of digits only is a commit too, and must not outrank a later build
+            "1.0.0-a0bfb8370-ls1",
+            ["1.1.0-123456789-ls2", "1.1.0-630c9f557-ls3"],
+            ("1.1.0-630c9f557-ls3", None),
+        ),
+        ("v1.2.3-5-g1a2b3c4", ["v1.2.4-2-g9f8e7d6"], ("v1.2.4-2-g9f8e7d6", None)),  # git describe
+        ("16.4-20240101", ["16.5-20240601", "16.5-20240701"], ("16.5-20240701", None)),
+        (  # Jellyfin (linuxserver.io): letters right behind the number
+            "10.9.11ubu2404-ls30",
+            ["10.9.12ubu2404-ls31", "10.11.11ubu2604-ls47", "10.11.12"],
+            ("10.11.11ubu2604-ls47", None),
+        ),
+        (  # a major that only has shorter names: 10.11 shows that they belong together
+            "10.11.10",
+            ["10.11", "10.11.11", "12.0", "12.4", "12.5-rc1"],
+            ("10.11.11", "12.4"),
+        ),
+        ("4.0.11", ["4.0.20", "5.14"], ("4.0.20", None)),  # Sonarr: 5.14 is another numbering
+        (  # TimescaleDB, pgvector: a database does not open with another PostgreSQL
+            "2.17.2-pg16",
+            ["2.18.0-pg16", "2.18.0-pg17", "2.19.0-pg17", "3.0.0-pg18"],
+            ("2.18.0-pg16", None),
+        ),
     ],
 )
 def test_newer_versions_compare_only_tags_of_the_same_kind(
@@ -562,7 +642,8 @@ async def test_tag_lists_follow_pages_on_the_same_host_with_one_token() -> None:
 
     ref = parse_reference("postgres:16")
     assert ref is not None
-    assert await list_tags(_registry(handler), ref) == ["15", "16", "17"]
+    # The last page points to another host: the list is not complete.
+    assert await list_tags(_registry(handler), ref) == (["15", "16", "17"], True)
     assert [u.split("?")[0] for u in seen] == [
         "registry-1.docker.io/v2/library/postgres/tags/list",
         "auth.docker.io/token",
@@ -602,6 +683,7 @@ async def test_a_version_pin_that_never_moves_still_learns_about_newer_versions(
     assert row.status == "up_to_date"  # the tag has not moved...
     assert (row.newer, row.newer_major) == ("16.6", "17.2")  # ...but there is newer
     assert report.newer_count == 1 and report.newer_major_count == 1 and report.majors
+    assert row.versioned is True and row.versions_error is None
 
     svc.cfg = ImagesConfig(enabled=True, registry_check=True, majors=False)
     report = svc.report()
@@ -610,6 +692,7 @@ async def test_a_version_pin_that_never_moves_still_learns_about_newer_versions(
 
     svc.cfg = ImagesConfig(enabled=True, registry_check=False)
     assert svc.report().images[0].newer is None  # nothing remote without the check
+    assert svc.report().images[0].versioned is None
 
 
 async def test_tag_and_digest_pins_are_checked_against_their_tag() -> None:
@@ -652,8 +735,47 @@ async def test_one_tag_list_per_repository_and_its_failure_is_shown() -> None:
     await svc.check_due(utcnow(), pause_s=0)
     assert calls.count("/v2/library/postgres/tags/list") == 1
     row = svc.report().images[0]
-    assert row.status == "up_to_date" and row.detail == "versions: rate-limited by the registry"
+    assert row.status == "up_to_date" and row.detail is None
+    assert row.versions_error == "rate-limited by the registry; tried again in about an hour"
     assert svc.due(utcnow() + timedelta(minutes=61)) != []  # retried after an hour
+
+
+async def test_a_check_that_never_read_the_tag_list_is_redone_and_claims_nothing() -> None:
+    """A check stored by an earlier version found nothing for `release-2.5.0` because it
+    never asked: it must not show as "newest" until the list has been read."""
+    client = FakeClient(
+        [
+            img(NEW_ID, ["app:release-2.5.0"], ["app@" + INDEX]),
+            img(OLD_ID, ["web:latest"], ["web@" + INDEX]),
+        ],
+        [],
+    )
+    svc = _service(client, _versioned_registry(["release-2.5.0"]), registry_check=True)
+    for ref in ["docker.io/library/app:release-2.5.0", "docker.io/library/web:latest"]:
+        svc.checks[ref] = Check(utcnow(), INDEX, None)
+    await svc.refresh()
+    assert [r.versioned for r in svc.report().images] == [None, False]
+    assert [r.tag for r in svc.due(utcnow())] == ["release-2.5.0"]
+    await svc.check_due(utcnow(), pause_s=0)
+    assert [r.versioned for r in svc.report().images] == [True, False]
+    assert svc.due(utcnow()) == []
+
+
+async def test_a_cut_off_tag_list_is_said_and_not_asked_for_again_every_hour() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/tags/list"):
+            link = f'<{request.url.path}?last=x>; rel="next"'  # never ends
+            return httpx.Response(200, json={"tags": ["1.0", "1.1"]}, headers={"link": link})
+        return httpx.Response(200, headers={"docker-content-digest": INDEX})
+
+    client = FakeClient([img(NEW_ID, ["app:1.0"], ["app@" + INDEX])], [])
+    svc = _service(client, handler, registry_check=True)
+    await svc.refresh()
+    await svc.check_due(utcnow(), pause_s=0)
+    row = svc.report().images[0]
+    assert row.newer == "1.1"  # what was found is still shown
+    assert row.versions_error is not None and "too long" in row.versions_error
+    assert svc.due(utcnow() + timedelta(minutes=61)) == []
 
 
 def test_migration_v7_keeps_v6_checks_and_adds_the_version_columns(tmp_path: Path) -> None:
