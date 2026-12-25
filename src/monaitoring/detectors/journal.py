@@ -19,7 +19,11 @@ known, or became known since it began; the database says which, also after a res
 Kills for lack of memory are left out of both reads while the resources detector reports them by
 name (`oomkills.is_reported_kill`), and the graphics driver's Xid errors while the gpu detector
 reports them (`gpu.parse_xid`), and the kernel's lines about damaged file systems and failed
-RAID drives while the storage detector reports those (`volumes.is_reported_line`).
+RAID drives while the storage detector reports those (`volumes.is_reported_line`), and core
+dumps and the kernel's lines about crashes and hardware errors while the crashes detector
+looks after those (`crashrules.is_reported_line`). The kernel writes more lines of the same
+level after such a report ("Not tainted ...", "#PF: ..."): what it logs within 2 seconds after
+one is part of the report, unless a pattern or another detector knows the line.
 
 Lines from containers are the exception: Podman's and Docker's journald log drivers give
 everything a container prints on stderr priority err, and many programs log INFO lines and
@@ -36,6 +40,7 @@ so that after a stop monaitoring reads on; lines read late count at their own ti
 from __future__ import annotations
 
 import asyncio
+import bisect
 import fnmatch
 import functools
 import heapq
@@ -49,6 +54,8 @@ from datetime import datetime, timedelta
 from functools import partial
 
 from ..config import JournalDetector as JournalSettings
+from ..crashrules import is_reported_line as is_crash_line
+from ..crashrules import starts_report
 from ..gpu import parse_xid
 from ..host import Journal
 from ..logpatterns import pattern_hash
@@ -73,6 +80,7 @@ MAX_WINDOW_LINES = 5000  # of one source; more than `errors_to_open` is all that
 MAX_TEXTS = 50  # kinds of new lines per source whose text is kept, to quote one
 TEXT_CHARS = 8192  # kept of such a line; redacted whole before it is cut for the message
 LINE_CHARS = 120  # of the line quoted in the message
+REPORT_TAIL_US = 2_000_000  # the kernel's further lines of a report come this soon
 YIELD_EVERY = 500  # lines, so that a large read does not hold up the event loop
 # Patterns that point at a shared cause, so the incident joins e.g. the DNS one.
 CAUSES = {
@@ -180,7 +188,10 @@ class JournalDetector:
         xids_reported_elsewhere: bool = False,
         position: LogPosition | None = None,
         storage_reported_elsewhere: bool = False,
+        crashes_reported_elsewhere: bool = False,
     ) -> None:
+        self.crashes_reported_elsewhere = crashes_reported_elsewhere
+        self._report_us = 0  # the newest line of a report seen: its tail may be read later
         self.storage_reported_elsewhere = storage_reported_elsewhere
         self.kills_reported_elsewhere = kills_reported_elsewhere
         self.xids_reported_elsewhere = xids_reported_elsewhere
@@ -238,7 +249,34 @@ class JournalDetector:
             return True
         if self.storage_reported_elsewhere and is_reported_line(entry):
             return True
+        if self.crashes_reported_elsewhere and is_crash_line(entry):
+            return True
         return self.kills_reported_elsewhere and is_reported_kill(entry)
+
+    def _report_lines(self, errors: list[dict[str, str]]) -> list[int]:
+        """When the lines that start or go on a report were written, sorted."""
+        if not self.crashes_reported_elsewhere:
+            return []
+        found = [int(e["ts"]) for e in errors if e["ts"].isdecimal() and starts_report(e)]
+        known = sorted([self._report_us, *found])
+        self._report_us = known[-1]
+        return known
+
+    def _tail_of_report(self, entry: dict[str, str], known: list[int]) -> bool:
+        if not known or entry["transport"] != "kernel" or not entry["ts"].isdecimal():
+            return False
+        ts = int(entry["ts"])
+        before = bisect.bisect_right(known, ts)
+        if not before or ts - known[before - 1] > REPORT_TAIL_US:
+            return False
+        lowered = entry["message"].lower()
+        # "i/o error" also without the pattern: a dying drive is not part of a report.
+        return not (
+            any(p.lower() in lowered for p in ("i/o error", *self.cfg.patterns))
+            or parse_xid(entry)
+            or is_reported_line(entry)
+            or is_reported_kill(entry)
+        )
 
     def _counts(self, entry: dict[str, str]) -> bool:
         if not entry.get("container"):
@@ -332,12 +370,15 @@ class JournalDetector:
                 if len(e["message"]) > 4096:
                     await asyncio.sleep(0)  # hundreds of very long lines: let others run
 
+        known = self._report_lines(errors)
         batch: dict[str, list[dict[str, str]]] = {}
         for i, e in enumerate(errors, 1):
             if i % YIELD_EVERY == 0:
                 await asyncio.sleep(0)
             subject = source_name(e, redact)
             if self._ignored(subject, e) or not self._counts(e) or self._left_out(e):
+                continue
+            if self._tail_of_report(e, known):
                 continue
             batch.setdefault(subject, []).append(e)
 

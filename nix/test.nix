@@ -1,8 +1,9 @@
 # NixOS VM test: the module starts monaitoring, the OnFailure hook reports a failed unit,
 # monaitoring's own units do not report themselves, /metrics serves Prometheus text, and a
 # linked NixOS configuration repository (nixosRepo) is checked out. RAID1, RAID5, Btrfs and ZFS
-# out of loop devices lose drives, and ext4 and XFS report an error: made-up files in the unit
-# tests cannot show that Linux really writes what monaitoring reads.
+# out of loop devices lose drives, ext4 and XFS report an error, a program crashes, and at the end
+# the machine itself: made-up files in the unit tests cannot show that Linux really writes what
+# monaitoring reads.
 self: {
   name = "monaitoring";
   nodes.machine =
@@ -57,6 +58,7 @@ self: {
         };
         settings.metrics.enabled = true;
         settings.detectors.storage.interval_s = 5;
+        settings.detectors.crashes.interval_s = 5;
       };
       boot.swraid.enable = true;
       boot.swraid.mdadmConf = "PROGRAM ${pkgs.coreutils}/bin/true"; # silences its warning
@@ -69,6 +71,11 @@ self: {
       networking.hostId = "00000001"; # ZFS asks for one
       environment.etc."monaitoring-env".text = "OPENAI_API_KEY=sk-test";
       environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.mdadm pkgs.btrfs-progs ];
+      # Its main process crashes, as systemd sees it.
+      systemd.services.segfault.serviceConfig = {
+        Type = "simple";
+        ExecStart = "${pkgs.bash}/bin/bash -c 'kill -SEGV $$$$'";
+      };
       systemd.services.broken = {
         serviceConfig = {
           Type = "oneshot";
@@ -211,5 +218,22 @@ self: {
     incident("RAID md1", active, "runs with 2 of 3 drives: /mnt-five has no protection now")
     machine.execute("echo faulty > /sys/block/md1/md/dev-loop5/state")
     incident("RAID md1", active, "does not work (only 1 drive of 3 left): /mnt-five")
+
+    # A program that crashes.
+    machine.succeed("systemctl start segfault.service")
+    # One incident with what the systemd detector says: the crash is in its history.
+    machine.wait_until_succeeds(
+        "for i in $(curl -sf http://127.0.0.1:9130/api/incidents | jq '.[].id'); do"
+        " curl -sf http://127.0.0.1:9130/api/incidents/$i; done"
+        " | grep -c 'crashed (SIGSEGV)'",
+        timeout=90,
+    )
+
+    # The computer loses power. The log of this boot is on its drive, without an end.
+    machine.succeed("journalctl --sync && sync")
+    machine.crash()
+    machine.start()
+    machine.wait_for_unit("monaitoring.service")
+    incident("computer", active, "restarted without a shutdown")
   '';
 }

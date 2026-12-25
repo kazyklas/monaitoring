@@ -1624,7 +1624,7 @@ async def test_monitor_starts_with_a_silent_bus(
         config.detectors.resources.enabled = config.detectors.journal.enabled = False
         config.detectors.containers.enabled = config.detectors.tls.enabled = False
         config.detectors.pressure.enabled = False
-        config.detectors.storage.enabled = False
+        config.detectors.storage.enabled = config.detectors.crashes.enabled = False
         config.images.enabled = False  # never the container API of the machine under test
         app = create_app(config, store=Store(":memory:"))
 

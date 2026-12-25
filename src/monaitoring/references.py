@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import difflib
 import grp
 import importlib.util
 import logging
@@ -48,6 +49,7 @@ from .config import (
 )
 from .config_errors import Document, _user, read_text
 from .config_errors import checksum as checksum_of
+from .crashrules import RULE_NAMES
 from .files import MAX_SECRET_BYTES, MAX_SITE_NOTES_BYTES
 from .models import Severity
 from .mounts import AUTO
@@ -752,6 +754,18 @@ class _Check:
                 "`metrics.token_file` to close it.",
             )
 
+    def crash_rules(self) -> None:
+        for i, word in enumerate(self.config.detectors.crashes.ignore):
+            if word in RULE_NAMES:
+                continue
+            close = difflib.get_close_matches(word.lower(), RULE_NAMES, n=1)
+            hint = f'Did you mean "{close[0]}"?' if close else f"Known: {', '.join(RULE_NAMES)}."
+            self.add(
+                "warning",
+                ("detectors", "crashes", "ignore", i),
+                f"there is no rule of this name, so nothing is switched off. {hint}",
+            )
+
     def hints(self) -> None:
         config = self.config
         for i, job in enumerate(config.jobs):
@@ -827,6 +841,7 @@ def check_references(
         check.reading,
         check.topics,
         check.links,
+        check.crash_rules,
         check.windows,
     ]  # these need no file
     if files:

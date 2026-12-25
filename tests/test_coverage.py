@@ -151,6 +151,7 @@ async def full(monitor: Monitor, tmp_path: Path) -> None:
 
     monitor.journal.exe = "journalctl"
     monitor.journal.entries = entries  # type: ignore[method-assign]
+    monitor.journal.records = entries  # type: ignore[method-assign]
     assert monitor.containers is not None and monitor.tls is not None
     monitor.containers.clients[0].ps = ps  # type: ignore[method-assign]
     monitor.tls.fetch = cert

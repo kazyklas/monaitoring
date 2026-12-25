@@ -149,13 +149,19 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
             shown = ", ".join(event.subjects[:BASELINE_LISTED])
             if n > BASELINE_LISTED:
                 shown += f" and {n - BASELINE_LISTED} more"
+            # Few incidents get their whole titles: what is lost in them is named.
+            width = max(LIST_TITLE_CHARS, min(200, 1500 // max(1, len(event.titles))))
+            if event.settle is not None and event.note:
+                others = [one_line(redact(t), 200) for t in event.titles if t != event.note]
+                body = "This message waited until the computer had started."
+                if others:
+                    body = "\n".join([body, "Also open now:", *_title_lines(others, width)])
+                return one_line(redact(event.note), 200), body, "default"
             if event.settle is not None:
                 summary = (
                     f"{n} problem{'s' if n != 1 else ''} still failing after the "
                     f"{describe_host_event(event.settle)}"
                 )
-                # Few incidents get their whole titles: what is lost in them is named.
-                width = max(LIST_TITLE_CHARS, min(200, 1500 // max(1, len(event.titles))))
                 titles = [one_line(redact(t), 200) for t in event.titles]
                 body = "\n".join(
                     [
