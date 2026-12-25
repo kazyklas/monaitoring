@@ -94,6 +94,10 @@ class Signal(BaseModel):
     # For a failure read from log lines: since when the lines that it needs were written.
     # Lines from before its service was healthy again only go into the history.
     since: AwareDatetime | None = None
+    # Names of the one drive that this is about (`volumes.drive_marks`), empty when it is
+    # about none or not about one certain drive. Only compared by the engine, so that all
+    # that one drive does is one incident: never shown, never sent anywhere.
+    drive: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:

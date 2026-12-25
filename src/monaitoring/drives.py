@@ -21,6 +21,7 @@ from typing import Any
 from . import mounts
 from .host import in_image
 from .models import one_line
+from .volumes import serial_mark
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +81,7 @@ class Drive:
     bad_sectors: int | None = None
     media_errors: int | None = None
     partial: bool = False  # an NVMe drive whose attributes could not be asked this time
+    identity: str = ""  # `volumes.serial_mark`: the same drive after a restart
 
 
 @dataclass(frozen=True)
@@ -419,6 +421,7 @@ def build(
             replace(
                 _health(found),
                 name=name,
+                identity=serial_mark(_clean(_value(found.props, "Serial"))),
                 folders=tuple(dict.fromkeys(f for f, _ in here)),
                 shared=any(s for _, s in here),
             )

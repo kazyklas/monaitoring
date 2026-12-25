@@ -41,6 +41,7 @@ from .models import (
     utcnow,
     without_earlier_note,
 )
+from .mounts import MISSING_MARKER
 from .notifier_ids import Changes, Known, match, match_old_names
 
 MIGRATIONS: list[str] = [
@@ -389,6 +390,11 @@ MIGRATIONS: list[str] = [
         WHERE user_state='down' AND state!='resolved';
     UPDATE incidents SET ack_at=strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')
         WHERE ack_by IS NOT NULL;
+    """,
+    # v19: which drive each problem is about, so that all that one dying drive does is one
+    # incident, also after a restart of monaitoring.
+    """
+    ALTER TABLE incident_subjects ADD COLUMN drive TEXT NOT NULL DEFAULT '';
     """,
 ]
 
@@ -764,6 +770,7 @@ class Store:
         cause_marker: str | None,
         user_state: UserState | None,
         host_event_id: int | None = None,
+        drive: str = "",
     ) -> Incident:
         with self._tx() as c:
             cur = c.execute(
@@ -785,8 +792,8 @@ class Store:
             )
             incident_id = int(cur.lastrowid or 0)
             c.execute(
-                "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?)",
-                (incident_id, key, subject, _ts(opened_at), message, _ts(opened_at)),
+                "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?,?)",
+                (incident_id, key, subject, _ts(opened_at), message, _ts(opened_at), drive),
             )
         return self.get_incident(incident_id, opened_at)
 
@@ -872,6 +879,29 @@ class Store:
             (key, _ts(since)),
         )
         return row is not None
+
+    def find_active_by_drive(
+        self, marks: tuple[str, ...], info: bool | None = None
+    ) -> Incident | None:
+        """The newest open incident in which something about this drive still fails."""
+        only, params = _severity_clause(info)
+        rows = self._all(
+            "SELECT i.id, s.drive FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE s.failing=1 AND s.drive!='' AND i.state IN ('open','diagnosed')"
+            f"{only} ORDER BY i.id DESC",
+            params,
+        )
+        for row in rows:
+            if set(marks) & set(row["drive"].split()):
+                return self.get_incident(row["id"])
+        return None
+
+    def drive_marks_of(self, incident_id: int) -> set[str]:
+        """The marks of the drives of what still fails in this incident."""
+        rows = self._all(
+            "SELECT drive FROM incident_subjects WHERE incident_id=? AND failing=1", (incident_id,)
+        )
+        return {mark for r in rows for mark in r["drive"].split()}
 
     def active_failing_keys(self, prefix: str) -> list[tuple[int, str, str]]:
         """(incident_id, key, subject) for failing subjects whose key starts with `prefix`."""
@@ -966,14 +996,25 @@ class Store:
             ).fetchone()
             if row is None:
                 c.execute(
-                    "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?)",
-                    (incident_id, key, subject, _ts(signal.ts), signal.message, _ts(signal.ts)),
+                    "INSERT INTO incident_subjects VALUES (?,?,?,1,?,?,?,?)",
+                    (
+                        incident_id,
+                        key,
+                        subject,
+                        _ts(signal.ts),
+                        signal.message,
+                        _ts(signal.ts),
+                        " ".join(signal.drive),
+                    ),
                 )
             else:
+                # A disk that is gone may not be known any more (after a restart of
+                # monaitoring): what was seen of its drive stays.
+                keep = not signal.drive and signal.cause_marker == MISSING_MARKER
                 c.execute(
-                    "UPDATE incident_subjects SET failing=1, last_seen=? WHERE incident_id=?"
-                    " AND key=?",
-                    (_ts(signal.ts), incident_id, key),
+                    "UPDATE incident_subjects SET failing=1, last_seen=?,"
+                    " drive=CASE WHEN ? THEN drive ELSE ? END WHERE incident_id=? AND key=?",
+                    (_ts(signal.ts), keep, " ".join(signal.drive), incident_id, key),
                 )
             c.execute(
                 "UPDATE incidents SET last_signal_at=? WHERE id=?", (_ts(signal.ts), incident_id)

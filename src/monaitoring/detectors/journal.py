@@ -23,7 +23,9 @@ RAID drives while the storage detector reports those (`volumes.is_reported_line`
 dumps and the kernel's lines about crashes and hardware errors while the crashes detector
 looks after those (`crashrules.is_reported_line`). The kernel writes more lines of the same
 level after such a report ("Not tainted ...", "#PF: ..."): what it logs within 2 seconds after
-one is part of the report, unless a pattern or another detector knows the line.
+one is part of the report, unless a pattern or another detector knows the line. A drive that
+dies is dozens of lines about its port, its file systems and its array: all that name a drive
+that failed to read, write or answer within the last `window_s` are part of that problem.
 
 Lines from containers are the exception: Podman's and Docker's journald log drivers give
 everything a container prints on stderr priority err, and many programs log INFO lines and
@@ -54,8 +56,8 @@ from datetime import datetime, timedelta
 from functools import partial
 
 from ..config import JournalDetector as JournalSettings
+from ..crashrules import devices_in, failed_drive, starts_report
 from ..crashrules import is_reported_line as is_crash_line
-from ..crashrules import starts_report
 from ..gpu import parse_xid
 from ..host import Journal
 from ..logpatterns import pattern_hash
@@ -63,7 +65,7 @@ from ..logsources import source_name
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow, waits_for_summary
 from ..oomkills import is_reported_kill
 from ..store import PATTERNS_KEPT, Store, is_storage_error
-from ..volumes import is_reported_line
+from ..volumes import drives_below, is_reported_line
 from .journalwatch import LogPosition, LogRead, logged_at
 
 log = logging.getLogger(__name__)
@@ -193,6 +195,9 @@ class JournalDetector:
     ) -> None:
         self.crashes_reported_elsewhere = crashes_reported_elsewhere
         self._report_us = 0  # the newest line of a report seen: its tail may be read later
+        # drive -> its first and newest line of the kernel that it failed (us)
+        self._failing_drives: dict[str, tuple[int, int]] = {}
+        self._drives = functools.cache(self._drives_of)  # emptied by every check
         self.storage_reported_elsewhere = storage_reported_elsewhere
         self.kills_reported_elsewhere = kills_reported_elsewhere
         self.xids_reported_elsewhere = xids_reported_elsewhere
@@ -254,12 +259,17 @@ class JournalDetector:
             return True
         return self.kills_reported_elsewhere and is_reported_kill(entry)
 
-    def _report_lines(self, errors: list[dict[str, str]]) -> list[int]:
+    async def _report_lines(self, errors: list[dict[str, str]]) -> list[int]:
         """When the lines that start or go on a report were written, sorted."""
         if not self.crashes_reported_elsewhere:
             return []
-        found = [int(e["ts"]) for e in errors if e["ts"].isdecimal() and starts_report(e)]
-        known = sorted([self._report_us, *found])
+        found = [self._report_us]
+        for i, e in enumerate(errors, 1):
+            if i % YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+            if e["ts"].isdecimal() and starts_report(e):
+                found.append(int(e["ts"]))
+        known = sorted(found)
         self._report_us = known[-1]
         return known
 
@@ -277,6 +287,37 @@ class JournalDetector:
             or parse_xid(entry)
             or is_reported_line(entry)
             or is_reported_kill(entry)
+        )
+
+    @staticmethod
+    def _drives_of(name: str) -> set[str]:
+        return drives_below(name) or {name}  # a port of which the drive is gone
+
+    async def _find_failing_drives(self, entries: list[dict[str, str]], now: datetime) -> None:
+        """Note which drives failed and when, before the lines about them are judged."""
+        if not self.crashes_reported_elsewhere:
+            return
+        self._drives.cache_clear()
+        old = int((now.timestamp() - self.cfg.window_s) * 1e6)
+        self._failing_drives = {d: t for d, t in self._failing_drives.items() if t[1] >= old}
+        for i, entry in enumerate(entries, 1):
+            if i % YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+            if (name := failed_drive(entry)) and entry["ts"].isdecimal():
+                ts = int(entry["ts"])
+                for drive in self._drives(name):
+                    first, last = self._failing_drives.get(drive, (ts, ts))
+                    self._failing_drives[drive] = min(first, ts), max(last, ts)
+
+    def _of_failing_drive(self, entry: dict[str, str]) -> bool:
+        if not self._failing_drives or not entry["ts"].isdecimal():
+            return False
+        ts, window = int(entry["ts"]), self.cfg.window_s * 1_000_000
+        return any(
+            failed[0] - window <= ts <= failed[1] + window
+            for name in devices_in(entry)
+            for drive in self._drives(name)
+            if (failed := self._failing_drives.get(drive))
         )
 
     def _counts(self, entry: dict[str, str]) -> bool:
@@ -348,16 +389,21 @@ class JournalDetector:
             matches = await self._read(self._match_read, now, grep=self._pattern_re)
             complete = complete and self._match_read.complete
 
+        await self._find_failing_drives(errors + matches, now)
         signals: list[Signal] = []
         hit_pattern: dict[str, tuple[str, str]] = {}
         kernel_hit: set[str] = set()  # of those, the lines the kernel wrote
         written: dict[str, datetime] = {}  # the newest line that matched a pattern
-        for e in matches:
+        for i, e in enumerate(matches, 1):
+            if i % YIELD_EVERY == 0:
+                await asyncio.sleep(0)
             subject = source_name(e, redact)
             if self._ignored(subject, e) or self._left_out(e):
                 continue
             lowered = e["message"].lower()
             pattern = next((p for p in self.cfg.patterns if p.lower() in lowered), None)
+            if pattern and pattern.lower() == "i/o error" and self._of_failing_drive(e):
+                continue
             if pattern:
                 logged = logged_at(e, now)
                 written[subject] = max(logged, written.get(subject, logged))
@@ -371,7 +417,7 @@ class JournalDetector:
                 if len(e["message"]) > 4096:
                     await asyncio.sleep(0)  # hundreds of very long lines: let others run
 
-        known = self._report_lines(errors)
+        known = await self._report_lines(errors)
         batch: dict[str, list[dict[str, str]]] = {}
         for i, e in enumerate(errors, 1):
             if i % YIELD_EVERY == 0:
@@ -379,7 +425,7 @@ class JournalDetector:
             subject = source_name(e, redact)
             if self._ignored(subject, e) or not self._counts(e) or self._left_out(e):
                 continue
-            if self._tail_of_report(e, known):
+            if self._tail_of_report(e, known) or self._of_failing_drive(e):
                 continue
             batch.setdefault(subject, []).append(e)
 

@@ -35,6 +35,7 @@ from ..volumes import (
     Found,
     Pool,
     Reader,
+    drive_marks,
     drive_names,
     parse_damage,
     parse_zed,
@@ -262,7 +263,9 @@ class StorageDetector:
         cause: str | None = DRIVE_LOST,
         event: bool = False,
         details: dict[str, object] | None = None,
+        drive: list[str] | None = None,
     ) -> Signal:
+        """`drive`: the devices of the one drive that this is about, if it is one."""
         return Signal(
             source=SOURCE,
             subject=subject,
@@ -274,6 +277,7 @@ class StorageDetector:
             retitle=not event,
             headline=not event,  # says more than "I/O error" in the log
             details=details or {},
+            drive=drive_marks(drive) if drive else (),
         )
 
     def _works(self, signal: Signal, memory: dict[str, Any], works: bool) -> Signal:
@@ -300,12 +304,14 @@ class StorageDetector:
         details: dict[str, object] = {"drives": a.members, "state": a.state}
         mismatch = a.level in ("raid4", "raid5", "raid6") and a.mismatch > 0
         stopped = _stopped(a)
+        # Only the one drive that failed, never all members: the next one that dies is news.
+        lone = a.failed if len(a.failed) == 1 else None
         if stopped:
             message = (
                 f"{_failed(a)}does not work ({stopped}): {_on(a.on)} cannot be used safely. "
                 "Look at /proc/mdstat before you change anything."
             )
-            signal = self._signal(subject, message, now, details=details)
+            signal = self._signal(subject, message, now, details=details, drive=lone)
         elif lost > 0:
             signal = self._degraded(a, lost, nas, now, details)
         elif mismatch and a.action in ("check", "repair"):
@@ -360,7 +366,14 @@ class StorageDetector:
         else:
             self._percent.pop(a.name, None)
             text += ". Put a working drive in its place, see the troubleshooting page of the docs."
-        signal = self._signal(f"RAID {a.name}", text, now, severity=severity, details=details)
+        signal = self._signal(
+            f"RAID {a.name}",
+            text,
+            now,
+            severity=severity,
+            details=details,
+            drive=a.failed if len(a.failed) == 1 else None,
+        )
         signal.new_numbers = True  # the rebuild is in the title
         return signal
 
@@ -388,7 +401,13 @@ class StorageDetector:
             text += f": drive {drive} is {state.lower()}"
             drives = [drive]
         text += f". Run zpool status {p.name} to see what to do."
-        signal = self._signal(subject, text, now, details={"state": p.state, "drives": drives})
+        signal = self._signal(
+            subject,
+            text,
+            now,
+            details={"state": p.state, "drives": drives},
+            drive=[d.removeprefix("/dev/") for d in drives],
+        )
         return self._works(signal, memory, p.state == "DEGRADED")
 
     async def _zed_lines(self, found: Found, memory: dict[str, Any], now: datetime) -> None:
@@ -427,6 +446,7 @@ class StorageDetector:
         severity: Severity,
         cause: str,
         details: dict[str, object],
+        drive: list[str] | None = None,
     ) -> Signal:
         return self._signal(
             EVENT_SUBJECT + name,
@@ -436,6 +456,7 @@ class StorageDetector:
             cause=cause,
             event=True,
             details=details,
+            drive=drive,
         )
 
     def _counters(self, found: Found, memory: dict[str, Any], now: datetime) -> list[Signal]:
@@ -464,7 +485,11 @@ class StorageDetector:
                 severity, message = Severity.MAJOR, f"has {_count(new, 'new error')}. {todo}"
             details = {"errors": e.errors, "function": e.last_func, "device": e.device}
             details["drives"] = drive_names([e.device])
-            out.append(self._event(e.name, message, now, severity, READ_ONLY_MARKER, details))
+            out.append(
+                self._event(
+                    e.name, message, now, severity, READ_ONLY_MARKER, details, drive=[e.device]
+                )
+            )
         for b in found.btrfs:
             new = old = 0
             for device, value in b.errors.items():
@@ -481,7 +506,8 @@ class StorageDetector:
             else:
                 severity, message = Severity.MINOR, f"has {_count(old, 'old error')}. {todo}"
             details = {"drives": b.drives}
-            out.append(self._event(b.name, message, now, severity, DRIVE_LOST, details))
+            one = b.drives if b.total == 1 else None
+            out.append(self._event(b.name, message, now, severity, DRIVE_LOST, details, drive=one))
         while len(counters) > MOST_COUNTERS:
             del counters[next(iter(counters))]
         return out
@@ -517,6 +543,7 @@ class StorageDetector:
                     Severity.MAJOR,
                     READ_ONLY_MARKER,
                     {"line": line[:1000], "drives": drive_names([device]), **more},
+                    drive=[device],
                 ),
             )
         return list(out.values())

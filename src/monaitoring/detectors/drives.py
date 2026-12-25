@@ -27,6 +27,7 @@ from ..disks import READ_ONLY_MARKER
 from ..drives import Drive, Reading
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..store import Store, is_storage_error
+from ..volumes import drive_marks
 
 log = logging.getLogger(__name__)
 
@@ -392,6 +393,11 @@ class DrivesDetector:
             cause=READ_ONLY_MARKER if critical and drive.folders else None,
         )
         signal.worse = dying
+        # One drive, however many devices the kernel gives it.
+        marks = [m for device in drive.devices for m in drive_marks([device])]
+        if drive.identity:
+            marks.append(drive.identity)
+        signal.drive = tuple(dict.fromkeys(marks))
         return signal
 
     def _make(

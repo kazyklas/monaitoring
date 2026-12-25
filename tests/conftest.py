@@ -53,6 +53,7 @@ def _no_real_volumes(
     empty = tmp_path_factory.mktemp("no-volumes")
     monkeypatch.setattr(volumes, "SYS", empty)
     monkeypatch.setattr(volumes, "PROC", empty)
+    monkeypatch.setattr(volumes, "UDEV", empty)
 
 
 @pytest.fixture(autouse=True)

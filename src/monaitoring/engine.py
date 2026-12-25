@@ -6,6 +6,10 @@ they were last told (`user_state`); the notifier layer only delivers.
 
 Rules, in one place:
 - An open incident is found by the watched thing (`source:subject`), never by message text.
+- A signal about one drive (`Signal.drive`) joins the open incident in which something about
+  that drive still fails, however long ago that began: all that a dying drive does is one
+  problem, told once and once more when it gets worse. Signals about different drives share
+  an incident only when both disks disappear in the same moment.
 - A symptom with a cause marker joins any incident with that marker that saw a signal in
   the last `cause_window_s`. Two full disks are two problems, and so are two disks that
   became read-only at different times. A marker that names one certificate (`cert:`) is
@@ -292,14 +296,14 @@ class Engine:
 
         if incident is None and signal.cause_marker == MISSING_MARKER:
             incident = self._other_half(signal)
+        if incident is None and signal.drive:
+            incident = self.store.find_active_by_drive(signal.drive, info=None if info else False)
         if incident is None and signal.cause_marker:
             since = self._marker_since(signal.cause_marker, now)
             incident = self.store.find_active_by_marker(
                 signal.cause_marker, since, info=None if info else False
             )
-            if incident is not None and (
-                self._another_disk(incident, signal) or self._another_drive(incident, signal)
-            ):
+            if incident is not None and self._unrelated(incident, signal):
                 incident = None
         quiet = self._quiet(signal.severity, now)
         recovered = None
@@ -349,6 +353,8 @@ class Engine:
             return events + self._end_info(recovered.id, signal, service)
         if not info:
             known = self.store.find_active_by_key(key, info=True)
+            if known is None and signal.drive:
+                known = self.store.find_active_by_drive(signal.drive, info=True)
             if known is None and joinable:
                 assert service is not None
                 known = self._active_of_service(signal, service, info=True)
@@ -372,6 +378,7 @@ class Engine:
             cause_marker=signal.cause_marker,
             user_state=None if muted or held else UserState.DOWN,
             host_event_id=cause.id if cause else None,
+            drive=" ".join(signal.drive),
         )
         # The incident is saved as announced by now. If only this history line does not fit
         # (a nearly full disk), the push must still go out: no later signal would send it.
@@ -599,13 +606,26 @@ class Engine:
                     return incident
         return None
 
+    def _unrelated(self, incident: Incident, signal: Signal) -> bool:
+        """Whether a signal with the cause marker of this incident is a problem of its own."""
+        if signal.drive:
+            marks = self.store.drive_marks_of(incident.id)
+            if marks and not marks & set(signal.drive):
+                # Two drives: one problem only when both are gone at once (one cable).
+                gone = signal.cause_marker == MISSING_MARKER
+                return not (gone and self._young(incident, signal))
+        return self._another_disk(incident, signal) or self._another_drive(incident, signal)
+
+    def _young(self, incident: Incident, signal: Signal) -> bool:
+        return signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
+
     def _another_disk(self, incident: Incident, signal: Signal) -> bool:
         """A full disk explains nothing about a second one, and it can stay full for weeks:
         nobody would hear of the second. Disks that fail in the same moment (one cable, one
         controller) are one problem. The same holds for RAID arrays and pools: a degraded one
         reports again at every check, and would take in every later failure without a word."""
         drives = ("disk", "storage")
-        young = signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
+        young = self._young(incident, signal)
         if signal.cause_marker == MISSING_MARKER:
             return not young
         if signal.source not in drives:
@@ -661,6 +681,8 @@ class Engine:
         ):
             incident = self._set_title(incident, signal)
         higher = signal.severity.rank > incident.severity.rank
+        if signal.worse and not higher and self._told_twice(incident, signal):
+            signal = signal.model_copy(update={"worse": False})
         if higher or signal.worse:
             # "Worse: ..." says what is worse now, with the numbers of now.
             if signal.worse or self.store.subjects_of(incident.id)[0][0] == signal.key:
@@ -681,6 +703,23 @@ class Engine:
             more = "" if said or first or not higher else f"New: {new}"
             return [Event(EventKind.ESCALATED, updated, notify=notify, more=more)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
+
+    def _told_twice(self, incident: Incident, signal: Signal) -> bool:
+        """Whether "worse" without a higher severity must stay quiet: a drive has two
+        messages at most. That is so when its incident got worse before, or when the drive
+        itself said that it is failing and now its disk is gone too."""
+        if signal.source not in ("drive", "disk") or not self.store.drive_marks_of(incident.id):
+            return False
+        said = [
+            r
+            for r in self.store.signals_for(incident.id)
+            if r.status is SignalStatus.FAILING and r.severity is not Severity.INFO
+        ]
+        if said and said[0].severity.rank < incident.severity.rank:
+            return True
+        return signal.source == "disk" and any(
+            r.source == "drive" and r.severity is Severity.CRITICAL for r in said
+        )
 
     def _first_word(self, incident: Incident, signal: Signal) -> Event:
         """An `info` incident got worse. Nobody has heard of it, so for everything after the

@@ -12,6 +12,7 @@ journal detector leaves the same ones out. Both ask here, so they cannot disagre
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from contextlib import suppress
@@ -20,9 +21,11 @@ from pathlib import Path
 
 from . import mounts
 from .onethread import OneThread
+from .settle import boot_id
 
 SYS = Path("/sys")
 PROC = Path("/proc")
+UDEV = Path("/run/udev/data")
 WAIT_S = 5.0
 MOST = 64  # arrays, pools or Btrfs file systems
 MOST_EXT4 = 128
@@ -322,6 +325,141 @@ def drive_names(devices: list[str], sys: Path | None = None) -> list[str]:
         if port := re.search(r"/(ata\d+)/", f"{real}/"):
             out[port[1]] = None
     return list(out)
+
+
+# -- which one drive a signal is about ---------------------------------------------------------
+
+_DRIVE = re.compile(r"(?:s|v|xv|h)d[a-z]+|nvme\d+n\d+|mmcblk\d+")
+_PARTITION = re.compile(r"((?:s|v|xv|h)d[a-z]+)\d+|((?:nvme\d+n|mmcblk)\d+)p\d+")
+_PORT = re.compile(r"ata\d+")
+_CONTROLLER = re.compile(r"(nvme\d+)(?:n\d+)?")
+
+
+def _whole(device: str, sys: Path, depth: int = 6) -> set[str]:
+    """The drives below a partition or a mapped device, through LVM, encryption and RAID.
+    What has been pulled out is named after itself."""
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", device):
+        return set()
+    block = sys / "class/block" / device
+    if not block.exists():
+        part = _PARTITION.fullmatch(device)
+        name = (part[1] or part[2]) if part else device
+        return {name} if _DRIVE.fullmatch(name) else set()
+    real = Path(os.path.realpath(block))
+    if (real / "partition").exists():
+        real = real.parent
+    with suppress(OSError):
+        if depth and (below := [p.name for p in (real / "slaves").iterdir()][:MOST_DRIVES]):
+            return set().union(*(_whole(name, sys, depth - 1) for name in below))
+    return {real.name} if _DRIVE.fullmatch(real.name) else set()
+
+
+def drives_below(name: str, sys: Path | None = None) -> set[str]:
+    """Like `_whole`, also for a SATA port ("ata3") and an NVMe controller ("nvme0")."""
+    sys = sys or SYS
+    controller = _CONTROLLER.fullmatch(name)
+    if not (_PORT.fullmatch(name) or (controller and controller[1] == name)):
+        return _whole(name, sys)
+    found = set()
+    with suppress(OSError):
+        for block in (sys / "class/block").iterdir():
+            if not _DRIVE.fullmatch(block.name):
+                continue
+            inside = f"/{name}/" in f"{os.path.realpath(block)}/"
+            if inside or block.name.startswith(f"{name}n"):
+                found.add(block.name)
+    return found
+
+
+def drive_below(name: str, sys: Path | None = None) -> str:
+    """The one drive behind a name from the kernel, or "" when there is none or more."""
+    found = drives_below(name, sys)
+    return found.pop() if len(found) == 1 else ""
+
+
+def serial_mark(serial: str) -> str:
+    """The same for a drive after every restart. A hash: the number itself stays inside."""
+    serial = re.sub(r"[\s_]", "", serial)
+    return f"id/{hashlib.sha256(serial.encode()).hexdigest()[:16]}" if serial else ""
+
+
+def _udev_marks(drive: str, sys: Path) -> list[str]:
+    number = _text(sys / "class/block" / drive / "dev")
+    if not re.fullmatch(r"\d+:\d+", number):
+        return []
+    # Not `_text`: a drive with many links in /dev has more than a few KB there.
+    serials = re.findall(
+        r"^E:(?:ID_SCSI_SERIAL|ID_SERIAL_SHORT)=(.+)$",
+        mounts.read_text(str(UDEV / f"b{number}")),
+        re.MULTILINE,
+    )
+    return [mark for serial in serials if (mark := serial_mark(serial))]
+
+
+def drive_marks(names: list[str], sys: Path | None = None) -> tuple[str, ...]:
+    """The names under which the engine knows the one drive behind `names`: devices as the
+    kernel calls them now, its port, and its serial number if udev knows it. A name of the
+    kernel can be another drive after a restart, so it carries the running boot. Empty when
+    `names` are not about one certain drive."""
+    sys = sys or SYS
+    drives: set[str] = set()
+    kernel: set[str] = set()
+    for name in names[:MOST_DRIVES]:
+        drives |= drives_below(name, sys)
+        if _PORT.fullmatch(name) or _CONTROLLER.fullmatch(name):
+            kernel.add(name)
+    if len(drives) > 1 or not (drives or kernel):
+        return ()
+    identity: list[str] = []
+    for drive in drives:
+        kernel.add(drive)
+        port = re.search(r"/(ata\d+)/", f"{os.path.realpath(sys / 'class/block' / drive)}/")
+        # Behind a port multiplier a port is several drives.
+        if port and len(drives_below(port[1], sys)) == 1:
+            kernel.add(port[1])
+        if controller := _CONTROLLER.fullmatch(drive):
+            kernel.add(controller[1])
+        identity += _udev_marks(drive, sys)
+    boot = (boot_id(PROC) or "")[:8]
+    return (*sorted(f"{boot}/{name}" for name in kernel), *dict.fromkeys(identity))
+
+
+def mount_table(*, container: bool = False) -> dict[str, mounts.Mount]:
+    """The mount table of the computer, by mount point, for `mounted_devices`."""
+    table = mounts.read_mounts(str(PROC / "1/mountinfo"))
+    if container or not table:
+        table = mounts.read_mounts(str(PROC / "self/mountinfo"))
+    return table
+
+
+def mounted_devices(
+    path: str, table: dict[str, mounts.Mount], *, container: bool = False, exact: bool = False
+) -> list[str]:
+    """The kernel's names of the devices below what is mounted at `path` ("sdc1", "dm-0"),
+    several for a Btrfs over more than one. `exact`: only if `path` is a mount point."""
+    if not path.startswith("/"):
+        return []  # a ZFS dataset ("tank/data")
+    found = None
+    # In a container the computer's disks are below `HOST`, and named without it.
+    for p in [f"{mounts.HOST}{path.rstrip('/')}", path] if container else [path]:
+        found = table.get(p) if exact else mounts.nearest(p, table)
+        if found is not None and (found.point != "/" or p == "/"):
+            break
+    if found is None:
+        return []
+    device = SYS / "dev/block" / found.device
+    if device.exists():
+        name = os.path.basename(os.path.realpath(device))
+    elif found.source.startswith("/dev/"):  # Btrfs has no device number
+        name = os.path.basename(os.path.realpath(found.source))
+    else:
+        return []
+    if found.kind == "btrfs":
+        with suppress(OSError):
+            for folder in (SYS / "fs/btrfs").glob("*/devices"):
+                if name in (members := [p.name for p in folder.iterdir()][:MOST_DRIVES]):
+                    return members
+    return [name]
 
 
 def describe(found: Found) -> list[str]:
