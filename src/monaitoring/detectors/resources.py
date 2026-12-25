@@ -39,7 +39,7 @@ from ..disks import (
     judge,
     words,
 )
-from ..host import Journal, Vitals, VitalsReader
+from ..host import Journal, Vitals, VitalsReader, in_image
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow
 from ..mounts import MISSING_MARKER, Missing, mount_unit, printable, within
@@ -54,6 +54,7 @@ from ..oomkills import (
 )
 from ..store import Store, is_storage_error
 from ..usage import container_names, label, owner_of
+from ..volumes import drive_marks, mount_table, mounted_devices
 from .held import Held
 from .journalwatch import LogPosition, LogRead, logged_at
 from .pressure import MEMORY_MARKER
@@ -78,7 +79,9 @@ def _since_boot() -> float:
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
-def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
+def _disk_problems(
+    problems: list[DiskProblem], now: datetime, marks: dict[str, tuple[str, ...]]
+) -> list[Signal]:
     """A path that hangs or cannot be read, under the same key as a full disk. One that has
     not answered yet says nothing: not fine, and not broken."""
     return [
@@ -90,6 +93,7 @@ def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
             severity=Severity.MAJOR,
             ts=now,
             retitle=True,
+            drive=marks.get(p.path, ()),
         )
         for p in problems
         if p.kind not in ("waiting", "missing")
@@ -201,6 +205,9 @@ class ResourcesDetector:
     ) -> None:
         self.clock = clock
         self._held: dict[str, Held] = {}  # signal key -> what the last readings said
+        # disk -> the drive below it, as it was last seen: a drive that is gone says nothing
+        self._drives: dict[str, tuple[str, ...]] = {}
+        self._moved: dict[str, tuple[str, ...]] = {}  # on another drive since this check
         self._broken: set[str] = set()  # disks with a problem that is not about room
         self.containers = containers
         self.store = store  # for disks that are not watched any more, and their mutes
@@ -235,13 +242,38 @@ class ResourcesDetector:
         v = self.last = await self.reader.read()
         self._gone(v)
         self._move_mute(v, now)
+        self._look_below(v)
         out = self._disks(v, now, at)
-        out += _disk_problems(v.disk_problems, now)
+        out += _disk_problems(v.disk_problems, now, self._drives)
         out += await self._memory(v, now, at)
         out += await self._oom(now)
         # Last: a Resolve that is pressed while this check waits must still count.
         out += await self._missing(v, now)
         return out
+
+    def _look_below(self, v: Vitals) -> None:
+        """Which one drive each disk is on. Only small files in memory are read."""
+        container = in_image()
+        here = [(d.path, False) for d in v.disks]
+        here += [(p.path, True) for p in v.disk_problems if p.kind in ("no-answer", "error")]
+        table = mount_table(container=container) if here else {}
+        moved, self._moved = self._moved, {}
+        for name, exact in here:
+            devices = mounted_devices(name, table, container=container, exact=exact)
+            if found := drive_marks(devices):
+                before = self._drives.get(name, ())
+                if before and set(found).isdisjoint(before) and moved.get(name) != found:
+                    # Believed when two checks say so: a disk that was unmounted after it was
+                    # measured looks like a folder on the disk above it.
+                    self._moved[name] = found
+                # A drive that was pulled out says less than it did while it was there.
+                elif not set(found) <= set(before):
+                    self._drives[name] = found
+            elif devices and not exact:
+                self._drives.pop(name, None)  # now on several drives
+        if v.disks_watched is not None:
+            watched = set(v.disks_watched)
+            self._drives = {k: m for k, m in self._drives.items() if k in watched}
 
     def _look(self, key: str, *, above: bool, clear: bool, at: float, wait_s: float) -> bool | None:
         return self._held.setdefault(key, Held()).look(
@@ -285,7 +317,11 @@ class ResourcesDetector:
                 failing = False
             if failing is not None:
                 self._broken.discard(d.path)
-                out.append(_state_of_disk(d, found, now))
+                signal = _state_of_disk(d, found, now)
+                # A full disk says nothing about its drive.
+                if not found or found[0].marker != FULL_MARKER:
+                    signal.drive = self._drives.get(d.path, ())
+                out.append(signal)
             if other:
                 self._broken.add(d.path)
         return out
@@ -354,6 +390,7 @@ class ResourcesDetector:
             if not m.reported:
                 users = [self.redact(u) for u in found.get(m.point, [])]
             signal = _state_of_missing(m, users, self._missed[m.name][1], now)
+            signal.drive = self._drives.get(m.name, ())
             if not m.reported:
                 # An open incident about the same disk ("is read-only") must not take it in
                 # without a word.

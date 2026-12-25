@@ -163,6 +163,9 @@ def _rule(
     return Rule(name, tuple(map(re.compile, patterns)), subject, severity, what, advice)
 
 
+# A drive, a partition of one, or what is built on it. Not a CD (sr0), a loop or a floppy
+# device: a scratched disc is no dying drive.
+_DISK = r"((?:s|v|xv|h)d[a-z]+\d*|(?:nvme\d+n|mmcblk)\d+(?:p\d+)?|dm-\d+|md\d+)"
 # No pattern starts at the start of the line: the kernel puts "watchdog: ", "rcu: ",
 # "{1}" and the like before it.
 KERNEL_RULES = (
@@ -226,6 +229,18 @@ KERNEL_RULES = (
         r"nvme (nvme\d+): I/O (?:tag )?\d+ .*timeout, ",
     ),
     _rule(
+        "drive-io",
+        "drive {}",
+        Severity.MAJOR,
+        "could not read or write a sector",
+        "Check that your backup is current, and the health of the drive (smartctl -a /dev/{}).",
+        rf"(?:I/O|critical medium) error, dev {_DISK},",
+        rf"Buffer I/O error on dev(?:ice)? {_DISK},",
+        rf"EXT4-fs (?:warning )?\((?:device )?{_DISK}\): .{{0,200}}?I/O error",
+        rf"JBD2: (?:previous )?I/O error .{{0,80}}?for {_DISK}-\d",
+        r"(nvme\d+n\d+): I/O Cmd\(.{0,100}?I/O Error",
+    ),
+    _rule(
         "power-supply",
         "power supply",
         Severity.MAJOR,
@@ -264,11 +279,14 @@ _PROGRAM = re.compile(
     r"|Killed process \d+ \("
 )
 # Said on purpose by no rule: repaired PCIe errors (some boards write thousands) with the lines
-# that go with them, and the second line of a blocked task.
+# that go with them, the second line of a blocked task, devices that are no drive, and an NVMe
+# drive that does not know a command, for example of smartctl.
 _NOT_NEWS = re.compile(
     r"PCIe Bus Error: severity=Correct|  device \[[0-9a-f:]+\] error status/mask="
     r"|^\S+ [0-9a-f:.]+: +\[ ?\d+\] \w|Error of this Agent is reported first"
     r"|/proc/sys/kernel/hung_task_timeout_secs"
+    r"|error, dev (?:sr|loop|fd|zram|ram)\d+,|I/O error on dev(?:ice)? (?:sr|loop|fd|zram|ram)\d+,"
+    r"|nvme\d+: Admin Cmd\("
 )
 KERNEL_GREP = (
     r"blocked for more than|soft lockup|hard LOCKUP|self-detected stall|detected stalls on"
@@ -279,8 +297,15 @@ KERNEL_GREP = (
     r"|nvme nvme[0-9]+: I/O "
     r"|Uncorrected hardware memory error|Memory failure: 0x"
     r"|Under-?voltage detected!"
+    r"|I/O error|critical medium error, dev |I/O Cmd\("
 )
 RULE_NAMES = ("restart", "coredump", "hardware", *(r.name for r in KERNEL_RULES))
+DRIVE_RULES = ("drive-io", "drive-timeout")
+# A drive, a partition, a port or an array, anywhere in a line: "ata3.00: ...", "XFS (sdc1): ...".
+_DEVICE = re.compile(
+    r"(?<![\w.-])(ata\d+|(?:s|v|xv|h)d[a-z]{1,3}\d*|nvme\d+(?:n\d+(?:p\d+)?)?"
+    r"|mmcblk\d+(?:p\d+)?|dm-\d+|md\d+)(?![A-Za-z])"
+)
 
 
 @dataclass(frozen=True)
@@ -366,7 +391,24 @@ def is_reported_line(entry: dict[str, str]) -> bool:
     return entry.get("message_id") == COREDUMP and entry["unit"].startswith("systemd-coredump@")
 
 
+def failed_drive(entry: dict[str, str]) -> str:
+    """The device in a line that says that a drive did not answer, read or write, or ""."""
+    if entry["transport"] != "kernel":
+        return ""
+    found = parse_kernel(entry["message"])
+    return found.name if found is not None and found.rule in DRIVE_RULES else ""
+
+
+def devices_in(entry: dict[str, str]) -> set[str]:
+    """The drives, partitions, ports and arrays that a line of the kernel names."""
+    return set(_DEVICE.findall(entry["message"][:300])) if entry["transport"] == "kernel" else set()
+
+
 def starts_report(entry: dict[str, str]) -> bool:
     """Whether the kernel may write more lines about what this one reports. Not a repaired PCIe
     error: some boards write those all day, and everything else would count as part of one."""
-    return entry["transport"] == "kernel" and parse_kernel(entry["message"]) is not None
+    if entry["transport"] != "kernel":
+        return False
+    found = parse_kernel(entry["message"])
+    # A failed read is one line, again and again: what follows it is not part of it.
+    return found is not None and found.rule != "drive-io"

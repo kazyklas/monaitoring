@@ -630,6 +630,7 @@ def test_an_older_database_gets_the_table(tmp_path: Path) -> None:
         c.execute("DROP TABLE host_samples")
         for column in ("told_at", "ack_at", "reminded_until"):
             c.execute(f"ALTER TABLE incidents DROP COLUMN {column}")
+        c.execute("ALTER TABLE incident_subjects DROP COLUMN drive")
         c.execute("PRAGMA user_version=14")
     store.close()
     store = Store(path)

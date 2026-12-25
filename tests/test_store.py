@@ -490,3 +490,13 @@ def test_migration_v17_adds_the_history_to_an_older_database(tmp_path: Path) -> 
     assert store.schema_version() == len(MIGRATIONS) >= 17
     store.add_samples([("memory", 60, 120, 400, 500)])
     assert store.sample_keys() == ["memory"]
+
+
+def test_a_database_without_the_drive_column_gets_it(tmp_path: Path) -> None:
+    path = tmp_path / "m.db"
+    store = Store(path)
+    with store._tx() as c:
+        c.execute("ALTER TABLE incident_subjects DROP COLUMN drive")
+        c.execute("PRAGMA user_version=18")
+    store.close()
+    assert Store(path).drive_marks_of(1) == set()

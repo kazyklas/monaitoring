@@ -15,11 +15,13 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
+import functools
 import json
 import logging
 import re
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -27,10 +29,12 @@ from typing import Any
 
 import httpx
 
+from .. import mounts, volumes
 from ..config import CrashesDetector as CrashesSettings
 from ..containers import Engines
 from ..crashrules import (
     BOOT_FIELDS,
+    DRIVE_RULES,
     HARDWARE_SUBJECT,
     KERNEL_GREP,
     PROGRAM_FIELDS,
@@ -47,9 +51,11 @@ from ..crashrules import (
     parse_report,
     report_number,
 )
-from ..host import DENIED, Journal, JournalError, journal_advice
+from ..drives import Drive, folders_by_disk
+from ..host import DENIED, Journal, JournalError, in_image, journal_advice
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow
 from ..store import Store, is_storage_error
+from .drives import TITLE_CHARS, folders_sentence
 from .journalwatch import LogPosition, LogRead, logged_at
 
 log = logging.getLogger(__name__)
@@ -125,6 +131,33 @@ def _records(folder: Path) -> list[tuple[str, int]] | None:
     except OSError:
         return None
     return sorted(found, key=lambda r: r[1])[-MOST_RECORDS:]
+
+
+_GONE = "It is not there any more: if you did not pull it out, check its cable and power."
+
+
+def _empty_reader(drive: str) -> bool:
+    """A card reader without a card."""
+    block = volumes.SYS / "class/block" / drive
+    return all(
+        mounts.read_text(str(block / name)).strip() == said
+        for name, said in (("removable", "1"), ("size", "0"))
+    )
+
+
+def _on_drive(drive: str) -> tuple[tuple[str, ...], bool, bool]:
+    """(folders on the drive, whether they are on other drives too, whether it is gone)."""
+    blocks = volumes.SYS / "class/block"
+    if blocks.is_dir() and not (blocks / drive).exists():
+        # Pulled out. The mount table still says what was mounted from it.
+        table = mounts.read_mounts(str(volumes.PROC / "1/mountinfo"))
+        table = table or mounts.read_mounts(str(volumes.PROC / "self/mountinfo"))
+        source = re.compile(rf"/dev/{drive}(?:p?\d+)?")
+        held = [point for point, m in table.items() if source.fullmatch(m.source)]
+        return tuple(mounts.printable(p) for p in held), False, True
+    on = folders_by_disk(volumes.PROC, volumes.SYS, container=in_image()).get(drive, [])
+    on.sort(key=lambda f: (f[0] != "/", f[0]))
+    return tuple(dict.fromkeys(f for f, _ in on)), any(shared for _, shared in on), False
 
 
 def _edac(folder: Path) -> tuple[int, int] | None:
@@ -600,6 +633,8 @@ class CrashesDetector:
         entries = await self._read(self._kernel, now, fetch)
         found: dict[tuple[str, str], tuple[KernelLine, dict[str, str]]] = {}
         hardware: list[tuple[KernelLine, dict[str, str]]] = []
+        # A dying drive writes thousands of lines: each name is looked up once.
+        below = functools.cache(volumes.drive_below)
         reports: dict[str, list[list[dict[str, str]]]] = {}  # number -> reports
         for i, entry in enumerate(entries, 1):
             if i % YIELD_EVERY == 0:
@@ -614,6 +649,19 @@ class CrashesDetector:
             elif line := parse_kernel(entry["message"]):
                 if line.rule == "hardware":
                     hardware.append((line, entry))
+                elif line.rule in DRIVE_RULES:
+                    # One signal for each drive, under its name; a sector beats a timeout.
+                    drive = below(line.name)
+                    if drive and _empty_reader(drive):
+                        continue
+                    # An array that is no one drive keeps its own name.
+                    several = line.name.startswith(("md", "dm-"))
+                    subject = f"{'device' if several and not drive else 'drive'} "
+                    subject += drive or line.name
+                    before = found.get(("drive", subject))
+                    if before is None or line.severity.rank >= before[0].severity.rank:
+                        line = replace(line, subject=subject)
+                        found["drive", subject] = line, entry
                 else:
                     found[line.rule, line.subject] = line, entry
         for report in (r for same in reports.values() for r in same):
@@ -632,19 +680,44 @@ class CrashesDetector:
             more: dict[str, str] = {}
             if self.position is not None:
                 earlier, more = self.position.earlier(logged_at(entry, now), now)
-            message = f"{line.what}{earlier}. {line.advice}"
+            severity, advice = line.severity, line.advice
+            holds, drive = "", ""
+            marks: tuple[str, ...] = ()
+            if line.rule in DRIVE_RULES:
+                kind, drive = line.subject.split(" ", 1)
+                marks = volumes.drive_marks([line.name])
+                advice = advice.format(drive)
+                if kind == "device":
+                    advice = "Check that your backup is current, and see journalctl -k."
+            if line.rule == "drive-io":
+                folders, shared, gone = await asyncio.to_thread(_on_drive, drive)
+                if gone:
+                    advice = _GONE
+                    if not folders:
+                        severity = Severity.INFO  # a stick that was pulled out
+                room = TITLE_CHARS - len(line.subject) - len(line.what) - len(advice) - 5
+                on = Drive(name="", folders=folders, shared=shared)
+                holds = folders_sentence(on, room)
+            message = f"{line.what}{earlier}. " + " ".join(filter(None, (holds, advice)))
             details: dict[str, object] = {
                 "line": self.redact(entry["message"])[:LINE_CHARS],
                 **more,
             }
-            cause, severity = None, line.severity
-            if line.rule == "drive-timeout":
+            cause = None
+            if line.rule in DRIVE_RULES:
                 cause = "drive-lost"
-                # The drives detector has said that a drive is dying: these lines are part
-                # of that, not a second message.
-                if self._a_drive_is_dying(now):
+                # A drive is dying, and nobody knows which one this line means: it is part
+                # of that, not a second message. With a name the engine sorts it out.
+                unknown = line.rule == "drive-timeout" and not below(line.name)
+                if unknown and self._a_drive_is_dying(now):
                     severity = Severity.INFO
-            out.append(self._signal(line.subject, message, now, severity, details, cause=cause))
+            signal = self._signal(line.subject, message, now, severity, details, cause=cause)
+            signal.drive = marks
+            if line.rule in DRIVE_RULES:
+                known = self.store.find_active_by_key(signal.key)
+                if known is not None and known.severity.rank > severity.rank:
+                    signal.retitle = signal.new_numbers = False  # it keeps saying the worst
+            out.append(signal)
         # One error is many lines: "not repaired" wins over "repaired", and both over a line
         # that does not say.
         rank = {False: 2, True: 1, None: 0}
