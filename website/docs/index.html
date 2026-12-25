@@ -89,6 +89,7 @@
           <li><a href="#cfg-settle">settle</a></li>
           <li><a href="#cfg-models">models &amp; diagnosis</a></li>
           <li><a href="#cfg-apps">apps</a></li>
+          <li><a href="#cfg-jobs">jobs</a></li>
           <li><a href="#cfg-nixos">nixos</a></li>
           <li><a href="#cfg-other">redact, digest, heartbeat, metrics, images, retention</a></li>
         </ul>
@@ -96,6 +97,7 @@
         <ul>
           <li><a href="#detectors">Detectors</a></li>
           <li><a href="#images">Container images</a></li>
+          <li><a href="#jobs">Jobs and backups</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
           <li><a href="#self-checks">monaitoring's own checks</a></li>
           <li><a href="#settle">After a boot or rebuild</a></li>
@@ -1225,6 +1227,20 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             </tbody>
           </table></div>
 
+          <h3 id="cfg-jobs">jobs</h3>
+          <p>Jobs that are expected to report, with an <a href="#jobs-ping">address of their own</a>. Jobs of <code>monaitoring job</code> need nothing here. At most 200.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>required</td><td>English letters, digits, spaces and <code>. _ -</code>, at most 64. Each name once.</td></tr>
+              <tr><td><code>every</code></td><td>none</td><td>How often a good run is expected, <code>1m</code> to <code>366d</code>. Without it only failures are noticed.</td></tr>
+              <tr><td><code>grace</code></td><td>a quarter of <code>every</code></td><td>How late it may be, <code>5m</code> to <code>366d</code>. The default is at least 5 minutes and at most 12 hours.</td></tr>
+              <tr><td><code>max_runtime</code></td><td>none</td><td>Report a run that takes longer, <code>1m</code> to <code>366d</code>.</td></tr>
+              <tr><td><code>severity</code></td><td><code>major</code></td><td><code>info</code>, <code>minor</code>, <code>major</code> or <code>critical</code>.</td></tr>
+              <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The token of the address <code>/ping/TOKEN</code>, 16 to 256 characters of letters, digits and <code>. _ ~ -</code> (<code>monaitoring gen-token</code>). Without one, only <code>monaitoring job</code> can report.</td></tr>
+            </tbody>
+          </table></div>
+
           <h3 id="cfg-nixos">nixos</h3>
           <p>
             The NixOS configuration repository this host is built from. Off by default; see
@@ -1310,6 +1326,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>resources</code></td><td>a <a href="#disks">disk</a> is full or was switched to read-only, or does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), memory over 95 %, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again, can be written again, or is not watched any more (OOM: after 30 min)</td></tr>
               <tr><td><code>gpu</code></td><td>an NVIDIA graphics card is over 85 °C, or a card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error (see <a href="#graphics-card">Graphics cards</a>)</td><td>the card answers and is cool again; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
+              <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
               <tr><td><code>network</code></td><td>no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count), or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
             </tbody>
@@ -1437,6 +1454,70 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>; the compose file's proxy allows it). The disk use of Docker and Podman in <code>disk_usage</code> needs <code>GET /system/df</code> too; a proxy that refuses it only leaves that line out. Private registries show as <code>unknown</code> for now.
           </p>
 
+          <h2 id="jobs">Jobs and backups</h2>
+          <p>A backup that fails is easy to see. A backup that does not run at all says nothing. For each job you name, monaitoring tells you when its last run <b>failed</b>, when it <b>did not run</b> in time, and when it takes <b>too long</b>. On the computer where monaitoring runs, one line in root's crontab (<code>sudo crontab -e</code>) is enough. Put <code>monaitoring job</code> in front of the command you have:</p>
+<div class="code"><pre data-lang="sh">0 2 * * *  /usr/local/bin/monaitoring job "nightly backup" --every 1d -- restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
+          <p>No config is needed. The first run makes the job known. On NixOS the program is <code>/run/current-system/sw/bin/monaitoring</code>. In a crontab, write a <code>%</code> as <code>\%</code>.</p>
+
+          <h3 id="jobs-how">What happens</h3>
+          <ul>
+            <li><b>The command comes first.</b> It runs as it would without us, and its output and exit code are unchanged. If monaitoring is off, slow or refuses, one line on stderr says so and the command runs all the same. The report of the end is tried up to 3 times within 30 seconds.</li>
+            <li><b>Failed:</b> an exit code other than 0 is reported at once. A command that was killed by a signal is 128 plus its number. A program that is not there is 127, one that may not be run is 126. The next good run closes the problem.</li>
+            <li><b>Did not run:</b> there was no good run for <code>--every</code> plus <code>--grace</code>. The grace is a quarter of <code>--every</code>, at least 5 minutes and at most 12 hours, unless you set it. A new job counts from when monaitoring got to know it. <code>1d</code> is 24 hours. Without <code>--every</code> only failures are noticed.</li>
+            <li><b>Too long:</b> with <code>--max-runtime 6h</code>, a run that goes on for longer is reported. Without it, a run that never ends shows up when the job is late.</li>
+            <li><b>The computer was off or asleep</b>, or monaitoring did not run for more than 5 minutes: a time limit that fell into that time moves once, to its end plus <code>--every</code> plus the grace. The message names that time. A job that stopped for good is still reported.</li>
+            <li>A job that failed or is late is one incident. It is checked every 30 seconds, and a report is judged at once. You cannot resolve it by hand while the job is still in that state.</li>
+          </ul>
+          <p>The name may hold English letters, digits, spaces and <code>. _ -</code>, at most 64. There can be at most 200 jobs. The options are <code>--every</code> (1 minute to 366 days), <code>--grace</code> (5 minutes to 366 days), <code>--max-runtime</code> (1 minute to 366 days) and <code>--severity</code> (<code>info</code>, <code>minor</code>, <code>major</code>, which is the default, or <code>critical</code>). A later run with another value changes it. A run that leaves one out keeps what is stored.</p>
+          <p>The last 50 lines and at most 10 kB of the output (normal and error output together) are sent, with the <a href="#security">usual secrets</a> removed. The command line itself is never sent, because it can hold passwords.</p>
+          <p>The wrapper needs the hook token in <code>/var/lib/monaitoring/hook-token</code>, which only root and the service's user can read. So it works in root's crontab. A job of another user uses <a href="#jobs-ping">an address of its own</a>. If you changed the port, add <code>--url http://127.0.0.1:PORT</code>.</p>
+
+          <h3 id="jobs-ping">An address for a job, for scripts, other computers and containers</h3>
+          <p>A tool that can call a web address needs no program from monaitoring. Name the job in the config and give it a token (<code>monaitoring gen-token</code>), then restart monaitoring:</p>
+<div class="code"><pre data-lang="yaml">jobs:
+  - name: nightly backup
+    every: 1d
+    token_file: /etc/monaitoring/backup-token   # monaitoring gen-token > this file</pre></div>
+          <p>The file must be readable by the service (<code>sudo chown root:monaitoring</code> and <code>chmod 0640</code>). The job then answers on these addresses (GET, HEAD or POST), in the way healthchecks.io does:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Address</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>/ping/TOKEN</code></td><td>A run was good.</td></tr>
+              <tr><td><code>/ping/TOKEN/start</code></td><td>A run started.</td></tr>
+              <tr><td><code>/ping/TOKEN/fail</code></td><td>A run failed.</td></tr>
+              <tr><td><code>/ping/TOKEN/0</code> to <code>/255</code></td><td>The exit code: 0 is good, anything else failed.</td></tr>
+              <tr><td><code>/ping/TOKEN/log</code></td><td>Output only. The state does not change.</td></tr>
+            </tbody>
+          </table></div>
+          <p>A POST body is the output of the run. The last 10 kB are kept, a body above 1 MB is refused (413). The answer is <code>OK</code>. One job takes at most 60 calls a minute (429 above that). A wrong token answers 404, and after 10 of them in a minute 429; the right ones still count. The optional <code>?rid=</code> joins a start and an end. The token can only report about its own job.</p>
+<div class="code"><pre data-lang="sh">curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/start
+/usr/local/bin/backup.sh; code=$?
+curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/$code</pre></div>
+          <p>A job in the config wins over a wrapper job of the same name, and <code>monaitoring job</code> can report for it; the numbers of the config count.</p>
+          <p><b>From another computer</b>, monaitoring must listen on the network: see <a href="#home-network">open the dashboard to your home network</a>, and use that address instead of <code>127.0.0.1</code>. The call is plain <code>http</code>, so use it in your own network or behind a <a href="#proxy">proxy with HTTPS</a>. A proxy with a password must let <code>/ping/</code> through. <b>With the container install</b>, a job on the host cannot run <code>monaitoring job</code> inside the container, so use the address with <code>curl</code>.</p>
+
+          <h3 id="jobs-examples">Examples</h3>
+          <p>restic, rsync, the database dump (with a command that fails in place of <code>pg_dump</code>), borgmatic with its <code>healthchecks</code> hook and the <code>curl</code> calls were run, with test folders and another port. The systemd unit was only checked by <code>systemd-analyze</code>. Proxmox Backup, another computer and the container were not run.</p>
+          <p><b>restic.</b> restic exits with 3 when it could not read some files. That counts as failed.</p>
+<div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "restic backup" --every 1d -- restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
+          <p><b>borgmatic.</b> Define the job in the config as above, then point the hook at its address:</p>
+<div class="code"><pre data-lang="yaml">healthchecks:
+    ping_url: http://127.0.0.1:9130/ping/TOKEN</pre></div>
+          <p>borgmatic keeps the address in its config, so make that file readable for root only.</p>
+          <p><b>rsync.</b> rsync exits with 24 when files vanished while it copied. If that is fine for you, turn 24 into 0 in a small script.</p>
+<div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "photo copy" --every 1d -- rsync -a --delete /srv/photos/ /mnt/backup/photos/</pre></div>
+          <p><b>A database dump.</b> In a pipe, only the exit code of the last program counts. Use <code>bash -o pipefail</code>, or a dump that failed looks good:</p>
+<div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "database dump" --every 1d -- bash -o pipefail -c 'pg_dump mydb | gzip > /mnt/backup/mydb.sql.gz'</pre></div>
+          <p><b>A systemd service.</b> Put the wrapper into <code>ExecStart=</code>. When the job fails, its service fails too: that is one incident with both names, not two.</p>
+<div class="code"><pre data-lang="ini">[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin/restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
+          <p>With a job from the config you can also leave <code>ExecStart=</code> alone and add <code>ExecStartPost=-curl -fsS -m 10 http://127.0.0.1:9130/ping/TOKEN</code> (runs after a good run of a <code>Type=oneshot</code> unit). A failed run then shows up as late.</p>
+          <p><b>Proxmox Backup.</b> For a <code>proxmox-backup-client</code> run from cron, wrap it like restic and give it its password with <code>PBS_PASSWORD_FILE</code> (see the Proxmox documentation). Jobs that the Proxmox server runs by itself (verify, prune, sync) report through Proxmox's own notifications.</p>
+
+          <h3 id="jobs-limits">What this does not do</h3>
+          <p>monaitoring does not look into the backup. It only hears that the program ended well. <b>Restore a file from your backup from time to time</b>, so that you know it works. To stop watching a job, use <b>Forget this job</b> on the dashboard, or for a job of the config remove it there and restart.</p>
+
           <h2 id="alerts">How alerts behave</h2>
           <ul>
             <li><b>One incident per watched thing</b> (<code>source:subject</code>), however the error text changes.</li>
@@ -1520,7 +1601,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h2 id="ai">AI diagnosis</h2>
           <p>With <code>models.default</code> set, every new incident gets a diagnosis (for a paid model up to a <a href="#ai-cost">daily limit</a>): what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
           <ul>
-            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources and <a href="#ai-usage">who uses them</a>, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="#ai-size">a part of it</a>.</li>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, for a <a href="#jobs">job</a> its numbers, last runs and output, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources and <a href="#ai-usage">who uses them</a>, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="#ai-size">a part of it</a>.</li>
             <li id="ai-website"><b>A website that is down.</b> monaitoring looks up which service answers it, and collects that service's state and log too. See <a href="#ai-behind">behind a website</a>.</li>
             <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
             <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
@@ -2287,7 +2368,7 @@ Wrong answers:
 heartbeat:
   url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
           <p>
-            The digest lists the last 24 h of incidents, the services that <a href="#self-restart">restarted by themselves</a> (most restarts first, at most 10 names; this is not a warning, and with <code>when_quiet: false</code> restarts alone send nothing), what is still open, disk use (the 10 fullest disks), the next certificate expiry and
+            The digest lists the last 24 h of incidents, one line about the <a href="#jobs">jobs</a> (such as <code>Jobs: 3 ran, 1 is late</code>), the services that <a href="#self-restart">restarted by themselves</a> (most restarts first, at most 10 names; this is not a warning, and with <code>when_quiet: false</code> restarts alone send nothing), what is still open, disk use (the 10 fullest disks), the next certificate expiry and
             warnings (a disk within 10 points of being <a href="#disks">full</a>, a read-only one, a certificate under 28 days, dropped notifications). All incidents of severity <code>info</code> from the log are one line, for example <code>Known log errors: 5 bursts from 3 sources</code>, and a day with nothing else is a quiet day. It goes to every notifier
             except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
             down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
@@ -2369,6 +2450,9 @@ scrape_configs:
               <tr><td><code>monaitoring_notifier_failing</code></td><td>gauge</td><td><code>notifier</code></td><td>1 while the notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), else 0.</td></tr>
               <tr><td><code>monaitoring_check_failing</code></td><td>gauge</td><td><code>check</code> (<code>containers</code>, <code>network</code>, <code>sweep</code>, ...: fixed names)</td><td>1 while this check or loop of monaitoring has <a href="#self-checks">stopped working</a>, else 0.</td></tr>
               <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since the last success or passed test of that notifier; only notifiers in the config count. &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
+              <tr><td><code>monaitoring_job_state</code></td><td>gauge</td><td><code>name</code></td><td>One per <a href="#jobs">job</a>: 0 ran well, 1 waiting for its first run, 2 running, 3 late, 4 runs longer than allowed, 5 the last run failed.</td></tr>
+              <tr><td><code>monaitoring_job_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>name</code></td><td>Unix time of the last good run; absent until there was one.</td></tr>
+              <tr><td><code>monaitoring_job_last_duration_seconds</code></td><td>gauge</td><td><code>name</code></td><td>How long the last run with a known start took.</td></tr>
               <tr><td><code>monaitoring_app_events_total</code></td><td>counter</td><td><code>app</code>, <code>outcome</code> (accepted, rate_limited)</td><td>Events posted to <code>/api/events</code>.</td></tr>
               <tr><td><code>monaitoring_discovery_up</code></td><td>gauge</td><td><code>proxy</code> (caddy, traefik)</td><td>1 if the last route discovery worked (only with discovery on).</td></tr>
               <tr><td><code>monaitoring_discovered_probes</code></td><td>gauge</td><td></td><td>Probe targets found in the proxies' routes.</td></tr>
@@ -2381,7 +2465,7 @@ scrape_configs:
           </table></div>
           <p>
             Plus the standard <code>process_*</code> and <code>python_*</code> metrics. Labels only ever hold values that come
-            from your config or from the code (probe, notifier, app and detector names, tiers, models, severities); never an
+            from your config or from the code, or job names (at most 200) (probe, notifier, app and detector names, tiers, models, severities); never an
             incident ID, a host's unit name, a message or a timestamp, so the number of series stays flat however many
             incidents you have. With 20 probes and two notifiers a scrape is about 600 series, most of them histogram
             buckets. Event counters reset when monaitoring restarts, which <code>rate()</code> and <code>increase()</code>
@@ -2497,7 +2581,7 @@ scrape_configs:
             A check switches itself off when its source is missing, so a dashboard can look all green while part of the
             computer is not looked at. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, memory,
-            pressure and swap, the graphics card, and who is told (AI explanations, messages, heartbeat). It says what
+            pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
             exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
             says when the settings of the service hide one, when a container sees only its own disks, and which network
             and removable drives are left out.
@@ -2574,6 +2658,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/host-events</code></td><td>read</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
               <tr><td><code>GET /api/settings</code></td><td>read</td><td>Effective settings, secrets removed. Without a login, also while reading is open: <code>limited</code> is <code>true</code>, addresses, paths and error texts read <code>log in to see this</code>, and <code>ai</code> (what the AI used) is <code>null</code>. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. It also says when the config file was <a href="#check">changed after the start</a>. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
+              <tr><td><code>GET /api/jobs</code></td><td>read</td><td>The <a href="#jobs">jobs</a>: <code>name</code>, <code>source</code> (<code>config</code> or <code>wrapper</code>), <code>state</code> (<code>ok</code>, <code>waiting</code>, <code>running</code>, <code>late</code>, <code>overrun</code>, <code>failed</code>), the numbers, the times of the last good and last failed run, <code>next_due</code> and the last 30 runs.</td></tr>
+              <tr><td><code>DELETE /api/jobs/{name}</code></td><td>admin</td><td>Forget a job of <code>monaitoring job</code>. Its open problem ends without a message. 409 for a job of the config.</td></tr>
+              <tr><td><code>GET</code>/<code>HEAD</code>/<code>POST /ping/TOKEN[/start|/fail|/log|/0-255]</code></td><td>job token</td><td>A job reports (<a href="#jobs-ping">addresses</a>). No login is needed.</td></tr>
               <tr><td><code>GET /api/coverage</code></td><td>read</td><td><a href="#watching">What is watched</a>: <code>areas</code> (<code>id</code>, <code>title</code>, <code>state</code>: <code>watching</code>, <code>starting</code>, <code>unset</code>, <code>off</code>, <code>missing</code>, <code>no_access</code> or <code>failing</code>; <code>detail</code>, <code>reason</code>, <code>fix</code>, <code>docs</code>, <code>told</code>), <code>suggestions</code> and <code>hidden</code> (<code>id</code>, <code>text</code>, <code>docs</code>). It asks nothing: it reports what the checks know already. With <code>?names=0</code> no name (disk, channel, interface, host) and no error text is in the areas, and <code>names_left_out</code> is <code>true</code>; <a href="#doctor"><code>doctor</code></a> uses it.</td></tr>
               <tr><td><code>POST /api/coverage/suggestions/{id}/hide</code>, <code>DELETE</code> the same</td><td>admin</td><td>Hide a suggestion, or show it again.</td></tr>
               <tr><td><code>POST /api/notify/test</code></td><td>admin</td><td>Send a test push to every notifier; on-call tools get a low-priority alert that is resolved at once. Returns <code>[{notifier, ok, error}]</code>.</td></tr>
@@ -2780,6 +2867,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring check-config PATH [--strict] [--as-user NAME] [--no-files | --send-test]</code></td><td>Check a config file and what it names, then exit: <code>0</code> fine, <code>1</code> something cannot work, <code>2</code> it cannot be loaded. Errors, warnings and hints go to standard error. It also warns about unknown keys, keys written twice, a config with secrets that other users can read and a <code>server.listen</code> address that this computer does not have. See <a href="#check">checking the config</a> and <a href="#config-mistakes">mistakes in the config</a>.</td></tr>
               <tr><td><code>monaitoring eval CONFIG [--case NAME]... [--runs N] [--escalation] [--json] [--yes]</code></td><td>Ask the model of the config about 26 made-up problems with known answers and count how often it is right. Exit 0 after the questions, also when the model did badly; 1 when nothing or only a part could be asked; 2 for a mistake in the config or the command; 130 after Ctrl+C. See <a href="#eval">which model is good enough?</a></td></tr>
               <tr><td><code>monaitoring health [--config PATH]</code></td><td>Ask the monitor on this machine for <code>GET /api/health</code>. Exit 0 when it answers <code>ok</code>, 1 when it is <code>degraded</code> or does not answer, with the reason on standard error (with <a href="#login"><code>auth.read: login</code></a> the reason is only on the dashboard). It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>, on <code>server.port</code>. Without <code>--config</code>: <code>http://127.0.0.1:9130</code>. The container image uses it as its health check.</td></tr>
+              <tr><td><code>monaitoring job NAME [--every T] [--grace T] [--max-runtime T] [--severity S] [--url URL] [--config PATH] [--token-file PATH] -- COMMAND ...</code></td><td>Run the command and report how it went (<a href="#jobs">jobs and backups</a>). The exit code is that of the command (128 plus the signal, 127 not found, 126 cannot be run); SIGTERM, SIGINT and SIGHUP are passed on. It reads the hook token from <code>--token-file</code>, else from the config, else from <code>/var/lib/monaitoring/hook-token</code>. A wrong option is said on stderr and the command still runs. Only a missing <code>--</code> or command exits with 2.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring doctor [--config PATH] [--send-test] [--details] [--json]</code></td><td><a href="#doctor">Look at this installation</a>: how it is installed, the service, the dashboard, the config and what is watched. Without <code>--config</code>, the file that the service starts with, else <code>/etc/monaitoring/config.yaml</code>. Exit <code>0</code>: nothing failed (warnings are fine), <code>1</code>: at least one <code>FAIL</code>, <code>2</code>: a mistake in the command line, <code>130</code>: Ctrl+C.</td></tr>
               <tr><td><code>monaitoring install-service [--with-hook] [--dry-run] [--yes] [--uninstall]</code></td><td>Set monaitoring up as a systemd service (<a href="#install-systemd">install</a>), update it, or remove it. Needs root (not with <code>--dry-run</code>). Shows the list of steps and asks once; <code>--yes</code> does not ask, and without a terminal it is required. A second run that finds nothing to do says "nothing to do". Exit 0 fine, 1 refused, failed or no answer within 60 s. Never run by the service.</td></tr>
@@ -2803,7 +2891,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>Protection headers on every answer.</b> A Content-Security-Policy lets the browser load scripts, styles, fonts and pictures from monaitoring only, and lets no other page put the dashboard into a frame (<a href="#cfg-server"><code>frame_ancestors</code></a>). Also <code>X-Content-Type-Options: nosniff</code> and <code>Referrer-Policy: same-origin</code>.</li>
             <li><b>Guessing is slowed down.</b> After 10 <a href="#wrong-tokens">wrong admin tokens</a> in a minute, an address has to wait.</li>
             <li><b>No secrets in program arguments.</b> Other users of the machine can read the arguments of running programs, so the <code>claude</code> CLI gets the temporary key of its <a href="#claude-code">tools</a> in a private file.</li>
-            <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token are distinct. Apps can only report under their own name and up to their own severity.</li>
+            <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token and job token are distinct. Apps can only report under their own name and up to their own severity, and a job token only about its job.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
             <li><b>The graphics card.</b> The service has its own small <code>/dev</code> (<code>PrivateDevices=yes</code>). For an NVIDIA card it also gets <code>/dev/nvidiactl</code>, <code>/dev/nvidia-caps</code> and <code>/dev/nvidia0</code> to <code>/dev/nvidia7</code> (<code>BindPaths</code>), and may open devices of the NVIDIA driver (<code>DeviceAllow=char-nvidia* rw</code>). These files are needed for <code>nvidia-smi</code> to answer. On a computer without such a card the lines do nothing.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>

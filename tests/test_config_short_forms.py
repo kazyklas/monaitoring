@@ -86,6 +86,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "ProbeConfig": {"name": "a", "url": "http://a.test/"},
     "NotifierConfig": {"type": "ntfy", "url": "https://ntfy.test/" + TOKEN},
     "AppConfig": {"name": "a", "token": TOKEN},
+    "JobConfig": {"name": "a"},
     "ProviderConfig": {"model": "a"},
 }
 # A good entry for every list of single values; a new list needs one here.

@@ -973,7 +973,7 @@ def test_an_older_database_gets_the_table_of_patterns(tmp_path: Path, version: i
     old.commit()
     old.close()
     store = Store(tmp_path / "m.db")
-    assert store.schema_version() == len(MIGRATIONS) == 15
+    assert store.schema_version() == len(MIGRATIONS)
     # Step 13 asks for the second cleanup of saved texts; from 13 only the patterns are new.
     marks = {r[0] for r in store._all("SELECT name FROM cleanups")}
     assert ("redact" in marks) is (version == 12)

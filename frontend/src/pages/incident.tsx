@@ -13,13 +13,14 @@ import { api, ApiError } from "@/lib/api";
 import { clock, duration, full, ms } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { servicePath } from "@/lib/service-path";
-import type { Diagnosis, IncidentDetail, SeenInfo } from "@/lib/types";
+import type { Diagnosis, IncidentDetail, JobOutput, SeenInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 
 const PART_LABELS: Record<string, string> = {
   signals: "Signals",
+  job: "Job",
   unit_logs: "Logs",
   host_errors: "Host errors",
   unit_state: "Unit state",
@@ -103,7 +104,9 @@ export function IncidentPage() {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">
             {inc.affected.map((a, i) => {
-              const to = servicePath(a, data.signals);
+              // A job has no page of its own; the overview lists the jobs.
+              const job = data.signals.some((s) => s.source === "job" && s.subject === a);
+              const to = job ? null : servicePath(a, data.signals);
               return (
                 <span key={a}>
                   {i > 0 && ", "}
@@ -222,6 +225,9 @@ export function IncidentPage() {
             />
           </Part>
           <Part>
+            <JobOutputs outputs={data.job_outputs ?? []} />
+          </Part>
+          <Part>
             <EvidenceWithToolCalls data={data} />
           </Part>
         </div>
@@ -236,6 +242,29 @@ export function IncidentPage() {
       </div>
     </div>
   );
+}
+
+function JobOutputs({ outputs }: { outputs: JobOutput[] }) {
+  return outputs.map((o) => (
+    <Card key={o.name}>
+      <CardHeader>
+        <CardTitle>Output of the failed run</CardTitle>
+        <span className="min-w-0 text-xs break-words text-fg-2">
+          {o.name}, {clock(o.failed_at)}
+          {o.exit_code != null && `, exit code ${o.exit_code}`}
+        </span>
+      </CardHeader>
+      <CardContent>
+        {o.output ? (
+          <pre className="num max-h-96 overflow-auto rounded-xl border border-border bg-bg/40 p-3 text-xs break-words whitespace-pre-wrap">
+            {o.output}
+          </pre>
+        ) : (
+          <p className="text-sm text-fg-2">The job sent no output. Look at its log.</p>
+        )}
+      </CardContent>
+    </Card>
+  ));
 }
 
 const WHY_QUIET: Record<string, string> = {

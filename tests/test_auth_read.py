@@ -237,6 +237,8 @@ async def test_a_cookie_changes_nothing(tmp_path: Path) -> None:
             for method in (getattr(route, "methods", None) or set()) & {"POST", "DELETE", "PUT"}:
                 if path == "/api/session" or path.startswith("/internal/mcp"):
                     continue
+                if path.startswith("/ping"):
+                    continue  # the token in the address is the login (test_jobs.py)
                 asked = re.sub(r"\{[^}]*\}", "1", path)
                 body = {"text": "x", "key": "a:b", "subject": "x", "token": "x"}
                 answer = await c.request(method, asked, headers=cookie(session), json=body)
@@ -364,8 +366,8 @@ def test_the_address_that_is_counted(
 
 
 def test_ipv6_is_counted_per_network_and_memory_is_bounded() -> None:
-    assert auth_module._counted_as("2001:db8::1") == auth_module._counted_as("2001:db8::2")
-    assert auth_module._counted_as("2001:db8:0:1::1") != auth_module._counted_as("2001:db8::1")
+    assert auth_module.counted_as("2001:db8::1") == auth_module.counted_as("2001:db8::2")
+    assert auth_module.counted_as("2001:db8:0:1::1") != auth_module.counted_as("2001:db8::1")
     guesses = limits.WrongGuesses(lambda: 0.0)
     for _ in range(limits.MAX_WRONG):
         guesses.add("first")

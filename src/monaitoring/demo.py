@@ -44,6 +44,8 @@ from .events import EventBus
 from .gpu import GpuInfo
 from .host import Vitals
 from .images import Images, build_rows
+from .jobs import Jobs
+from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
 from .metrics import Metrics
 from .models import FOREVER, Severity, Signal, SignalStatus, utcnow
@@ -119,6 +121,22 @@ class Story:
 
 
 DAY = 24 * 60
+
+# What the model says about the late job; the job itself is seeded in `_seed_jobs`.
+LATE_JOB = Story(
+    source="job",
+    subject="photo copy to the NAS",
+    message="",
+    ago=0,
+    lasted=None,
+    summary="The nightly copy of the photos has not run for two days",
+    cause="Its last runs ended well, then none was reported: the cron line or the timer "
+    "that starts it is most likely gone or switched off.",
+    logs=("last good run", "last runs (start, result, seconds, exit code):"),
+    fix=("Check that the line that starts the copy is still in the crontab",),
+    verify=("crontab -l",),
+    confidence=0.6,
+)
 
 OPEN = [
     Story(
@@ -443,6 +461,10 @@ def config(server: ServerConfig) -> Config:
                     "price_per_million": {"input": 4, "output": 20},
                 },
             },
+            "jobs": [
+                {"name": "nightly backup", "every": "1d", "max_runtime": "6h"},
+                {"name": "photo copy to the NAS", "every": "1d"},
+            ],
             "digest": {"enabled": True, "at": "07:00"},
             "images": {"enabled": True, "registry_check": True, "majors": True},
         }
@@ -518,6 +540,9 @@ class _Auth:
 
     def proxy_refusal(self, request: Request, redact: object) -> str | None:
         return None
+
+    def client_address(self, request: Request) -> str:
+        return "unknown"
 
     def hook_ok(self, request: Request) -> bool:
         return False
@@ -721,6 +746,8 @@ class DemoMonitor(Monitor):
         self._tasks = set()
         self._app_tokens = {}
         self._app_hits = {}
+        self.jobs = Jobs(store, cfg)
+        self.ping_guesses = WrongGuesses()
         self.started = self.now()
         # Websites that do not answer now, and what the check says.
         self._down = {"paperless": "HTTP 500"}
@@ -756,6 +783,7 @@ class DemoMonitor(Monitor):
             "gpu": f"temperature of {GPU}",
             "ai": "a model and a second model",
             "messages": "2 channels: phone, mail",
+            "jobs": "3 jobs",
         }
         # What is not set up says the same words as on a real computer.
         other = {
@@ -851,7 +879,7 @@ class DemoMonitor(Monitor):
         """A diagnosis as a model would give it, checked like one."""
         model = self.config.models.default if tier == 1 else self.config.models.escalation
         assert model is not None and model.model is not None
-        source = "containers" if story.source == "container" else "unit_logs"
+        source = {"container": "containers", "job": "job"}.get(story.source, "unit_logs")
         parts = {
             "signals": "\n".join(
                 f"{s.ts:%H:%M} {s.message}" for s in self.store.signals_for(incident_id)
@@ -949,6 +977,7 @@ class DemoMonitor(Monitor):
     def _seed(self) -> None:
         self._probe_results()
         self.store.prune(self.started, probe_days=2, probe_hourly_days=90, incident_days=365)
+        self._seed_jobs()
         steps = [step for story in (*OPEN, *OLD) for step in self._history(story)]
         # A digest at 07:00 of the last days, each built from what was known then.
         seven = self.started.astimezone().replace(hour=7, minute=0, second=0, microsecond=0)
@@ -973,6 +1002,47 @@ class DemoMonitor(Monitor):
             input=38_000,
             output=2_400,
         )
+
+    def _seed_jobs(self) -> None:
+        """Three jobs: one of the config that runs well, one that is late, and one that
+        `monaitoring job` made known."""
+        self.jobs.sync(self.started - timedelta(days=30))
+        self.jobs.declare(
+            "database dump",
+            self.started - timedelta(days=30),
+            every_s=3600,
+            grace_s=None,
+            max_runtime_s=None,
+            severity=None,
+        )
+        day, hour = timedelta(days=1), timedelta(hours=1)
+        # name, the newest run that ended, the time between runs, seconds of a run
+        for name, newest, step, took in (
+            ("nightly backup", self.started - 7 * hour, day, 754),
+            ("photo copy to the NAS", self.started - 50 * hour, day, 192),
+            ("database dump", self.started - timedelta(minutes=20), hour, 11),
+        ):
+            for n in reversed(range(12)):
+                when = newest - n * step
+                self.store.end_job_run(
+                    name,
+                    None,
+                    when,
+                    exit_code=0,
+                    failed=False,
+                    duration_s=took + (n * 37) % 23,
+                    output="",
+                )
+        late = self.jobs.signal(
+            next(r for r in self.store.jobs() if r.name == "photo copy to the NAS"),
+            self.started - 20 * hour + timedelta(minutes=1),
+        )
+        assert late is not None
+        for event in self.engine.process(late):
+            self._record(event, late.ts)
+        incident = self.store.find_active_by_key(late.key)
+        assert incident is not None
+        self._explain(incident.id, LATE_JOB, late.ts + timedelta(seconds=40))
 
     def _digest(self, when: datetime) -> None:
         # The backup disk filled up today: the digests of earlier days did not see it full.

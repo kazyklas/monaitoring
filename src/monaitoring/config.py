@@ -30,6 +30,7 @@ from pydantic import (
     PrivateAttr,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
@@ -39,7 +40,7 @@ from . import config_errors
 from .config_errors import ConfigError, unknown_keys
 from .files import read_secret_file
 from .models import Severity
-from .short_forms import Words, written_out
+from .short_forms import Words, written_out, written_seconds
 
 __all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
 
@@ -824,6 +825,64 @@ class AppConfig(_Section):
         return value
 
 
+MAX_JOBS = 200
+# What a job may be called: it is in addresses, titles and metric labels. Not only dots, and
+# no space at an end.
+JOB_NAME = re.compile(r"(?!\.+\Z)[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9._-])?\Z")
+# A token is a part of the address /ping/TOKEN: only characters that need no escaping.
+PING_TOKEN = re.compile(r"[A-Za-z0-9._~-]{16,256}\Z")
+# Seconds: the smallest and largest of `every`, `grace` and `max_runtime`.
+_YEAR = 366 * _DAY
+JOB_LIMITS = {"every": (60, _YEAR), "grace": (300, _YEAR), "max_runtime": (60, _YEAR)}
+
+
+def job_duration(key: str, value: object) -> int:
+    """`1d`, `6h`, `90m` or a number of seconds as seconds, within the limits of `key`.
+    Raises `ValueError` with a sentence for a person."""
+    lowest, highest = JOB_LIMITS[key]
+    seconds = written_seconds(value)
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        raise ValueError("write a time such as 30m, 6h, 1d or 30d")
+    if not lowest <= seconds <= highest:
+        least = f"{lowest // 60} minute{'s' if lowest != 60 else ''}"
+        raise ValueError(f"write a time of at least {least} and at most 366d")
+    return int(seconds)
+
+
+class JobConfig(_Section):
+    """A job that is expected to report: a backup, a script, a cron line (jobs.py)."""
+
+    name: str = Field(min_length=1, max_length=64)
+    # How often it should run well; None: only failures are noticed.
+    every: int | None = Field(default=None, ge=JOB_LIMITS["every"][0], le=_YEAR)
+    # None: a quarter of `every`, 5 minutes to 12 hours.
+    grace: int | None = Field(default=None, ge=JOB_LIMITS["grace"][0], le=_YEAR)
+    # A run that takes longer is reported.
+    max_runtime: int | None = Field(default=None, ge=JOB_LIMITS["max_runtime"][0], le=_YEAR)
+    severity: Severity = Severity.MAJOR
+    token: Token | None = None  # for the address /ping/TOKEN; or token_file
+    token_file: Path | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _plain_name(cls, value: str) -> str:
+        if not JOB_NAME.match(value):
+            raise ValueError("use letters, digits, spaces and . _ - only, at most 64")
+        return value
+
+    @field_validator("every", "grace", "max_runtime", mode="before")
+    @classmethod
+    def _times(cls, value: Any, info: ValidationInfo) -> Any:
+        return None if value is None else job_duration(str(info.field_name), value)
+
+    @field_validator("token")
+    @classmethod
+    def _usable_token(cls, value: str | None) -> str | None:
+        if value is not None and not PING_TOKEN.match(value):
+            raise ValueError("this is not a token, make one with `monaitoring gen-token`")
+        return value
+
+
 class NotifyRules(_Section):
     reopen_window_s: int = Field(default=30 * 60, ge=0, le=_WEEK)
     # The 2nd reopen within the window counts as flapping: one notice, then silence.
@@ -1281,6 +1340,7 @@ class Config(_Section):
     notify_rules: NotifyRules = Field(default_factory=NotifyRules)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     apps: list[AppConfig] = Field(default_factory=list)
+    jobs: list[JobConfig] = Field(default_factory=list, max_length=MAX_JOBS)
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     diagnosis: DiagnosisConfig = Field(default_factory=DiagnosisConfig)
     redact: RedactConfig = Field(default_factory=RedactConfig)
@@ -1362,6 +1422,17 @@ class Config(_Section):
         if len(set(tokens)) != len(tokens):
             raise ValueError("two apps share a token, make one each with `monaitoring gen-token`")
         return apps
+
+    @field_validator("jobs")
+    @classmethod
+    def _unique_job_names(cls, jobs: list[JobConfig]) -> list[JobConfig]:
+        names = [j.name for j in jobs]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate job name, give each job its own name")
+        tokens = [j.token for j in jobs if j.token is not None]
+        if len(set(tokens)) != len(tokens):
+            raise ValueError("two jobs share a token, make one each with `monaitoring gen-token`")
+        return jobs
 
     @model_validator(mode="after")
     def _warn_pr_tier_without_tools(self) -> Config:
@@ -1461,6 +1532,18 @@ def load_server_address(path: Path) -> ServerAddress:
         ) from None
 
 
+def load_hook_file(path: Path) -> Path:
+    """Where the hook token of the monitor with this config is. Only the keys that say so are
+    read, so that `monaitoring job` works when another part of the config is wrong."""
+    data = config_errors.load_data(path, config_errors.read_text(path))
+    data = data if isinstance(data, dict) else {}
+    server, auth = data.get("server"), data.get("auth")
+    if isinstance(auth, dict) and isinstance(file := auth.get("hook_token_file"), str) and file:
+        return Path(file)
+    state = server.get("state_dir") if isinstance(server, dict) else None
+    return Path(state if isinstance(state, str) and state else SYSTEM_STATE_DIR) / "hook-token"
+
+
 def load_config(path: Path | None, *, check_rights: bool = True) -> Config:
     return load_config_document(path, check_rights=check_rights)[0]
 
@@ -1481,7 +1564,7 @@ def load_config_document(
         mode = 0
     if stat.S_ISREG(mode):  # a pipe cannot be read a second time to compare
         document.digest = config_errors.checksum(text)
-    secrets = ("apps", "notify", "heartbeat")
+    secrets = ("apps", "jobs", "notify", "heartbeat")
     holds = isinstance(data, dict) and any(data.get(k) for k in secrets)
     if check_rights and holds and mode & 0o007:
         log.warning(

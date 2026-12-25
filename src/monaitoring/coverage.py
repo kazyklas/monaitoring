@@ -600,6 +600,22 @@ def _messages(m: Monitor) -> dict[str, Any]:
     return _is("watching", count)
 
 
+def _jobs(m: Monitor) -> dict[str, Any]:
+    if _failed(m, "jobs"):
+        return _broken()
+    names = [row.name for row in m.store.jobs()]
+    if not names:
+        return _is(
+            "unset",
+            reason="Nobody notices when a backup or another job did not run.",
+            fix="Put `monaitoring job NAME --every 1d --` in front of the command, or add `jobs:`.",
+        )
+    count = _count(len(names), "job")
+    if _WITH_NAMES.get():
+        return _is("watching", f"{count}: {_names(names, 'job')}")
+    return _is("watching", count)
+
+
 def _heartbeat(m: Monitor) -> dict[str, Any]:
     cfg = m.config.heartbeat
     if not (cfg.url or cfg.url_file):
@@ -633,6 +649,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
+    "jobs": ("Backups and other jobs", "#jobs", False, _jobs),
     "ai": ("AI explanations", "#providers", True, _ai),
     "messages": ("Messages", "#notifiers", True, _messages),
     "heartbeat": ("Heartbeat", "#cfg-other", True, _heartbeat),

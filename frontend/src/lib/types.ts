@@ -343,6 +343,41 @@ export interface IncidentDetail {
   messages: Message[];
   investigating: boolean;
   resolvable: boolean;
+  job_outputs?: JobOutput[];
+}
+
+/** The output of the failed run of a job. */
+export interface JobOutput {
+  name: string;
+  failed_at: string;
+  exit_code: number | null;
+  output: string;
+}
+
+export interface JobRun {
+  started_at: string | null;
+  ended_at: string | null;
+  duration_s: number | null;
+  exit_code: number | null;
+  result: "ok" | "failed" | "running" | "lost";
+}
+
+export interface Job {
+  name: string;
+  source: "config" | "wrapper";
+  state: "ok" | "waiting" | "running" | "late" | "overrun" | "failed";
+  every_s: number | null;
+  grace_s: number | null;
+  max_runtime_s: number | null;
+  severity: Severity;
+  known_at: string;
+  last_success: string | null;
+  last_failure: string | null;
+  last_exit: number | null;
+  last_duration_s: number | null;
+  running_since: string | null;
+  next_due: string | null;
+  runs: JobRun[];
 }
 
 export interface ProbeRow {

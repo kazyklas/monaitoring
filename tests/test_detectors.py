@@ -1626,7 +1626,7 @@ async def test_monitor_starts_with_a_silent_bus(
                 return [d.name for d in app.state.monitor.detectors]
 
         names = await asyncio.wait_for(start_and_stop(), CALL_TIMEOUT_S - 1)
-        assert names == ["systemd-watch", "systemd-recovery", "systemd-scan"]
+        assert names == ["systemd-watch", "systemd-recovery", "systemd-scan", "jobs"]
 
 
 async def test_a_systemd_host_with_a_broken_bus_at_start_is_not_quiet(

@@ -34,6 +34,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic import HttpUrl, TypeAdapter, ValidationError
 
 from .config import (
+    PING_TOKEN,
     SHORT_TOPIC,
     Config,
     ConfigError,
@@ -366,6 +367,19 @@ class _Check:
                 self.add("error", loc, f"cannot read it ({found.why}); check the path.", path)
             elif not _is_text(found.head):
                 self.add("error", loc, "this is not a text file; check the path.", path)
+
+    def jobs(self) -> None:
+        for i, job in enumerate(self.config.jobs):
+            if job.token_file is None:
+                continue
+            loc = ("jobs", i, "token_file")
+            value = self.text_file(loc, job.token_file)
+            if value is not None and not PING_TOKEN.match(value):
+                self.add(
+                    "error",
+                    loc,
+                    "this file does not hold a token; make one with `monaitoring gen-token`.",
+                )
 
     def notifiers(self) -> None:
         for i, entry in enumerate(self.config.notify):
@@ -740,6 +754,14 @@ class _Check:
 
     def hints(self) -> None:
         config = self.config
+        for i, job in enumerate(config.jobs):
+            if job.every is None:
+                self.add(
+                    "hint",
+                    ("jobs", i, "every"),
+                    "without `every` only failures of this job are noticed; add it to hear "
+                    "when the job does not run.",
+                )
         if not config.notify:
             self.add(
                 "hint",
@@ -811,6 +833,7 @@ def check_references(
         parts += [
             check.server,
             check.auth,
+            check.jobs,
             check.notifiers,
             check.heartbeat,
             check.models,

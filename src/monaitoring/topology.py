@@ -118,11 +118,13 @@ class Topology:
         addresses: Callable[[], list[str]],
         hostname: str,
         links: Callable[[], dict[str, list[ServiceLink]]] = dict,
+        job_units: Callable[[], dict[str, str]] = dict,
     ) -> None:
         self.probes = probes
         self.addresses = addresses  # this machine's, without loopback
         self.hostname = hostname.lower()
         self.links = links  # of the proxy: upstream "host:port" -> public addresses
+        self.job_units = job_units  # job -> the service that runs it (`Jobs.units`)
         self._listeners: dict[int, list[Listener]] = {}
         self._loadable: frozenset[str] = frozenset()
         self._containers: OrderedDict[str, _Container] = OrderedDict()
@@ -208,6 +210,8 @@ class Topology:
             return self._unit(subject)
         if source == "probe":
             return self._probe(subject)
+        if source == "job":
+            return self._unit(self.job_units().get(subject, ""))
         return None
 
     def published(self, services: set[str]) -> list[tuple[str, int]]:

@@ -618,10 +618,12 @@ def test_an_older_database_gets_the_table(tmp_path: Path) -> None:
     store = Store(path)
     with store._tx() as c:
         c.execute("DROP TABLE ai_use")
+        c.execute("DROP TABLE job_runs")
+        c.execute("DROP TABLE jobs")
         c.execute("PRAGMA user_version=14")
     store.close()
     store = Store(path)
-    assert store.schema_version() == len(MIGRATIONS) == 15
+    assert store.schema_version() == len(MIGRATIONS)
     assert store.ai_runs_counted("2026-12-22") == (0, 0)
 
 

@@ -120,6 +120,7 @@ Detection is plain code with no AI: cheap, fast and predictable. Every detector 
 | Swap and pressure | `/proc/pressure` (PSI), swap size and pages moved (`/proc/meminfo`, `vmstat`); the biggest memory users from cgroup v2; a value must hold before it opens and stay under half of the limit for 5 min before it clears. Memory, swap and "memory > 95 %" share a cause marker | 30 s | Memory pressure > 10 % for 3 min; drive > 40 % for 10 min; CPU > 60 % for 15 min; swap > 90 % full and in use |
 | Network | Default route, link state, optional VPN check (Tailscale, WireGuard) | 60 s | No default route, VPN down |
 | Timers | Failed or missed systemd timers | 5 min | A timer’s last run failed |
+| Jobs and backups | `jobs:` with an address `/ping/TOKEN` (as healthchecks.io has it), or `monaitoring job NAME -- command`, which reports to `POST /internal/job` with the hook token. The wrapper never changes what the command does, and never sends the command line. A deadline that falls into a time in which nobody could report (off, asleep, not running) moves once, so a boot raises no alarm. Kept: one row per job and its last 30 runs, at most 200 jobs, so a wrapper cannot fill the database | 30 s, and at each report | The last run failed; no good run for `every` + `grace`; a run longer than `max_runtime` |
 | App events | `POST /api/events` with a per-app token | Push | The app reports `error` |
 | System changes | Package and config changes: NixOS generations, apt, dnf 4, dnf 5, pacman and zypp history (rotated files too), else the RPM database; container image updates. Snap, Flatpak and rpm-ostree are not read | On change | Not an incident; recorded so diagnoses can point at it |
 
@@ -379,6 +380,7 @@ One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in t
 | `meta` | name, value: when the journal detector began to learn; `log_position`: how far each read of the journal got, the boot id, and whether monaitoring was stopped properly |
 | `host_events` | id, kind (boot, rebuild), ts, detail, ident (unique: one row per event across restarts), ref (boot id, system store path); `incidents.host_event_id` points at the boot or rebuild an incident opened shortly after |
 | `unit_restarts` | unit, hour, n: automatic restarts of systemd services, kept 2 days |
+| `jobs`, `job_runs` | a job's numbers, last good and failed run and their output (redacted); its last 30 runs |
 | `image_checks` | reference (registry/repository:tag), checked\_at, digest, error, newer, newer\_major, tags\_error: the last registry check per tag, so a restart does not ask every registry again |
 
 ### Backup and restore
@@ -405,6 +407,9 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `POST /api/incidents/{id}/messages` | Follow-up question; answer streamed over SSE |
 | `GET /api/stream` | Server-Sent Events: signals, incident changes, diagnosis tokens |
 | `POST /api/events` | App-reported event, bearer token per app |
+| `GET /api/jobs`, `DELETE /api/jobs/{name}` | Jobs and their last runs; forget a job that the wrapper made (admin) |
+| `GET`, `HEAD`, `POST /ping/TOKEN[/start\|/fail\|/log\|/0-255]` | A job reports; its own token is in the path and is taken out of it before anything logs it |
+| `POST /internal/job` | Called by `monaitoring job`; needs the hook token |
 | `POST /internal/unit-failed/{unit}` | Called by `monaitoring report`; needs the hook token; not part of the public schema |
 | `GET /api/coverage`, `POST` and `DELETE /api/coverage/suggestions/{id}/hide` | What is watched and what is not (`?names=0` leaves out names and error texts, for `doctor`); hide a suggestion (admin) |
 | `GET /api/images` | Container images, their containers and status, counts per status (`enabled: false` when off) |

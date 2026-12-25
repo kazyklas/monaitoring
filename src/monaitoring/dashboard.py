@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .host import Vitals
+from .jobs import JobOutput
 from .logsources import is_covered
 from .models import (
     DiagnosisRecord,
@@ -224,6 +225,7 @@ class IncidentDetail(BaseModel):
     messages: list[MessageRecord] = []
     investigating: bool = False
     resolvable: bool = True
+    job_outputs: list[JobOutput] = []  # of the failed runs
 
 
 def incident_row(store: Store, incident: Incident) -> IncidentRow:
@@ -330,7 +332,7 @@ def services(
     for key, subject in sorted(keys, key=lambda ks: ks[1]):
         # monaitoring's own troubles (its checks, systemd or the log out of sight) are
         # incidents, not services of the host.
-        if key in seen or key.startswith("monaitoring:"):
+        if key in seen or key.startswith(("monaitoring:", "job:")):  # jobs have a card
             continue
         seen.add(key)
         status, inc_id = status_for(key, True)
