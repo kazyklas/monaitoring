@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from . import gpu_sysfs
 from .aiuse import next_day
+from .containers import denied_advice
 from .gpu import GpuState, words
 from .host import in_image
 from .mounts import NETWORK_DRIVE, REMOVABLE_DRIVE
@@ -32,6 +33,7 @@ from .store import is_storage_error
 
 if TYPE_CHECKING:
     from .app import Monitor
+    from .containers import Engines
 
 log = logging.getLogger(__name__)
 
@@ -202,21 +204,20 @@ def _log(m: Monitor) -> dict[str, Any]:
     return _is("watching", "errors and known problems")
 
 
-def _no_socket(m: Monitor, client: Any) -> dict[str, Any]:
+def _no_socket(m: Monitor, engines: Engines) -> dict[str, Any]:
     """Why there is no container engine to talk to."""
-    if not client.sockets:
+    if not engines.sockets:
         return _is(
             "unset",
             reason="The list of container sockets is empty.",
             fix="Set detectors.containers.sockets.",
         )
-    if client.denied:
-        fix = (
-            "Use the socket proxy of compose.yaml."
-            if in_image()
-            else "Give the user of monaitoring the group that may use the socket."
+    if denied := engines.denied():
+        return _is(
+            "no_access",
+            reason="monaitoring may not use the container socket.",
+            fix=_sentence(denied_advice(denied[0].entry)),
         )
-        return _is("no_access", reason="monaitoring may not use the container socket.", fix=fix)
     return _is(
         "missing",
         reason="No Podman or Docker socket was found.",
@@ -224,41 +225,99 @@ def _no_socket(m: Monitor, client: Any) -> dict[str, Any]:
     )
 
 
-def _engine_down() -> dict[str, Any]:
+def _engine_down(who: str = "The container engine", detail: str = "") -> dict[str, Any]:
     return _is(
         "failing",
-        reason="The container engine does not answer.",
+        detail,
+        reason=f"{who} does not answer.",
         fix="Check that Podman or Docker runs.",
+    )
+
+
+def _engine_incident(m: Monitor, engines: Engines) -> dict[str, Any] | None:
+    """While an engine has an open incident, the card must not say that all is watched."""
+    try:
+        open_ones = m.store.active_failing_keys("container-engine:")
+    except sqlite3.DatabaseError as exc:
+        if not is_storage_error(exc):
+            raise
+        return None
+    if not open_ones:
+        return None
+    subject = open_ones[0][2]
+    who = engines.kind(subject) or "The container engine"
+    others = ", ".join(
+        f"{_count(n, 'container')} in {kind or 'another engine'} watched"
+        for c, kind, n in engines.status()
+        if c.problem is None and c.label != subject
+    )
+    return _is(
+        "failing",
+        others,
+        reason=f"{who} does not answer.",
+        fix="Start it, or press Resolve on its incident if you removed it.",
     )
 
 
 def _containers(m: Monitor) -> dict[str, Any]:
     if not m.config.detectors.containers.enabled or m.containers is None:
         return _off("detectors.containers.enabled")
-    client = m.containers
-    if client.endpoint is None:
-        return _no_socket(m, client)
-    if client.problem == "no permission":
-        return _is(
-            "no_access",
-            reason="monaitoring may not use the container socket.",
-            fix="Give the user of monaitoring the group that may use the socket.",
+    engines = m.containers
+    if down := _engine_incident(m, engines):
+        return down
+    if not (found := engines.status()):
+        return _no_socket(m, engines)
+    # An entry that never answered beside a working one is a remark, not a fault.
+    works = [c for c, _, _ in found if c.problem is None]
+    broken = [(c, k) for c, k, _ in found if c.problem is not None and (c.answered or not works)]
+    if broken:
+        client, kind = broken[0]
+        if client.problem == "no permission":
+            return _is(
+                "no_access",
+                reason="monaitoring may not use the container socket.",
+                fix=_sentence(denied_advice(client.entry)),
+            )
+        others = ", ".join(
+            f"{_count(n, 'container')} in {k or 'another engine'} watched"
+            for c, k, n in found
+            if c.problem is None
         )
-    if client.problem is not None:
-        return _engine_down()
+        return _engine_down(kind or "The container engine", others)
     if _failed(m, "containers"):
         return _broken()
-    found = _detector(m, "containers")
-    if found is None or found.watched is None:
+    detector = _detector(m, "containers")
+    if detector is None or detector.watched is None:
         return _is("starting")
-    return _is("watching", _count(found.watched, "container"))
+    detail = _count(detector.watched, "container")
+    if len(works) > 1:
+        detail = ", ".join(
+            f"{_count(n, 'container')} in {kind or 'an engine'}" for kind, n in detector.per_engine
+        )
+    if denied := engines.denied():
+        which = denied[0].label if _WITH_NAMES.get() else "one of the sockets"
+        return _is(
+            "watching",
+            detail,
+            f"monaitoring may not use {which}, so containers of that engine are not seen.",
+            _sentence(denied_advice(denied[0].entry)),
+        )
+    if silent := [c for c, _, _ in found if c.problem is not None]:
+        which = silent[0].label if _WITH_NAMES.get() else "one of the sockets"
+        return _is(
+            "watching",
+            detail,
+            f"Nothing answers on {which}.",
+            "Start that engine, or remove the entry from detectors.containers.sockets.",
+        )
+    return _is("watching", detail)
 
 
 def _images(m: Monitor) -> dict[str, Any]:
     if not m.config.images.enabled or m.images is None:
         return _off("images.enabled")
     images = m.images
-    if images.client.endpoint is None:
+    if not images.client.status():
         return _no_socket(m, images.client)
     if images.error:
         return _is(

@@ -30,7 +30,8 @@ from monaitoring.images import (
 from monaitoring.models import utcnow
 from monaitoring.store import MIGRATIONS, Store
 
-from .conftest import live_server, raw_client
+from .conftest import FakeClient as FakeEngineClient
+from .conftest import engines_of, live_server, raw_client
 
 INDEX = "sha256:" + "a" * 64  # multi-arch index digest
 PLATFORM = "sha256:" + "b" * 64  # the amd64 manifest inside it
@@ -263,15 +264,14 @@ async def test_an_unreachable_registry_is_reported_without_details() -> None:
 # -- the service -----------------------------------------------------------------------
 
 
-class FakeClient:
-    available = True
-
+class FakeClient(FakeEngineClient):
     def __init__(
         self,
         images: list[dict[str, Any]],
         containers: list[ContainerInfo],
         fail: int | None = None,
     ) -> None:
+        super().__init__()
         self._images = images
         self._containers = containers
         self.fail = fail
@@ -304,7 +304,7 @@ def _service(
     )
     return Images(
         ImagesConfig(enabled=True, **cfg),
-        client,  # type: ignore[arg-type]
+        engines_of(client),
         http,
         store or Store(":memory:"),
     )

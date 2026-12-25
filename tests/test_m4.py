@@ -27,7 +27,13 @@ from monaitoring.config import (
     TraefikDiscovery,
     parse_config,
 )
-from monaitoring.containers import ContainerClient, ContainerInfo, demux, usable_socket
+from monaitoring.containers import (
+    ContainerClient,
+    ContainerInfo,
+    Engines,
+    demux,
+    usable_socket,
+)
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.journal import JournalDetector as JournalDet
 from monaitoring.detectors.journal import container_line_is_error
@@ -47,7 +53,7 @@ from monaitoring.notifiers import (
 )
 from monaitoring.store import MIGRATIONS, Store
 
-from .conftest import live_server
+from .conftest import FakeClient, engines_of, live_server
 
 
 def _msg(kind: str = "opened", incident_id: int = 7) -> Message:
@@ -315,11 +321,9 @@ def test_container_stderr_rejects_unknown_modes() -> None:
         JournalDetector(container_stderr="sometimes")  # type: ignore[arg-type]
 
 
-class FakeContainers:
-    available = answered = True
-    label = "/run/docker.sock"
-
+class FakeContainers(FakeClient):
     def __init__(self) -> None:
+        super().__init__()
         self.items: list[ContainerInfo] = []
         self.restarts: dict[str, int] = {}
         self.oom: set[str] = set()
@@ -341,7 +345,7 @@ def _c(name: str, state: str, status: str = "", code: int | None = None) -> Cont
 async def test_containers_crash_unhealthy_and_restart_loops() -> None:
     store = Store(":memory:")
     client = FakeContainers()
-    det = ContainerDetector(ContainersDetector(restarts_to_open=3), client, store)  # type: ignore[arg-type]
+    det = ContainerDetector(ContainersDetector(restarts_to_open=3), engines_of(client), store)
     client.items = [
         _c("jellyfin", "running", "Up 1 hour"),
         _c("old", "exited", "Exited (1) 3 months ago", 1),  # never seen running: not ours to report
@@ -362,7 +366,7 @@ async def test_containers_crash_unhealthy_and_restart_loops() -> None:
 
 async def test_container_stopped_cleanly_is_not_a_problem() -> None:
     client = FakeContainers()
-    det = ContainerDetector(ContainersDetector(), client, Store(":memory:"))  # type: ignore[arg-type]
+    det = ContainerDetector(ContainersDetector(), engines_of(client), Store(":memory:"))
     client.items = [_c("job", "running")]
     await det.check()
     client.items = [_c("job", "exited", "Exited (0) now", 0)]
@@ -378,7 +382,7 @@ def test_docker_log_frames_are_demultiplexed() -> None:
 async def test_container_logs_have_no_colours_and_cannot_turn_the_reading_direction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = ContainerClient(["http://docker.test"])
+    client = ContainerClient("http://docker.test")
     text = "\x1b[31mERROR\x1b[0m\tcannot open report-\u202elmx.exe\u202c\nsecond line\r\n"
 
     async def answer(path: str, **params: str) -> httpx.Response:
@@ -702,7 +706,7 @@ def test_container_client_skips_sockets_it_cannot_reach(tmp_path: Path) -> None:
         if os.access(locked, os.X_OK):  # running as root: permissions do not apply
             pytest.skip("root ignores directory permissions")
         assert not usable_socket(str(path))
-        assert not ContainerClient([str(path)]).available
+        assert not Engines([str(path)]).available
     finally:
         locked.chmod(0o700)
         server.close()

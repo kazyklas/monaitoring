@@ -1563,6 +1563,15 @@ class Store:
             for r in rows
         ]
 
+    def last_state_of(self, key: str) -> str:
+        """The state of the newest incident with this watched thing, "" when there is none."""
+        row = self._one(
+            "SELECT i.state FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE s.key=? ORDER BY i.id DESC LIMIT 1",
+            (key,),
+        )
+        return str(row["state"]) if row else ""
+
     def last_message(self, incident_id: int, key: str) -> str:
         """What the last logged failure of a watched thing in an incident said."""
         row = self._one(

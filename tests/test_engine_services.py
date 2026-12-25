@@ -21,6 +21,7 @@ from monaitoring.models import FOREVER, IncidentState, Severity, Signal, SignalS
 from monaitoring.notifiers import Outbox, build_notifiers
 from monaitoring.store import Store
 
+from .conftest import FakeClient, engines_of
 from .test_engine import FAIL, OK, at, pushes
 from .test_topology import box, probe, topo
 
@@ -389,10 +390,7 @@ async def test_the_detectors_tell_the_topology_what_they_see(tmp_path: Path) -> 
         async def unit_state(self, unit: str) -> str:
             return "active"
 
-    class Client:
-        label = "engine"
-        available = True
-
+    class Client(FakeClient):
         async def ps(self) -> list[ContainerInfo]:
             return [box("web")]
 
@@ -409,7 +407,7 @@ async def test_the_detectors_tell_the_topology_what_they_see(tmp_path: Path) -> 
         monitor = Monitor(config, Store(":memory:"), client, units=Units())  # type: ignore[arg-type]
         for detector in monitor.detectors:
             if isinstance(detector, ContainerDetector):
-                detector.client = Client()  # type: ignore[assignment]
+                detector.engines = engines_of(Client())
             if isinstance(detector, ContainerDetector | UnitScanDetector):
                 await detector.check()
     service_of = monitor.topology.service_of

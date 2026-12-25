@@ -25,7 +25,7 @@ from pathlib import Path
 
 import httpx
 
-from .containers import ContainerClient
+from .containers import Engines
 from .gpu import find_smi
 from .host import _run as run
 from .host import in_image
@@ -405,7 +405,7 @@ def in_thread[T](work: Callable[[], T], name: str) -> asyncio.Future[T]:
     return done
 
 
-async def container_names(containers: ContainerClient | None) -> dict[str, str]:
+async def container_names(containers: Engines | None) -> dict[str, str]:
     """id -> name, empty when the engine does not say."""
     if containers is None or not containers.available:
         return {}
@@ -434,7 +434,7 @@ class UsageReader:
 
     def __init__(
         self,
-        containers: ContainerClient | None = None,
+        containers: Engines | None = None,
         root: Path = CGROUP_ROOT,
         sys_block: Path = SYS_BLOCK,
         *,
@@ -529,9 +529,7 @@ def _owner_of_pid(pid: str, name: str, proc: Path, containers: dict[str, str]) -
     return ""
 
 
-async def gpu_processes(
-    containers: ContainerClient | None = None, proc: Path = Path("/proc")
-) -> list[str]:
+async def gpu_processes(containers: Engines | None = None, proc: Path = Path("/proc")) -> list[str]:
     """Who uses the memory of the graphics card, the biggest first. Empty when nothing does,
     or `nvidia-smi` cannot say."""
     exe = find_smi()

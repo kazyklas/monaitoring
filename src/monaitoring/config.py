@@ -524,7 +524,7 @@ class ContainersDetector(_Section):
 
     enabled: bool = True
     interval_s: float = Field(default=60, ge=1, le=_WEEK)
-    # The first usable one is used; while there is none, monaitoring keeps looking (the
+    # Every entry that works is used; while one has no socket, monaitoring keeps looking (the
     # engine may start later). An http(s) URL is used as-is (a proxy).
     sockets: list[str] = Field(
         default_factory=lambda: [

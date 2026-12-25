@@ -603,6 +603,8 @@ export interface ImageRow {
   created: string | null;
   size_bytes: number | null;
   containers: string[];
+  /** "Docker" or "Podman", when there is more than one engine; "" otherwise. */
+  engine: string;
   /** Containers still running an older image than this tag points to. */
   recreate: string[];
   status: ImageStatus;

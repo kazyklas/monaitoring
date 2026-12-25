@@ -10,7 +10,7 @@ import pytest
 
 from monaitoring import containers
 from monaitoring.config import ContainersDetector, NotifyRules, ProbeConfig
-from monaitoring.containers import ContainerClient, ContainerInfo
+from monaitoring.containers import ContainerInfo, Engines
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.engine import Engine
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
@@ -88,20 +88,20 @@ class Docker:
         )
 
 
-def client_for(docker: Docker) -> ContainerClient:
-    client = ContainerClient(["http://docker.test"])
-    client._clients["http://docker.test"] = httpx.AsyncClient(
+def client_for(docker: Docker) -> Engines:
+    engines = Engines(["http://docker.test"])
+    engines.clients[0]._http = httpx.AsyncClient(
         transport=httpx.MockTransport(docker), base_url="http://docker.test"
     )
-    return client
+    return engines
 
 
 def bind(port: str, host_ip: str = "", key: str = "80/tcp") -> dict[str, Any]:
     return {key: [{"HostIp": host_ip, "HostPort": port}]}
 
 
-async def ports(client: ContainerClient) -> dict[str, tuple[tuple[str, int], ...]]:
-    found: list[ContainerInfo] = await client.with_published_ports(await client.ps())
+async def ports(client: Engines) -> dict[str, tuple[tuple[str, int], ...]]:
+    found: list[ContainerInfo] = await client.clients[0].with_published_ports(await client.ps())
     return {c.name: c.ports for c in found}
 
 
@@ -211,7 +211,7 @@ async def test_a_deleted_container_and_a_failed_call(monkeypatch: pytest.MonkeyP
     now = containers.time.monotonic()
     monkeypatch.setattr(containers.time, "monotonic", lambda: now + containers.ASK_AGAIN_S + 1)
     assert await ports(client) == {"broken": (("", 2),)}
-    assert client._ask_after == {}
+    assert client.clients[0]._ask_after == {}
 
 
 async def test_many_stopped_containers_are_asked_over_several_rounds() -> None:
@@ -229,7 +229,7 @@ async def test_many_stopped_containers_are_asked_over_several_rounds() -> None:
     assert len(docker.asked) == 201
     docker.items = {}
     await ports(client)
-    assert client._published == {}
+    assert client.clients[0]._published == {}
 
 
 async def test_calls_that_hang_do_not_stop_the_check(monkeypatch: pytest.MonkeyPatch) -> None:

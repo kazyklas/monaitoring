@@ -687,7 +687,7 @@ async def test_a_stopped_engine_is_one_incident_and_one_recovery(
     assert await watch.check(2) == [] and watch.events == []  # two failures: not yet
     [down] = await watch.check()
     assert down.key == f"container-engine:{fake.path}" and down.severity.value == "critical"
-    assert down.message == "container engine does not answer (cannot connect)"
+    assert down.message == "Docker does not answer (cannot connect)"
     await watch.check(3)
     assert [kind for kind, _ in watch.events] == ["opened"]
     assert watch.open() == [[f"container-engine:{fake.path}"]]  # no single container
@@ -758,7 +758,7 @@ async def test_a_host_without_an_engine_is_silent(
     assert watch.monitor.containers.describe() == f"no socket found, looked at {missing}"
 
 
-async def test_a_left_over_socket_raises_no_alert_and_gives_way(
+async def test_a_left_over_socket_raises_no_alert_and_hides_nothing(
     tmp_path: Path, sockdir: Path
 ) -> None:
     stale, fake = sockdir / "podman.sock", FakeEngine(sockdir / "docker.sock")
@@ -771,7 +771,9 @@ async def test_a_left_over_socket_raises_no_alert_and_gives_way(
     await fake.start()
     try:
         await watch.check(4)
-        assert watch.monitor.containers.describe() == f"Docker at {fake.path}"
+        assert watch.monitor.containers.describe() == (
+            f"{stale} does not answer (cannot connect); Docker at {fake.path} (1 container)"
+        )
     finally:
         await fake.stop()
 
@@ -784,12 +786,12 @@ async def test_an_engine_that_hangs_is_an_incident(tmp_path: Path, sockdir: Path
     assert watch.monitor.containers is not None
     client = watch.monitor.containers
     fake.mute = True
-    client.timeout_s = 0.2
-    assert client._client is not None
-    client._client.timeout = httpx.Timeout(0.2)
+    [engine] = client.clients
+    engine.timeout_s = 0.2
+    engine._client.timeout = httpx.Timeout(0.2)
     try:
         [down] = await watch.check(3)
-        assert down.message == "container engine does not answer (no answer in 0.2 s)"
+        assert down.message == "Docker does not answer (no answer in 0.2 s)"
     finally:
         await fake.stop()
 
@@ -805,7 +807,10 @@ async def test_settings_say_when_the_socket_may_not_be_used(tmp_path: Path, sock
             token = {"Authorization": f"Bearer {live.token('admin-token')}"}
             answer = await c.get(f"{live.url}/api/settings", headers=token)
             shown = answer.json()["containers"]
-    assert shown == f"no usable socket: no permission for {path} (looked at {path})"
+    assert shown == (
+        f"no usable socket: no permission for {path} (looked at {path}): add the user "
+        "monaitoring to the group docker, or better use a read-only socket proxy"
+    )
 
 
 # -- swap and pressure --------------------------------------------------------------------

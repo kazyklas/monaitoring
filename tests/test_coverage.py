@@ -152,7 +152,7 @@ async def full(monitor: Monitor, tmp_path: Path) -> None:
     monitor.journal.exe = "journalctl"
     monitor.journal.entries = entries  # type: ignore[method-assign]
     assert monitor.containers is not None and monitor.tls is not None
-    monitor.containers.ps = ps  # type: ignore[method-assign]
+    monitor.containers.clients[0].ps = ps  # type: ignore[method-assign]
     monitor.tls.fetch = cert
     proc = tmp_path / "proc"
     (proc / "pressure").mkdir(parents=True)
@@ -300,7 +300,7 @@ async def test_suggestions_and_that_a_hidden_one_stays_hidden(tmp_path: Path) ->
             return [ContainerInfo("1", "traefik", "t", "running", "Up", None, ports=(("", 80),))]
 
         assert monitor.containers is not None
-        monitor.containers.ps = ps  # type: ignore[method-assign]
+        monitor.containers.clients[0].ps = ps  # type: ignore[method-assign]
         await check_all(monitor)
         return [s.id for s in collect(monitor).suggestions]
 

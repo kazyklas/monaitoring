@@ -32,7 +32,7 @@ import httpx
 
 from . import websites
 from .config import Config, ProbeConfig
-from .containers import ContainerClient, describe_container
+from .containers import Engines, describe_container
 from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
@@ -368,7 +368,7 @@ class Collector:
         units: UnitProps | None = None,
         vitals: VitalsReader | None = None,
         nix_profiles: Path | None = None,
-        containers: ContainerClient | None = None,
+        containers: Engines | None = None,
         nixos: NixosRepo | None = None,
         redactor: Callable[[], Redactor] | None = None,
         topology: Topology | None = None,

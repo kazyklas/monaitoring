@@ -54,7 +54,7 @@ from .config import (
     is_placeholder,
     parse_config_text,
 )
-from .containers import ContainerClient, ContainerInfo, own_addresses
+from .containers import ContainerInfo, Engines, own_addresses
 from .discovery import Discovery
 from .fetch import fetch
 from .host import in_image
@@ -699,17 +699,19 @@ async def _published(containers: list[ContainerInfo]) -> list[PortAnswer]:
 
 
 async def _containers(world: World, looked: Looked) -> None:
-    client = ContainerClient(world.sockets, timeout_s=LOCAL_S)
+    engines = Engines(world.sockets, timeout_s=LOCAL_S)
     try:
-        found = await client.ps()
-        if client.answered:
-            looked.engine = client.engine
+        said = [x for x in await engines.listings() if x.containers is not None]
+        if said:
+            found = [c for x in said for c in x.containers or []]
+            kinds = dict.fromkeys(x.kind or x.client.engine for x in said)
+            looked.engine = " and ".join(kinds)
             looked.containers = sum(c.state == "running" for c in found)
             looked.ports = await _published(found)
     except (httpx.HTTPError, ValueError, OSError, AttributeError, TypeError, RecursionError):
         pass  # no engine, or something on its socket that answers in its own way
     finally:
-        await client.aclose()
+        await engines.aclose()
 
 
 async def _proxy(world: World, looked: Looked, name: str) -> None:

@@ -14,6 +14,7 @@ from monaitoring import drives, gpu, listeners, settle, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
+from monaitoring.containers import ContainerClient, Engines
 from monaitoring.listener import open_sockets
 from monaitoring.store import Store
 
@@ -64,6 +65,20 @@ def _no_real_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_real_drives(monkeypatch: pytest.MonkeyPatch) -> None:
     """The drives of the machine that runs the tests are not theirs to see."""
     monkeypatch.setattr(drives, "BUS_ADDRESS", "unix:path=/nonexistent/bus")
+
+
+class FakeClient(ContainerClient):
+    """An engine that is answered in the test, without a socket. Override `ps` & co."""
+
+    def __init__(self) -> None:
+        super().__init__("http://fake.test")
+
+
+def engines_of(*clients: ContainerClient) -> Engines:
+    engines = Engines([])
+    engines.sockets = [c.entry for c in clients]
+    engines.clients = list(clients)
+    return engines
 
 
 @dataclass

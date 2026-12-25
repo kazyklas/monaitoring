@@ -47,7 +47,7 @@ from .config import (
     ProbeConfig,
     ServerConfig,
 )
-from .containers import ContainerClient, check_container_api, own_addresses
+from .containers import Engines, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
 from .detectors.containers import ContainerDetector
@@ -345,15 +345,13 @@ class Monitor:
         )
         self.vitals: Vitals | None = None
         cont = config.detectors.containers
-        self.containers: ContainerClient | None = (
-            ContainerClient(cont.sockets) if cont.enabled else None
-        )
-        # The Images page reads the same sockets; its own client when the containers detector
+        self.containers: Engines | None = Engines(cont.sockets) if cont.enabled else None
+        # The Images page reads the same sockets; clients of its own when the containers detector
         # is off, so the detector, the evidence and the tools stay off with it.
         self.images: Images | None = None
-        self._images_client: ContainerClient | None = None
+        self._images_client: Engines | None = None
         if config.images.enabled:
-            images_client = self.containers or ContainerClient(cont.sockets)
+            images_client = self.containers or Engines(cont.sockets)
             if images_client is not self.containers:
                 self._images_client = images_client
             self.images = Images(
@@ -725,7 +723,12 @@ class Monitor:
             # Also without a socket: the engine may start after monaitoring.
             self.detectors.append(
                 ContainerDetector(
-                    det.containers, self.containers, self.store, self.topology.saw_containers
+                    det.containers,
+                    self.containers,
+                    self.store,
+                    self.topology.saw_containers,
+                    redact=self.redact,
+                    close=self._close_containers,
                 )
             )
         # "Cannot see systemd" is reported again on every check while true. If nothing checks
@@ -1029,6 +1032,12 @@ class Monitor:
                 signals.append(self._check_signal(name, SignalStatus.OK))
         incidents = {incident_id for incident_id, _key, _subject in reported.values()}
         await self._emit(signals, functools.partial(self._title_checks, incidents))
+
+    def _close_containers(self, names: set[str]) -> None:
+        """The containers of an engine that was removed: resolving it ends them too."""
+        for incident_id, key, subject in self.store.active_failing_keys("container:"):
+            if subject in names:
+                self._close_quietly(incident_id, key, subject, "its engine was removed")
 
     def _close_quietly(self, incident_id: int, key: str, subject: str, note: str) -> None:
         """For something that is not watched any more. Nobody hears "Recovered"."""

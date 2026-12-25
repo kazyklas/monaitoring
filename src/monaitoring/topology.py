@@ -205,6 +205,10 @@ class Topology:
         if source == "container":
             return self._container(subject)
         if source == "journal" and (name := container_of(subject)):
+            # Two engines have a container of this name, and the log does not say whose line
+            # it was: it joins neither.
+            if any(other.startswith(f"{name} (") for other in self._containers):
+                return None
             return self._container(name)
         if source in UNIT_SOURCES:
             return self._unit(subject)

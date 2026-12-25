@@ -286,7 +286,7 @@ def test_nothing_is_announced_while_settling_and_one_summary_lists_only_still_fa
     assert len(summary.incident_ids) == 2
     title, body, _ = render(summary)
     assert title.startswith("2 problems still failing after the host boot at ")
-    assert "jellyfin, grafana" in body and "nextcloud" not in body
+    assert "jellyfin: down\ngrafana: down\n" in body and "nextcloud" not in body
     # Exactly once; the recovered one never hears a word, the others count as told.
     assert pushes(engine.sweep(at(915)) + engine.sweep(at(1200))) == []
     states = {i.affected[0]: i.user_state for i in store.list_incidents()}

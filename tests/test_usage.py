@@ -9,7 +9,7 @@ import time
 import tracemalloc
 from pathlib import Path
 
-from monaitoring.containers import ContainerClient, ContainerInfo
+from monaitoring.containers import ContainerInfo
 from monaitoring.usage import (
     MAX_GROUPS,
     NO_CGROUP2,
@@ -19,6 +19,8 @@ from monaitoring.usage import (
     owner_of,
     read_usage,
 )
+
+from .conftest import FakeClient, engines_of
 
 GIB = 2**30
 MIB = 2**20
@@ -118,14 +120,7 @@ def test_a_path_in_the_tree_names_its_owner() -> None:
     assert owner_of(("user.slice",)) is None
 
 
-class Engine(ContainerClient):
-    def __init__(self) -> None:  # no socket
-        pass
-
-    @property
-    def available(self) -> bool:
-        return True
-
+class Engine(FakeClient):
     async def ps(self) -> list[ContainerInfo]:
         return [ContainerInfo(ID, "db", "img", "running", "Up", None)]
 
@@ -133,7 +128,7 @@ class Engine(ContainerClient):
 async def test_a_container_has_its_name(tmp_path: Path) -> None:
     tree = Tree(tmp_path)
     tree.unit(f"machine.slice/libpod-{ID}.scope", MIB)
-    reader = UsageReader(Engine(), tree.root, tree.sys)
+    reader = UsageReader(engines_of(Engine()), tree.root, tree.sys)
     [entry] = (await reader.read()).entries
     assert (entry.name, entry.subject) == ("container db", "db")
 
