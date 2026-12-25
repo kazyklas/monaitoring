@@ -375,6 +375,20 @@ def test_docker_log_frames_are_demultiplexed() -> None:
     assert demux(b"plain tty output\n") == "plain tty output\n"
 
 
+async def test_container_logs_have_no_colours_and_cannot_turn_the_reading_direction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = ContainerClient(["http://docker.test"])
+    text = "\x1b[31mERROR\x1b[0m\tcannot open report-\u202elmx.exe\u202c\nsecond line\r\n"
+
+    async def answer(path: str, **params: str) -> httpx.Response:
+        return httpx.Response(200, content=text.encode())
+
+    monkeypatch.setattr(client, "_get", answer)
+    assert await client.logs("web") == ["ERROR\tcannot open report-lmx.exe", "second line"]
+    await client.aclose()
+
+
 # -- discovery --------------------------------------------------------------------------
 
 CADDY = {

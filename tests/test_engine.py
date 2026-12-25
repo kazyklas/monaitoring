@@ -106,6 +106,20 @@ def test_one_line_folds_control_characters_and_cuts_with_an_ellipsis() -> None:
     assert one_line("abcdefghij", 5) == "abcd…"
 
 
+@pytest.mark.parametrize("turn", list("\u202a\u202b\u202d\u202e\u2066\u2067\u2068"))
+def test_a_name_from_outside_cannot_turn_the_reading_direction(engine: Engine, turn: str) -> None:
+    """ "report-" + RLO + "lmx.exe" would be shown as "report-exe.xml"."""
+    end = "\u202c" if turn < "\u2066" else "\u2069"
+    [event] = engine.process(sig(subject=f"report-{turn}lmx.exe{end}", message=f"is{turn}bad{end}"))
+    assert event.incident.title == "report-lmx.exe: isbad"
+    assert one_line(f"a{turn}b{end} c", 100) == "ab c"
+
+
+def test_arabic_and_hebrew_stay_as_they_are() -> None:
+    assert one_line("خطأ في القرص \u200f(sda)", 100) == "خطأ في القرص \u200f(sda)"
+    assert one_line("שגיאה בדיסק", 100) == "שגיאה בדיסק"
+
+
 def test_a_signal_without_a_message_is_titled_with_the_cleaned_subject(engine: Engine) -> None:
     """Issue #42: the subject alone is a title too — cleaned and cut like any other."""
     subject = "x\n" * 135  # 270 characters with line breaks

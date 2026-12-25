@@ -36,6 +36,7 @@ from monaitoring.detectors.resources import ResourcesDetector
 from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector, _Web
 from monaitoring.host import Journal, JournalError, Vitals
+from monaitoring.journaloutput import clean
 from monaitoring.models import Signal, SignalStatus, earlier_note, without_earlier_note
 from monaitoring.store import Store
 from monaitoring.tools import ToolBox, ToolError
@@ -209,6 +210,14 @@ def private_journal(tmp_path: Path, messages: list[bytes]) -> Journal:
     )
     body = f"os.execv({ctl!r}, ['journalctl', '--file', {str(out)!r}, *args])\n"
     return Journal(script(tmp_path, body))
+
+
+def test_a_line_of_the_journal_cannot_turn_the_reading_direction() -> None:
+    assert clean("report-\u202elmx.exe\u202c and \u2067more\u2069\tend") == (
+        "report-lmx.exe and more\tend"
+    )
+    # Right-to-left text and the invisible marks it uses stay.
+    assert clean("خطأ \u200f(sda)") == "خطأ \u200f(sda)"
 
 
 async def test_the_real_journalctl_long_and_coloured_lines(tmp_path: Path) -> None:

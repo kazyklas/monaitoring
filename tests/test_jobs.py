@@ -13,6 +13,7 @@ import pytest
 
 from monaitoring.config import Config, ConfigError, NotifyRules
 from monaitoring.engine import Engine, Event
+from monaitoring.joboutput import clean_output
 from monaitoring.jobs import Jobs, default_grace
 from monaitoring.limits import PING_TOKEN_KEY, PingPaths
 from monaitoring.models import IncidentState, Severity
@@ -628,3 +629,9 @@ async def test_the_detector_tells_a_late_job(live: Live, monkeypatch: pytest.Mon
     async with raw_client(base_url=live.url) as c:
         titles = [i["title"] for i in (await c.get("/api/incidents")).json()]
     assert len(titles) == 1 and "did not run" in titles[0]
+
+
+def test_the_output_of_a_job_cannot_turn_the_reading_direction() -> None:
+    """The name would be shown as "report-exe.xml"."""
+    data = "saved report-\u202elmx.exe\u202c\n\u2066done\u2069\n".encode()
+    assert clean_output(data, str) == "saved report-lmx.exe\ndone"
