@@ -401,8 +401,10 @@ class Collector:
         storage: StorageReader | None = None,
         drives: Callable[[], list[str]] | None = None,
         history: History | None = None,
+        upkeep: Callable[[], list[str]] | None = None,
     ) -> None:
         self.history = history
+        self.upkeep = upkeep
         self.jobs = jobs
         self.storage = storage
         self.drives = drives
@@ -1060,6 +1062,7 @@ class Collector:
         trimmed for a small model goes from the end."""
         vitals = await self.vitals.read()
         out = [format_vitals(vitals)]
+        out += self.upkeep() if self.upkeep else []
         for name, part in (
             ("disks", functools.partial(self._full_disks, signals)),
             ("usage", functools.partial(self._usage, signals, own)),

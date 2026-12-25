@@ -391,6 +391,20 @@ class StateCollector(Collector):
                 value=1 if connection.answered else 0,
             )
 
+        upkeep = getattr(m, "upkeep", None)
+        if upkeep is not None and upkeep.offset is not None:
+            yield GaugeMetricFamily(
+                "monaitoring_host_clock_offset_seconds",
+                "How far the clock of this computer is off; positive: it is ahead.",
+                value=upkeep.offset,
+            )
+        if upkeep is not None and upkeep.restart_needed is not None:
+            yield GaugeMetricFamily(
+                "monaitoring_host_restart_needed",
+                "1 if a restart is needed to use what was installed, else 0.",
+                value=int(upkeep.restart_needed),
+            )
+
         pending, failed = store.notification_counts()
         yield GaugeMetricFamily(
             "monaitoring_notifications_pending",

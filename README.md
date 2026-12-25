@@ -14,7 +14,8 @@ once per problem.
   message), failing HTTP probes,
   DNS, containers, every disk (full, read-only, hanging or missing), broken RAID and file system errors, drives about to die, a computer whose cooling fails, memory, swap and system pressure, graphics card heat and slowdowns, OOM kills, crashes of the computer and of programs, hardware errors,
   expiring TLS certificates and network loss (when the internet is gone, one message says whether it
-  is the cable, the router or the provider). It watches Docker and Podman side by side and tells
+  is the cable, the router or the provider), a wrong clock, a restart that is needed and the end
+  of security updates. It watches Docker and Podman side by side and tells
   you when a container does not come back after a reboot. Plain code, no AI. Caddy and Traefik routes
   become probes on their own.
 - **Watches jobs** such as backups: it tells you when one fails, hangs or does not run.

@@ -74,6 +74,8 @@ def build(
     redact: Callable[[str], str] = str,
     ai_line: str = "",  # what the AI used (aiuse.digest_line)
     jobs_line: str = "",  # jobs.Jobs.digest_line
+    restart_line: str = "",  # UpkeepDetector.restart_line
+    support_line: str = "",  # UpkeepDetector.support_line
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
@@ -108,6 +110,8 @@ def build(
     restarts = dict(sorted(store.restarts_since(since).items(), key=lambda r: (-r[1], r[0])))
     if restarts:
         lines.append(_restarted(restarts))
+    # Usual for weeks: ordinary lines, not warnings. They count once they are a problem.
+    lines += [redact(line) for line in (restart_line, support_line) if line]
     if jobs_line:
         lines.append(jobs_line)
     if ai_line:

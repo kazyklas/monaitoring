@@ -597,6 +597,17 @@ class ContainersDetector(_Section):
     ignore: Annotated[list[str], Words] = Field(default_factory=list)  # container names, fnmatch
 
 
+class UpkeepDetector(_Section):
+    """A wrong clock, a restart that is needed, the end of security updates."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=_HOUR, ge=60, le=86400)
+    clock: bool = True
+    # A needed restart becomes a problem after this many days; 0: never.
+    restart_after_days: int = Field(default=30, ge=0, le=3650)
+    support_end: bool = True
+
+
 class DetectorsConfig(_Section):
     probes: ProbesDetector = Field(default_factory=ProbesDetector)
     dns: DnsDetector = Field(default_factory=DnsDetector)
@@ -611,6 +622,7 @@ class DetectorsConfig(_Section):
     network: NetworkDetector = Field(default_factory=NetworkDetector)
     journal: JournalDetector = Field(default_factory=JournalDetector)
     containers: ContainersDetector = Field(default_factory=ContainersDetector)
+    upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
 
 
 class ProxyDiscovery(_Section):

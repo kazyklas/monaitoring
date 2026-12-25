@@ -458,6 +458,36 @@ def _vpn(m: Monitor) -> dict[str, Any]:
     return _is("watching", _names(cfg.vpn_interfaces, "interface"))
 
 
+def _upkeep(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.detectors.upkeep
+    if not cfg.enabled:
+        return _off("detectors.upkeep.enabled")
+    if _failed(m, "upkeep"):
+        return _broken()
+    found = m.upkeep
+    if found is None or not found.looked:
+        return _is("starting")
+    said = []
+    if cfg.clock and (found.sync is not None or found.offset is not None):
+        said.append("the clock")
+    if found.restart_needed is not None:
+        said.append("a needed restart")
+    if found.release is not None:
+        end = found.release.end
+        said.append(f"the end of support ({end.day} {end:%B %Y})")
+    if not said:
+        return _is("missing", reason="Nothing about this computer's upkeep can be read here.")
+    if found.sync is not None and not found.sync.synchronized and not found.synced_before():
+        return _is(
+            "watching",
+            ", ".join(said),
+            "The clock of this computer is not synchronized, and was not since monaitoring "
+            "watches it. That is normal in some virtual machines.",
+            "To synchronize it, run: sudo timedatectl set-ntp true",
+        )
+    return _is("watching", ", ".join(said))
+
+
 def _resources(m: Monitor) -> tuple[dict[str, Any] | None, Any]:
     """The answer that disks, memory and the graphics card share, or the detector."""
     if not m.config.detectors.resources.enabled:
@@ -894,6 +924,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
+    "upkeep": ("Clock, restart and end of support", "#upkeep", False, _upkeep),
     "jobs": ("Backups and other jobs", "#jobs", False, _jobs),
     "ai": ("AI explanations", "#providers", True, _ai),
     "messages": ("Messages", "#notifiers", True, _messages),
@@ -915,6 +946,7 @@ DETECTOR_AREAS = {
     "network": ("network", "vpn"),
     "journal": ("log",),
     "containers": ("containers",),
+    "upkeep": ("upkeep",),
 }
 
 

@@ -28,9 +28,10 @@ FROM docker.io/library/python:3.12-slim-bookworm
 # journalctl reads the host's journal from the mounted /var/log and /run/log; git checks out a
 # linked NixOS configuration repository (nixos: in the config). Keep the number 9130: the volumes
 # of existing installs belong to it, and the documented setup creates it on the host for D-Bus.
+# The log of this install is removed: it would be read as a change of the computer.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd ca-certificates git \
- && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /var/lib/apt/lists/* /var/log/apt \
  && useradd --system --uid 9130 --home-dir /data --shell /usr/sbin/nologin monaitoring \
  && mkdir -p /data /config && chown monaitoring /data
 COPY --from=build /app /app

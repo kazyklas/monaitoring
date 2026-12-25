@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp
 
-from . import __version__, aiuse, coverage, dashboard, listeners
+from . import __version__, aiuse, clock, coverage, dashboard, listeners
 from . import digest as digest_mod
 from .auth import SESSION_S, Auth, bearer, check_same_origin, counted_as
 from .clients import Clients, app_clients
@@ -90,6 +90,7 @@ from .detectors.timers import SOURCE as TIMER_SOURCE
 from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
+from .detectors.upkeep import UpkeepDetector
 from .diagnosis import Diagnoser
 from .discovery import AddressSource, Discovery, dashboard_address
 from .disks import DiskList, DiskReader
@@ -151,6 +152,7 @@ from .providers import (
 from .reach import Problem, name_key
 from .redact import RedactorCache
 from .references import References
+from .restart import RestartReader
 from .scrub import scrub_history, scrub_live
 from .security import ReadGate, SecurityHeaders
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
@@ -214,6 +216,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     UnitRecoveryDetector,
     UnitScanDetector,
     TimersDetector,
+    UpkeepDetector,
     JobsDetector,
 )
 CONFIGURED = "configured"  # in the details of a report
@@ -428,6 +431,7 @@ class Monitor:
         self.timers: TimersDetector | None = None
         self.drives: DrivesDetector | None = None
         self.sensors: SensorsDetector | None = None
+        self.upkeep: UpkeepDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
         self._build_detectors()
@@ -458,6 +462,7 @@ class Monitor:
             listeners=self.refresh_listeners,
             jobs=self.jobs,
             history=self.history,
+            upkeep=self.upkeep_lines,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -928,8 +933,28 @@ class Monitor:
                 log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
 
+        if det.upkeep.enabled:
+            self.upkeep = UpkeepDetector(
+                det.upkeep,
+                self.store,
+                close=self._close_quietly,
+                clock=clock.MEASUREMENTS,
+                timedate=clock.read_timedate,
+                restart=RestartReader(image=in_image()),
+                booted=boot_time,
+                connection=lambda: self.connection.state if self.connection else "unknown",
+                image=in_image(),
+            )
+            self.detectors.append(self.upkeep)
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
+
+    def upkeep_lines(self) -> list[str]:
+        """For the AI: a wrong clock and a needed restart."""
+        if self.upkeep is None:
+            return []
+        lines = [self.upkeep.clock_line(), self.upkeep.restart_line(utcnow())]
+        return [line for line in lines if line]
 
     def hints(self) -> list[str]:
         """What is left to set up, for the overview page."""
@@ -1668,6 +1693,8 @@ class Monitor:
             redact=self.redact,
             ai_line=aiuse.digest_line(self.store, aiuse.configured_models(self.diagnoser), now),
             jobs_line=self.jobs.digest_line(now),
+            restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
+            support_line=self.upkeep.support_line(now) if self.upkeep else "",
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]
@@ -2353,6 +2380,8 @@ def build_app(
             monitor.log_learning_until(),
             monitor.hints(),
             host=monitor.host_name(),
+            restart=monitor.upkeep.restart_line(monitor.now()) if monitor.upkeep else "",
+            support=monitor.upkeep.support_line(monitor.now()) if monitor.upkeep else "",
         )
 
     @app.get("/api/host/history")

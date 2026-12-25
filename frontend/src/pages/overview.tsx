@@ -107,7 +107,7 @@ export function OverviewPage() {
             </section>
           )}
           <Part>
-            <HostPanel vitals={data.vitals} host={data.host} />
+            <HostPanel vitals={data.vitals} host={data.host} restart={data.restart} support={data.support} />
           </Part>
           <Part>
             <ImagesCard />
@@ -370,7 +370,17 @@ function ServiceTile({ s }: { s: Service }) {
   );
 }
 
-function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
+function HostPanel({
+  vitals,
+  host,
+  restart,
+  support,
+}: {
+  vitals: Vitals | null;
+  host: string;
+  restart?: string;
+  support?: string;
+}) {
   return (
     <Card>
       <CardHeader>
@@ -439,6 +449,14 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
                 </div>
               )}
             </dl>
+            {[restart, support].filter(Boolean).map((line) => (
+              <p
+                key={line}
+                className="min-w-0 rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-xs break-words"
+              >
+                {line}
+              </p>
+            ))}
           </HistoryProvider>
         )}
       </CardContent>

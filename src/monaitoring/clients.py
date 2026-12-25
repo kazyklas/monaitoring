@@ -12,13 +12,15 @@ caller sets one for its request.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from http.cookiejar import DefaultCookiePolicy
 from typing import Any
 
 import httpx
 
-from . import __version__
+from . import __version__, clock
+from .fetch import peer_of
 from .trust import http_trust
 
 log = logging.getLogger(__name__)
@@ -34,9 +36,44 @@ CHECK_LIMITS = httpx.Limits(max_connections=500, max_keepalive_connections=0)
 MAX_PROBES_AT_ONCE = 400
 
 
+_SENT = "monaitoring_sent"
+_hook_failed = False
+
+
+async def _sent(request: httpx.Request) -> None:
+    request.extensions[_SENT] = (time.time(), time.monotonic())
+
+
+async def _received(response: httpx.Response) -> None:
+    """Every answer says what time the server thinks it is (clock.py). Never raises."""
+    global _hook_failed
+    try:
+        sent = response.request.extensions.get(_SENT)
+        date = response.headers.get("date")
+        if sent is None or date is None or (address := peer_of(response)) is None:
+            return
+        clock.MEASUREMENTS.add(
+            response.request.url.host,
+            address,
+            date,
+            response.headers.get("age", ""),
+            sent,
+            (time.time(), time.monotonic()),
+        )
+    except Exception:  # a request must not fail because of this
+        if not _hook_failed:
+            _hook_failed = True
+            log.exception("could not read the time of an answer")
+
+
 def new_client(**options: Any) -> httpx.AsyncClient:
     """An `httpx.AsyncClient` that stores no cookies and trusts what this computer trusts."""
-    client = httpx.AsyncClient(**{"verify": http_trust(), **options})
+    hooks = options.pop("event_hooks", {})
+    hooks = {
+        "request": [_sent, *hooks.get("request", [])],
+        "response": [_received, *hooks.get("response", [])],
+    }
+    client = httpx.AsyncClient(**{"verify": http_trust(), "event_hooks": hooks, **options})
     client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     return client
 

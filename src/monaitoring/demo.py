@@ -31,12 +31,14 @@ from .aiuse import DailyLimit, daily_limit, day_of
 from .app import Monitor, build_app
 from .auth import bearer
 from .clients import new_client
+from .clock import Measurements, read_timedate
 from .config import Config, ServerConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
 from .detectors.drives import DriveView
 from .detectors.tls import CertStatus
+from .detectors.upkeep import UpkeepDetector
 from .diagnosis import DiagnosisResult, quote_check
 from .discovery import AddressSource, Discovery
 from .disks import DiskUsage, judge, words
@@ -56,6 +58,7 @@ from .notifiers import Message, render
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
 from .redact import Redactor
 from .references import Problem
+from .restart import Found, Reason, RestartReader
 from .selfwatch import Selfwatch
 from .settle import SettleStatus
 from .store import Store
@@ -775,6 +778,7 @@ class DemoMonitor(Monitor):
         self.unit_reports = None
         self.nixos = None
         self.drives = None
+        self.upkeep = self._upkeep()
         self.probe_detector = None
         self._running = set()
         self._tasks = set()
@@ -839,6 +843,25 @@ class DemoMonitor(Monitor):
             ),
         ]
 
+    def _upkeep(self) -> UpkeepDetector:
+        """A restart that is needed, and a clock that is right. Nothing is read."""
+        found = UpkeepDetector(
+            self.config.detectors.upkeep,
+            self.store,
+            close=self._close_quietly,
+            clock=Measurements(),
+            timedate=read_timedate,
+            restart=RestartReader(logs={}),
+            booted=lambda: None,
+        )
+        found.since = self.now() - timedelta(days=12)
+        names = ("linux-image-6.12.9-amd64",)
+        reason = Reason("a new kernel is installed", found.since, names, kernel=True)
+        found.found = Found([reason], known=True)
+        found.offset = 0.2
+        found.running = "6.12.8-amd64"  # made up too, not the kernel of this computer
+        return found
+
     def hints(self) -> list[str]:
         return []  # everything is set up
 
@@ -862,6 +885,7 @@ class DemoMonitor(Monitor):
             "gpu": f"temperature of {GPU}",
             "ai": "a model and a second model",
             "messages": "2 channels: phone, mail",
+            "upkeep": "the clock, a needed restart",
             "jobs": "3 jobs",
         }
         # What is not set up says the same words as on a real computer.

@@ -210,6 +210,8 @@ class Overview(BaseModel):
     quiet_log_sources: int = 0
     log_learning_until: datetime | None = None  # until then no log burst sends a message
     hints: list[str] = []  # what is left to set up (no config, no access to the log or D-Bus)
+    restart: str = ""  # why a restart is needed and since when
+    support: str = ""  # when the security updates of this system end, from 60 days before
 
 
 class ServiceDetail(BaseModel):
@@ -392,6 +394,8 @@ def overview(
     hints: list[str] | None = None,
     *,
     host: str | None = None,
+    restart: str = "",
+    support: str = "",
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100, info=False)]
     muted = store.muted_keys(now)
@@ -421,6 +425,8 @@ def overview(
         quiet_log_sources=len(quiet),
         log_learning_until=log_learning_until,
         hints=hints or [],
+        restart=restart,
+        support=support,
     )
 
 

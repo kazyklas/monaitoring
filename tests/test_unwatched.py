@@ -26,7 +26,7 @@ from monaitoring.store import Store
 
 OFF = (
     "probes dns systemd resources storage drives crashes sensors pressure tls network journal"
-    " containers"
+    " containers upkeep"
 ).split()
 ALL_OFF = {name: {"enabled": False} for name in OFF}
 PREFIX = "not watched any more: "
@@ -142,6 +142,7 @@ async def test_every_kind_of_problem_closes_when_its_check_is_off(tmp_path: Path
         "disk:/srv", "memory:memory", "oom:prog", "gpu:card0", "storage:md0", "pressure:io",
         "journal:prog", "container:web", "container-engine:/run/x.sock", "crashes:prog",
         "drive:DRV", "heat:chip/x", "systemd-restart:a.service", "systemd-timer:a.timer",
+        "upkeep:clock",
     ]  # fmt: skip
     world = World(tmp_path, detectors=ALL_OFF)
     ids = {key: await world.fail(key) for key in keys}
