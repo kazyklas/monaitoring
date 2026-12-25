@@ -28,7 +28,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.requests import ClientDisconnect
@@ -94,6 +94,7 @@ from .expected import Expected
 from .fetch import fetch
 from .files import read_secret_file
 from .gpu import GpuReader
+from .history import History, HostHistory
 from .host import Journal, JournalError, Vitals, VitalsReader, in_image
 from .hosts import HostMiddleware
 from .images import Images, ImagesReport, disabled_report
@@ -160,6 +161,9 @@ log = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_S = 15
 PRUNE_INTERVAL_S = 3600
+HISTORY_FIRST_S = 120.0  # before the first clean-up of the history
+HISTORY_TIDY_S = 600.0
+HISTORY_PAUSE_S = 0.05  # between two steps of a long clean-up
 # No list of open problems for a new notifier this soon after a start: the checks must first
 # find what is over by now.
 LIST_AFTER_S = 60
@@ -363,6 +367,7 @@ class Monitor:
             gpu=self.gpu_reader,
         )
         self.vitals: Vitals | None = None
+        self.history = History(config.history, store)
         cont = config.detectors.containers
         self.containers: Engines | None = Engines(cont.sockets) if cont.enabled else None
         # The Images page reads the same sockets; clients of its own when the containers detector
@@ -416,6 +421,7 @@ class Monitor:
             http=client,
             listeners=self.refresh_listeners,
             jobs=self.jobs,
+            history=self.history,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -1266,6 +1272,7 @@ class Monitor:
         passing("vitals", self.vitals_forever, 15)
         passing("selfcheck", self.selfcheck_forever, SELFCHECK_INTERVAL_S)
         running("prune", self.prune_forever)
+        running("history", self.history_forever)
         running("listeners", self.listeners_forever)
         config = self.config
         if self.discovery.enabled:
@@ -1502,7 +1509,36 @@ class Monitor:
             except Exception as exc:
                 if self.metrics.loop_failed("vitals", exc):
                     log.exception("reading vitals failed")
+            else:
+                await self.keep_history(self.vitals)
             await asyncio.sleep(interval_s)
+
+    async def keep_history(self, vitals: Vitals) -> None:
+        """Hand a reading to the history; write the minute that it ended, if it did."""
+        try:
+            if (minute := self.history.add(vitals)) is not None:
+                await asyncio.to_thread(self.history.write, minute)
+        except Exception as exc:
+            if self.metrics.loop_failed("history", exc):
+                log.exception("keeping the history of the host values failed")
+
+    async def history_forever(self) -> None:
+        """Add up and delete old values, in short steps with a pause between them."""
+        # Not at once: just after a boot the clock may still be wrong.
+        await asyncio.sleep(HISTORY_FIRST_S)
+        while True:
+            try:
+                steps = self.history.tidy(utcnow())
+                done = False
+                while not done:
+                    done = await asyncio.to_thread(next, steps, False) is False
+                    await asyncio.sleep(HISTORY_PAUSE_S)
+                self.selfwatch.ok("history")  # no metric: it is not a loop of passes
+            except Exception as exc:
+                # A database that cannot be written is logged and told by the store.
+                if not is_storage_error(exc) and self.metrics.loop_failed("history", exc):
+                    log.exception("cleaning up the history of the host values failed")
+            await asyncio.sleep(HISTORY_TIDY_S)
 
     def send_digest(self, now: datetime) -> int:
         cfg = self.config
@@ -2198,6 +2234,28 @@ def build_app(
             monitor.log_learning_until(),
             monitor.hints(),
             host=monitor.host_name(),
+        )
+
+    @app.get("/api/host/history")
+    async def host_history(
+        monitor: MonitorDep,
+        key: Annotated[list[str] | None, Query(max_length=100)] = None,
+        hours: Annotated[float, Query(ge=1, le=24 * 365)] = 24,
+        until: datetime | None = None,
+        points: Annotated[int, Query(ge=2, le=300)] = 300,
+    ) -> HostHistory:
+        """The values of the computer over time, for the lines and charts."""
+        days = monitor.config.history.days
+        if hours > 24 * days:
+            raise HTTPException(422, f"hours can be at most {24 * days} (history.days: {days})")
+        now = monitor.now()
+        end = until or now
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+        last = int(end.timestamp())
+        # In a thread: a year of 60 values takes a moment.
+        return await asyncio.to_thread(
+            monitor.history.read, key, last - round(hours * 3600), last, points, now
         )
 
     @app.get("/api/services")

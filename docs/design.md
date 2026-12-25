@@ -18,7 +18,7 @@ Goals:
 Non-goals:
 
 - No automatic fixes. monaitoring diagnoses and suggests; a person acts.
-- Not a metrics platform. Long-term graphs belong to Prometheus, Grafana, Netdata or Beszel; monaitoring keeps only what it needs to explain incidents.
+- Not a metrics platform. Long-term graphs belong to Prometheus, Grafana, Netdata or Beszel; monaitoring keeps only what it needs to explain incidents. That includes a short history of the host: at most 60 fixed values (processor, memory, swap, load, pressure, disks, temperatures, graphics cards), for at most a year, with no query language, no own dashboards and nothing new on `/metrics`.
 - Not Kubernetes; HolmesGPT and K8sGPT cover clusters.
 - Not multi-host in v1. On hosts without systemd, v1 watches Docker only (containers, their logs, probes, resources).
 
@@ -162,6 +162,7 @@ When an incident opens, the collector gathers a fixed evidence bundle before any
 | Resources | Disk, memory, graphics card snapshot and the hottest temperature of each group at signal time, then who uses them (`usage.py`, `diskusage.py`): 8 services and containers by memory without file cache (plus the incident's own), 5 by processor time, 3 by swap or disk traffic only above 100 MiB or 1 MiB/s; the graphics card's programs; for a full disk the first 15 lines of what takes its space; for a kernel kill the kernel's table of processes added up by program. Before the host's log when a small model reads an incident about memory, swap, pressure or a disk | Whole |
 | Containers | Container state and the last 100 log lines, for container-backed services | 100 lines |
 | History | Past incidents with the same fingerprint and how they ended | Last 5 |
+| Trend | From the history of the host (`history.py`), in words: memory, processor, swap, pressure above 10 %, the incident's disks and sensors and the disk that grew most, 24 h before, 1 h before and at the start of the problem. Growth and "full in N days" (at most 90) only when a straight line fits (R² 0.9, 20 rows over a third of 6 h or 7 d, more than noise, no single jump). No part with under an hour of values. The first part a small model loses | Under 1,000 characters |
 | NixOS config | With a linked configuration repository (`nixos:`): repository, branch, commit, and the `.nix` lines that mention the affected services | 40 lines |
 
 Lines are de-duplicated (repeated identical lines folded to one with a count) before the size limits apply, which keeps noisy loops from crowding out the first real error.
@@ -340,9 +341,9 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 
 | Page | Shows | Actions |
 | --- | --- | --- |
-| Overview | Status banner (all good / N open incidents, `info` not counted); one line each for log sources with known errors and for the learning time; a grid of every service with status dot, response time, 24 h uptime bar and an open button when the service has a link; open incidents with their one-line cause; host vitals (CPU, RAM, disk, the hottest temperature of each group, with all sensors and fans on click); a box for each graphics card (temperature, load, memory, power, fan, slowing down or asleep); last NixOS switch; certificate expiry; one line with how many areas are watched | Click any tile or incident; open a service's own page in a new tab |
+| Overview | Status banner (all good / N open incidents, `info` not counted); one line each for log sources with known errors and for the learning time; a grid of every service with status dot, response time, 24 h uptime bar and an open button when the service has a link; open incidents with their one-line cause; host vitals (CPU, RAM, disk, the hottest temperature of each group, with all sensors and fans on click), each with a line of the last 24 h and a larger chart on click (24 h, 7 d, 30 d, with marks where problems began); a box for each graphics card (temperature, load, memory, power, fan, slowing down or asleep); last NixOS switch; certificate expiry; one line with how many areas are watched | Click any tile or incident; open a service's own page in a new tab |
 | Incidents | Open and past incidents, newest first; filters by service, severity, state, date | Bulk resolve, mute |
-| Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
+| Incident detail | Header (service, severity, state, duration); diagnosis card (summary, cause, confidence meter, fix steps with copy buttons, verify commands); a card with the values of the host around the start; timeline of signals, diagnoses, notifications; evidence tabs (logs with error lines highlighted, unit state, changes, probes, tool calls Claude made) | Investigate deeper, Acknowledge, Resolve, Mute, Ask a follow-up |
 | Service | Its links (where to open it), 30-day uptime and latency, current probe results, last 200 log lines, its incidents | Mute, change thresholds |
 | Images | Every Podman/Docker image: reference, image ID, age, size, containers using it (marked when one runs an older image than the tag), newer version (same major, and a higher major), status (`up_to_date`, `update_available`, `pinned`, `local`, `unchecked`, `unknown`) with the reason; filters all / newer image / newer versions / recreate / in use | None |
 | Digest | The daily digests as a feed | None |
@@ -398,6 +399,7 @@ One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in t
 | `host_events` | id, kind (boot, rebuild), ts, detail, ident (unique: one row per event across restarts), ref (boot id, system store path); `incidents.host_event_id` points at the boot or rebuild an incident opened shortly after |
 | `unit_restarts` | unit, hour, n: automatic restarts of systemd services, kept 2 days |
 | `jobs`, `job_runs` | a job's numbers, last good and failed run and their output (redacted); its last 30 runs |
+| `host_samples` | key, step (60, 600 or 3600 s), ts, avg, high (whole tenths); without a rowid. Minutes are kept 24 h, 10 minutes 7 days, hours `history.days` (30). One transaction a minute from the readings the dashboard already takes; the coarser rows are summed up from the finer ones in the database, so a restart loses at most the running minute; the clean-up works in short steps, and deletes nothing for a day after a sign that the clock is or was wrong (a computer without a battery-backed clock starts with an old date). About 6 MB for 40 values and 30 days |
 | `image_checks` | reference (registry/repository:tag), checked\_at, digest, error, newer, newer\_major, tags\_error: the last registry check per tag, so a restart does not ask every registry again |
 
 ### Backup and restore
@@ -414,6 +416,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | --- | --- |
 | `GET /api/session`, `POST`, `DELETE` | Whether reading needs a login; log in and out |
 | `GET /api/overview` | Banner, service grid, open incidents, vitals |
+| `GET /api/host/history?key=&hours=&until=&points=` | The history of the host's values: at most 300 points a key, average and highest |
 | `GET /api/services`, `GET /api/services/{name}` | Services with health and history |
 | `GET /api/incidents?state=&service=&since=` | Incident list |
 | `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence |

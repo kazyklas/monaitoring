@@ -8,6 +8,7 @@ import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
 import { WatchingLine } from "@/components/coverage";
 import { GraphicsCard } from "@/components/graphics";
+import { HistoryLine, HistoryNotice, HistoryProvider } from "@/components/history";
 import { Temperatures } from "@/components/temperatures";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
@@ -380,21 +381,29 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
         {!vitals ? (
           <p className="text-sm text-fg-2">Collecting...</p>
         ) : (
-          <>
-            <Meter
-              label="CPU"
-              value={vitals.cpu_percent}
-              sub={
-                vitals.load
-                  ? `load ${vitals.load.map((l) => l.toFixed(2)).join(" ")} · ${vitals.cpu_count} cores`
-                  : undefined
-              }
-            />
-            <Meter
-              label="Memory"
-              value={vitals.memory_percent}
-              sub={`${bytes(vitals.memory_used_bytes)} of ${bytes(vitals.memory_total_bytes)}`}
-            />
+          <HistoryProvider>
+            <HistoryNotice />
+            <div className="min-w-0">
+              <Meter
+                label="CPU"
+                value={vitals.cpu_percent}
+                sub={
+                  vitals.load
+                    ? `load ${vitals.load.map((l) => l.toFixed(2)).join(" ")} · ${vitals.cpu_count} cores`
+                    : undefined
+                }
+              />
+              <HistoryLine k="cpu" now={vitals.cpu_percent} />
+              <HistoryLine k="load" now={vitals.load?.[0]} caption="Load" atLeast={vitals.cpu_count} />
+            </div>
+            <div className="min-w-0">
+              <Meter
+                label="Memory"
+                value={vitals.memory_percent}
+                sub={`${bytes(vitals.memory_used_bytes)} of ${bytes(vitals.memory_total_bytes)}`}
+              />
+              <HistoryLine k="memory" now={vitals.memory_percent} />
+            </div>
             <Part>
               <SwapMeter vitals={vitals} />
               <PressureValuesRow pressure={vitals.pressure} />
@@ -430,7 +439,7 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
                 </div>
               )}
             </dl>
-          </>
+          </HistoryProvider>
         )}
       </CardContent>
     </Card>

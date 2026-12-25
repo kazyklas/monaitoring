@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Meter } from "@/components/charts";
+import { HistoryLine } from "@/components/history";
 import { Button } from "@/components/ui/button";
 import { bytes } from "@/lib/format";
 import type { Disk } from "@/lib/types";
@@ -24,6 +25,7 @@ export function Disks({ disks }: { disks: Disk[] }) {
             problem={!!d.problem}
             sub={`${bytes(d.used_bytes)} of ${bytes(d.total_bytes)}, ${bytes(d.free_bytes)} free`}
           />
+          <HistoryLine k={`disk:${d.path}`} now={d.percent} />
           {d.problem && <div className="mt-0.5 text-xs text-bad">{d.problem}</div>}
           {d.read_only && !d.failed && <div className="mt-0.5 text-xs text-fg-2">read-only</div>}
           {d.state && <div className="mt-0.5 text-xs text-fg-2">monaitoring keeps its data here</div>}

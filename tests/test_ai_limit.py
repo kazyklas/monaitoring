@@ -620,6 +620,7 @@ def test_an_older_database_gets_the_table(tmp_path: Path) -> None:
         c.execute("DROP TABLE ai_use")
         c.execute("DROP TABLE job_runs")
         c.execute("DROP TABLE jobs")
+        c.execute("DROP TABLE host_samples")
         c.execute("PRAGMA user_version=14")
     store.close()
     store = Store(path)

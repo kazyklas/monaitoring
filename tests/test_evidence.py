@@ -19,6 +19,7 @@ from monaitoring.evidence import (
     fit,
     fold_repeats,
 )
+from monaitoring.history import History
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
 from monaitoring.references import check_references
 from monaitoring.store import Store
@@ -259,3 +260,30 @@ def test_the_config_check_says_when_site_notes_are_too_long(tmp_path: Path) -> N
         if p.key == "site_notes"
     ]
     assert problem.level == "warning" and "larger than 4 KiB" in problem.text
+
+
+async def test_the_evidence_says_how_the_values_went() -> None:
+    cfg = parse_config({})
+    store = Store(":memory:")
+    now = utcnow()
+    at = int(now.timestamp()) // 60 * 60
+    store.add_samples([("memory", 60, at - n * 60, 415, 420) for n in range(1, 120)])
+    failed = Signal(
+        source="systemd",
+        subject="app.service",
+        status=SignalStatus.FAILING,
+        message="failed",
+        severity=Severity.MAJOR,
+        ts=now,
+    )
+    [event] = Engine(store, cfg.notify_rules).process(failed)
+    collector = Collector(
+        cfg,
+        store,
+        journal=Journal(10),
+        units=Units(),  # type: ignore[arg-type]
+        history=History(cfg.history, store),
+    )
+    parts = await collector.collect(event.incident, now)
+    assert "memory: 42 % 1 h ago, 42 % now (highest 42 %)" in parts["trend"]
+    assert list(parts).index("trend") < list(parts).index("unit_logs")

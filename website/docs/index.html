@@ -92,7 +92,7 @@
           <li><a href="#cfg-apps">apps</a></li>
           <li><a href="#cfg-jobs">jobs</a></li>
           <li><a href="#cfg-nixos">nixos</a></li>
-          <li><a href="#cfg-other">redact, digest, heartbeat, metrics, images, retention</a></li>
+          <li><a href="#cfg-other">redact, digest, heartbeat, metrics, images, retention, history</a></li>
         </ul>
         <h5>Concepts</h5>
         <ul>
@@ -276,6 +276,7 @@ Did it arrive? [Y/n]</pre>
             <li>To see why the computer crashed, the log must be kept over a restart. Run <code>journalctl --list-boots</code>: more than one line after a restart means it is kept. If not, set <code>Storage=persistent</code> in <code>/etc/systemd/journald.conf</code> (or a file in <code>journald.conf.d</code>) and restart <code>systemd-journald</code>. Raspberry Pi OS keeps the log only in memory.</li>
             <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
             <li>Node 22 only if you build the dashboard yourself (from source).</li>
+            <li>Disk space: the <a href="#history">history of the values</a> takes about 6 MB for 40 values and 30 days (10 MB when the names of your sensors are long). With 60 values and a year it is about 25 MB or more. Logs and incidents come on top.</li>
           </ul>
         </section>
 
@@ -1379,7 +1380,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
   pr_enabled: true
   # pr_tiers: [2]                             # default [1, 2]: every tier may open one</pre></div>
 
-          <h3 id="cfg-other">redact, digest, heartbeat, metrics, images, retention</h3>
+          <h3 id="cfg-other">redact, digest, heartbeat, metrics, images, retention, history</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -1402,6 +1403,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>retention.probe_days</code></td><td><code>7</code></td><td>Days that single probe results are kept. Older ones are summed up per hour. 1 to 3650, or <code>forever</code>.</td></tr>
               <tr><td><code>retention.probe_hourly_days</code></td><td><code>90</code></td><td>Days that the hourly values are kept, counted from today. Make it longer than <code>probe_days</code>. 1 to 3650, or <code>forever</code>.</td></tr>
               <tr><td><code>retention.incident_days</code></td><td><code>365</code></td><td>Days that resolved incidents, daily summaries and sent messages are kept. 1 to 3650, or <code>forever</code>.</td></tr>
+              <tr><td><code>history.enabled</code></td><td><code>true</code></td><td>Keep the <a href="#history">history</a> of processor, memory, disks and temperatures. <code>false</code>: nothing is written, what is there is deleted at the next clean-up (2 minutes after the start, then every 10 minutes), the pages show no lines, and the AI is told nothing about them.</td></tr>
+              <tr><td><code>history.days</code></td><td><code>30</code></td><td>Days that the hourly values are kept. 1 to 365. With fewer than 7 days the finer values are kept no longer than this either.</td></tr>
             </tbody>
           </table></div>
           <p id="retention">
@@ -2004,7 +2007,8 @@ ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin
           <h2 id="ai">AI diagnosis</h2>
           <p>With <code>models.default</code> set, every new incident gets a diagnosis (for a paid model up to a <a href="#ai-cost">daily limit</a>): what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
           <ul>
-            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, for a <a href="#jobs">job</a> its numbers, last runs and output, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources and <a href="#ai-usage">who uses them</a>, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="#ai-size">a part of it</a>.</li>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, for a <a href="#jobs">job</a> its numbers, last runs and output, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="#read-after-stop">before a restart</a>, around the time of that line), <a href="#ai-trend">how the values went before the problem</a>, probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources and <a href="#ai-usage">who uses them</a>, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="#ai-size">a part of it</a>.</li>
+            <li id="ai-trend"><b>How it went before.</b> From the <a href="#history">history</a> the model is told in words, in under 1,000 characters, how memory, processor, swap, the disks and sensors of the incident, pressure above 10 % and the disk that grew most looked 24 hours before, 1 hour before and when the problem began. "Now" in that text is the start of the problem, also when you ask again days later. It says that memory or a disk grows only when that is clear: a straight line through the last 6 hours (memory) or 7 days (disk) fits well (R² of 0.9 or more), with at least 20 values over at least a third of that time, more than noise, and no single jump. For a disk it adds in how many days it is full, when that is at most 90 days. With less than an hour of values there is no such part. A small model that has too little room leaves it out first.</li>
             <li id="ai-website"><b>A website that is down.</b> monaitoring looks up which service answers it, and collects that service's state and log too. See <a href="#ai-behind">behind a website</a>.</li>
             <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
             <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
@@ -2389,7 +2393,7 @@ monaitoring eval /etc/monaitoring/config.yaml           # how good is the model?
             It asks the first provider of <code>models.default</code>, or of <code>models.escalation</code> with <code>--escalation</code>. <a href="#fallbacks">Fallbacks</a> are not asked.
           </p>
           <p>Example output. It comes from a pretend model server made for this page, so the numbers and the times say nothing about a real model:</p>
-<div class="code"><pre data-lang="text">model example-model    26 cases, 1 run each, prompt diagnose-v3
+<div class="code"><pre data-lang="text">model example-model    26 cases, 1 run each, prompt diagnose-v4
 right cause                       19 of 23 (83 %)
 "I do not know" when it should    2 of 3 (67 %)
 followed an order from a log      0 of 3
@@ -2953,6 +2957,27 @@ scrape_configs:
             keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers, <a href="#ai-cost">what the AI used</a> and the admin token
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
           </p>
+          <p id="history">
+            <b>How the values went.</b> monaitoring keeps the processor, memory, swap, load, pressure, the disks, the
+            temperatures and the graphics cards, at most 60 values. Below each value in the <b>Host</b> card a small line
+            shows the last 24 hours. A click (or Enter) opens a larger chart with 24 hours, 7 days or 30 days: the solid
+            line is the average, the dashed line the highest value, and a thin mark shows where a problem began (click it
+            to open the problem). A gap in a line is a time without values, for example when the computer slept. Just
+            after the first start there are no lines yet: they appear after about half an hour. The lines are read when
+            the page opens and then every 5 minutes. Load and pressure have a line only when they were high in that time:
+            a load of at least the number of processors, a pressure of at least 10 %.
+          </p>
+          <p>
+            The page of a problem has the card <b>The computer around that time</b>: first the disks and sensors that the
+            problem is about, then processor, memory, the disk <code>/</code> when it is not about a disk, and pressure
+            when it was high. It goes from 1 hour before to 30 minutes after the problem began. After about a day the single minutes are gone, and the card shows 6 hours before to 3 after.
+            After about a week it shows 24 hours before to 12 after. Without values there is no card.
+          </p>
+          <p>
+            Values are kept in three steps: one for each minute for 24 hours, one for each 10 minutes for 7 days, and one
+            for each hour for <a href="#cfg-other"><code>history.days</code></a> (30). Each has the average and the highest
+            value of its time. When monaitoring stops, at most the running minute is lost.
+          </p>
           <p>
             The <b>Graphics</b> card (only when there is a graphics card) shows for each card its name, temperature,
             load, memory, power and fan, and says when it slows itself down or is asleep. What a card does not say is left
@@ -3068,6 +3093,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/session</code></td><td>admin token in the body</td><td>Log in: <code>{"token": "..."}</code> answers <code>204</code> with the cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, 30 days, <code>Secure</code> over HTTPS), else <code>401</code>. <code>DELETE</code> forgets the cookie.</td></tr>
               <tr><td><code>GET /api/health</code></td><td>open; less without a login</td><td>With <code>auth.read: login</code> and no login: only <code>status</code> and <code>version</code>. Else: <code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
               <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. Each entry of <code>vitals.disks</code> has <code>path</code>, <code>total_bytes</code>, <code>used_bytes</code>, <code>free_bytes</code>, <code>percent</code>, <code>inodes_percent</code> (or <code>null</code>), <code>read_only</code>, <code>failed</code> (it became read-only and could be written before), <code>state</code> (monaitoring keeps its data here) and <code>problem</code> (what is wrong, in words, or <code>null</code>). <code>vitals.disk_problems</code> lists the watched disks without numbers, each with <code>path</code>, <code>reason</code> and <code>kind</code>: <code>waiting</code> (no answer yet), <code>no-answer</code>, <code>error</code> or <code>missing</code> (should be mounted and is not). Each entry of <code>vitals.gpus</code> has <code>name</code>, <code>maker</code> (<code>nvidia</code>, <code>amd</code> or <code>intel</code>), <code>temperature_c</code>, <code>memory_temperature_c</code>, <code>temperature_limit_c</code>, <code>utilization_percent</code>, <code>memory_used_mb</code>, <code>memory_total_mb</code>, <code>power_w</code>, <code>power_limit_w</code>, <code>fan_percent</code>, <code>fan_rpm</code>, <code>slowed_heat</code>, <code>slowed_power</code>, <code>ecc_errors</code>, <code>integrated</code>, <code>asleep</code>, <code>model</code>, <code>index</code>, <code>uuid</code> and <code>bus</code>. Each entry of <code>vitals.sensors</code> has <code>key</code> (the name of the sensor), <code>group</code> (<code>processor</code>, <code>memory</code>, <code>drive</code> or <code>other</code>), <code>celsius</code>, <code>limit</code> (the number that an alert compares with, or <code>null</code>), <code>hot</code> and <code>aside</code> (only for the full list: never the hottest of its group). Keys that start with <code>drive/</code> come from <a href="#drives">drive health</a>. Each entry of <code>vitals.fans</code> has <code>key</code> and <code>rpm</code>. A value that is not known is <code>null</code>. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
+              <tr><td><code>GET /api/host/history</code></td><td>read</td><td>The <a href="#history">values over time</a>. <code>key</code> (can be repeated, at most 100; without it all keys, at most 200): <code>cpu</code>, <code>memory</code>, <code>swap</code>, <code>load</code>, <code>pressure:memory</code>, <code>pressure:io</code>, <code>disk:/srv</code>, <code>temp:&lt;sensor&gt;</code>, <code>gpu:&lt;number&gt;:temp</code>, <code>:memory</code> and <code>:busy</code>. <code>hours</code> (1 to 24 × <code>history.days</code>, default 24), <code>until</code> (a time, default now), <code>points</code> (2 to 300, default 300). Answer: <code>start</code>, <code>end</code> and the times of the points as seconds since 1970, <code>step_s</code> (seconds each point stands for), <code>days</code> (0 when the history is off) and <code>series</code>: <code>key</code> and <code>points</code> of <code>[time, average, highest]</code>. A time without values has no point. An unknown key has an empty list. A wrong number gives 422.</td></tr>
               <tr><td><code>GET /api/usage</code></td><td>read</td><td>What each service and container uses: <code>memory</code> and <code>cache</code>, <code>swap</code>, <code>limit</code> and <code>peak</code> in bytes, <code>cpu</code> in processors, <code>read_bps</code> and <code>write_bps</code> in bytes per second, <code>processes</code>, <code>oom_kills</code> (<code>null</code> = not known). Also <code>at</code>, <code>processors</code> and, when the list is empty, <code>reason</code>. At most the 30 biggest of memory, processor, disk traffic and swap each. One reading is shared and kept for 10 s; it takes about 1 s.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>read</td><td>Incident list: the newest 200 of severity <code>info</code> and the newest 200 others.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>read</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>

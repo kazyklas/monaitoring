@@ -648,3 +648,19 @@ export interface ImagesReport {
   majors: boolean;
   images: ImageRow[];
 }
+
+/** `GET /api/host/history`; times are seconds since 1970. */
+export interface HistorySeries {
+  key: string;
+  /** [time, average, highest] */
+  points: [number, number, number][];
+}
+
+export interface HostHistory {
+  start: number;
+  end: number;
+  step_s: number;
+  /** `history.days`; 0: no history is kept. */
+  days: number;
+  series: HistorySeries[];
+}

@@ -62,7 +62,7 @@ def written_out(model: type[BaseModel], data: dict[Any, Any]) -> dict[Any, Any]:
             data[name] = _percent(value)
         elif name.endswith("_s"):
             data[name] = written_seconds(value)
-        elif name.endswith("_days"):
+        elif name == "days" or name.endswith("_days"):
             data[name] = _days(value)
         else:
             data[name] = _shaped(field.annotation, value, Words in field.metadata)

@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from monaitoring.config import (
     Config,
@@ -736,3 +737,13 @@ def test_the_limit_of_the_graphics_memory_is_off_unless_set() -> None:
     for wrong in (10, 101):
         with pytest.raises(ConfigError):
             parse_config({"detectors": {"resources": {"gpu_memory_percent": wrong}}})
+
+
+def test_history_defaults_bounds_and_typos(caplog: pytest.LogCaptureFixture) -> None:
+    assert Config().history.enabled and Config().history.days == 30
+    assert parse_config({"history": {"days": "14d"}}).history.days == 14
+    for days in (0, 366):
+        with pytest.raises(ValidationError):
+            Config.model_validate({"history": {"days": days}})
+    parse_config({"history": {"dayz": 5}})
+    assert "history.dayz" in caplog.text

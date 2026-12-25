@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router";
 import { ConfidenceMeter } from "@/components/charts";
 import { CopyLine } from "@/components/copy";
 import { NotFound, Part } from "@/components/errors";
+import { AroundCard } from "@/components/history";
 import { HostEventBadge, hostEventText, isForever } from "@/components/settle";
 import { SeverityBadge, StateBadge } from "@/components/status";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ const PART_LABELS: Record<string, string> = {
   unit_logs: "Logs",
   host_errors: "Host errors",
   unit_state: "Unit state",
+  trend: "Trend",
   dependencies: "Dependencies",
   probe_history: "Probes",
   recent_changes: "Changes",
@@ -229,6 +231,9 @@ export function IncidentPage() {
           </Part>
           <Part>
             <JobOutputs outputs={data.job_outputs ?? []} />
+          </Part>
+          <Part>
+            <AroundCard data={data} />
           </Part>
           <Part>
             <EvidenceWithToolCalls data={data} />
