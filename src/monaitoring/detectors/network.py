@@ -28,6 +28,7 @@ from ..models import (
 )
 from ..onethread import OneThread
 from ..store import Store, is_storage_error
+from . import NOT_IN_CONFIG
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ def held_interval(configured_s: float, outside: Outside, prefix: str) -> float:
 
 class NetworkDetector:
     name = "network"
+    sources = ("network:",)
 
     def __init__(
         self,
@@ -121,6 +123,11 @@ class NetworkDetector:
         self.cables = cables or Cables(self.memory, sys_net)
         self._reader: OneThread[dict[str, Reading]] = OneThread("cables")
         self._saved = self.memory.dump()
+
+    def not_watched(self, key: str) -> str | None:
+        name = key.removeprefix("network:vpn:")
+        removed = name != key and name not in self.cfg.vpn_interfaces
+        return NOT_IN_CONFIG if removed else None
 
     async def check(self) -> list[Signal]:
         now = utcnow()

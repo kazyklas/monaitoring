@@ -272,6 +272,7 @@ class JournalWatchDetector:
     detectors that read; with no journalctl it stays empty and nothing is said."""
 
     name = "journal-watch"
+    sources: tuple[str, ...] = ()  # "monaitoring:journal" expires by its own rule
     interval_s: float = 30
 
     def __init__(self, reads: list[LogRead]) -> None:

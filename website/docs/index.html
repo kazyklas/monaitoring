@@ -1107,7 +1107,7 @@ links:
               <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> that count as a crash loop. 2 to 1000.</td></tr>
               <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td>Crash-loop window. <code>1m</code> to <code>1d</code>. Make it longer than <code>interval_s</code>, or restarts cannot be counted.</td></tr>
               <tr><td><code>auto_restart_polls</code></td><td><code>3</code></td><td>Without a restart counter (old systemd): polls in a row in auto-restart that count as a crash loop. 2 to 1000.</td></tr>
-              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units of every kind (fnmatch patterns), ignored by the scan, the hook and the check of timers, e.g. <code>sshd-keygen@*.service</code> or <code>mnt-old.mount</code>.</td></tr>
+              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units of every kind (fnmatch patterns), ignored by the scan, the hook and the check of timers, e.g. <code>sshd-keygen@*.service</code> or <code>mnt-old.mount</code>. An open problem of a unit that you add here <a href="#stopped-watching">closes at the next start</a>.</td></tr>
               <tr><td colspan="3"><b>detectors.crashes</b> (see <a href="#crashes">Crashes</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Tell about restarts without a shutdown, crashed programs, and errors of the kernel and hardware.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>
@@ -1953,6 +1953,7 @@ ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin
             <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
             <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours or forever, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one. See <a href="#silence">Silencing known problems</a>.</li>
             <li><b>Quiet after a boot or rebuild.</b> For 15 minutes after a boot and 5 minutes after a NixOS switch, incidents open but nothing is sent; then one summary lists what is still failing. See <a href="#settle">After a boot or rebuild</a>.</li>
+            <li id="stopped-watching"><b>You stopped watching it.</b> A problem of something that monaitoring does not look at any more closes by itself, so the dashboard does not stay red for ever. This is checked at each start and after each <a href="#discovery">route discovery</a>. It closes when you removed it from the config (a probe, a DNS name, a certificate's website, a VPN interface, an app), when you added a unit or timer to <code>detectors.systemd.ignore_units</code>, or when you switched its check off (also when it has nothing left to look at, or cannot run at all, such as the log without <code>journalctl</code>). A renamed probe is a new one: the old problem closes, and the new name reports after two failed checks. Nobody gets a "Recovered" message; only an open page in an on-call tool is resolved. The history of the incident says why. An incident with other failing things stays open for those. Three things differ: without a config file (a folder that is not mounted) nothing is closed; reports of the <a href="#onfailure"><code>OnFailure=</code> hook</a> with the systemd check switched off close after 1 h without a report; and websites that a proxy lists wait (<a href="#discovery">Route discovery</a>).</li>
             <li>Push-style sources that go silent are closed quietly: apps after <code>expire_after_s</code>, and unit reports after 1 h if systemd has not answered since monaitoring started (without systemd nothing can tell when a unit is healthy again). That is not a recovery, so nobody is told it recovered; only an open page in an on-call tool is resolved.</li>
           </ul>
 
@@ -2913,6 +2914,14 @@ scrape_configs:
             errors. A configured probe of the same upstream wins. The public host names are checked by the TLS detector. The route to monaitoring itself also gives the <a href="#message-links">link in messages</a>, when you set no <code>public_url</code>.
             Discovery runs at start and every 5 minutes; when the proxy is unreachable, the last result is kept.
           </p>
+          <p>
+            <b>A route that disappears.</b> Traefik drops the route of a container that stopped, so a route is often gone
+            exactly when the service is down. A failing website or certificate without a route therefore stays open until it
+            has had no report for 24 hours. Then it closes without a "Recovered" message. While the last reading of a proxy
+            failed, nothing is closed. After a start or a sleep of the computer, monaitoring also waits until it has seen the
+            route missing for 10 minutes. A host that you add to <code>ignore</code> closes at the next start, without the wait, and so
+            does a website that you remove from <code>probes</code>.
+          </p>
 
           <h3 id="links">Service links</h3>
           <p>
@@ -3395,6 +3404,8 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>Podman</b>: a restart policy alone does not start a container after a boot. Also enable the service that does: <code>sudo systemctl enable podman-restart.service</code>, or <code>systemctl --user enable podman-restart.service</code> and <code>loginctl enable-linger</code> for your own containers (<a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html#restart-policy">Podman's manual</a>). It starts containers with <code>--restart=always</code>; newer versions of Podman also those with <code>unless-stopped</code> that you did not stop. It does not start <code>on-failure</code> ones. So set <code>--restart=always</code>, or use a <a href="https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html">Quadlet unit</a>.</li>
           </ul>
           <p>You stopped it on purpose? Press <b>Resolve</b>, or remove the container.</p>
+          <h4>A problem stays open although I removed the check</h4>
+          <p>It closes at the next start, so restart monaitoring. A website that a proxy listed (<a href="#discovery">route discovery</a>) waits until it had no report for 24 hours, and nothing about websites closes while a proxy cannot be read (the log says <code>discovery failed</code>). Without a config file nothing is closed. See <a href="#stopped-watching">You stopped watching it</a>. You can also press <b>Resolve</b>.</p>
           <h4 id="stopped-got-message">I stopped a container and got a message</h4>
           <p>monaitoring could not ask who stopped it, and the container ended with an error code other than 137. See <a href="#stopped-containers">A container that you stop yourself</a>. Check these, then press <b>Resolve</b> on the incident:</p>
           <ul>

@@ -548,6 +548,10 @@ why anything that looks relevant was skipped. The PR template
 ### A new detector
 
 - [ ] `src/monaitoring/detectors/<name>.py` implementing `Detector`, reporting `ok` too.
+- [ ] A `sources` class attribute (the beginnings of its keys) and the class in
+      `DETECTOR_CLASSES` in `app.py`; `not_watched()` when it reads things from the config, so
+      that problems of removed things close (`detectors/__init__.py`;
+      `tests/test_unwatched.py` checks the first two).
 - [ ] A config class in `config.py`, added to `DetectorsConfig`.
 - [ ] Wired into `Monitor` in `app.py`; switches itself off when its source is missing.
 - [ ] A name people understand in `CANNOT` in `selfwatch.py` (a test checks this).

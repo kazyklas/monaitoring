@@ -107,6 +107,7 @@ def xid_words(number: int) -> str:
 
 class GpuDetector:
     name = "gpu"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,

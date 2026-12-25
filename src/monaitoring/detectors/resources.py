@@ -155,6 +155,7 @@ def _state_of_disk(d: DiskUsage, cfg: ResourcesSettings, now: datetime) -> Signa
 
 class ResourcesDetector:
     name = "resources"
+    sources = ("disk:", "memory:", f"{OOM_SOURCE}:")
 
     def __init__(
         self,

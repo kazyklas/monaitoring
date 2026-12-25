@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import ssl
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from ..config import TlsDetector as TlsSettings
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..trust import trust_context
+from . import NOT_IN_CONFIG
 
 
 @dataclass(frozen=True)
@@ -94,8 +95,19 @@ async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
             pass
 
 
+def https_targets(urls: Iterable[str]) -> set[tuple[str, int]]:
+    """The certificates behind these URLs, as (host, port)."""
+    out: set[tuple[str, int]] = set()
+    for url in urls:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.hostname:
+            out.add((parts.hostname, parts.port or 443))
+    return out
+
+
 class TlsDetector:
     name = "tls"
+    sources = ("tls:",)
 
     def __init__(
         self,
@@ -109,13 +121,15 @@ class TlsDetector:
         self.fetch = fetch or fetch_cert
         self.status: dict[str, CertStatus] = {}  # for the digest and the dashboard
 
-    def targets(self) -> list[tuple[str, int]]:
-        out: set[tuple[str, int]] = set()
-        for url in self.urls():
-            parts = urlsplit(url)
-            if parts.scheme == "https" and parts.hostname:
-                out.add((parts.hostname, parts.port or 443))
-        return sorted(out)
+    def targets(self, only: str = "") -> list[tuple[str, int]]:
+        """With `only`, a host name: what the URLs that hold it lead to (much quicker)."""
+        return sorted(https_targets(url for url in self.urls() if only in url.lower()))
+
+    def not_watched(self, key: str) -> str | None:
+        target = key.removeprefix("tls:")
+        host = target.rpartition(":")[0]
+        watched = target in {f"{h}:{p}" for h, p in self.targets(host)}
+        return None if watched else NOT_IN_CONFIG
 
     async def check(self) -> list[Signal]:
         targets = self.targets()

@@ -772,6 +772,7 @@ class _EngineWatch:
 
 class ContainerDetector:
     name = "containers"
+    sources = (f"{SOURCE}:", f"{ENGINE_SOURCE}:")
 
     def __init__(
         self,

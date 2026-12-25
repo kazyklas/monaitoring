@@ -146,6 +146,7 @@ def _edac(folder: Path) -> tuple[int, int] | None:
 
 class CrashesDetector:
     name = "crashes"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,
