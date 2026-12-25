@@ -227,7 +227,7 @@ def _plain_body(incident: Incident, affected: str) -> str:
 
 def _diagnosis_body(event: Event, affected: str) -> str:
     d = event.diagnosis or {}
-    lines = [str(d.get("summary") or event.incident.title)]
+    lines = [event.headline + str(d.get("summary") or event.incident.title)]
     if d.get("probable_cause"):
         lines.append(f"Cause: {d['probable_cause']}")
     fixes = d.get("suggested_fix") or []
@@ -721,23 +721,31 @@ class Outbox:
         *,
         send: bool,
         note: str = "",
+        headline: str = "",
+        brief: str = "",
     ) -> None:
         """Write the waiting alert of an incident again from the incident as it is now, with
         the diagnosis if there is one. `send` makes it due now; else it keeps waiting. Too
-        late once a row is due."""
+        late once a row is due.
+
+        With `brief`, chat channels and webhooks get that line in place of the diagnosis;
+        on-call tools get the diagnosis as always."""
         now = utcnow()
         held = self.store.held_notifications(now, incident_id)
         if not held:
             return
         incident = self.store.get_incident(incident_id)
         for row in held:
+            notifier = self.notifiers.get(row.notifier)
+            short = bool(brief) and not (notifier is not None and notifier.pages)
             event = Event(
                 EventKind(row.kind),
                 incident,
                 notify=True,
-                diagnosis=diagnosis,
-                note=note,
+                diagnosis=None if short else diagnosis,
+                note=brief if short else note,
                 more=row.more,
+                headline=headline,
             )
             title, body, priority = render(event, self.redact)
             self.store.rewrite_notification(

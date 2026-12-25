@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from monaitoring.config import parse_config
+from monaitoring.config import Config, ServerConfig, parse_config
 from monaitoring.engine import Engine
 from monaitoring.evidence import (
     LINE_CHARS,
@@ -20,7 +21,7 @@ from monaitoring.evidence import (
     fold_repeats,
 )
 from monaitoring.history import History
-from monaitoring.models import Severity, Signal, SignalStatus, utcnow
+from monaitoring.models import Incident, Severity, Signal, SignalStatus, utcnow
 from monaitoring.references import check_references
 from monaitoring.store import Store
 
@@ -287,3 +288,31 @@ async def test_the_evidence_says_how_the_values_went() -> None:
     parts = await collector.collect(event.incident, now)
     assert "memory: 42 % 1 h ago, 42 % now (highest 42 %)" in parts["trend"]
     assert list(parts).index("trend") < list(parts).index("unit_logs")
+
+
+async def test_the_other_problems_of_the_same_minutes_are_named(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    at = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+
+    def problem(n: int, minutes: float, severity: Severity = Severity.MAJOR) -> Incident:
+        return store.create_incident(
+            fingerprint=f"probe|s{n}",
+            title=f"s{n}: password=hunter22 refused",
+            severity=severity,
+            opened_at=at + timedelta(minutes=minutes),
+            key=f"probe:s{n}",
+            subject=f"s{n}",
+            message="refused",
+            cause_marker=None,
+            user_state=None,
+        )
+
+    mine = problem(0, 0)
+    for n in range(1, 13):
+        problem(n, n / 10)
+    problem(13, -6)  # too long before
+    problem(14, 1, Severity.INFO)
+    collector = Collector(Config(server=ServerConfig(state_dir=tmp_path)), store)
+    lines = collector._same_time(mine).split("\n")
+    assert len(lines) == 10 and lines[-1] == "and 3 more" and lines[0].startswith("#2 ")
+    assert "s1:" in lines[0] and "hunter22" not in "".join(lines)

@@ -123,6 +123,7 @@ class Story:
     end: str = "recovered"  # or "by hand", "silent" (no more reports), "flapping"
     seen: bool = False
     part: int | None = None  # the model got only this much of the evidence, in percent
+    together: bool = False  # one of `UNPLUGGED`: asked about in one question
 
 
 DAY = 24 * 60
@@ -386,6 +387,25 @@ OLD = [
         verify=("ollama ps", "free -h"),
         confidence=0.82,
     ),
+]
+
+# Five things that broke in the same minute: the AI was asked once about all of them.
+UNPLUGGED = [
+    Story(
+        "probe",
+        name,
+        "no answer within 10 s",
+        ago=11 * DAY + 500 - n / 100,
+        lasted=5,
+        summary="The network cable of this computer was out for a few minutes.",
+        cause="The network card lost its link, so nothing could be reached over the network.",
+        logs=("enp3s0: Link is Down", "enp3s0: Link is Up 1000 Mbps Full Duplex"),
+        fix=("Check the cable and the port of the switch",),
+        verify=("ip link show enp3s0",),
+        confidence=0.85,
+        together=True,
+    )
+    for n, name in enumerate(("nextcloud", "immich", "vaultwarden", "paperless", "grafana"))
 ]
 
 # It begins while somebody looks at the demo.
@@ -921,7 +941,9 @@ class DemoMonitor(Monitor):
     def _story_of(self, incident_id: int) -> Story | None:
         keys = [key for key, _, _ in self.store.subjects_of(incident_id)]
         first = keys[0] if keys else ""
-        return next((s for s in (*OPEN, LIVE, *OLD) if f"{s.source}:{s.subject}" == first), None)
+        return next(
+            (s for s in (*OPEN, LIVE, *OLD, *UNPLUGGED) if f"{s.source}:{s.subject}" == first), None
+        )
 
     def _signal(
         self, source: str, subject: str, message: str, when: datetime, story: Story, ok: bool
@@ -1004,6 +1026,8 @@ class DemoMonitor(Monitor):
         self.store.save_evidence(incident_id, parts, when)
         checked = quote_check(result, parts)
         stored = result.model_dump(mode="json")
+        if story.together:
+            stored["group"] = self._group_of(incident_id)
         if story.part is not None and tier == 1:
             stored["seen"] = {"percent": story.part, "window": CONTEXT_TOKENS, "source": "config"}
         self.store.add_ai_use(
@@ -1029,6 +1053,20 @@ class DemoMonitor(Monitor):
         )
         self.store.mark_diagnosed(incident_id)
 
+    def _group_of(self, incident_id: int) -> dict[str, Any]:
+        """The link between the problems of `UNPLUGGED`, which are all there by then."""
+        ids = []
+        for story in UNPLUGGED:
+            key = f"{story.source}:{story.subject}"
+            found = self.store.find_active_by_key(key)
+            assert found is not None
+            ids.append(found.id)
+        ids.sort()
+        link: dict[str, Any] = {"first": ids[0], "count": len(ids)}
+        if incident_id == ids[0]:
+            link["others"] = ids[1:]
+        return link
+
     def _history(self, story: Story) -> list[tuple[datetime, int, Any]]:
         """What to do when, to make this incident; the steps of all are done in the order
         of time, as they would have happened."""
@@ -1043,7 +1081,9 @@ class DemoMonitor(Monitor):
             if story.seen:
                 self.store.set_ack(ident[0], "admin-token")
 
-        steps: list[tuple[datetime, Any]] = [(begin, open_), (begin, explain)]
+        # The five of one question must all be there when the first one is explained.
+        asked = begin + timedelta(seconds=40) if story.together else begin
+        steps: list[tuple[datetime, Any]] = [(begin, open_), (asked, explain)]
         if story.lasted is not None:
             over = begin + timedelta(minutes=story.lasted)
             if story.end == "by hand":
@@ -1098,7 +1138,7 @@ class DemoMonitor(Monitor):
         self._probe_results()
         self.store.prune(self.started, probe_days=2, probe_hourly_days=90, incident_days=365)
         self._seed_jobs()
-        steps = [step for story in (*OPEN, *OLD) for step in self._history(story)]
+        steps = [step for story in (*OPEN, *OLD, *UNPLUGGED) for step in self._history(story)]
         # A digest at 07:00 of the last days, each built from what was known then.
         seven = self.started.astimezone().replace(hour=7, minute=0, second=0, microsecond=0)
         for days in range(5):

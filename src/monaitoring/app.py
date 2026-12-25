@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -35,7 +36,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp
 
-from . import __version__, aiuse, clock, coverage, dashboard, listeners
+from . import __version__, aiuse, clock, coverage, dashboard, listeners, together
 from . import digest as digest_mod
 from .auth import SESSION_S, Auth, bearer, check_same_origin, counted_as
 from .clients import Clients, app_clients
@@ -50,7 +51,7 @@ from .config import (
 )
 from .connection import Connection, Memory, Outside
 from .containers import Engines, check_container_api, own_addresses
-from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
+from .dashboard import ACTIVE, IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import (
     APP_GONE,
     CHECK_OFF,
@@ -92,7 +93,7 @@ from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
 from .detectors.upkeep import UpkeepDetector
-from .diagnosis import Diagnoser
+from .diagnosis import Diagnoser, DiagnosisResult, GroupAnswer
 from .discovery import AddressSource, Discovery, dashboard_address
 from .disks import DiskList, DiskReader
 from .diskusage import DiskWalker
@@ -137,6 +138,7 @@ from .models import (
     SignalStatus,
     UserState,
     is_outage,
+    one_line,
     utcnow,
 )
 from .nixos_repo import NixosRepo
@@ -186,6 +188,7 @@ SEEN_DISKS = "disks_seen"  # in `meta`: which disks are expected (expected.py)
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 LISTENERS_EVERY_S = 300  # which service listens on which port
 EVIDENCE_AT_ONCE = 4  # so many incidents have their evidence collected at the same time
+OTHERS_EVIDENCE_WAIT_S = 30  # for the oldest ones of a common question
 SELFCHECK_INTERVAL_S = 15
 CERTIFICATE_LOOK_S = 60  # between two looks that a failing website asks for
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
@@ -1590,10 +1593,19 @@ class Monitor:
         *,
         send: bool = True,
         note: str = "",
+        headline: str = "",
+        brief: str = "",
     ) -> None:
         """Send the waiting push now, or with `send=False` only write it again."""
         try:
-            self.outbox.rewrite_held(incident_id, diagnosis, send=send, note=note)
+            self.outbox.rewrite_held(
+                incident_id,
+                diagnosis,
+                send=send,
+                note=note,
+                headline=headline,
+                brief=brief,
+            )
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
@@ -1613,33 +1625,49 @@ class Monitor:
         if incident_id in self._running:
             return False
         self._running.add(incident_id)
-        self._spawn(self._investigation(incident_id, tier))
+        # In line from now on, so that others see it while it still collects its evidence.
+        entry = self.diagnoser.line.join(incident_id) if tier is None else None
+        self._spawn(self._investigation(incident_id, tier, entry))
         return True
 
-    async def _investigation(self, incident_id: int, tier: int | None) -> None:
+    async def _investigation(
+        self, incident_id: int, tier: int | None, entry: together.Entry | None
+    ) -> None:
         """Collect evidence, run tier 1 (or the requested tier), escalate when warranted."""
         try:
-            await self._investigate(incident_id, tier)
+            await self._investigate(incident_id, tier, entry)
         except Exception:
             log.exception("investigation of #%d failed", incident_id)
             self._release(incident_id, None)
         finally:
+            if entry is not None:
+                self.diagnoser.line.leave(entry)
             self._running.discard(incident_id)
             self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
 
-    async def _investigate(self, incident_id: int, tier: int | None) -> None:
-        auto = tier is None  # else a person asked, who is never limited and never in line
+    async def _investigate(
+        self, incident_id: int, tier: int | None, entry: together.Entry | None
+    ) -> None:
+        auto = entry is not None  # else a person asked, who is never limited and never in line
         self.bus.publish("diagnosis", {"id": incident_id, "state": "collecting"})
         async with self._collecting if auto else nullcontext():
             now = utcnow()
             incident = self.store.get_incident(incident_id, now)
             parts = await self.collector.collect(incident, now)
+        if entry is not None and not entry.parts.done():
+            entry.parts.set_result(parts)
         self.store.save_evidence(incident_id, parts, now)
         previous = self.store.latest_diagnosis(incident_id)
 
         first = tier or 1
         self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": first})
-        result = await self.diagnoser.diagnose(incident, parts, first, utcnow(), auto=auto)
+        if entry is not None:
+            result = await self._first_answer(incident, parts, entry)
+            if entry.group is not None:  # one answer for several problems
+                await self._second_opinion(incident_id, parts, entry.group)
+                return
+        else:
+            result = await self.diagnoser.diagnose(incident, parts, first, utcnow())
         left_out = ""
         if auto and result is None:
             left_out = self.diagnoser.left_out_note(incident_id)
@@ -1654,24 +1682,229 @@ class Monitor:
 
         if auto:
             reason = self.diagnoser.should_escalate(incident, result, utcnow())
-            if reason is None:
-                return
-            log.info("escalating #%d to tier 2: %s", incident_id, reason)
-            self.bus.publish("diagnosis", {"id": incident_id, "state": "running", "tier": 2})
-            better = await self.diagnoser.diagnose(incident, parts, 2, utcnow(), auto=True)
-            if better is not None:
-                self.store.mark_diagnosed(incident_id)
-                self._announce_improved(incident_id, result, better.model_dump(mode="json"))
+            if reason is not None:
+                await self._escalate(incident, parts, result, reason)
         elif result is not None and previous and previous.result:
             # Asked for by hand: tell the user only if the cause actually changed.
             self._announce_improved_from(incident_id, previous.result, payload)
+
+    async def _first_answer(
+        self, incident: Incident, parts: dict[str, str], entry: together.Entry
+    ) -> DiagnosisResult | None:
+        """Tier 1 on its own: alone, or with others that wait. When a common question
+        explained this problem, `entry.group` stays set and there is nothing left to say."""
+        while True:
+            if entry.group is None:
+                result = await self.diagnoser.diagnose(
+                    incident,
+                    parts,
+                    1,
+                    utcnow(),
+                    auto=True,
+                    entry=entry,
+                    with_others=lambda: self._ask_with_others(entry),
+                )
+                if entry.group is None:
+                    return result
+            group = entry.group
+            await asyncio.shield(group.done)  # a stop of this one must not stop the others
+            if incident.id in group.explained:
+                return None
+            if entry.group is group:  # not taken into the next one meanwhile
+                entry.group = None  # in line again, at the old place
+
+    async def _second_opinion(
+        self, incident_id: int, parts: dict[str, str], group: together.Group
+    ) -> None:
+        """Tier 2 after a common question: at most once, about its first problem."""
+        if incident_id != group.first:
+            return
+        latest = self.store.latest_diagnosis(incident_id)
+        if latest is None or latest.result is None:
+            return
+        incident = self.store.get_incident(incident_id)
+        result = DiagnosisResult.model_validate(latest.result)
+        reason = self.diagnoser.should_escalate(incident, result, utcnow())
+        if reason is None and group.critical and self.diagnoser.budget_left(utcnow()) > 0:
+            reason = "critical severity"
+        if reason is not None:
+            link = latest.result.get("group")
+            await self._escalate(incident, parts, result, reason, group=link)
+
+    async def _escalate(
+        self,
+        incident: Incident,
+        parts: dict[str, str],
+        result: DiagnosisResult | None,
+        reason: str,
+        *,
+        group: dict[str, int] | None = None,
+    ) -> None:
+        log.info("escalating #%d to tier 2: %s", incident.id, reason)
+        self.bus.publish("diagnosis", {"id": incident.id, "state": "running", "tier": 2})
+        better = await self.diagnoser.diagnose(incident, parts, 2, utcnow(), auto=True, group=group)
+        if better is not None:
+            self.store.mark_diagnosed(incident.id)
+            self._announce_improved(incident.id, result, better.model_dump(mode="json"))
+
+    def _began_together(
+        self, entry: together.Entry, now: datetime
+    ) -> list[tuple[together.Entry, Incident]]:
+        """Who can be asked about together with `entry`: still waiting or collecting, opened
+        within a few minutes of it, still failing and never asked about."""
+        try:
+            began = self.store.get_incident(entry.incident_id, now).opened_at
+        except KeyError:
+            return []
+        found = []
+        for other in self.diagnoser.line.entries.values():
+            group = other.group
+            if group and (not group.done.done() or other.incident_id in group.explained):
+                continue
+            if other.alone or other.rounds > 1:
+                continue
+            # Remembered, so that most others cost no read of the database at later turns.
+            if other.opened_at is not None and abs(other.opened_at - began) > together.WITHIN:
+                continue
+            try:
+                incident = self.store.get_incident(other.incident_id, now)
+            except KeyError:
+                continue
+            other.opened_at = incident.opened_at
+            if (
+                abs(incident.opened_at - began) <= together.WITHIN
+                and incident.state in ACTIVE
+                and incident.severity is not Severity.INFO
+                and not is_outage(incident)
+                and not self.store.diagnoses_for(incident.id)
+            ):
+                found.append((other, incident))
+        found.sort(key=lambda pair: (pair[1].opened_at, pair[1].id))
+        return found
+
+    async def _ask_with_others(self, entry: together.Entry) -> bool:
+        """Called when the turn of `entry` has come. True when it was asked about in a common
+        question; False when it has to be asked about alone."""
+        now = utcnow()
+        members: list[tuple[together.Entry, Incident]] = []
+        if not entry.alone and entry.rounds <= 1 and not self.diagnoser.left_out_now(now):
+            members = self._began_together(entry, now)
+        if len(members) < together.AT_LEAST or all(e is not entry for e, _ in members):
+            entry.alone = True
+            return False
+        # Taken without an await in between: no problem is asked about twice.
+        group = together.Group(asyncio.get_running_loop().create_future())
+        for other, _ in members:
+            other.group = group
+            self.diagnoser.line.pull(other)
+        try:
+            await self._ask_together(group, members)
+        finally:
+            group.done.set_result(None)
+        return True
+
+    async def _ask_together(
+        self, group: together.Group, members: list[tuple[together.Entry, Incident]]
+    ) -> None:
+        listed = members[: together.LIST_MOST]
+        oldest = listed[: together.OWN_OF]
+        # Most have their evidence by now: they got in line first.
+        await asyncio.wait([e.parts for e, _ in oldest], timeout=OTHERS_EVIDENCE_WAIT_S)
+        parts = together.merge_parts(
+            [
+                (i.id, e.parts.result() or {})
+                for e, i in oldest
+                if e.parts.done() and not e.parts.cancelled()
+            ]
+        )
+        redact = self.redaction()
+
+        def line(incident: Incident) -> str:
+            title = one_line(redact(incident.title), together.LINE_CHARS)  # redacted, then cut
+            return f"#{incident.id} {incident.opened_at:%Y-%m-%d %H:%M:%S} {title}"
+
+        head = [
+            f"There is also no internet at the moment (not to be explained): {line(i)}"
+            for i in self.store.list_incidents(ACTIVE, limit=500, info=False)
+            if is_outage(i)
+        ][:1]
+        answer = await self.diagnoser.ask_group(
+            head, [(i.id, line(i)) for _, i in listed], parts, utcnow()
+        )
+        if answer is None:  # it failed: everything goes on as without it
+            for e, _ in members:
+                e.alone = True
+            return
+        self.claude_problem = ""
+        seen = [e for e, _ in listed[: answer.listed]]
+        for e in seen:
+            e.rounds += 1
+        if not answer.explains:  # the same ones together would get the same answer
+            for e in seen:
+                e.alone = True
+            return
+        self._apply(group, answer)
+
+    def _apply(self, group: together.Group, answer: GroupAnswer) -> None:
+        """Store the common answer with each problem that it explains, and say it once.
+        Without an await: nothing can change in between."""
+        now = utcnow()
+        found = []
+        for incident_id in answer.explains:
+            with contextlib.suppress(KeyError):  # deleted while the question ran
+                found.append(self.store.get_incident(incident_id, now))
+        if not found:
+            return
+        found.sort(key=lambda i: (i.opened_at, i.id))
+        first = found[0]
+        ids = [i.id for i in found]
+        link: dict[str, Any] = {"first": first.id, "count": len(found)}
+        with self.store.one_write():  # hundreds of rows, on the event loop
+            for incident in found:
+                own = link | {"others": ids[1:11]} if incident is first else link
+                self.diagnoser.keep_shared(answer, incident.id, own, first=incident is first)
+                self.store.mark_diagnosed(incident.id)
+        group.first, group.count = first.id, len(found)
+        group.critical = any(i.severity is Severity.CRITICAL for i in found)
+        group.explained = frozenset(ids)
+
+        # Nothing is said about what recovered, was resolved or is muted meanwhile.
+        failing = [i for i in found if i.state in ACTIVE and not i.muted]
+        payload = answer.result.model_dump(mode="json")
+        headline = f"{len(failing)} problems have probably one cause: " if len(failing) > 1 else ""
+        pages = {n.name for n in self.outbox.notifiers.values() if n.pages}
+        waiting = [
+            i
+            for i in failing
+            if any(r.notifier not in pages for r in self.store.held_notifications(now, i.id))
+        ]
+        if waiting:
+            teller = waiting[0]
+            title = one_line(self.redact(teller.title), 200)
+            self._release(teller.id, payload, headline=headline)
+            for incident in failing:
+                if incident is not teller:
+                    brief = f'Probably the same cause as "{title}".'
+                    self._release(incident.id, payload, brief=brief)
+        else:
+            for incident in failing:  # waiting pages of on-call tools
+                self._release(incident.id, payload)
+            if failing:
+                self._announce_improved_from(failing[0].id, None, payload, headline=headline)
+        for incident in found:
+            self.bus.publish("incident", {"id": incident.id, "kind": "diagnosed"})
 
     def _announce_improved(self, incident_id: int, before: Any, after: dict[str, Any]) -> None:
         old = before.model_dump(mode="json") if before is not None else None
         self._announce_improved_from(incident_id, old, after)
 
     def _announce_improved_from(
-        self, incident_id: int, before: dict[str, Any] | None, after: dict[str, Any] | None
+        self,
+        incident_id: int,
+        before: dict[str, Any] | None,
+        after: dict[str, Any] | None,
+        *,
+        headline: str = "",
     ) -> None:
         if after is None:
             return
@@ -1679,7 +1912,9 @@ class Monitor:
             return
         incident = self.store.get_incident(incident_id)
         notify = incident.user_state is UserState.DOWN and not incident.muted
-        event = Event(EventKind.IMPROVED, incident, notify=notify, diagnosis=after)
+        event = Event(
+            EventKind.IMPROVED, incident, notify=notify, diagnosis=after, headline=headline
+        )
         self._count_event(event)
         self._enqueue(event)
         self.bus.publish("incident", {"id": incident_id, "kind": "improved"})

@@ -80,6 +80,8 @@ CHANGE_LINES = 200
 CONTAINER_LOG_LINES = 100
 PROBE_ROWS = 60
 HISTORY = 5
+SAME_TIME = timedelta(minutes=5)  # before or after: "began at the same time"
+SAME_TIME_LINES = 10
 UNIT_SOURCES = ("systemd", "systemd-restart", "systemd-timer", "journal")
 BOOT_LINES = 100  # of the boot before a restart
 # What is collected for websites on top of the rest may take this long, all together.
@@ -132,6 +134,7 @@ PARTS = (
     "drives",
     "recent_changes",
     "history",
+    "same_time",
 )
 
 # "2026-12-22T11:42:01+0100 host unit[1234]: message" -> "unit: message"
@@ -504,6 +507,7 @@ class Collector:
             "drives": self._async(lambda: self._drives(incident, subjects)),
             "recent_changes": lambda: self._recent_changes(now),
             "history": self._async(lambda: self._history(incident)),
+            "same_time": self._async(lambda: self._same_time(incident)),
         }
         redact = self.redactor()
         parts: dict[str, str] = {}
@@ -1281,6 +1285,22 @@ class Collector:
             blocks.append("\n".join(line for line in lines if line))
         return "\n\n".join(blocks)
 
+    def _same_time(self, incident: Incident) -> str:
+        """The other problems that began shortly before or after, so that a model that is
+        asked about this one alone can see a connection."""
+        others = self.store.opened_between(
+            incident.opened_at - SAME_TIME, incident.opened_at + SAME_TIME, incident.id
+        )
+        shown = others if len(others) <= SAME_TIME_LINES else others[: SAME_TIME_LINES - 1]
+        redact = self.redactor()
+        lines = [  # redacted, then cut
+            f"#{number} {_fmt_ts(opened)} {one_line(redact(title), 120)}"
+            for number, opened, title in shown
+        ]
+        if len(others) > len(shown):
+            lines.append(f"and {len(others) - len(shown)} more")
+        return "\n".join(lines)
+
     def _history(self, incident: Incident) -> str:
         past = self.store.recent_by_fingerprint(incident.fingerprint, incident.id, HISTORY)
         lines = []
@@ -1309,6 +1329,7 @@ _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
             "resources",
             "network",
             "history",
+            "same_time",
         ),
         0.15,
     ),
@@ -1329,6 +1350,7 @@ _SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
             "recent_changes",
             "network",
             "history",
+            "same_time",
         ),
         0.10,
     ),

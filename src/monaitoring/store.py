@@ -544,6 +544,7 @@ class Store:
         self._conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
+        self._joined = False  # inside `one_write()`
         # Why the last write failed, and since when; None while saving works.
         self.write_error: str | None = None
         self.write_error_since: datetime | None = None
@@ -606,6 +607,9 @@ class Store:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
+            if self._joined:  # only the thread that holds the lock can get here
+                yield self._conn
+                return
             try:
                 self._conn.execute("BEGIN")
                 yield self._conn
@@ -621,6 +625,17 @@ class Store:
                     self._corrupt |= code in _CORRUPT
                     self._cannot_write(str(exc), busy=code in _BUSY)
                 raise
+
+    @contextmanager
+    def one_write(self) -> Iterator[None]:
+        """The writes inside become one: all of them or none, with one wait for the disk
+        instead of hundreds. Nothing inside may await or catch a database error."""
+        with self._tx():
+            self._joined = True
+            try:
+                yield
+            finally:
+                self._joined = False
 
     def _cannot_write(self, reason: str, *, busy: bool = False) -> None:
         if self.write_error is None:
@@ -1577,6 +1592,18 @@ class Store:
                 "UPDATE diagnoses SET status='failed', error='interrupted by restart'"
                 " WHERE status='running'"
             ).rowcount
+
+    def opened_between(
+        self, start: datetime, end: datetime, exclude_id: int
+    ) -> list[tuple[int, datetime, str]]:
+        """(id, opened, title) of the incidents above `info` that opened then, oldest
+        first."""
+        rows = self._all(
+            "SELECT id, opened_at, title FROM incidents WHERE opened_at BETWEEN ? AND ?"
+            " AND id!=? AND severity!=? ORDER BY opened_at, id",
+            (_ts(start), _ts(end), exclude_id, Severity.INFO.value),
+        )
+        return [(r["id"], datetime.fromisoformat(r["opened_at"]), r["title"]) for r in rows]
 
     def recent_by_fingerprint(
         self, fingerprint: str, exclude_id: int, limit: int = 5
