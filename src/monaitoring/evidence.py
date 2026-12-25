@@ -240,7 +240,23 @@ def format_vitals(v: Vitals) -> str:
         lines.append(f"and {len(disks) - MOST_DISKS} more disks")
     lines += [f"disk {p.path}: {p.reason}" for p in v.disk_problems]
     lines += [_format_gpu(g) for g in v.gpus]
+    lines += _format_temperatures(v)
     return "\n".join(lines)
+
+
+def _format_temperatures(v: Vitals) -> list[str]:
+    """One line with the hottest of each group, and the fans that stand still."""
+    said = []
+    for group in ("processor", "memory", "drive", "other"):
+        mine = [s for s in v.sensors if s.group == group and not s.aside and s.celsius is not None]
+        if mine:
+            top = max(mine, key=lambda s: (s.hot, s.celsius or 0))
+            limit = "" if top.limit is None else f", limit {_short(top.limit)}"
+            said.append(f"{group} {_short(top.celsius or 0)} C ({top.key}{limit})")
+    lines = [f"temperatures: {'; '.join(said)}"] if said else []
+    if still := [f.key for f in v.fans if f.rpm == 0]:
+        lines.append(f"fans that stand still: {', '.join(still[:8])}")
+    return lines
 
 
 def _format_swap(v: Vitals) -> list[str]:

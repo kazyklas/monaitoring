@@ -72,6 +72,10 @@
 ##       Containers' stderr arrives at priority err: level (default) counts only lines whose own
 ##       level is error or worse; count: every line; ignore: none (patterns still match).
 #  #drives:    { wear_percent: 90, ignore: [] }  # health of drives, asked from udisks2
+#  #sensors:   { for_s: 5m, limits: {}, ignore: [], fans: [] }  # temperatures and fans
+##       A processor that is hot because it works sends nothing. limits: {"k10temp/Tctl": 90}
+##       sets your own number for a sensor; fans: ["nct6798/fan2"] fans that must always turn.
+##       The names are on the dashboard, under "All sensors and fans".
 #  #resources: { disks: auto, disk_percent: 90, disk_free_gb: 100, gpu_temp_c: 85 }
 ##       disks: auto watches every local disk; [auto, "/mnt/nas"] a network drive too;
 ##       ["/", "/srv"] only these. disks_ignore: ["/mnt/scratch*"] leaves disks out. A disk is

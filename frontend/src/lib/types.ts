@@ -166,6 +166,23 @@ export interface Pressure {
   cpu: PressureStat | null;
 }
 
+/** One temperature. `key` is the name for `limits` and `ignore` in the config. */
+export interface Sensor {
+  key: string;
+  group: "processor" | "memory" | "drive" | "other";
+  celsius: number | null;
+  /** The number that an alert compares with; null: none. */
+  limit: number | null;
+  hot: boolean;
+  /** Only for the full list: not taken as the hottest of its group. */
+  aside: boolean;
+}
+
+export interface FanSpeed {
+  key: string;
+  rpm: number | null;
+}
+
 export interface Vitals {
   ts: string;
   cpu_percent: number | null;
@@ -189,6 +206,8 @@ export interface Vitals {
   swap_devices: string[];
   /** null: the kernel reports no pressure (PSI). */
   pressure: Pressure | null;
+  sensors: Sensor[];
+  fans: FanSpeed[];
 }
 
 /** A service or container and what it uses. null = not known. */

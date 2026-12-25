@@ -587,6 +587,8 @@ SAMPLES = [
     ("ata5.00: failed command: READ FPDMA QUEUED", "drive ata5", "drive-timeout"),
     ("nvme nvme0: I/O tag 5 (1005) QID 1 timeout, aborting", "drive nvme0", "drive-timeout"),
     ("nvme nvme0: I/O 12 QID 3 timeout, aborting", "drive nvme0", "drive-timeout"),
+    ("hwmon hwmon1: Undervoltage detected!", "power supply", "power-supply"),
+    ("Under-voltage detected! (0x00050005)", "power supply", "power-supply"),
     ("mce: [Hardware Error]: Machine check events logged", "processor and memory", "hardware"),
 ]  # fmt: skip
 

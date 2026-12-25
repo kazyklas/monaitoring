@@ -552,6 +552,47 @@ def _drives(m: Monitor) -> dict[str, Any]:
     return _is("watching", detail, " ".join(reasons), fix)
 
 
+def _sensors(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.sensors.enabled:
+        return _off("detectors.sensors.enabled")
+    if _failed(m, "sensors"):
+        return _broken()
+    found = _detector(m, "sensors")
+    if found is None or found.reading is None:
+        return _is("starting")
+    reading = found.reading
+    if not reading.listed:
+        fix = "Restart the computer if it stays so."
+        return _is("failing", reason="The list of sensors does not answer.", fix=fix)
+    groups = list(reading.units.values())
+    parts = []
+    if number := groups.count("processor"):
+        parts.append("processor" if number == 1 else f"{number} processors")
+    if number := groups.count("memory"):
+        parts.append(_count(number, "memory module"))
+    if number := groups.count("drive"):
+        parts.append(_count(number, "drive"))
+    if number := groups.count("other"):
+        parts.append(_count(number, "other chip"))
+    if reading.fans:
+        parts.append(_count(len(reading.fans), "fan"))
+    remarks = list(found.remarks)
+    if reading.hung:
+        remarks.insert(0, f"No answer from {_names(sorted(set(reading.hung)), 'chip')}.")
+    if not _WITH_NAMES.get() and remarks:
+        remarks = ["A sensor or fan cannot be watched."]
+    restart = "Restart the computer if it stays so."
+    if not parts:
+        if reading.hung:  # there are sensors, so not the words of a computer without them
+            return _is("failing", reason=" ".join(remarks), fix=restart)
+        reason = "This computer reports no temperatures. That is normal in a virtual machine."
+        return _is("missing", reason=" ".join([reason, *remarks]))
+    fix = restart if reading.hung else ""
+    if found.remarks:
+        fix = "Open the temperatures on the dashboard for the names."
+    return _is("watching", ", ".join(parts), " ".join(remarks), fix)
+
+
 def _memory(m: Monitor) -> dict[str, Any]:
     early, found = _resources(m)
     if early is not None:
@@ -831,6 +872,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "storage": ("RAID and file systems", "#raid", False, _storage),
     "drives": ("Drive health", "#drives", False, _drives),
     "crashes": ("Crashes and hardware errors", "#crashes", False, _crashes),
+    "sensors": ("Temperatures", "#temperatures", False, _sensors),
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
@@ -850,6 +892,7 @@ DETECTOR_AREAS = {
     "crashes": ("crashes",),
     "pressure": ("pressure",),
     "drives": ("drives",),
+    "sensors": ("sensors",),
     "tls": ("certificates",),
     "network": ("network", "vpn"),
     "journal": ("log",),

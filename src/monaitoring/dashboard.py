@@ -45,6 +45,8 @@ KINDS = {
     "systemd": "unit",
     "systemd-restart": "unit",
 }
+# Sources that use the severity `info` for what is worth a look, but no failure.
+ONLY_SHOWN = ("journal:", "crashes:", "heat:")
 # Kinds that take a probe's discovered links by name. Others get only configured links.
 LINK_KINDS = {"probe", "unit", "container"}
 
@@ -274,15 +276,16 @@ def services(
     *,
     quiet_logs: bool = False,
 ) -> list[ServiceSummary]:
-    """`probes` is (name, url) from the config. `quiet_logs`: also the log sources that only
-    had `info` incidents, which are no tile but have a page."""
+    """`probes` is (name, url) from the config. `quiet_logs`: also what is no tile but has a
+    page: temperatures, and what only had `info` incidents, as many log sources."""
     active = store.list_incidents(ACTIVE, limit=500, info=False)
     active += store.list_incidents(ACTIVE, limit=500, info=True)
     failing: dict[str, Incident] = {}
     for inc in active:
         for key in store.failing_keys(inc.id):
-            # Known errors in its log do not make a service "down".
-            if not (inc.severity is Severity.INFO and key.startswith("journal:")):
+            # Known errors in its log and the like do not make a service "down". A website or
+            # an app that the owner gave the severity `info` is down when it fails.
+            if not (inc.severity is Severity.INFO and key.startswith(ONLY_SHOWN)):
                 failing.setdefault(key, inc)
     muted = store.muted_keys(now)
 
@@ -333,6 +336,9 @@ def services(
         # monaitoring's own troubles (its checks, systemd or the log out of sight) are
         # incidents, not services of the host.
         if key in seen or key.startswith(("monaitoring:", "job:")):  # jobs have a card
+            continue
+        # "The computer is too hot: ok" says nothing: temperatures have a place of their own.
+        if key.startswith("heat:") and not quiet_logs:
             continue
         seen.add(key)
         status, inc_id = status_for(key, True)

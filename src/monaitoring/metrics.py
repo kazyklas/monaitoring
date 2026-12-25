@@ -39,7 +39,7 @@ from prometheus_client.process_collector import ProcessCollector
 from prometheus_client.registry import Collector
 
 from . import __version__
-from .models import GpuInfo, utcnow
+from .models import FanInfo, GpuInfo, SensorInfo, utcnow
 from .notifier_ids import notifier_names
 
 if TYPE_CHECKING:
@@ -75,6 +75,26 @@ JOB_STATES = ("ok", "waiting", "running", "late", "overrun", "failed")
 PROBE_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
 DIAGNOSIS_BUCKETS = (1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600)
 CONFIDENCE_BUCKETS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+
+
+def _temperatures(sensors: list[SensorInfo], fans: list[FanInfo]) -> Iterator[GaugeMetricFamily]:
+    """A sensor without a value has no series. Drives read by UDisks2 have their own metric."""
+    temperature = GaugeMetricFamily(
+        "monaitoring_temperature_celsius",
+        "Temperature of a sensor of the computer (hwmon).",
+        labels=["sensor"],
+    )
+    for sensor in sensors:
+        if sensor.celsius is not None and not sensor.key.startswith("drive/"):
+            temperature.add_metric([sensor.key], sensor.celsius)
+    speed = GaugeMetricFamily(
+        "monaitoring_fan_rpm", "Turns per minute of a fan (hwmon).", labels=["sensor"]
+    )
+    for fan in fans:
+        if fan.rpm is not None:
+            speed.add_metric([fan.key], fan.rpm)
+    yield temperature
+    yield speed
 
 
 def _graphics(cards: list[GpuInfo]) -> Iterator[Metric]:
@@ -434,6 +454,9 @@ class StateCollector(Collector):
 
         if m.vitals is not None and (cards := m.vitals.gpus[:MAX_GPU_SERIES]):
             yield from _graphics(cards)
+
+        if m.vitals is not None:
+            yield from _temperatures(m.vitals.sensors, m.vitals.fans)
 
         if drives := m.drive_views()[:MAX_DRIVE_SERIES]:
             temperature = GaugeMetricFamily(
