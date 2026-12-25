@@ -27,7 +27,7 @@ from pydantic import HttpUrl, ValidationError
 from .config import ProbeConfig, ProxyDiscovery, ServerConfig, dashboard_url, is_loopback
 from .fetch import fetch
 from .hosts import HostNames
-from .models import ServiceLink, clean_link
+from .models import ServiceLink, Severity, clean_link
 
 log = logging.getLogger(__name__)
 
@@ -448,6 +448,7 @@ class Discovery:
         self.client = client
         self.probes: list[ProbeConfig] = []
         self.hosts: list[str] = []  # public host names, for the TLS expiry check
+        self.host_severity: dict[str, Severity] = {}  # of each, from its proxy's settings
         self.links: dict[str, list[ServiceLink]] = {}  # upstream host:port -> public URLs
         self.errors: dict[str, str] = {}
         self.looked = False  # the proxies were read, or tried, at least once
@@ -537,6 +538,7 @@ class Discovery:
         netlocs = {_netloc(str(p.url)) for p in configured}
         found: list[ProbeConfig] = []
         hosts: list[str] = []
+        severities: dict[str, Severity] = {}
         links: dict[str, list[ServiceLink]] = {}
         ignored: set[tuple[str, str]] = set()
         ok = True
@@ -546,6 +548,12 @@ class Discovery:
                 if _ignored(route.host, cfg):
                     netloc = _netloc(route.upstream)
                     ignored.update({(route.host, netloc), (_name(route.host), netloc)})
+
+        def add_hosts(pairs: list[Route], cfg: ProxyDiscovery) -> None:
+            for host in _public_hosts(pairs, cfg):
+                hosts.append(host)
+                if host not in severities or cfg.severity.rank > severities[host].rank:
+                    severities[host] = cfg.severity
 
         def add_links(more: dict[str, list[ServiceLink]]) -> None:
             for key, urls in more.items():
@@ -561,7 +569,7 @@ class Discovery:
                 pairs = caddy_routes(config)
                 self._caddy, self._found = config, None
                 found += to_probes(pairs, self.cfg.caddy, taken)
-                hosts += _public_hosts(pairs, self.cfg.caddy)
+                add_hosts(pairs, self.cfg.caddy)
                 add_links(route_links(pairs, self.cfg.caddy, "caddy"))
                 add_ignored(pairs, self.cfg.caddy)
                 self.errors.pop("caddy", None)
@@ -580,7 +588,7 @@ class Discovery:
                 self._traefik = traefik_front_routes(routers, services, entrypoints, middlewares)
                 self._found = None
                 found += to_probes(pairs, self.cfg.traefik, taken | {p.name for p in found})
-                hosts += _public_hosts(pairs, self.cfg.traefik)
+                add_hosts(pairs, self.cfg.traefik)
                 add_links(route_links(pairs, self.cfg.traefik, "traefik"))
                 add_ignored(pairs, self.cfg.traefik)
                 self.errors.pop("traefik", None)
@@ -592,6 +600,7 @@ class Discovery:
         if ok or found:
             self.probes = found
             self.hosts = sorted(set(hosts))
+            self.host_severity = severities
             self.links = links
             self._ignored = ignored
         self.looked = True

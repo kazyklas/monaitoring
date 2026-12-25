@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
-from .detectors.tls import CertStatus
+from .detectors.tls import CertStatus, describe, time_left
 from .disks import judge, words
 from .host import Vitals
 from .models import Incident, IncidentState, Severity
@@ -144,20 +144,28 @@ def build(
         lines.append("Disks: " + ", ".join(states))
     cert_rows: list[dict[str, Any]] = []
     soonest: tuple[float, str] | None = None
+    warned: dict[str, list[CertStatus]] = {}  # one line for each certificate
     for target, c in sorted(certs.items()):
         days = c.days_left(now)
         error = redact(c.error) if c.error else c.error
         cert_rows.append({"target": target, "days_left": days, "error": error})
-        if error and "rejected" in error:
-            warnings.append(f"certificate of {target}: {error}")
-        elif days is not None:
-            if days < cert_warn_days * 2:
-                warnings.append(f"certificate of {target} expires in {max(0, days):.0f} days")
-            if soonest is None or days < soonest[0]:
-                soonest = (days, target)
+        rejected = bool(error and "rejected" in error)
+        if rejected or (days is not None and days < cert_warn_days * 2):
+            warned.setdefault(c.marker(now) or target, []).append(c)
+        if not rejected and days is not None and (soonest is None or days < soonest[0]):
+            soonest = (days, target)
+    for group in warned.values():
+        c = group[0]
+        if len(group) > 1:
+            warnings.append(redact(f"{describe(group, now)} (used by {len(group)} sites)"))
+        elif c.error and "rejected" in c.error:
+            warnings.append(f"certificate of {c.target}: {redact(c.error)}")
+        else:
+            left = time_left(c.days_left(now) or 0)
+            warnings.append(f"certificate of {c.target} expires in {left}")
     if soonest is not None:
         lines.append(
-            f"Certificates: {len(cert_rows)} checked, next expiry in {soonest[0]:.0f} days"
+            f"Certificates: {len(cert_rows)} checked, next expiry in {time_left(soonest[0])}"
         )
     given_up = store.given_up()
     if given_up:

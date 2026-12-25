@@ -8,7 +8,8 @@ Rules, in one place:
 - An open incident is found by the watched thing (`source:subject`), never by message text.
 - A symptom with a cause marker joins any incident with that marker that saw a signal in
   the last `cause_window_s`. Two full disks are two problems, and so are two disks that
-  became read-only at different times.
+  became read-only at different times. A marker that names one certificate (`cert:`) is
+  exact: no window applies, and the certificate check gives the incident its title.
 - A symptom of a service (`service_of`, see topology.py) joins the incident of that service
   that saw a signal in the last `cause_window_s`: an incident that is only about it, or one
   in which the service already fails with something at least as telling. Never a muted one,
@@ -44,7 +45,7 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +53,7 @@ from .config import NotifyRules
 from .crashrules import RESTART_KEY
 from .disks import FULL_MARKER
 from .models import (
+    CERT_MARKER,
     INTERNET_KEY,
     OUTAGE_MARKER,
     HostEvent,
@@ -65,6 +67,7 @@ from .models import (
     incident_title,
     is_outage,
     normalise_message,
+    one_line,
     waits_for_summary,
     without_earlier_note,
 )
@@ -140,6 +143,12 @@ def outage_line(store: Store, incident: Incident, now: datetime) -> str:
 
 def _source(key: str, subject: str) -> str:
     return key[: len(key) - len(subject) - 1]
+
+
+def _title_of(signal: Signal) -> str:
+    if signal.title:
+        return one_line(signal.title, 200)
+    return incident_title(signal.subject, signal.message)
 
 
 def _no_service(source: str, subject: str) -> str | None:
@@ -282,7 +291,7 @@ class Engine:
         if incident is None and signal.cause_marker == MISSING_MARKER:
             incident = self._other_half(signal)
         if incident is None and signal.cause_marker:
-            since = now - timedelta(seconds=self.rules.cause_window_s)
+            since = self._marker_since(signal.cause_marker, now)
             incident = self.store.find_active_by_marker(
                 signal.cause_marker, since, info=None if info else False
             )
@@ -352,7 +361,7 @@ class Engine:
         cause = self.settle.cause_of(now) if self.settle is not None else None
         incident = self.store.create_incident(
             fingerprint=signal.fingerprint,
-            title=incident_title(signal.subject, signal.message),
+            title=_title_of(signal),
             severity=signal.severity,
             opened_at=now,
             key=key,
@@ -373,6 +382,12 @@ class Engine:
         if held:
             self._hold_for_summary(incident.id)
         return [Event(EventKind.OPENED, incident, notify=not muted and not held, quiet=quiet)]
+
+    def _marker_since(self, marker: str, now: datetime) -> datetime:
+        """How old the last news of an incident may be for a symptom with `marker` to join."""
+        if marker.startswith(CERT_MARKER):
+            return datetime(1970, 1, 1, tzinfo=UTC)  # any open one: a host was off for days
+        return now - timedelta(seconds=self.rules.cause_window_s)
 
     def _left_over(self, incident_id: int, signal: Signal) -> bool:
         """Whether `signal` is a failure that has nothing to do with the internet outage of
@@ -633,6 +648,11 @@ class Engine:
         if incident.severity is Severity.INFO and signal.severity is not Severity.INFO:
             return [self._first_word(incident, signal)]
         incident = self._retitle(incident, signal, headline)
+        of_certificate = signal.source == "tls" and signal.cause_marker == incident.cause_marker
+        if of_certificate and (signal.cause_marker or "").startswith(CERT_MARKER):
+            # Whoever opened it (a website check, or the host that was first): the
+            # certificate says best what it is about, with the numbers of now.
+            incident = self._set_title(incident, signal, numbers=True)
         started = touch.is_new or not touch.was_failing
         if (resumed and len(self.store.subjects_of(incident.id)) > 1) or (
             started and self._tells_most(incident.id, signal)
@@ -653,7 +673,7 @@ class Engine:
             elif not updated.muted:  # the summary at the end of the settle period tells it
                 self._hold_for_summary(incident.id)
                 self._worse.add(incident.id)
-            new = incident_title(signal.subject, signal.message)
+            new = _title_of(signal)
             said = normalise_message(new) == normalise_message(updated.title)
             first = self.store.subjects_of(incident.id)[0][0] == signal.key
             more = "" if said or first or not higher else f"New: {new}"
@@ -714,7 +734,7 @@ class Engine:
         new one, and says the time of one that was written before the start. Titles that only
         differ in this are otherwise taken to be the same (`normalise_message`)."""
         incident = self.store.get_incident(incident_id, signal.ts)
-        title = incident_title(signal.subject, signal.message)
+        title = _title_of(signal)
         if (
             title != incident.title
             and (has_earlier_note(title) or has_earlier_note(incident.title))
@@ -724,7 +744,7 @@ class Engine:
 
     def _set_title(self, incident: Incident, signal: Signal, numbers: bool = False) -> Incident:
         """`numbers`: also when nothing but the numbers in it changed."""
-        title = incident_title(signal.subject, signal.message)
+        title = _title_of(signal)
         same = normalise_message(title) == normalise_message(incident.title)
         if title == incident.title or (same and not (numbers or signal.new_numbers)):
             return incident

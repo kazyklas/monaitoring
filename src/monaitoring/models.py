@@ -56,6 +56,10 @@ OTHER_UNITS = (".mount", ".automount", ".swap", ".socket", ".timer", ".path")
 INTERNET_KEY = "network:internet"
 OUTAGE_MARKER = "network"
 
+# The beginning of a cause marker that names one certificate (`cert:<fingerprint>`). Such a
+# marker is exact, so symptoms that carry it are one problem however far apart they come.
+CERT_MARKER = "cert:"
+
 
 class Signal(BaseModel):
     """One observation from a detector. `status=ok` clears a previously failing subject."""
@@ -69,6 +73,9 @@ class Signal(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
     # Optional shared cause marker (e.g. "dns", "disk-full") used for correlation.
     cause_marker: str | None = None
+    # The title of the incident, when it is not "subject: message" (one certificate that
+    # many websites use).
+    title: str = ""
     # A problem that already existed when monaitoring started (the systemd scan's first
     # pass). Recorded as usual, but announced in one summary push instead of one push each.
     baseline: bool = False
