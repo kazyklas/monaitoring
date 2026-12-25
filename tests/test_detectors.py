@@ -297,7 +297,7 @@ class FakeUnits:
     async def unit_state(self, unit: str) -> str | None:
         return self.states.get(unit)
 
-    async def list_services(self) -> list[UnitInfo]:
+    async def list_units(self) -> list[UnitInfo]:
         return self.services
 
 
@@ -1272,13 +1272,13 @@ async def test_real_bus_restart_is_survived(
         running = await start()
         units = DbusUnits()
         try:
-            assert await units.list_services() == []
+            assert [u.name for u in await units.list_units()] == ["a.timer"]
             await stop(*running)
             await asyncio.sleep(0.1)  # the loss is noticed while nothing is being asked
             with suppress(FileNotFoundError):
                 os.remove(f"{tmp}/bus")
             running = await start()
-            assert await units.list_services() == []  # not one failed call
+            assert [u.name for u in await units.list_units()] == ["a.timer"]  # not one failed call
             gc.collect()
             assert "never retrieved" not in caplog.text
         finally:
@@ -1371,10 +1371,10 @@ async def test_a_broken_connection_is_renewed_and_the_call_repeated(
     systemd, units, _ = fake_units(monkeypatch, tmp_path)
     await units.ping()
     systemd.mode = "broken"
-    assert await units.list_services() == []
+    assert await units.list_units() == []
     assert len(systemd.buses) == 2
     systemd.buses[-1].connected = False  # noticed by the bus itself, between two calls
-    assert await units.list_services() == []
+    assert await units.list_units() == []
     assert len(systemd.buses) == 3
 
 
@@ -1413,7 +1413,7 @@ async def test_a_bus_that_never_answers_is_given_up(
     systemd, units, _ = fake_units(monkeypatch, tmp_path)
     systemd.mode = "hangs"
     with pytest.raises(SystemdUnavailable, match="no answer"):
-        await units.list_services()
+        await units.list_units()
     assert await units.unit_state("a.service") == UNKNOWN  # at once: no second wait
     assert await units.unit_properties("a.service") is None
     assert systemd.attempts == 1
@@ -1633,7 +1633,14 @@ async def test_monitor_starts_with_a_silent_bus(
                 return [d.name for d in app.state.monitor.detectors]
 
         names = await asyncio.wait_for(start_and_stop(), CALL_TIMEOUT_S - 1)
-        assert names == ["drives", "systemd-watch", "systemd-recovery", "systemd-scan", "jobs"]
+        assert names == [
+            "drives",
+            "systemd-watch",
+            "systemd-recovery",
+            "systemd-scan",
+            "systemd-timers",
+            "jobs",
+        ]
 
 
 async def test_a_systemd_host_with_a_broken_bus_at_start_is_not_quiet(

@@ -76,6 +76,16 @@ self: {
         Type = "simple";
         ExecStart = "${pkgs.bash}/bin/bash -c 'kill -SEGV $$$$'";
       };
+      # A mount that fails: the file that it is to mount does not exist. (With a missing
+      # device in /dev systemd would not even try, and the unit would stay inactive.)
+      systemd.mounts = [
+        {
+          what = "/no-such-image";
+          where = "/brokendrive";
+          type = "ext4";
+          options = "loop";
+        }
+      ];
       systemd.services.broken = {
         serviceConfig = {
           Type = "oneshot";
@@ -151,6 +161,10 @@ self: {
             )
 
     active, over = "open|diagnosed", "recovered|resolved"
+    machine.fail("systemctl start brokendrive.mount")
+    incident("brokendrive.mount", active, "the drive could not be mounted on /brokendrive")
+    machine.succeed("systemctl reset-failed brokendrive.mount")
+    incident("brokendrive.mount", over)
     machine.succeed(
         "for i in $(seq 0 10); do truncate -s 320M /var/tmp/$i.img;"
         " losetup /dev/loop$i /var/tmp/$i.img; done",

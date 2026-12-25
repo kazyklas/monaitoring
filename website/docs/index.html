@@ -97,6 +97,7 @@
         <h5>Concepts</h5>
         <ul>
           <li><a href="#detectors">Detectors</a></li>
+          <li><a href="#mounts-timers">Mounts, sockets, timers</a></li>
           <li><a href="#drives">Drives</a></li>
           <li><a href="#disks">Disks</a></li>
           <li><a href="#temperatures">Temperatures and fans</a></li>
@@ -838,7 +839,7 @@ sudo userdel monaitoring</pre>
           </p>
 
           <h3 id="onfailure">Report failed units (<code>OnFailure=</code>)</h3>
-          <p>The hook is the fast path: a failed unit is reported the moment it fails. A service that restarts itself (<code>Restart=</code>) is only counted, see <a href="#self-restart">Services that restart themselves</a>. Add it to the service with one command:</p>
+          <p>The hook is the fast path: a failed service is reported the moment it fails (other <a href="#mounts-timers">kinds of units</a> are found by the scan). A service that restarts itself (<code>Restart=</code>) is only counted, see <a href="#self-restart">Services that restart themselves</a>. Add it to the service with one command:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-hook" data-lang="sh">sudo /usr/local/bin/monaitoring install-service --with-hook</pre>
@@ -1099,11 +1100,11 @@ links:
               <tr><td><code>public_resolvers</code></td><td><code>[1.1.1.1, 9.9.9.9]</code></td><td>Used to tell "my resolver is broken" from "the name is gone".</td></tr>
               <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed rounds before an incident opens. 1 to 1000.</td></tr>
               <tr><td colspan="3"><b>detectors.systemd</b></td></tr>
-              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>D-Bus scan interval.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>D-Bus scan interval. <a href="#timers">Timers</a> are looked at every 5 minutes, whatever this says.</td></tr>
               <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> that count as a crash loop. 2 to 1000.</td></tr>
               <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td>Crash-loop window. <code>1m</code> to <code>1d</code>. Make it longer than <code>interval_s</code>, or restarts cannot be counted.</td></tr>
               <tr><td><code>auto_restart_polls</code></td><td><code>3</code></td><td>Without a restart counter (old systemd): polls in a row in auto-restart that count as a crash loop. 2 to 1000.</td></tr>
-              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units (fnmatch patterns), ignored by the scan and the hook, e.g. <code>sshd-keygen@*.service</code>.</td></tr>
+              <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Known-broken units of every kind (fnmatch patterns), ignored by the scan, the hook and the check of timers, e.g. <code>sshd-keygen@*.service</code> or <code>mnt-old.mount</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.crashes</b> (see <a href="#crashes">Crashes</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Tell about restarts without a shutdown, crashed programs, and errors of the kernel and hardware.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>
@@ -1420,7 +1421,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <tbody>
               <tr><td><code>probes</code></td><td>2 failed GETs in a row (configured and discovered URLs)</td><td>the next success</td></tr>
               <tr><td><code>dns</code></td><td>a name fails through the system resolver (malformed replies are named)</td><td>it resolves</td></tr>
-              <tr><td><code>systemd</code></td><td>a unit fails (hook or scan), restarts 3 times in 10 min, or is not back 60 s after a crash (<a href="#self-restart">services that restart themselves</a>); or monaitoring cannot ask systemd for 5 minutes ("monaitoring cannot see systemd", major)</td><td>the unit is healthy; systemd answers again</td></tr>
+              <tr><td><code>systemd</code></td><td>a unit fails (hook or scan): a service, mount, automount, swap space, socket, path or timer (<a href="#mounts-timers">mounts, sockets and timers</a>). Or a service restarts 3 times in 10 min, or is not back 60 s after a crash (<a href="#self-restart">services that restart themselves</a>). Or a <a href="#timers">timer</a> does not start its job any more (minor). Or monaitoring cannot ask systemd for 5 minutes ("monaitoring cannot see systemd", major)</td><td>the unit is healthy; a timer works again; systemd answers again</td></tr>
               <tr><td><code>journal</code></td><td>a source logs 10 errors in 5 min (a message only if they are <a href="#log-errors">new</a>), or a line matches a pattern (a kill for lack of memory is left to <code>resources</code>, see there). A line may be up to 64 KiB long; a longer one is counted, but its text is not read. One read takes at most 16 MiB and 2,000 entries, the newest ones</td><td>fewer than 10 of its <a href="#log-errors">own lines</a> in 5 min, and no pattern, for 15 min, once the log has been read up to now</td></tr>
               <tr><td><code>journal</code> and <code>resources</code>: the system log</td><td>reading the log failed 3 times in a row (major, "monaitoring cannot read the system log")</td><td>3 good reads in a row</td></tr>
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min; or a container that ran before the computer was started again does not run 5 minutes after the start (see <a href="#engines">Docker and Podman</a>)</td><td>it runs again, or is removed</td></tr>
@@ -1437,6 +1438,46 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>network</code></td><td>no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count), or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
             </tbody>
           </table></div>
+          <h3 id="mounts-timers">Mounts, sockets and timers</h3>
+          <p>monaitoring does not only watch services. When systemd cannot mount a drive or a network drive, cannot switch on swap space, or closes a socket, you get one message that says what it is and what to do. For example:</p>
+          <ul>
+            <li><code>srv.mount: the drive could not be mounted on /srv</code></li>
+            <li><code>mnt-media.mount: the network drive nas:/media could not be mounted on /mnt/media</code></li>
+            <li><code>dev-sdb2.swap: the swap space /dev/sdb2 could not be switched on</code></li>
+            <li><code>web.socket: the socket could not be opened; often another program already uses the port</code></li>
+            <li><code>web.socket: its service was started too often in a short time, so systemd closed the socket: nobody can connect any more</code></li>
+          </ul>
+          <p>These are found by the scan every 30 seconds. The <a href="#onfailure"><code>OnFailure=</code> hook</a> is only set up for services. If the words cannot be read from systemd within 2 seconds, the message says <code>unit entered failed state</code> and the alert still goes out. The name in front is the name of the unit: use it in commands, mutes and <code>ignore_units</code>.</p>
+          <p><b>What is left out,</b> because no person set it up or can repair it:</p>
+          <ul>
+            <li>mounts without a unit file (the kernel mounted them, not systemd),</li>
+            <li>mounts below <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and <code>/run</code>, and <code>proc-sys-fs-binfmt_misc.automount</code> (they fail in every unprivileged LXC container, and on Arch after an update of the kernel),</li>
+            <li><code>systemd-journald-audit.socket</code> (it fails in every LXC container),</li>
+            <li>devices, scopes, slices and targets.</li>
+          </ul>
+          <p><b>A drive that is not there at all</b> is different: systemd does not even try to mount it, so the mount stays inactive and not <code>failed</code>. For a local disk with a line in <code>/etc/fstab</code> the check for <a href="#disk-missing">missing disks</a> reports it. A network drive that was never tried (for example with <code>noauto</code>) is not reported.</p>
+          <p><b>One problem, one message.</b> A failed mount and the missing disk on it are one incident. It ends, with one "Recovered", when the unit is healthy <b>and</b> the disk is mounted. Drives that fail within 5 minutes, such as four network drives of one server that is off, are one incident too. A drive that fails much later is a new one.</p>
+          <p>Passwords in the address of a network drive (<code>https://user:password@host</code>) are cut out. The mount options are never read.</p>
+          <h4 id="timers">Timers that do not start their job</h4>
+          <p>A timer that <i>fails</i> is reported like any other unit. Three more cases are silent in systemd. monaitoring looks every 5 minutes and reports them with severity minor:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>The alert says</th><th>Meaning, and when</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>is switched on but stopped, so it does not start backup.service any more</td><td>A target that is active wants the timer, but it is not running, for one hour without a gap. Somebody stopped it, or enabled it without <code>--now</code>.</td><td><code>sudo systemctl start backup.timer</code>, or <code>sudo systemctl disable backup.timer</code> if you no longer want it.</td></tr>
+              <tr><td>its job backup.service has been running for 3 days, and the timer starts no other run until it ends</td><td>A <code>Type=oneshot</code> job has been working for longer than twice the time between two runs (the longest one that monaitoring has seen), and longer than 1 hour. When it has not seen one yet, for example after a restart: longer than 3 days. A run that was made up for after the computer was off (<code>Persistent=true</code>) does not count.</td><td><code>journalctl -u backup.service -b</code> shows what it waits for. <code>sudo systemctl stop backup.service</code> ends this run. <code>TimeoutStartSec=</code> in the service limits later runs.</td></tr>
+              <tr><td>never starts: it counts from the last run of backup.service, and there never was one</td><td>All entries of the timer are <code>OnUnitActiveSec=</code> or <code>OnUnitInactiveSec=</code>, and the job never ran.</td><td>Add <code>OnBootSec=5min</code> to its <code>[Timer]</code> section, then <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart backup.timer</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <p><b>Not reported:</b></p>
+          <ul>
+            <li>a timer that you disabled or removed. An open incident about it ends without a message.</li>
+            <li>a stopped timer whose condition says no (<code>ConditionResult=no</code>), such as <code>fstrim.timer</code> in a container,</li>
+            <li>temporary timers from <code>systemd-run</code>,</li>
+            <li>a timer that ran once after the start of the computer, whose date is over, or that systemd ends after its last run (<code>RemainAfterElapse=no</code>),</li>
+            <li>a timer whose service stays running, such as one that starts a program in the background,</li>
+            <li>timers that match <code>detectors.systemd.ignore_units</code>.</li>
+          </ul>
+          <p>After a restart of monaitoring, the hour for a stopped timer starts again. An open incident stays open and sends nothing new. Time in which the computer sleeps does not count.</p>
           <h3 id="drives">Drives</h3>
           <p>
             Hard drives and SSDs count their own errors and wear. monaitoring asks <code>udisks2</code> for these
@@ -1556,6 +1597,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td>disk /srv/photos is in /etc/fstab but not mounted</td><td>monaitoring has never seen it mounted. The drive can be missing, or encrypted and locked.</td><td>major</td></tr>
             </tbody>
           </table></div>
+          <p>If systemd could not mount the disk (a <a href="#mounts-timers">failed mount</a>), this alert joins the incident of that mount and sends nothing more.</p>
           <p>The message also says what to do, names up to 5 containers and services that need the disk, and names the disk that the empty folder is on. The alert goes out without the names when the container engine or systemd does not answer within 5 seconds. A summary of several problems after a start of the computer holds only their names: the incident page has the rest.</p>
           <p><b>It ends</b> when the disk is mounted again, with a "Recovered" message. It also ends, without a message, when you:</p>
           <ul>
@@ -2734,7 +2776,7 @@ scrape_configs:
               <tr><td><code>monaitoring_build_info</code></td><td>gauge</td><td><code>version</code></td><td>Always 1.</td></tr>
               <tr><td><code>monaitoring_incidents</code></td><td>gauge</td><td><code>state</code> (open, diagnosed, recovered), <code>severity</code></td><td>Incidents not resolved yet. All 12 combinations are always present. An alert on any incident should leave out <code>info</code>: <code>{severity!="info"}</code>.</td></tr>
               <tr><td><code>monaitoring_incident_events_total</code></td><td>counter</td><td><code>kind</code> (opened, reopened, flapping, escalated, updated, recovered, baseline, improved, expired), <code>severity</code></td><td>Incident lifecycle events from the engine.</td></tr>
-              <tr><td><code>monaitoring_signals_total</code></td><td>counter</td><td><code>source</code> (probe, systemd, dns, tls, disk, journal, container, container-engine, monaitoring, <code>app:&lt;name&gt;</code>, ...), <code>status</code> (ok, failing)</td><td>Signals from detectors, the hook and apps.</td></tr>
+              <tr><td><code>monaitoring_signals_total</code></td><td>counter</td><td><code>source</code> (probe, systemd, systemd-restart, systemd-timer, dns, tls, disk, journal, container, container-engine, monaitoring, <code>app:&lt;name&gt;</code>, ...), <code>status</code> (ok, failing)</td><td>Signals from detectors, the hook and apps.</td></tr>
               <tr><td><code>monaitoring_probe_success</code></td><td>gauge</td><td><code>probe</code></td><td>1 if the probe's last check succeeded, else 0 (like blackbox exporter's <code>probe_success</code>).</td></tr>
               <tr><td><code>monaitoring_probe_checks_total</code></td><td>counter</td><td><code>probe</code>, <code>result</code> (success, failure)</td><td>HTTP probe requests.</td></tr>
               <tr><td><code>monaitoring_probe_duration_seconds</code></td><td>histogram</td><td><code>probe</code></td><td>Time until the probe got its status, or gave up.</td></tr>
@@ -2907,7 +2949,7 @@ scrape_configs:
           <h3 id="watching">What is watched</h3>
           <p>
             A check switches itself off when its source is missing, so a dashboard can look all green while part of the
-            computer is not looked at. With two container engines it counts the containers of each, and says when one socket may not be used. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
+            computer is not looked at. With two container engines it counts the containers of each, and says when one socket may not be used. The card <b>What is watched</b> under <b>Settings</b> lists every area: services (with the number of timers, and of drives and shares),
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, RAID and file systems,
             the health of drives, temperatures, crashes and hardware errors, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
             exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
@@ -2980,7 +3022,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident: <code>{"hours": 24}</code>. <code>{"forever": true}</code> mutes the incident's watched things with no end, also for later incidents. <code>DELETE</code> unmutes (and lifts a permanent mute set this way).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
-              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>read</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
+              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>read</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. A mount, socket or timer is listed only while it has an open incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
               <tr><td><code>GET /api/mutes</code></td><td>read</td><td>Active mutes.</td></tr>
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days), or <code>{"key": "...", "forever": true}</code>. Mutes carry <code>forever: true</code> when they have no end.</td></tr>
               <tr><td><code>GET /api/settle</code></td><td>read</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>
@@ -3484,7 +3526,19 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             <li><b>"Refused before monaitoring"</b>, or the browser asks for the password again and again: a saved admin token takes the place of the proxy's password. Remove it under Settings.</li>
           </ul>
           <h4>Resolve returns 409</h4>
-          <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead.</p>
+          <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead. For a <a href="#timers">timer</a> that still does not start its job, do what the message says, or mute it.</p>
+          <h4>"could not be mounted on …"</h4>
+          <p>systemd tried to mount and it failed. Read the reason: <code>journalctl -u srv.mount -b</code>. For a local drive, check that it is connected and that its file system is all right. For a network drive, check that the server is on and can be reached. Then run <code>sudo systemctl restart srv.mount</code>. If there is an <code>.automount</code> unit, it is also tried again when a program opens the folder. If you took the drive out on purpose: remove its line from <code>/etc/fstab</code>, run <code>sudo systemctl daemon-reload</code> and <code>sudo systemctl reset-failed srv.mount</code>.</p>
+          <h4>"the automatic mount on … failed"</h4>
+          <p>Opening the folder mounts nothing. Run <code>sudo systemctl restart mnt-nas.automount</code>; <code>journalctl -u mnt-nas.automount -b</code> has the reason.</p>
+          <h4>"the swap space … could not be switched on"</h4>
+          <p>Check that the device or file exists and was set up with <code>mkswap</code>. Then run <code>sudo systemctl restart dev-sdb2.swap</code>; <code>journalctl -u dev-sdb2.swap -b</code> has the reason.</p>
+          <h4>"the socket could not be opened", "systemd closed the socket", "the socket failed"</h4>
+          <p><code>sudo ss -lntup</code> shows which program uses the port. If systemd closed the socket because its service was started too often, <code>systemctl status web.socket</code> names the service: fix it first. Then run <code>sudo systemctl restart web.socket</code>; <code>journalctl -u web.socket -b</code> has the reason.</p>
+          <h4>"watching the path failed", "systemd stopped watching the path"</h4>
+          <p>Changes of the watched file or folder start nothing. Fix the service that the path starts, then run <code>sudo systemctl restart in.path</code>; <code>journalctl -u in.path -b</code> has the reason.</p>
+          <h4>"does not start its job any more", "is switched on but stopped", "never starts", "has been running for …"</h4>
+          <p>These are about <a href="#timers">timers</a>. <code>systemctl list-timers --all</code> shows all timers and their next run, <code>systemctl status backup.timer</code> shows this one. The table under <a href="#timers">Timers</a> says what to do for each message.</p>
           <h4>"monaitoring cannot see systemd" (systemd is not watched)</h4>
           <p>monaitoring asks systemd over D-Bus. It has had no answer for 5 minutes, so it may not notice failed units (the <code>OnFailure=</code> hook, where installed, still reports them). It keeps trying, at most 60 s apart, and needs no restart: the incident closes by itself. If systemd had answered before, open unit incidents stay open until it answers again. The incident and <code>journalctl -u monaitoring | grep "systemd D-Bus"</code> name the error. Check that D-Bus runs (<code>systemctl status dbus</code>). In a container, check that <code>/run/dbus</code> is mounted. If the error is <code>ConnectionResetError</code> there, the computer does not know the user number of the container: run <code>sudo systemd-sysusers --inline 'u monaitoring-container 9130'</code> once (step 3 of <a href="#install-container">Container</a>). If the error is <code>AccessDenied</code> there, the host forbids it: Docker's AppArmor profile (Ubuntu, for example) does not let containers use D-Bus. The current <code>compose.yaml</code> switches it off with <code>apparmor=unconfined</code>; with <code>docker run</code>, add <code>--security-opt apparmor=unconfined</code>. If you do not want systemd watched, set <code>detectors.systemd.enabled: false</code>; the incident then closes within an hour. A host without systemd does not get this incident.</p>
           <h4 id="compose-errors">Compose stops before it starts the containers</h4>

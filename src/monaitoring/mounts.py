@@ -43,6 +43,10 @@ NETWORK = frozenset(
     {"nfs", "nfs4", "cifs", "smb3", "ceph", "9p", "virtiofs"}
     | {"fuse.sshfs", "fuse.rclone", "fuse.glusterfs", "fuse.cephfs"}
 )
+# The names that /etc/fstab uses for them, without "fuse.".
+_NETWORK_NAMES = frozenset(
+    {"afs", "davfs", "glusterfs", "lustre", "rclone", "s3fs", "smbfs", "sshfs"}
+)
 AUTO: Final = "auto"
 NETWORK_DRIVE = "a network drive"
 REMOVABLE_DRIVE = "a removable drive that is not in /etc/fstab"
@@ -50,6 +54,8 @@ HOST = "/host"  # in a container: where the computer's "/" can be mounted
 MOST = 64  # disks
 MOST_PARTS = 256  # datasets of one ZFS pool that are asked
 LOOP = "7:"  # the major number of loop devices
+# One cable, one USB case or one server that is off is one alert.
+MISSING_MARKER = "disk-missing"
 
 
 @dataclass(frozen=True)
@@ -131,6 +137,21 @@ def nearest(path: str, mounts: Mapping[str, Mount]) -> Mount | None:
 def _hides(m: Mount) -> bool:
     """What `ProtectHome=` puts over a folder: an empty file system that cannot be written."""
     return m.kind in ("tmpfs", "ramfs") and "ro" in m.options | m.super_options
+
+
+def on_network(kind: str) -> bool:
+    """`kind` as /etc/fstab or a mount unit names it."""
+    return kind in NETWORK or kind.removeprefix("fuse.") in _NETWORK_NAMES
+
+
+def mount_unit(path: str) -> str:
+    """The name of the systemd unit that mounts `path`, as `systemd-escape -p` writes it."""
+    out = []
+    for i, byte in enumerate(path.strip("/").encode("utf-8", "surrogateescape")):
+        char = chr(byte)
+        plain = byte < 128 and (char.isalnum() or char in ":_" or (char == "." and i > 0))
+        out.append("-" if char == "/" else char if plain else f"\\x{byte:02x}")
+    return "".join(out) + ".mount"
 
 
 def printable(text: str) -> str:

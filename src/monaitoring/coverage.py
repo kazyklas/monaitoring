@@ -171,11 +171,16 @@ def _services(m: Monitor) -> dict[str, Any]:
             reason="systemd does not answer.",
             fix="Check that systemd and D-Bus run on this computer.",
         )
-    if _failed(m, "systemd-scan", "systemd-recovery"):
+    if _failed(m, "systemd-scan", "systemd-recovery", "systemd-timers"):
         return _broken()
     if scan.watched is None:
         return _is("starting")
-    return _is("watching", _count(scan.watched, "service"))
+    said = [_count(scan.watched, "service")]
+    if scan.timers:
+        said.append(_count(scan.timers, "timer"))
+    if scan.drives:
+        said.append("1 drive or share" if scan.drives == 1 else f"{scan.drives} drives and shares")
+    return _is("watching", ", ".join(said))
 
 
 def _log(m: Monitor) -> dict[str, Any]:

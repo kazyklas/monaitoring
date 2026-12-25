@@ -606,7 +606,7 @@ class HookUnits:
         state = self.states[0]
         return "unknown" if state is None else state[0]
 
-    async def list_services(self) -> list[UnitInfo]:
+    async def list_units(self) -> list[UnitInfo]:
         return self.services
 
 
@@ -913,7 +913,7 @@ async def test_the_overview_says_what_is_left_to_set_up(tmp_path: Path) -> None:
             live.app.state.monitor.units = SimpleNamespace(advice="Do another thing.")
             hints = (await client.get("/api/overview")).json()["hints"]
             assert "cannot read the system log. Do the thing." in hints[1]
-            assert "sees no failed services. Do another thing." in hints[2]
+            assert "sees no failed services, mounts or timers. Do another thing." in hints[2]
     async with live_server(config) as live:
         async with httpx.AsyncClient(base_url=live.url) as client:
             assert (await client.get("/api/overview")).json()["hints"] == []

@@ -463,7 +463,7 @@ sudo nano config/ai-key</pre></div>
           <h3>Synology, Unraid and TrueNAS</h3>
           <p>
             <b>Nobody has tried monaitoring on these.</b> So there are no steps here. monaitoring needs
-            <b>systemd</b> to see failed services, and <b>journald</b>, its log, to see log errors. Without them these
+            <b>systemd</b> to see failed services, mounts and timers, and <b>journald</b>, its log, to see log errors. Without them these
             checks cannot work. The container setup also expects both: it stops if the group
             <code>systemd-journal</code> or the file <code>/etc/machine-id</code> is missing. Website, name, disk and
             certificate checks do not need them.

@@ -113,7 +113,6 @@ def test_compose_services_of_one_project_are_two_services() -> None:
         ("journal", "user@1000.service"),
         ("journal", "kernel"),
         ("journal", "sshd"),
-        ("systemd", "data.mount"),
         ("oom", "java"),
         ("tls", "site.test"),
         ("dns", "site.test"),
