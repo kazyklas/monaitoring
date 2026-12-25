@@ -274,7 +274,6 @@ class IncidentDetail(BaseModel):
     answering: datetime | None = None  # since when the AI works on a question
     now: datetime  # the clock of the server, so that the page counts without its own
     ai: AiState
-    resolvable: bool = True
     job_outputs: list[JobOutput] = []  # of the failed runs
 
 

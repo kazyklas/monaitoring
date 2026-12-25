@@ -93,6 +93,8 @@ class Vitals(BaseModel):
     sensors: list[SensorInfo] = []  # of the last check of the temperatures (sensors.py)
     fans: list[FanInfo] = []
     disk_problems: list[DiskProblem] = []  # watched paths that are not in `disks`
+    # Where the memory alarm is, for the colour of the meter. None: nothing alerts for memory.
+    memory_limit_percent: float | None = None
     # For the check and the coverage page, not for the API: every name that is watched (None:
     # the list of disks could not be made), the disks that the service cannot see, and those
     # that are left out, with the reason.

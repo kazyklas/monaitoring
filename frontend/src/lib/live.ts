@@ -102,7 +102,11 @@ export function useLiveQuery<T>(
   path: string | null,
   kinds: string[],
   filter?: (data: Record<string, unknown>) => boolean,
+  /** How to fetch `path`, when one request is not enough. */
+  get: (path: string) => Promise<T> = (p) => api.get<T>(p),
 ) {
+  const getRef = useRef(get);
+  getRef.current = get;
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<number | null>(null); // HTTP status of `error`
@@ -115,7 +119,7 @@ export function useLiveQuery<T>(
     if (!path) return;
     const mine = ++seq.current;
     try {
-      const result = await api.get<T>(path);
+      const result = await getRef.current(path);
       if (mine !== seq.current) return;
       setData(result);
       setError(null);
