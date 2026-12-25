@@ -100,6 +100,9 @@
 #  #  sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
 #  #  ignore: ["*-backup"]
 #  #tls:       { warn_days: 14 }
+#  #upkeep:    { clock: true, restart_after_days: 30, support_end: true }
+##       A wrong clock is a problem. A needed restart and the end of support are only shown,
+##       and become a problem after 30 days or when the support is over. 0 days: never.
 
 ## 3. Which AI should explain problems?
 ## Without one you get plain alerts. This one is a model server on this computer (Ollama).

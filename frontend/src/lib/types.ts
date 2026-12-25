@@ -270,6 +270,10 @@ export interface Overview {
   log_learning_until?: string | null;
   /** What is left to set up, as sentences. */
   hints?: string[];
+  /** Why a restart is needed and since when; "" when none is. */
+  restart?: string;
+  /** When the security updates end, from 60 days before; "" before that. */
+  support?: string;
 }
 
 export interface EvidenceItem {

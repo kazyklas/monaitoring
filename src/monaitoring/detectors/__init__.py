@@ -20,6 +20,8 @@ Two more optional parts let a problem end when nothing looks after its subject a
   (one of its sources) is not watched any more, as a short sentence for the history, or
   None when it is watched or the check cannot say. Do not guess it from the last result: a
   probe with its first failure and an unreachable TLS host report nothing, and are watched.
+
+A `first_delay_s` attribute puts off the first check after the start by that long.
 """
 
 from __future__ import annotations
@@ -66,6 +68,8 @@ async def run_periodic(
     """
     limit = limit_s if limit_s is not None else check_limit(detector.interval_s)
     failing = ""  # the kind of error of the last run, so that one problem is logged once
+    if delay := getattr(detector, "first_delay_s", 0):
+        await asyncio.sleep(delay)
     while True:
         started = time.monotonic()
         error: Exception | None = None

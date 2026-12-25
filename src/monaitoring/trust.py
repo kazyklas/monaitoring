@@ -16,6 +16,8 @@ from collections.abc import Iterator
 
 import certifi
 
+from .clock import today
+
 log = logging.getLogger(__name__)
 
 SYSTEM_BUNDLES = (
@@ -94,6 +96,11 @@ def causes(exc: BaseException) -> Iterator[BaseException]:
             todo += cur.exceptions
 
 
+def clock_note() -> str:
+    """For a certificate that is "not valid yet": often the clock here is what is wrong."""
+    return f"(or the clock of this computer is wrong, it shows {today()})"
+
+
 def refusal(exc: BaseException) -> str | None:
     """What is wrong with the certificate, if that is why there is no connection."""
     for cause in causes(exc):
@@ -102,7 +109,7 @@ def refusal(exc: BaseException) -> str | None:
             if code == _EXPIRED:
                 return "the certificate has expired"
             if code == _NOT_YET_VALID:
-                return "the certificate is not valid yet (or the clock of this computer is wrong)"
+                return f"the certificate is not valid yet {clock_note()}"
             if code in _OTHER_NAME:
                 return "the certificate is for another name"
             if code in _UNKNOWN:

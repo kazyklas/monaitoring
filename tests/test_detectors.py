@@ -1639,6 +1639,7 @@ async def test_monitor_starts_with_a_silent_bus(
             "systemd-recovery",
             "systemd-scan",
             "systemd-timers",
+            "upkeep",
             "jobs",
         ]
 

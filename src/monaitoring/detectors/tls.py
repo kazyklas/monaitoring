@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from ..config import TlsDetector as TlsSettings
 from ..models import Severity, Signal, SignalStatus, utcnow
-from ..trust import trust_context
+from ..trust import clock_note, trust_context
 from . import NOT_IN_CONFIG
 
 
@@ -31,6 +31,7 @@ class CertStatus:
 
 MAX_NAMES = 5
 NAME_CHARS = 100
+_NOT_YET_VALID = 9  # X509_V_ERR_CERT_NOT_YET_VALID
 _NO_CHECK_TIME = 0x200000  # X509_V_FLAG_NO_CHECK_TIME, which `ssl` has no name for
 
 
@@ -77,6 +78,8 @@ async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
         )
     except ssl.SSLCertVerificationError as exc:
         error = f"certificate rejected: {exc.verify_message}"
+        if exc.verify_code == _NOT_YET_VALID:
+            error = f"{error} {clock_note()}"
         return CertStatus(target, None, error, *await _rejected(host, port, timeout_s))
     except (OSError, TimeoutError, ssl.SSLError) as exc:
         return CertStatus(target, None, f"{type(exc).__name__}: {exc}"[:200])

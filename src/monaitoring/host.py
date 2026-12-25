@@ -1129,25 +1129,32 @@ def _logged_changes(
         if when >= since:
             shown = when.astimezone().isoformat(timespec="seconds")
             found.append((when, f"{shown} NixOS generation {number} switched -> {target}"))
+    for kind, when, changes in logged_transactions(since, logs, out):
+        source = "dnf" if kind == "dnf5" else kind
+        if changes and when >= since:
+            found.append((when, _render(when, source, changes)))
+    return found
+
+
+def logged_transactions(
+    since: datetime, logs: dict[str, Path], out: Changes
+) -> list[tuple[str, datetime, list[_Change]]]:
+    """(kind of log, time, changes) of every transaction of the package logs that may be
+    since `since`; notes in `out` what was read and what could not be. Blocks: in a thread."""
+    found: list[tuple[str, datetime, list[_Change]]] = []
     for kind, path in logs.items():
         lines = _read_source(kind, path, since, out)
         if lines is None:
             continue
         out.looked.append(_SOURCE_NAMES.get(kind, kind))
-        source = "dnf" if kind == "dnf5" else kind
-        found += [
-            (when, _render(when, source, changes))
-            for when, changes in _PARSERS[kind](lines)
-            if changes and when >= since
-        ]
+        found += [(kind, when, changes) for when, changes in _PARSERS[kind](lines)]
     return found
 
 
-async def _rpm_changes(
-    exe: str, since: datetime, out: Changes
-) -> list[tuple[datetime, str]] | None:
+async def rpm_transactions(exe: str, since: datetime, out: Changes) -> list[_Transaction] | None:
     """The time of installation of every package, for systems whose log cannot be read.
-    None: the database has no package at all, as where `rpm` is only a tool (Debian)."""
+    None: the database has no package at all, as where `rpm` is only a tool (Debian). What
+    could not be asked is noted in `out.unreadable`."""
     argv = [exe, "-qa", "--qf", r"%{INSTALLTIME}|%{NAME}|%{VERSION}-%{RELEASE}\n"]
     try:
         got = await run_bounded(
@@ -1165,10 +1172,10 @@ async def _rpm_changes(
         return []
     if not got.lines:
         return None
-    return await asyncio.to_thread(_rpm_lines, got.lines, since)
+    return await asyncio.to_thread(_rpm_groups, got.lines, since)
 
 
-def _rpm_lines(raw: list[bytes | LongLine], since: datetime) -> list[tuple[datetime, str]]:
+def _rpm_groups(raw: list[bytes | LongLine], since: datetime) -> list[_Transaction]:
     installed: list[tuple[float, str, str]] = []
     for line in raw:
         if isinstance(line, LongLine):
@@ -1184,7 +1191,12 @@ def _rpm_lines(raw: list[bytes | LongLine], since: datetime) -> list[tuple[datet
         changes = [] if not groups or when - groups[-1][0] > _RPM_GAP else groups.pop()[1]
         changes.append(_Change("installed or updated", name, new=version))
         groups.append((when, changes))
-    return [(when, _render(when, "rpm", changes)) for when, changes in groups]
+    return groups
+
+
+def rpm_reads_logs(read: list[str]) -> bool:
+    """Whether one of the logs of the systems with rpm was read (`Changes.looked`)."""
+    return bool({_SOURCE_NAMES.get(kind, kind) for kind in _RPM_LOGS} & set(read))
 
 
 async def recent_changes(
@@ -1199,11 +1211,10 @@ async def recent_changes(
     logs = PACKAGE_LOGS if logs is None else logs
     found = await asyncio.to_thread(_logged_changes, since, profiles, logs, out)
     # On a system made from an image the times in the database are those of the build.
-    read = {_SOURCE_NAMES.get(kind, kind) for kind in _RPM_LOGS}
-    if not out.image_based and not read & set(out.looked) and (exe := shutil.which("rpm")):
+    if not out.image_based and not rpm_reads_logs(out.looked) and (exe := shutil.which("rpm")):
         unread = len(out.unreadable)
-        installed = await _rpm_changes(exe, since, out)
-        found += installed or []
+        installed = await rpm_transactions(exe, since, out)
+        found += [(when, _render(when, "rpm", changes)) for when, changes in installed or []]
         if installed is not None and len(out.unreadable) == unread:
             out.looked.append(_RPM_DATABASE)
             # The database stands in for the logs of these systems that may not be read.

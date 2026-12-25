@@ -149,7 +149,7 @@ async def test_the_words_for_another_name(home: Path, install: Callable[[Path], 
     ("code", "says"),
     [
         (10, "the certificate has expired"),
-        (9, "the certificate is not valid yet (or the clock of this computer is wrong)"),
+        (9, f"the certificate is not valid yet {trust.clock_note()}"),
         (62, "the certificate is for another name"),
         (64, "the certificate is for another name"),
         (18, f"{UNKNOWN} (what OpenSSL says)"),

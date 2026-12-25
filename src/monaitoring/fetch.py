@@ -79,7 +79,7 @@ async def fetch(
                         cookies.set_cookie_header(request)  # leaves a caller's own alone
                         continue
                     answered = response
-                    peer = _peer(response)  # now: the connection is still open
+                    peer = peer_of(response)  # now: the connection is still open
                     if max_bytes:
                         await _read(response, body, max_bytes, truncate)
                     return _finished(response, body, peer=peer)
@@ -131,7 +131,7 @@ async def _read(response: httpx.Response, body: bytearray, max_bytes: int, trunc
             return  # anything after the end would only pile up in `unused_data`
 
 
-def _peer(response: httpx.Response) -> str | None:
+def peer_of(response: httpx.Response) -> str | None:
     stream = response.extensions.get("network_stream")
     if stream is None:
         return None
