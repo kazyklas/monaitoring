@@ -30,7 +30,7 @@ MOST_EXT4 = 128
 MOST_DRIVES = 64  # members that are listed
 MOST_ON = 3  # mount points named in a message
 _READ = 4096
-_FS_KINDS = ("xfs", "f2fs", "bcachefs")
+_FS_KINDS = ("xfs", "f2fs", "bcachefs")  # count no errors: only the log knows
 BTRFS_ERRORS = ("write_errs", "read_errs", "flush_errs", "corruption_errs", "generation_errs")
 
 
@@ -278,7 +278,7 @@ def read(proc: Path | None = None, sys: Path | None = None, *, container: bool =
                 last_func=mounts.printable(_text(folder / "last_error_func"))[:80],
             )
         )
-    found.logged_kinds = any((sys / "fs" / kind).is_dir() for kind in _FS_KINDS)
+    found.logged_kinds = any((sys / "fs" / kind).is_dir() for kind in (*_FS_KINDS, "btrfs"))
     found.others = sum(kind in _FS_KINDS for kind in table.kinds)
     return found
 
@@ -390,13 +390,17 @@ def describe(found: Found) -> list[str]:
 # -- the kernel's lines ------------------------------------------------------------------------
 
 # For `journalctl --grep`: narrows the lines down, `parse_damage` decides.
-DAMAGE_GREP = r"XFS \(|bcachefs \(|F2FS-fs \("
+DAMAGE_GREP = (
+    r"XFS \(|bcachefs \(|F2FS-fs \("
+    r"|BTRFS (critical|error) \([^)]+\): (corrupt|parent transid)"
+)
 _DAMAGE = (
     (
         "XFS",
         re.compile(
-            r"XFS \(([\w.-]{1,64})\): .{0,80}?(?:Metadata corruption|Corruption of (?:in-memory"
-            r"|on-disk) data|metadata I/O error|log I/O error|Shutting down filesystem)",
+            r"XFS \(([\w.-]{1,64})\): .{0,80}?(?:Metadata corruption|Metadata CRC error"
+            r"|Internal error|Corruption detected|Corruption of (?:in-memory|on-disk) data"
+            r"|metadata I/O error|log I/O error|Shutting down filesystem)",
             re.IGNORECASE,
         ),
     ),
@@ -404,6 +408,23 @@ _DAMAGE = (
     ("XFS", re.compile(r"XFS \(([\w.-]{1,64})\): .{0,400}Shutting down filesystem")),
     ("bcachefs", re.compile(r"bcachefs \(([^)\s]{1,64})\): .{0,200}?\berror\b")),
     ("f2fs", re.compile(r"F2FS-fs \(([\w.-]{1,64})\): .{0,200}?corrupt", re.IGNORECASE)),
+    # Its counters are about the data of a drive, not about the trees of the file system.
+    (
+        "Btrfs",
+        re.compile(
+            r"BTRFS (?:critical|error) \(device ([\w.-]{1,64})[^)]{0,40}\): "
+            r"(?:corrupt |parent transid verify failed)"
+        ),
+    ),
+)
+# Lines that say what the counters say (each error of ext4 is one), or that only go with a
+# line above: one report of XFS has a dozen, most of them a dump of the damaged block.
+_GOES_WITH = re.compile(
+    r"EXT4-fs error \(device "
+    r"|BTRFS error \(device [^)]{1,80}\): bdev \S{1,200} errs: "
+    r"|XFS \([\w.-]{1,64}\): (?:Unmount and run xfs_repair|First \d+ bytes of corrupted "
+    r"|Please unmount the filesystem)"
+    r"|[0-9a-f]{8}: (?:[0-9a-f]{2} ){8}"
 )
 _MD_FAILURE = re.compile(  # RAID0 and linear have no colon there
     r"md/(?:raid(?:1|10)?:|raid0:?|linear:?)md\w{1,32}: "
@@ -426,7 +447,12 @@ def is_reported_line(entry: dict[str, str]) -> bool:
     """Whether the storage detector reports what this line says."""
     if entry["transport"] != "kernel":
         return False
-    return parse_damage(entry) is not None or _MD_FAILURE.match(entry["message"]) is not None
+    message = entry["message"]
+    return (
+        parse_damage(entry) is not None
+        or _MD_FAILURE.match(message) is not None
+        or _GOES_WITH.match(message) is not None
+    )
 
 
 _ZED = re.compile(

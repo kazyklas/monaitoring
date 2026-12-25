@@ -1478,7 +1478,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td>ZFS pool</td><td>its state is not <code>ONLINE</code>. With <code>DEGRADED</code> it still works, with every other state it does not. When the ZFS event daemon (<code>zed</code>) logged which drive, at most an hour before, the message names it</td><td>critical</td></tr>
               <tr><td>Btrfs, a missing drive</td><td>Linux marks it as <code>missing</code> (since Linux 5.6). It does this when the file system is mounted without the drive. A drive that dies while it is mounted shows up as new errors</td><td>critical</td></tr>
               <tr><td>ext4 and Btrfs error counters</td><td>a counter grows (Btrfs since Linux 5.14). A counter that is already above 0 at the first look is told once, with the date of the last ext4 error</td><td>major; minor for old errors</td></tr>
-              <tr><td>XFS, bcachefs and f2fs</td><td>the kernel writes to the system log that the file system is damaged. These have no counters</td><td>major</td></tr>
+              <tr><td>XFS, bcachefs and f2fs, and the inner tables of Btrfs</td><td>the kernel writes to the system log that the file system is damaged. No counter says it</td><td>major</td></tr>
             </tbody>
           </table></div>
           <ul>

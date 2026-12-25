@@ -6,11 +6,12 @@ import shutil
 import threading
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from monaitoring import volumes
+from monaitoring import coverage, volumes
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import NotifyRules, parse_config
 from monaitoring.config import ResourcesDetector as ResourcesSettings
@@ -649,6 +650,13 @@ async def test_the_kernel_lines_of_other_file_systems(box: Box) -> None:
         "XFS (dm-0): Corruption of in-memory data (0x8) detected at xfs_a.  Shutting down "
         "filesystem.",
         "XFS (sda1): log I/O error -5",
+        "XFS (sda1): Metadata CRC error detected at xfs_agf_read_verify+0xd5/0xe0 [xfs], "
+        "xfs_agf block 0x1 ",
+        "XFS (sda1): Internal error i != 1 at line 209 of file xfs_alloc.c.  Caller xfs_x",
+        "XFS (sda1): Corruption detected. Unmount and run xfs_repair",
+        "BTRFS critical (device sda1): corrupt leaf: root=2 block=30408704 slot=1, bad key",
+        "BTRFS error (device sda1 state EA): parent transid verify failed on logical 30408704 "
+        "mirror 1 wanted 7 found 5",
         'XFS (sda1): metadata I/O error in "xfs_imap_to_bp+0x1" at daddr 0x1 len 32 error 5',
         "bcachefs (sda1): read error on extent",
         "F2FS-fs (sda1): inconsistent node block, data corruption",
@@ -673,6 +681,25 @@ def test_lines_about_damage(line: str) -> None:
 )
 def test_lines_about_failed_drives_are_left_to_the_detector(line: str) -> None:
     assert volumes.is_reported_line(kernel_line(line))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "EXT4-fs error (device sda1): ext4_lookup:1855: inode #2: comm ls: deleted inode "
+        "referenced: 12",
+        "EXT4-fs error (device dm-0) in ext4_reserve_inode_write:5764: Journal has aborted",
+        "BTRFS error (device sdc): bdev /dev/sdd errs: wr 5, rd 0, flush 0, corrupt 0, gen 0",
+        "XFS (sda1): Unmount and run xfs_repair",
+        "XFS (sda1): First 128 bytes of corrupted metadata buffer:",
+        "XFS (sda1): Please unmount the filesystem and rectify the problem(s)",
+        "00000000: 58 41 47 46 00 00 00 01 00 00 00 00 00 0f ff ff  XAGF............",
+    ],
+)
+def test_lines_that_go_with_a_reported_error_are_no_second_problem(line: str) -> None:
+    assert volumes.is_reported_line(kernel_line(line))
+    assert not volumes.is_reported_line(kernel_line(line, transport="journal"))
+    assert volumes.parse_damage(kernel_line(line)) is None  # no message of its own
 
 
 async def test_one_dead_drive_is_one_incident(box: Box) -> None:
@@ -836,3 +863,19 @@ def test_the_largest_computer_is_read_quickly(box: Box) -> None:
         box.mount(f"/m/{i}", f"0:{i + 100}", "tmpfs", "tmpfs")
     found = volumes.read(box.proc, box.sys)
     assert len(found.arrays) == volumes.MOST and len(found.ext4) <= volumes.MOST_EXT4
+
+
+async def test_a_folder_that_cannot_be_read_is_said(box: Box) -> None:
+    host = Host(box)
+    monitor = SimpleNamespace(
+        config=SimpleNamespace(detectors=SimpleNamespace(storage=StorageSettings())),
+        detectors=[host.detector],
+        selfwatch=SimpleNamespace(failing=lambda check: False),
+    )
+    await host.check()
+    said = coverage._storage(monitor)  # type: ignore[arg-type]
+    assert said["state"] == "missing" and "no RAID" in said["reason"]
+    write(box.proc / "spl/kstat/zfs", "")  # a file, no folder: it cannot be listed
+    await host.check()
+    said = coverage._storage(monitor)  # type: ignore[arg-type]
+    assert said["state"] == "no_access" and "/proc/spl/kstat/zfs" in said["reason"]

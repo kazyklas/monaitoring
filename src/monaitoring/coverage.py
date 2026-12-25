@@ -517,6 +517,14 @@ def _storage(m: Monitor) -> dict[str, Any]:
     if found is None or found.found is None:
         return _is("starting")
     seen = found.found
+    if seen.unknown:
+        folder = {"md": "/sys/block", "zfs": "/proc/spl/kstat/zfs"}
+        kind = sorted(seen.unknown)[0]
+        return _is(
+            "no_access",
+            reason=f"{folder.get(kind, f'/sys/fs/{kind}')} cannot be read.",
+            fix="Let the user that runs monaitoring read this folder.",
+        )
     parts = []
     if arrays := [a for a in seen.arrays if not a.container]:
         parts.append(_count(len(arrays), "RAID array"))
