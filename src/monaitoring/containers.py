@@ -434,6 +434,20 @@ class ContainerClient:
                 self.engine = "Podman"
         return data
 
+    async def mount_sources(self) -> list[tuple[str, list[str]]]:
+        """Every container with the folders of the computer that are mounted into it."""
+        if not self.available:
+            return []
+        out = []
+        for c in map(_dict, await self._list()):
+            mounted = c.get("Mounts")
+            sources = [
+                str(_dict(m).get("Source") or "")
+                for m in (mounted if isinstance(mounted, list) else [])
+            ]
+            out.append((parse_container(c).name, [s for s in sources if s]))
+        return out
+
     async def ps(self) -> list[ContainerInfo]:
         if not self.available:
             return []

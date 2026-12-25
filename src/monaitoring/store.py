@@ -461,6 +461,7 @@ class HeldRow:
     incident_id: int
     kind: str
     notifier: str
+    more: str = ""  # lines about the problem, to write the message again
 
 
 @dataclass(frozen=True)
@@ -794,6 +795,16 @@ class Store:
             (key, _ts(since), *params),
         )
         return self._incident(row) if row else None
+
+    def resolved_by_hand(self, key: str, since: datetime) -> bool:
+        """Whether a person pressed Resolve on an incident in which `key` still failed, at or
+        after `since`. Every other way to close one clears the subject first."""
+        row = self._one(
+            "SELECT 1 FROM incidents i JOIN incident_subjects s ON s.incident_id=i.id"
+            " WHERE s.key=? AND s.failing=1 AND i.state='resolved' AND i.resolved_at>=? LIMIT 1",
+            (key, _ts(since)),
+        )
+        return row is not None
 
     def active_failing_keys(self, prefix: str) -> list[tuple[int, str, str]]:
         """(incident_id, key, subject) for failing subjects whose key starts with `prefix`."""
@@ -1685,7 +1696,8 @@ class Store:
         """Rows still waiting for their first attempt. A row that is due may be on its way
         out, so it is never among them."""
         query = (
-            "SELECT id, incident_id, kind, notifier FROM notifications WHERE state='pending'"
+            "SELECT id, incident_id, kind, notifier, payload FROM notifications"
+            " WHERE state='pending'"
             " AND next_attempt_at>? AND attempts=0 AND incident_id IS NOT NULL"
         )
         params: tuple[Any, ...] = (_ts(now),)
@@ -1693,7 +1705,13 @@ class Store:
             query += " AND incident_id=?"
             params += (incident_id,)
         return [
-            HeldRow(r["id"], r["incident_id"], r["kind"], r["notifier"])
+            HeldRow(
+                r["id"],
+                r["incident_id"],
+                r["kind"],
+                r["notifier"],
+                str(json.loads(r["payload"] or "{}").get("more") or ""),
+            )
             for r in self._all(query + " ORDER BY id", params)
         ]
 

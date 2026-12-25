@@ -9,8 +9,9 @@ own one only says whether the service sees the same file system at that place.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Container, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Final, Literal
 
@@ -33,6 +34,8 @@ NOT_BELOW = (
     "/var/lib/containerd",
     "/var/lib/kubelet",
 )
+# A file system for each container that runs: Incus and LXD on LVM, Kubernetes volumes.
+_OF_A_CONTAINER = re.compile(r"/storage-pools/[^/]+/.|/kubelet/(pods|plugins)/")
 # Inside a container these single files come from the engine, not from a disk someone chose.
 CONTAINER_FILES = frozenset({"/etc/hosts", "/etc/hostname", "/etc/resolv.conf"})
 # Never taken by themselves: a server that is off makes everything that looks at them wait.
@@ -135,13 +138,65 @@ def printable(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
-def fstab_points(text: str) -> set[str]:
-    out = set()
+@dataclass(frozen=True)
+class FstabLine:
+    source: str
+    kind: str = "auto"
+    options: frozenset[str] = frozenset()
+
+
+# The names under which fstab asks for what the mount table calls ntfs3 or fuseblk.
+_FSTAB_KINDS = KINDS | {"ntfs", "ntfs-3g"}
+LOCAL = ("UUID=", "LABEL=", "PARTUUID=", "PARTLABEL=", "/dev/")
+
+
+def fstab_points(text: str) -> dict[str, FstabLine]:
+    """What is to be mounted where, by mount point."""
+    out: dict[str, FstabLine] = {}
     for line in text.split("\n"):
         parts = line.split()
         if len(parts) > 1 and not parts[0].startswith("#") and parts[1].startswith("/"):
-            out.add(_unescape(parts[1]).rstrip("/") or "/")
+            point = os.path.normpath("/" + _unescape(parts[1]).lstrip("/"))
+            out[point] = FstabLine(
+                _unescape(parts[0]),
+                parts[2] if len(parts) > 2 else "auto",
+                frozenset(parts[3].split(",")) if len(parts) > 3 else frozenset(),
+            )
     return out
+
+
+def never_expected(line: FstabLine) -> bool:
+    """Mounted only when somebody or something asks for it, or a second view of a folder."""
+    return bool({"noauto", "x-systemd.automount", "bind", "rbind"} & line.options)
+
+
+def expected_at_boot(line: FstabLine, *, listed: bool = False) -> bool:
+    """A disk that has to be there after every start. `listed`: the config names the path, so
+    that `nofail` does not excuse it."""
+    if never_expected(line) or "loop" in line.options:
+        return False
+    if "nofail" in line.options and not listed:
+        return False
+    kinds = set(line.kind.split(","))
+    if "auto" in kinds:
+        return line.source.strip('"').startswith(LOCAL)
+    return bool(kinds & _FSTAB_KINDS)
+
+
+@dataclass(frozen=True)
+class Missing:
+    """A disk that is expected and not mounted."""
+
+    name: str  # the subject of its incident
+    point: str  # where it belongs, as the computer says it
+    # "gone": the drive is not found; "connected": it is; "unknown": nothing to ask.
+    drive: Literal["gone", "connected", "unknown"]
+    seen: bool  # monaitoring has seen it mounted
+    line: bool  # /etc/fstab has a line that `mount <point>` can use
+    zfs: bool
+    on: str  # the disk that holds the empty folder, "" if that is no disk
+    reported: str = ""  # when an incident was made about it
+    users: tuple[str, ...] = ()  # containers and services that need it
 
 
 @dataclass(frozen=True)
@@ -178,6 +233,9 @@ class Disks:
     entries: list[Entry] = field(default_factory=list)
     hidden: list[str] = field(default_factory=list)  # the service sees something else there
     left_out: dict[str, str] = field(default_factory=dict)  # name -> why
+    missing: list[Missing] = field(default_factory=list)
+    serial: int = 0  # a new number for every list, so that a check counts each once
+    complete: bool = True  # False: what is missing is not known
 
 
 def split(disks: Literal["auto"] | list[str]) -> tuple[bool, list[str]]:
@@ -201,14 +259,15 @@ def list_disks(
     ignore: list[str] | tuple[str, ...] = (),
     state_dir: str,
     real: Mapping[str, str] | None = None,
-    fstab: set[str] | frozenset[str] = frozenset(),
+    fstab: Container[str] = frozenset(),
+    skip: Container[str] = frozenset(),
     removable: Callable[[Mount], bool] = lambda m: False,
     container: bool = False,
     was_rw: set[str] | frozenset[str] = frozenset(),
 ) -> Disks:
     """The disks to watch, in the order of the table. A list can hold "auto" and more paths.
     `real` holds the paths of the config that exist, without symbolic links; `was_rw` the
-    names that could be written before."""
+    names that could be written before; `skip` the mount points that are not mounted."""
     real = real or {}
     auto, paths_wanted = split(disks)
     # A container has its own view; the table of PID 1 there is that of the container too.
@@ -235,6 +294,8 @@ def list_disks(
             return False
         if m.point in autofs:
             return False  # looking at it would keep it mounted
+        if _OF_A_CONTAINER.search(name):
+            return False
         return not any(name != folder and within(name, folder) for folder in NOT_BELOW)
 
     def rank(m: Mount) -> tuple[bool, bool, bool, int, int]:
@@ -354,6 +415,11 @@ def list_disks(
             ):
                 on, known = here, True  # mounted for the service only, such as BindPaths=
             key = _key(on) if known and on else f"path:{path}"
+            below = found
+            while below not in skip and below != "/":
+                below = below.rsplit("/", 1)[0] or "/"
+            if below != "/" and (on is None or len(on.point) < len(below)):
+                continue  # what is there now is the disk below, not the one that was meant
             if key in done:
                 continue  # "auto" has it, and gives the name
             listed.setdefault(key, []).append((path, found, on if known else None))

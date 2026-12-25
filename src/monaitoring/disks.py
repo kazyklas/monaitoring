@@ -5,13 +5,15 @@ usual `hard` NFS mount, and nothing can interrupt it. So every call runs in a da
 of its own, never in the thread pool (hung threads would fill it, and a stop would wait for
 them). There is at most one call per path at a time.
 
-Which disks there are is made from the mount tables (mounts.py), again at most every 15 s.
+Which disks there are is made from the mount tables (mounts.py), again at most every 15 s,
+and which of them should be there and are not (expected.py).
 Whether one of them is a problem is decided here (`judge`), for everybody who says so.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import logging
 import os
 import threading
@@ -25,8 +27,9 @@ from typing import Literal
 from pydantic import BaseModel
 
 from . import mounts
+from .expected import Drives, Expected
 from .models import Severity
-from .mounts import Disks, Entry, Mount, Part
+from .mounts import Disks, Entry, Missing, Mount, Part
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +68,8 @@ class DiskProblem(BaseModel):
 
     path: str
     # "waiting": never answered yet, but not for long enough to call it a problem.
-    kind: Literal["waiting", "no-answer", "error"]
+    # "missing": expected, and not mounted.
+    kind: Literal["waiting", "no-answer", "error", "missing"]
     reason: str  # completes "disk <path> ..."
 
 
@@ -250,6 +254,7 @@ class DiskList:
         container: bool = False,
         failed: set[str] | frozenset[str] = frozenset(),
         remember: Callable[[set[str]], None] | None = None,
+        expected: Expected | None = None,
         proc: Path = Path("/proc"),
         sys: Path = Path("/sys"),
         root: Path = Path("/"),
@@ -269,6 +274,8 @@ class DiskList:
         self._was_rw = set(failed)
         self._failed = set(failed)
         self._remember = remember
+        self.expected = expected or Expected()
+        self._serial = 0
         self._real: dict[str, str] = {}
         self._resolving: dict[str, asyncio.Future[str | None]] = {}
         self._made: tuple[float, Disks] | None = None
@@ -329,7 +336,7 @@ class DiskList:
         self.known = bool(own or (host and not self.container))
         if not self.known:
             paths = [*(["/"] if self.auto else []), *self.paths, self.state_dir]
-            return Disks([Entry((Part(p, p),)) for p in dict.fromkeys(paths)])
+            return Disks([Entry((Part(p, p),)) for p in dict.fromkeys(paths)], complete=False)
         under_host = self.container and any(m.point == mounts.HOST for m in own)
         self.container_only = self.container and self.auto and not under_host
         fstab = self.root / ("host/etc/fstab" if under_host else "etc/fstab")
@@ -340,6 +347,55 @@ class DiskList:
                 return False
             return removable(mount, self.sys)
 
+        lines = self._read_fstab(fstab)
+        # What should be there and is not. In a container only the computer's disks, and
+        # only where all of them can be seen.
+        table = own if self.container or not host else host
+        points = mounts.by_point(table)
+        if self.container:
+            points = {
+                m.point.removeprefix(mounts.HOST) or "/": m
+                for m in points.values()
+                if under_host and mounts.within(m.point, mounts.HOST)
+            }
+        listed: dict[str, str] = {}
+        seen_own = mounts.by_point(own)
+        for path in self.paths:
+            found = self._real.get(path, path.rstrip("/") or "/")
+            if under_host and mounts.within(found, mounts.HOST):
+                found = found.removeprefix(mounts.HOST) or "/"
+            listed[found] = path
+            here = seen_own.get(found)
+            # Mounted for the service only, such as BindPaths=. Not what `ProtectHome=` puts
+            # over a folder.
+            if not self.container and here and here.kind not in ("tmpfs", "ramfs"):
+                if lines is not None and found not in lines:
+                    points.setdefault(found, here)
+        expected = lines
+        # systemd skips lines for drives in a container of its own (LXC): there are none.
+        kernel = points.get("/sys")
+        if lines and host and not self.container and kernel and "ro" in kernel.options:
+            expected = {
+                p: x for p, x in lines.items() if not x.source.strip('"').startswith(mounts.LOCAL)
+            }
+        state_path = "/" if self.container else self._real.get(self.state_dir, self.state_dir)
+        drives = Drives(
+            self.sys, self.root / ("host/run/udev/data" if under_host else "run/udev/data")
+        )
+        complete = self.expected.load()
+        missing: list[Missing] = []
+        absent: set[str] = set()
+        if complete and (under_host or not self.container):
+            missing, absent = self.expected.missing(
+                points,
+                drives,
+                fstab=expected,
+                auto=self.auto,
+                listed=listed,
+                ignored=self._ignored,
+                state_path=state_path,
+            )
+
         made = mounts.list_disks(
             own,
             host or None,
@@ -347,15 +403,59 @@ class DiskList:
             ignore=self.ignore,
             state_dir=self.state_dir,
             real=self._real,
-            fstab=mounts.fstab_points(mounts.read_text(str(fstab))),
+            fstab=lines or {},
+            skip={mounts.HOST + p for p in absent} if under_host else absent,
             removable=can_go,
             container=self.container,
             was_rw=self._was_rw,
         )
+        made.missing, made.complete = missing, complete
+        self._serial += 1
+        made.serial = self._serial
+        if complete and (under_host or not self.container):
+            by_name = {name: point for point, name in listed.items()}
+            present = {}
+            for entry in made.entries:
+                point = by_name.get(entry.name, entry.name)
+                line = (expected or {}).get(point)
+                if (
+                    point in points
+                    and point != "/"
+                    and not mounts.within(state_path, point)
+                    and not self._ignored(entry.name)
+                    and not (line and mounts.never_expected(line))
+                    and not drives.in_a_file(drives.number(points[point]))
+                ):
+                    present[point] = entry.name, points[point]
+            self.expected.observe(present, points, drives, expected)
+            self.expected.save()
         if self.container:
             self._note_read_only(made)
         self._log_left_out(made)
         return made
+
+    def _read_fstab(self, path: Path) -> dict[str, mounts.FstabLine] | None:
+        """None when it cannot be read: that is not the same as a file without lines."""
+        try:
+            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+        except FileNotFoundError:
+            # On NixOS it is a link into /nix/store, which leads nowhere in a container.
+            return None if path.is_symlink() else {}
+        except OSError:
+            return None
+        return mounts.fstab_points(text)
+
+    def _ignored(self, name: str) -> bool:
+        return any(fnmatch.fnmatchcase(name, p) for p in self.ignore)
+
+    def report_missing(self, name: str, point: str, users: list[str]) -> None:
+        self.expected.report(name, point, users)
+        self._made = None
+
+    def take_out(self, name: str, point: str) -> None:
+        """A person said that the disk is gone on purpose."""
+        self.expected.dismiss(point, name)
+        self._made = None
 
     def _note_read_only(self, made: Disks) -> None:
         parts = [p for e in made.entries for p in e.parts]
@@ -391,6 +491,8 @@ class Reading:
     watched: list[str] | None = None
     hidden: list[str] = field(default_factory=list)
     left_out: dict[str, str] = field(default_factory=dict)  # name -> why
+    missing: list[Missing] = field(default_factory=list)
+    serial: int = 0  # of the list of disks: the same number is not another look
 
 
 class DiskReader:
@@ -433,7 +535,11 @@ class DiskReader:
             await asyncio.wait(waiting, timeout=max(waiting.values()))
 
         out = Reading(hidden=list(made.hidden), left_out=dict(made.left_out))
-        watched: list[str] = []
+        out.missing, out.serial = list(made.missing), made.serial
+        out.problems = [
+            DiskProblem(path=m.name, kind="missing", reason="is not mounted") for m in made.missing
+        ]
+        watched: list[str] = [m.name for m in made.missing]
         overlay = False
         for path, entry in entries.items():
             disk = self._disks.get(path) or _Disk()
@@ -459,7 +565,7 @@ class DiskReader:
         for usage in out.disks:
             found_wrong = judge(usage, percent=self.percent, free_gb=self.free_gb)
             usage.problem = words(usage.path, found_wrong) if found_wrong else None
-        if self.list is None or self.list.known:
+        if self.list is None or (self.list.known and made.complete):
             out.watched = [*watched, *(d.path for d in out.disks)]
         return out
 

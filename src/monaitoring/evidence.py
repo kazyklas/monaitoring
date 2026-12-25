@@ -21,7 +21,7 @@ import logging
 import os
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -94,6 +94,7 @@ MOST_DISKS = 20
 SWAP_WORTH = 100 * 2**20
 TRAFFIC_WORTH = 2**20  # bytes per second
 DISK_LINES = 15
+DRIVE_LINES = 20
 DISKS_S = 11.0  # for all full disks of one incident
 MEMORY_HEADING = "what uses the memory (without file cache):"
 TOO_SLOW = "(not collected: it took too long)"
@@ -428,7 +429,7 @@ class Collector:
             "unit_state": lambda: self._unit_state(logged, web),
             "unit_logs": lambda: self._unit_logs(units, start, now, web),
             "dependencies": lambda: self._dependencies(logged, containers, web),
-            "host_errors": lambda: self._host_errors(start, now),
+            "host_errors": lambda: self._host_errors(start, now, signals),
             "probe_history": self._async(lambda: self._probe_history(probes, web.lines)),
             "containers": lambda: self._containers(containers, start, now, web),
             "network": self._async(lambda: f"{default_route()}\n{resolvers()}"),
@@ -709,7 +710,15 @@ class Collector:
                 continue
             lines = [f"## {unit}"]
             for key, value in props.items():
-                if key in {"Requires", "Wants", "After", "BindsTo", "RequiredBy", "WantedBy"}:
+                if key in {
+                    "Requires",
+                    "Wants",
+                    "After",
+                    "BindsTo",
+                    "RequiredBy",
+                    "WantedBy",
+                    "BoundBy",
+                }:
                     continue
                 shown = _usec(value) if key.endswith("Timestamp") else value
                 lines.append(f"{key}={shown}")
@@ -868,7 +877,9 @@ class Collector:
                 out.append("(the system log could not be read)")
         return "\n".join(out)
 
-    async def _host_errors(self, start: datetime, now: datetime) -> str:
+    async def _host_errors(
+        self, start: datetime, now: datetime, signals: Sequence[SignalRecord] = ()
+    ) -> str:
         if not self.journal.available:
             return ""
         try:
@@ -880,7 +891,29 @@ class Collector:
             )
         except JournalError:
             return "(the system log could not be read)"
-        return "\n".join(newest(lines, HOST_ERROR_LINES))
+        out = newest(lines, HOST_ERROR_LINES)
+        out += [line for line in await self._drive_lines(signals, now) if line not in out]
+        return "\n".join(out)
+
+    async def _drive_lines(self, signals: Sequence[SignalRecord], now: datetime) -> list[str]:
+        """What the kernel said when a disk was lost: warnings too, which name the drive."""
+        lost = []
+        for signal in signals:
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                lost.append(datetime.fromisoformat(signal.details["missing_since"]))
+        if not lost:
+            return []
+        try:
+            lines = await self.journal.read(
+                since=min(lost) - timedelta(minutes=5),
+                until=min(now, min(lost) + timedelta(minutes=1)),
+                priority=4,
+                lines=DRIVE_LINES,
+                matches=("_TRANSPORT=kernel",),
+            )
+        except JournalError:
+            return []
+        return ["kernel log from when the disk was lost:", *lines] if lines else []
 
     def _probe_history(self, probes: list[str], about: list[str]) -> str:
         # First: what is trimmed for a small model goes from the end.

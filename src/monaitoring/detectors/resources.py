@@ -3,23 +3,32 @@
 Kills are read from the journal (kernel, systemd-oomd, earlyoom). The kernel's own counter
 catches the kernel kills the journal does not show. It says so only after the journal could be
 read, or when the time of the kill is too old to be read at all.
+
+A disk that is expected and not mounted (expected.py) is reported after 3 checks in a row.
+It ends when the disk is mounted again, when nobody expects it any more, or when a person
+presses Resolve: then it is forgotten until it is seen again.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import shlex
 import sqlite3
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+import httpx
+
 from ..config import ResourcesDetector as ResourcesSettings
 from ..containers import ContainerClient
 from ..disks import FULL_MARKER, STATE_NOTE, DiskProblem, DiskUsage, judge, words
 from ..host import Journal, Vitals, VitalsReader
 from ..memstat import read_vmstat
-from ..models import Severity, Signal, SignalStatus, utcnow
+from ..models import Severity, Signal, SignalStatus, one_line, utcnow
+from ..mounts import Missing, printable, within
 from ..oomkills import (
     GREP,
     KERNEL_GREP,
@@ -39,6 +48,11 @@ log = logging.getLogger(__name__)
 OOM_SOURCE = "oom"
 OOM_TTL_S = 1800  # an OOM kill is an event: its incident closes quietly after 30 min
 CONTEXTS = 200  # lines about kills that wait for their "Killed process" line
+MISSING_MARKER = "disk-missing"  # one cable or one USB case is one alert
+FAILS_TO_OPEN = 3  # checks in a row
+USERS_S = 5.0  # waited for the container API and for systemd, each
+USERS_NAMED = 5
+ON_PURPOSE = "If you took it out on purpose, press Resolve on the incident."
 
 
 def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
@@ -55,8 +69,72 @@ def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
             retitle=True,
         )
         for p in problems
-        if p.kind != "waiting"
+        if p.kind not in ("waiting", "missing")
     ]
+
+
+def _words_of_missing(m: Missing) -> tuple[str, Severity, str]:
+    """(what, how bad, what to do)."""
+    mount = f"sudo mount {shlex.quote(m.point)}"
+    line = m.line and printable(m.point) == m.point  # else nobody could type it
+    again = f"run: {mount}" if line else "mount it again"
+    if m.zfs:
+        do = "Run: zpool status. If the pool is not listed, run: sudo zpool import."
+    elif m.drive == "gone":
+        do = f"Check cable and power, then restart the computer or {again}."
+    elif m.drive == "unknown":
+        do = f"Check that the drive is connected, then {again}."
+    elif line:
+        do = f"Run: {mount}. If that fails, look at the system log."
+    else:
+        do = "Mount it again, or look at the system log for the reason."
+    if not m.seen:
+        return "is in /etc/fstab but not mounted", Severity.MAJOR, do
+    if m.drive == "gone":
+        return "is missing: the drive is no longer connected", Severity.CRITICAL, do
+    if m.drive == "connected":
+        return "is not mounted, but the drive is connected", Severity.MAJOR, do
+    return "is not mounted any more", Severity.MAJOR, do
+
+
+def _named(users: list[str]) -> str:
+    more = len(users) - USERS_NAMED
+    return ", ".join(users[:USERS_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
+def _state_of_missing(m: Missing, users: list[str], since: datetime, now: datetime) -> Signal:
+    what, severity, do = _words_of_missing(m)
+    fills = f"What is written there now fills the disk {m.on} instead." if m.on else ""
+    lives = f"Used by {_named(users)}." if users else ""
+    details: dict[str, object] = {
+        "missing_since": since.isoformat(),
+        "what_to_do": do,
+        # Stands in the message below the title (engine.py).
+        "more": " ".join(x for x in (do, lives, fills, ON_PURPOSE) if x),
+    }
+    if users:
+        details["used_by"] = users[:USERS_NAMED]
+    return Signal(
+        source="disk",
+        subject=m.name,
+        status=SignalStatus.FAILING,
+        message=f"disk {m.name} {what}",
+        severity=severity,
+        ts=now,
+        cause_marker=MISSING_MARKER,
+        details=details,
+        retitle=True,
+    )
+
+
+def mount_unit(path: str) -> str:
+    """The name of the systemd unit that mounts `path`, as `systemd-escape -p` writes it."""
+    out = []
+    for i, byte in enumerate(path.strip("/").encode("utf-8", "surrogateescape")):
+        char = chr(byte)
+        plain = byte < 128 and (char.isalnum() or char in ":_" or (char == "." and i > 0))
+        out.append("-" if char == "/" else char if plain else f"\\x{byte:02x}")
+    return "".join(out) + ".mount"
 
 
 def _state_of_disk(d: DiskUsage, cfg: ResourcesSettings, now: datetime) -> Signal:
@@ -105,11 +183,15 @@ class ResourcesDetector:
         store: Store | None = None,
         state_dir: str = "",
         close: Callable[[int, str, str, str], None] | None = None,
+        units: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
     ) -> None:
         self.containers = containers
         self.store = store  # for disks that are not watched any more, and their mutes
         self.close = close  # ends the incident of a subject without "recovered"
         self.state_dir = state_dir
+        self.units = units  # the properties of a systemd unit
+        self._missed: dict[str, tuple[int, datetime]] = {}  # name -> (checks, since when)
+        self._serial = 0  # of the list of disks that was counted last
         self._contexts: dict[int, Context] = {}  # pid -> what the kernel said before its kill
         self.redact = redact
         self.cfg = cfg
@@ -158,7 +240,110 @@ class ResourcesDetector:
                 )
             )
         out += await self._oom(now)
+        # Last: a Resolve that is pressed while this check waits must still count.
+        out += await self._missing(v, now)
         return out
+
+    async def _missing(self, v: Vitals, now: datetime) -> list[Signal]:
+        if v.disks_watched is None:  # the list could not be made: nothing is known
+            return []
+        if not v.disks_missing:
+            self._missed = {}
+            return []
+        disks = self.reader.disks.list
+        assert disks is not None  # only a list made from the mount tables misses disks
+        if v.disks_serial != self._serial:  # the same list is not another look
+            self._serial = v.disks_serial
+            before = self._missed
+            self._missed = {}
+            for m in v.disks_missing:
+                count, since = before.get(m.name, (0, now))
+                self._missed[m.name] = count + 1, since
+        due = [
+            m
+            for m in v.disks_missing
+            if m.name in self._missed and (m.reported or self._missed[m.name][0] >= FAILS_TO_OPEN)
+        ]
+        found = await self._needed_by([m.point for m in due if not m.reported])
+        out = []
+        worse: set[int] = set()  # incidents
+        for m in due:
+            if self._resolved_by_hand(m):
+                del self._missed[m.name]
+                disks.take_out(m.name, m.point)
+                log.info("disk %s: resolved by hand, not expected until it is back", m.name)
+                continue
+            users = list(m.users)
+            if not m.reported:
+                users = [self.redact(u) for u in found.get(m.point, [])]
+            signal = _state_of_missing(m, users, self._missed[m.name][1], now)
+            if not m.reported:
+                # An open incident about the same disk ("is read-only") must not take it in
+                # without a word.
+                known = self._incident_of(signal.key)
+                signal.worse = known is not None and known not in worse
+                worse |= {known} if known is not None else set()
+                disks.report_missing(m.name, m.point, users)
+            out.append(signal)
+        disks.expected.save()
+        return out
+
+    def _incident_of(self, key: str) -> int | None:
+        try:
+            known = self.store.find_active_by_key(key) if self.store is not None else None
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return None
+        return known.id if known is not None else None
+
+    def _resolved_by_hand(self, m: Missing) -> bool:
+        if self.store is None or not m.reported:
+            return False
+        try:
+            return self.store.resolved_by_hand(f"disk:{m.name}", datetime.fromisoformat(m.reported))
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return False
+
+    async def _needed_by(self, points: list[str]) -> dict[str, list[str]]:
+        """The containers and services that need each of these mount points. What has not
+        answered in time is left out."""
+        found: dict[str, dict[str, None]] = {p: {} for p in points}  # ordered, each once
+
+        def add(point: str, name: str) -> None:
+            found[point][one_line(printable(name), 60)] = None
+
+        async def containers() -> None:
+            if self.containers is None:
+                return
+            for name, sources in await self.containers.mount_sources():
+                for point in points:
+                    if any(within(source, point) for source in sources):
+                        add(point, name)
+
+        async def services() -> None:
+            if self.units is None:
+                return
+            for point in points:
+                props = await self.units(mount_unit(point)) or {}
+                for key in ("RequiredBy", "WantedBy", "BoundBy"):
+                    names = props.get(key)
+                    for name in names if isinstance(names, list) else []:
+                        if str(name).endswith(".service"):
+                            add(point, str(name))
+
+        async def limited(ask: Callable[[], Awaitable[None]]) -> None:
+            try:
+                async with asyncio.timeout(USERS_S):
+                    await ask()
+            except (TimeoutError, OSError, ValueError, httpx.HTTPError) as exc:
+                log.debug("what needs a missing disk is not known: %s", type(exc).__name__)
+
+        if points:
+            await asyncio.gather(limited(containers), limited(services))
+        return {p: list(names) for p, names in found.items()}
 
     def _gone(self, v: Vitals) -> None:
         """Ends the incidents of disks that are not in the list any more: an old name, a

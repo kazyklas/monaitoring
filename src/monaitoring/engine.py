@@ -133,6 +133,8 @@ class Event:
     quiet: bool = False
     # A line for the message of a new problem, e.g. why no AI explanation comes with it.
     note: str = ""
+    # What the title cannot hold, from the signal: what to do, and what else is affected.
+    more: str = ""
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)
@@ -178,9 +180,11 @@ class Engine:
         return self.settle is not None and self.settle.active(now)
 
     def process(self, signal: Signal) -> list[Event]:
-        if signal.status is SignalStatus.FAILING:
-            return self._failing(signal)
-        return self._ok(signal)
+        if signal.status is not SignalStatus.FAILING:
+            return self._ok(signal)
+        events = self._failing(signal)
+        more = signal.details.get("more")
+        return [replace(e, more=more) for e in events] if isinstance(more, str) else events
 
     # -- failing -------------------------------------------------------------------------
 

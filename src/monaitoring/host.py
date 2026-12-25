@@ -43,6 +43,7 @@ from .journaloutput import (
     run_bounded,
 )
 from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
+from .mounts import Missing
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +91,8 @@ class Vitals(BaseModel):
     disks_watched: list[str] | None = Field(default=None, exclude=True)
     disks_hidden: list[str] = Field(default_factory=list, exclude=True)
     disks_left_out: dict[str, str] = Field(default_factory=dict, exclude=True)
+    disks_missing: list[Missing] = Field(default_factory=list, exclude=True)
+    disks_serial: int = Field(default=0, exclude=True)
 
 
 class VitalsReader:
@@ -171,6 +174,8 @@ class VitalsReader:
             disks_watched=reading.watched,
             disks_hidden=reading.hidden,
             disks_left_out=reading.left_out,
+            disks_missing=reading.missing,
+            disks_serial=reading.serial,
             gpus=list(
                 (await self.gpu.read(self.gpu_wait_s if gpu_wait_s is None else gpu_wait_s)).cards
             ),

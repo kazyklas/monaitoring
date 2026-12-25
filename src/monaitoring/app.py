@@ -79,6 +79,7 @@ from .drives import UDisks
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
+from .expected import Expected
 from .fetch import fetch
 from .files import read_secret_file
 from .gpu import GpuReader
@@ -149,6 +150,7 @@ MAX_DETAILS_BYTES = 8 * 1024
 FALLBACK_SYSTEMD_TTL_S = 3600
 FALLBACK_JOURNAL_TTL_S = 3600  # the same for "cannot read the system log"
 READ_ONLY_DISKS = "disks_read_only"  # in `meta`: disks made read-only after errors
+SEEN_DISKS = "disks_seen"  # in `meta`: which disks are expected (expected.py)
 ADDRESSES_S = 60  # this machine's addresses are read again after this long
 LISTENERS_EVERY_S = 300  # which service listens on which port
 EVIDENCE_AT_ONCE = 4  # so many incidents have their evidence collected at the same time
@@ -329,6 +331,9 @@ class Monitor:
             container=in_image(),
             failed=failed,
             remember=remember,
+            expected=Expected(
+                lambda: store.meta(SEEN_DISKS), lambda text: store.set_meta(SEEN_DISKS, text)
+            ),
         )
         self.gpu_reader = GpuReader(redact=self.redact)  # one for the whole program
         self.storage_reader = StorageReader(container=in_image())
@@ -636,6 +641,7 @@ class Monitor:
                     [],
                     store=self.store,
                     close=self._close_quietly,
+                    units=getattr(self.units, "unit_properties", None),
                     state_dir=str(self.config.server.state_dir),
                     # Its own CPU samples, but the dashboard's disks.
                     reader=VitalsReader(

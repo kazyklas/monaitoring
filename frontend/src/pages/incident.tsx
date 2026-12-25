@@ -129,6 +129,7 @@ export function IncidentPage() {
         </div>
         <p className="text-sm break-words text-fg-2">{inc.title}</p>
         <WhyQuiet data={data} />
+        <DiskAdvice data={data} />
         {inc.host_event && (
           <p className="text-sm text-warn">
             {hostEventText(inc.host_event, inc.opened_at, true)}. It may be part of that; the diagnosis
@@ -290,6 +291,22 @@ function WhyQuiet({ data }: { data: IncidentDetail }) {
         ' "Mute forever" takes this source off the overview, and new errors from it send no message either.'}
     </p>
   );
+}
+
+/** For a disk that is missing: what to do, and what needs the disk. */
+function DiskAdvice({ data }: { data: IncidentDetail }) {
+  if (data.incident.state !== "open" && data.incident.state !== "diagnosed") return null;
+  const latest = new Map(data.signals.filter((s) => s.source === "disk").map((s) => [s.subject, s]));
+  const lines = [...latest.values()].flatMap((s) =>
+    s.status === "failing" && typeof s.details.more === "string"
+      ? [{ disk: s.subject, text: s.details.more }]
+      : [],
+  );
+  return lines.map((l) => (
+    <p key={l.disk} className="text-sm break-words">
+      Disk {l.disk}: {l.text}
+    </p>
+  ));
 }
 
 function DiagnosisCard({
