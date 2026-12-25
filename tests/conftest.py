@@ -10,7 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from monaitoring import drives, gpu, listeners, sensors, settle, volumes
+from monaitoring import connection, drives, gpu, listeners, sensors, settle, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -59,6 +59,19 @@ def _no_real_volumes(
 def _no_real_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
     """A probe on 127.0.0.1 must not be matched with whatever listens on this machine."""
     monkeypatch.setattr(listeners, "read_listeners", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_internet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test connects to anybody outside (test_connection.py makes its own answers). Nothing
+    answers, and it never did, so nothing is reported either."""
+
+    async def nothing(address: str, port: int, limit_s: float) -> bool:
+        return False
+
+    monkeypatch.setattr(connection, "tcp_connect", nothing)
+    monkeypatch.setattr(connection, "read_neighbours", list)
+    monkeypatch.setattr(connection, "way_out", lambda address: 99)  # never the broken link
 
 
 @pytest.fixture(autouse=True)

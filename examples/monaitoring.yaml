@@ -94,6 +94,8 @@
 #  #pressure:  { memory_percent: 10, io_percent: 40, cpu_percent: 60, swap: true }
 ##       Swap, and the time programs spend waiting. Raise the limits if a busy host is normal.
 #  #network:   { vpn_interfaces: [tailscale0] }
+##       The internet is checked too: one TCP connection a minute to 1.1.1.1 or 9.9.9.9.
+#  #network:   { internet: false }         # never contact anybody outside
 #  #containers:                             # every socket that works is used (Docker and Podman)
 #  #  sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
 #  #  ignore: ["*-backup"]

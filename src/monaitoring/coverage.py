@@ -424,6 +424,19 @@ def _network(m: Monitor) -> dict[str, Any]:
         return _is("starting")
     if not found.route_readable:
         return _is("missing", reason="The routing table of this computer cannot be read.")
+    connection = found.connection
+    if connection is None:
+        return _is("watching", "the default route")
+    if connection.memory.worked:
+        used = connection.interface
+        through = f" through {used}" if used and _WITH_NAMES.get() else ""
+        return _is("watching", f"the default route and the internet{through}")
+    if connection.answered is False:
+        return _is(
+            "watching",
+            "the default route; no connection to the internet since monaitoring was "
+            "installed; not watched",
+        )
     return _is("watching", "the default route")
 
 

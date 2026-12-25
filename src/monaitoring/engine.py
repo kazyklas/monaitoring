@@ -42,6 +42,7 @@ import logging
 import sqlite3
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -51,6 +52,8 @@ from .config import NotifyRules
 from .crashrules import RESTART_KEY
 from .disks import FULL_MARKER
 from .models import (
+    INTERNET_KEY,
+    OUTAGE_MARKER,
     HostEvent,
     Incident,
     IncidentState,
@@ -60,6 +63,7 @@ from .models import (
     UserState,
     has_earlier_note,
     incident_title,
+    is_outage,
     normalise_message,
     waits_for_summary,
     without_earlier_note,
@@ -92,6 +96,46 @@ OF_A_DRIVE = {"drive": 2, "storage": 1, "disk": 1}
 FOLLOWERS = ("journal", "oom", "crashes")
 # What runs behind a website.
 BEHIND = ("container", "systemd", "systemd-restart")
+
+
+def outage_line(store: Store, incident: Incident, now: datetime) -> str:
+    """ "No internet from 02:10 to 02:34 (24 min). 6 checks were affected." for an internet
+    outage that is over, else "". The message must be understandable on its own: it is
+    often the only one that arrives."""
+    if not is_outage(incident):
+        return ""
+    began: datetime | None = None
+    ended: datetime | None = None
+    checked: set[str] = set()  # the checks that failed in this run
+    for record in store.signals_for(incident.id):
+        if f"{record.source}:{record.subject}" != INTERNET_KEY:
+            if record.cause_marker == OUTAGE_MARKER and record.status is SignalStatus.FAILING:
+                checked.add(f"{record.source}:{record.subject}")
+            continue
+        if record.status is SignalStatus.FAILING:
+            if began is None or ended is not None:  # a new run, after a reopen
+                began, ended = record.ts, None
+                checked = set()
+                with suppress(KeyError, TypeError, ValueError):
+                    since = datetime.fromisoformat(record.details["since"])
+                    began = since if since.tzinfo else began
+        elif began is not None and ended is None:
+            ended = record.ts
+    if began is None or ended is None:
+        return ""
+
+    def clock(at: datetime) -> str:
+        local = at.astimezone()
+        day = "" if local.date() == now.astimezone().date() else f"{local.day} {local:%b} "
+        return f"{day}{local:%H:%M}"
+
+    minutes = max(1, round((ended - began).total_seconds() / 60))
+    hours, rest = divmod(minutes, 60)
+    length = f"{minutes} min" if hours < 2 else f"{hours} h {rest} min"
+    text = f"No internet from {clock(began)} to {clock(ended)} ({length})."
+    if checks := len(checked):
+        text += f" {checks} check{'s were' if checks != 1 else ' was'} affected."
+    return text
 
 
 def _source(key: str, subject: str) -> str:
@@ -146,6 +190,8 @@ class Event:
     # Opened or reopened during a settle period: no diagnosis yet (it starts when the
     # period ends and the incident is still failing).
     quiet: bool = False
+    # RECOVERED of an internet outage: the one line that says when and how much.
+    outage: str = ""
     # A line for the message of a new problem, e.g. why no AI explanation comes with it.
     # BASELINE: the title of the incident about a restart, if the summary covers one.
     note: str = ""
@@ -216,6 +262,14 @@ class Engine:
         # A real problem looks for its incident as if there were none of severity `info`;
         # only when it finds nothing does it take one of those (further down).
         incident = self._active_by_key(key, info)
+        over: list[Event] = []
+        if incident is not None and self._left_over(incident.id, signal):
+            # It failed with the internet and still does now that it is back: a problem of
+            # its own, which must not hide in the outage.
+            over = self.close_member(incident.id, key, signal.subject, signal.source, now)
+            incident = None
+        if over:
+            return over + self._failing(signal)
         if signal.source == "journal" and service and signal.since:
             if self._only_old_lines(signal, service, incident):
                 return []
@@ -247,6 +301,8 @@ class Engine:
             )
             # "Down" is still the last word about this very thing: it comes first, or
             # "Recovered" would be sent while it is down.
+            if recovered is not None and self._left_over(recovered.id, signal):
+                recovered = None
             untold = not info and recovered is not None and recovered.user_state is UserState.DOWN
             joinable = (
                 not untold
@@ -317,6 +373,34 @@ class Engine:
         if held:
             self._hold_for_summary(incident.id)
         return [Event(EventKind.OPENED, incident, notify=not muted and not held, quiet=quiet)]
+
+    def _left_over(self, incident_id: int, signal: Signal) -> bool:
+        """Whether `signal` is a failure that has nothing to do with the internet outage of
+        this incident, which is over."""
+        if signal.cause_marker == OUTAGE_MARKER or signal.key == INTERNET_KEY:
+            return False
+        subjects = self.store.subjects_of(incident_id)
+        return any(key == INTERNET_KEY and not failing for key, _, failing in subjects)
+
+    def close_member(
+        self, incident_id: int, key: str, subject: str, source: str, now: datetime
+    ) -> list[Event]:
+        """Take `key` out of an outage that is over. It is no longer one of its subjects
+        that fail; when it was the last, the incident recovers."""
+        if key not in self.store.failing_keys(incident_id):
+            return []
+        note = "still failing after the connection came back; told on its own"
+        self.store.add_signal(
+            Signal(source=source, subject=subject, status=SignalStatus.OK, message=note, ts=now),
+            incident_id,
+        )
+        if self.store.clear_subject(incident_id, key, now):
+            return []
+        self.store.set_state(incident_id, IncidentState.RECOVERED, now)
+        return [Event(EventKind.RECOVERED, self.store.get_incident(incident_id, now), False)]
+
+    def _is_outage(self, incident_id: int) -> bool:
+        return any(key == INTERNET_KEY for key, _, _ in self.store.subjects_of(incident_id))
 
     def _active_by_key(self, key: str, info: bool) -> Incident | None:
         real = self.store.find_active_by_key(key, info=False)
@@ -405,6 +489,8 @@ class Engine:
         telling = TELLING.get(signal.source, 0)
         partly: Incident | None = None
         for incident_id in sorted(groups, reverse=True):
+            if self._is_outage(incident_id):
+                continue  # what fails beside an outage is not explained by it
             mine = self._about(groups[incident_id], service)
             only = len(mine) == len(groups[incident_id])
             if not only and not any(w.failing and TELLING.get(s, 0) >= telling for s, w in mine):
@@ -425,6 +511,8 @@ class Engine:
         since = signal.ts - timedelta(seconds=self.rules.cause_window_s)
         groups = self.store.recovered_subjects(since)
         for incident_id in sorted(groups, reverse=True):
+            if self._is_outage(incident_id):
+                continue
             mine = self._about(groups[incident_id], service)
             if len(mine) == len(groups[incident_id]):
                 incident = self.store.get_incident(incident_id, signal.ts)
@@ -785,7 +873,15 @@ class Engine:
             muted = self.store.is_muted(incident.id, now)
             self.store.set_user_state(incident.id, UserState.RECOVERED)
             updated = self.store.get_incident(incident.id, now)
-            out.append(Event(EventKind.RECOVERED, updated, notify=not muted, page_only=muted))
+            out.append(
+                Event(
+                    EventKind.RECOVERED,
+                    updated,
+                    notify=not muted,
+                    page_only=muted,
+                    outage=outage_line(self.store, updated, now),
+                )
+            )
         return out
 
     def _announce_baseline(self, now: datetime) -> list[Event]:

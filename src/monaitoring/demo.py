@@ -831,7 +831,7 @@ class DemoMonitor(Monitor):
             "websites": f"{len(SERVICES)} websites",
             "certificates": "2 certificates",
             "dns": f"1 name: {DNS_NAMES[0]}",
-            "network": "the default route",
+            "network": "the default route and the internet through enp3s0",
             "disks": "/, /srv/backup, /srv/photos",
             "storage": "1 RAID array, errors of 2 file systems",
             "drives": "3 drives",
