@@ -2305,8 +2305,12 @@ class Store:
             )
         return int(cur.lastrowid or 0)
 
-    def last_digest_at(self) -> datetime | None:
-        row = self._one("SELECT MAX(ts) AS ts FROM digests")
+    def last_digest_at(self, until: datetime | None = None) -> datetime | None:
+        """The newest summary; with `until`, a later one is not counted."""
+        where = "" if until is None else " WHERE ts<=?"
+        row = self._one(
+            "SELECT MAX(ts) AS ts FROM digests" + where, () if until is None else (_ts(until),)
+        )
         return _dt(row["ts"]) if row else None
 
     def list_digests(self, limit: int = 30) -> list[dict[str, Any]]:

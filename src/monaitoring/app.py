@@ -108,6 +108,7 @@ from .gpu import GpuReader
 from .history import History, HostHistory
 from .host import Journal, JournalError, Vitals, VitalsReader, in_image
 from .hosts import HostMiddleware
+from .hostzone import HostZone
 from .images import Images, ImagesReport, disabled_report
 from .joboutput import MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, WINDOW_BYTES, clean_output
 from .jobs import SOURCE as JOB_SOURCE
@@ -173,6 +174,9 @@ from .watchdog import Watchdog
 log = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_S = 15
+DIGEST_FIRST_S = 60.0  # before the first look for a summary that is due
+DIGEST_LOOK_S = 60.0  # how often the wall clock is looked at
+DIGEST_AHEAD = timedelta(days=1)  # more than any clock set back by hand
 PRUNE_INTERVAL_S = 3600
 HISTORY_FIRST_S = 120.0  # before the first clean-up of the history
 HISTORY_TIDY_S = 600.0
@@ -2016,19 +2020,26 @@ class Monitor:
         return digest_id
 
     async def digest_forever(self) -> None:
+        """Send the summary when the newest due time has none yet: after a start, a sleep
+        of the computer and a corrected clock alike. So one that was missed is sent late."""
         at = self.config.digest.at
-        # A digest missed while monaitoring was down is sent at start (if less than a day old).
-        last = self.store.last_digest_at()
-        due = digest_mod.last_run(utcnow(), at)
-        if last is None or last < due:
-            if last is not None or utcnow() - due < timedelta(hours=1):
-                await asyncio.sleep(60)  # let the first checks and vitals come in
-                self._safe_digest()
+        # A new install has no summary at all: it gets none for a time long before it.
+        new_from = utcnow() - timedelta(hours=1)
+        tried = None  # one try for each due time: a failing one is not repeated every minute
+        await asyncio.sleep(DIGEST_FIRST_S)  # let the first checks and vitals come in
         while True:
-            wait = (digest_mod.next_run(utcnow(), at) - utcnow()).total_seconds()
-            await asyncio.sleep(max(1.0, wait))
-            self._safe_digest()
-            await asyncio.sleep(61)  # never twice in the same minute
+            time.tzset()  # the owner may have changed the time zone
+            now = utcnow()
+            due = digest_mod.last_run(now, at)
+            if due != tried:
+                # A summary far in the future is of a clock that was wrong: not counted.
+                last = self.store.last_digest_at(now + DIGEST_AHEAD)
+                if due >= new_from if last is None else last < due:
+                    self._safe_digest()
+                tried = due
+            # Never one long sleep: its clock stands still while the computer sleeps.
+            left = (digest_mod.next_run(now, at) - now).total_seconds()
+            await asyncio.sleep(min(DIGEST_LOOK_S, max(1.0, left)))
 
     def _safe_digest(self) -> None:
         try:
@@ -2392,6 +2403,7 @@ def create_app(
     watchdog: Watchdog | None = None,
     missing_config: Path | None = None,
     references: References | None = None,
+    zone: HostZone | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -2432,6 +2444,10 @@ def create_app(
                 log.exception("could not close the problems of what is not watched any more")
             tasks = monitor.background()
             tasks.append(asyncio.create_task(monitor.auth.repair()))
+            if zone is not None and zone.follows:
+                monitor.selfwatch.watch("timezone", passes=False)
+                follow = supervise(monitor.selfwatch, "timezone", zone.follow)
+                tasks.append(asyncio.create_task(follow, name="timezone"))
             tasks.append(asyncio.create_task(scrub_history(db, monitor.redaction)))
             if config.detectors.containers.enabled or config.images.enabled:
                 sockets = config.detectors.containers.sockets

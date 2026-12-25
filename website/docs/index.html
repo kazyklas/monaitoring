@@ -534,6 +534,16 @@ sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
             dashboard says "Setup is not finished", do what it says.
           </p>
           <p>
+            <b>Time zone.</b> monaitoring takes the time zone of your computer (from systemd, over <code>/run/dbus</code>),
+            so the times in messages and <code>digest.at</code> mean your clock. Its log says, for example,
+            <code>times are in Europe/Prague, as on the computer</code>. A change of the zone is noticed within an hour.
+            If the log says <code>times are in UTC</code>, the computer did not answer: add the zone to the
+            <code>monaitoring</code> service in <code>compose.yaml</code> and start again. A <code>TZ</code> that you set
+            always wins.
+          </p>
+          <div class="code"><pre data-lang="yaml">    environment:
+      TZ: Europe/Prague</pre></div>
+          <p>
             <b>5. Say where messages go</b> (you can do this later). Open <code>config/config.yaml</code> in an editor
             and fill in <code>notify</code>, as in the <a href="#quickstart">quick start</a>. For a random ntfy topic run
             <code>sudo docker exec monaitoring monaitoring gen-token --topic</code>. Then check the file and restart:
@@ -1399,7 +1409,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>redact.values_from_all_keys</code></td><td><code>false</code></td><td>Remove every value of 6 characters or more from these files, the harmless ones too.</td></tr>
               <tr><td><code>redact.emails</code></td><td>automatic</td><td>Replace the part of an e-mail address before the <code>@</code>. Unset: on when any model or fallback is hosted (<code>anthropic</code>, <code>claude-code</code>, or an <code>openai</code> address outside your network), else off. In your network means: an address that is not public (loopback, private, or <code>100.64.0.0/10</code> as used by Tailscale), a name without a dot, or a name that ends in <code>.local</code>, <code>.lan</code>, <code>.internal</code>, <code>.home.arpa</code> or <code>.ts.net</code>.</td></tr>
               <tr><td><code>digest.enabled</code></td><td><code>false</code></td><td>Send a daily summary.</td></tr>
-              <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>Host local time.</td></tr>
+              <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>When to send it, <code>HH:MM</code> on the clock of the computer (<a href="#digest">details</a>).</td></tr>
               <tr><td><code>digest.when_quiet</code></td><td><code>true</code></td><td>Also send "all good" on a quiet day, so a missing digest means something.</td></tr>
               <tr><td><code>heartbeat.url</code> / <code>url_file</code></td><td>none</td><td>Dead-man's switch URL (healthchecks.io, Uptime Kuma push). A secret: prefer <code>url_file</code>.</td></tr>
               <tr><td><code>heartbeat.interval_s</code></td><td><code>60s</code></td><td>Ping interval while healthy. <code>10s</code> to <code>7d</code>.</td></tr>
@@ -1781,7 +1791,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h4 id="end-of-support">The end of support</h4>
           <p>After the end of support a system gets no security updates. monaitoring reads <code>SUPPORT_END</code> in <code>/etc/os-release</code> (Fedora, AlmaLinux and NixOS have it). On Debian and Ubuntu it reads the dates of the package <code>distro-info-data</code>, if that is installed. If no date is known, it says nothing. There is no table of dates in monaitoring itself, because it would be wrong a year later.</p>
           <p>From 60 days before, the Overview and the daily summary say <code>Fedora 43 gets no security updates after 8 December 2027 (in 58 days)</code>. After that day there is one <b>minor</b> problem. Set <code>support_end: false</code> to switch this off.</p>
-          <p><b>In the container</b> monaitoring can check the clock (without the question to systemd when the system bus is not mounted) and see a needed restart from the package logs (<code>/var/log</code> is mounted). The container does not know the time zone of the computer, and some logs do not name it, so only what was installed at least 14 hours after the start of the computer counts there. It cannot see the end of support, because <code>/etc/os-release</code> there belongs to the image.</p>
+          <p><b>In the container</b> monaitoring can check the clock (without the question to systemd when the system bus is not mounted) and see a needed restart from the package logs (<code>/var/log</code> is mounted). Some package logs do not name a time zone. The container takes it from the computer (<a href="#install-container">container</a>). When it is not known, only what was installed at least 14 hours after the start of the computer counts there. It cannot see the end of support, because <code>/etc/os-release</code> there belongs to the image.</p>
           <p>To switch everything off: <code>detectors.upkeep.enabled: false</code>.</p>
 
           <h3 id="raid">RAID and file systems</h3>
@@ -2885,7 +2895,7 @@ Wrong answers:
           <h2 id="digest">Daily digest and heartbeat</h2>
 <div class="code"><pre data-lang="yaml">digest:
   enabled: true
-  at: "08:00"          # host local time
+  at: "08:00"          # the clock of the computer
 heartbeat:
   url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
           <p>
@@ -2894,6 +2904,12 @@ heartbeat:
             except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
             down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
             (<code>when_quiet: false</code> skips it).
+          </p>
+          <p>
+            It comes once a day at <code>at</code>, by the clock on the wall, also on the days when the clocks change. A time
+            that such a day does not have (02:30 in spring) comes an hour later. If the computer sleeps at that time, the
+            summary comes within a minute after it wakes up. One sent by hand before <code>at</code> does not replace the
+            daily one. In the container the time zone comes from the computer (<a href="#install-container">container</a>).
           </p>
           <p>
             When the AI was used, one line says what it used on the last full day (UTC), for example

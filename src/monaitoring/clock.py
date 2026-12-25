@@ -39,6 +39,7 @@ class Timedate:
     synchronized: bool
     ntp: bool  # a time service is switched on
     can_ntp: bool  # there is one that could be
+    zone: str = ""  # the time zone of the computer, "Europe/Prague"
 
 
 @dataclass(frozen=True)
@@ -183,6 +184,7 @@ async def read_timedate(bus_address: str | None = None) -> Timedate | None:
             bool(values["NTPSynchronized"]),
             bool(values.get("NTP", False)),
             bool(values.get("CanNTP", False)),
+            str(values.get("Timezone", "")),
         )
     except (OSError, EOFError, TimeoutError, ValueError, KeyError, DBusFastError) as exc:
         log.debug("cannot ask timedated (%s)", type(exc).__name__)

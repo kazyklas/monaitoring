@@ -198,6 +198,7 @@ def _run(args: argparse.Namespace) -> int:
 
     from . import listener
     from .app import create_app
+    from .hostzone import HostZone
     from .storage_alarm import open_store
 
     configure_logging()
@@ -210,6 +211,10 @@ def _run(args: argparse.Namespace) -> int:
         )
         args.config = None
     config, document = _load_for_run(args)
+    # Before the first message, also one about the database. A bus that does not answer
+    # holds the start for a second; it is asked again when the program runs.
+    zone = HostZone()
+    asyncio.run(zone.apply(wait_s=1))
     try:
         # Before the database and the monitor: a port that is taken ends the start at once.
         sockets = listener.open_sockets(config.server)
@@ -231,6 +236,7 @@ def _run(args: argparse.Namespace) -> int:
                 told=told,
                 watchdog=watchdog,
                 missing_config=missing,
+                zone=zone,
                 references=_references(args, config, document, missing),
             )
             return _serve(uvicorn.Server(server_config(app, config)), app, sockets)

@@ -12,6 +12,10 @@ services:
     container_name: monaitoring   # so that `docker exec monaitoring ...` works
     network_mode: host
     restart: always   # Podman 4 starts only these again after a reboot (podman-restart.service)
+    # Times in messages and digest.at are those of the computer: its time zone is asked over
+    # /run/dbus. If the log says "times are in UTC", set it here. A TZ set here always wins.
+    # environment:
+    #   TZ: Europe/Prague
     # Read the journal and talk to systemd over D-Bus as the host's systemd-journal group.
     # Its id differs from system to system: it is written once into the file .env next to
     # this one (see the docs). 9130 is the group of the socket proxy's socket file.
