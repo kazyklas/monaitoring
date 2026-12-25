@@ -162,6 +162,9 @@ class Engine:
         self.ttl_keys: dict[str, int] = {}
         # Incidents opened by baseline signals, waiting for the summary push in sweep().
         self._baseline: list[int] = []
+        # Of those, the ones that got worse during a settle period: the summary names them
+        # also when their first problem was told before.
+        self._worse: set[int] = set()
 
     def _quiet(self, severity: Severity, now: datetime) -> bool:
         # `info` is never held for the summary of a settle period: it is not news.
@@ -452,11 +455,16 @@ class Engine:
     def _another_disk(self, incident: Incident, signal: Signal) -> bool:
         """A full disk explains nothing about a second one, and it can stay full for weeks:
         nobody would hear of the second. Disks that fail in the same moment (one cable, one
-        controller) are one problem."""
-        if signal.source != "disk" or not any(
-            key.startswith("disk:") for key in self.store.failing_keys(incident.id)
-        ):
+        controller) are one problem. The same holds for RAID arrays and pools: a degraded one
+        reports again at every check, and would take in every later failure without a word."""
+        drives = ("disk", "storage")
+        if signal.source not in drives:
             return False
+        keys = self.store.failing_keys(incident.id)
+        if not any(key.partition(":")[0] in drives for key in keys):
+            # Only lines of the log so far ("I/O error"), which say less than the array does.
+            # It joins them when that is told as worse, else it needs a message of its own.
+            return signal.source == "storage" and signal.severity.rank <= incident.severity.rank
         young = signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
         return signal.cause_marker == FULL_MARKER or not young
 
@@ -480,13 +488,21 @@ class Engine:
             started and self._tells_most(incident.id, signal)
         ):
             incident = self._set_title(incident, signal)
-        if signal.severity.rank > incident.severity.rank:
-            self.store.raise_severity(incident.id, signal.severity)
+        higher = signal.severity.rank > incident.severity.rank
+        if higher or signal.worse:
+            # "Worse: ..." says what is worse now, with the numbers of now.
+            if signal.worse or self.store.subjects_of(incident.id)[0][0] == signal.key:
+                incident = self._set_title(incident, signal, numbers=True)
+            if higher:
+                self.store.raise_severity(incident.id, signal.severity)
             updated = self.store.get_incident(incident.id, signal.ts)
-            # Settling: a worse state is told by the summary at the end (or the next push).
-            notify = not updated.muted and not self._quiet(signal.severity, signal.ts)
+            quiet = self._quiet(signal.severity, signal.ts)
+            notify = not updated.muted and not quiet
             if notify:
                 self.store.set_user_state(incident.id, UserState.DOWN)
+            elif not updated.muted:  # the summary at the end of the settle period tells it
+                self._hold_for_summary(incident.id)
+                self._worse.add(incident.id)
             return [Event(EventKind.ESCALATED, updated, notify=notify)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
 
@@ -545,9 +561,11 @@ class Engine:
         ):
             self.store.set_title(incident_id, title)
 
-    def _set_title(self, incident: Incident, signal: Signal) -> Incident:
+    def _set_title(self, incident: Incident, signal: Signal, numbers: bool = False) -> Incident:
+        """`numbers`: also when nothing but the numbers in it changed."""
         title = incident_title(signal.subject, signal.message)
-        if normalise_message(title) == normalise_message(incident.title):
+        same = normalise_message(title) == normalise_message(incident.title)
+        if title == incident.title or (same and not (numbers or signal.new_numbers)):
             return incident
         self.store.set_title(incident.id, title)
         return self.store.get_incident(incident.id, signal.ts)
@@ -715,6 +733,7 @@ class Engine:
                 return []
         cause, self._settling = self._settling, None
         held, self._baseline = self._baseline, []
+        worse, self._worse = self._worse, set()
         if cause is not None:
             held += [i.id for i in self.store.unannounced_incidents() if i.id not in held]
         told: list[Incident] = []
@@ -723,7 +742,8 @@ class Engine:
             active = incident.state in (IncidentState.OPEN, IncidentState.DIAGNOSED)
             if incident.severity is Severity.INFO:
                 continue  # neither in the number nor in the severity of the summary
-            if active and incident.user_state is not UserState.DOWN and not incident.muted:
+            untold = incident.user_state is not UserState.DOWN or incident_id in worse
+            if active and untold and not incident.muted:
                 self.store.set_user_state(incident_id, UserState.DOWN)
                 told.append(incident)
         if not told:

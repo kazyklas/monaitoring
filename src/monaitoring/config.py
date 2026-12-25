@@ -437,6 +437,13 @@ class ResourcesDetector(_Section):
     oom: bool = True  # report OOM kills from the kernel journal
 
 
+class StorageDetector(_Section):
+    """RAID (md), ZFS and Btrfs that lost a drive, and errors of file systems."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=5, le=_WEEK)
+
+
 class PressureDetector(_Section):
     """Swap and pressure (PSI): the share of time in which programs had to wait."""
 
@@ -523,6 +530,7 @@ class DetectorsConfig(_Section):
     dns: DnsDetector = Field(default_factory=DnsDetector)
     systemd: SystemdDetector = Field(default_factory=SystemdDetector)
     resources: ResourcesDetector = Field(default_factory=ResourcesDetector)
+    storage: StorageDetector = Field(default_factory=StorageDetector)
     pressure: PressureDetector = Field(default_factory=PressureDetector)
     tls: TlsDetector = Field(default_factory=TlsDetector)
     network: NetworkDetector = Field(default_factory=NetworkDetector)

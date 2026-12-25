@@ -353,6 +353,30 @@ def test_escalation_during_settle_is_not_pushed() -> None:
     assert pushes(engine.process(sig("site", 60, severity=Severity.MAJOR))) == []
 
 
+def test_a_known_incident_that_gets_worse_while_settling_is_in_the_summary() -> None:
+    """It was told before the boot. Nobody would hear that it is worse now."""
+    store = Store(":memory:")
+    earlier = Engine(store, NotifyRules())
+    assert pushes(earlier.process(sig("md0", -3600))) == [EventKind.OPENED]
+    assert pushes(earlier.process(sig("known", -3600))) == [EventKind.OPENED]
+    engine, _ = settled_engine(store, boot_at(at(0)))
+    assert pushes(engine.process(sig("md0", 60, severity=Severity.CRITICAL))) == []
+    engine.process(sig("known", 60))
+    events = [e for t in range(75, 1200, 15) for e in engine.sweep(at(t))]
+    [summary] = [e for e in events if e.notify]
+    assert summary.kind is EventKind.BASELINE and summary.subjects == ("md0",)
+
+
+def test_one_that_got_worse_while_settling_and_recovered_is_only_recovered() -> None:
+    store = Store(":memory:")
+    Engine(store, NotifyRules()).process(sig("md0", -3600))
+    engine, _ = settled_engine(store, boot_at(at(0)))
+    engine.process(sig("md0", 60, severity=Severity.CRITICAL))
+    engine.process(sig("md0", 90, SignalStatus.OK))
+    events = [e for t in range(105, 1200, 15) for e in engine.sweep(at(t))]
+    assert pushes(events) == [EventKind.RECOVERED]
+
+
 def test_baseline_at_boot_joins_the_settle_summary() -> None:
     """monaitoring starts at boot: units already failed at its first scan wait for the end of
     the settle period too, and are listed in the same, single summary."""

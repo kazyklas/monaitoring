@@ -10,7 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from monaitoring import gpu, listeners, settle
+from monaitoring import gpu, listeners, settle, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -41,6 +41,16 @@ def _no_real_graphics_card(
     monkeypatch.setattr(gpu, "SYS_PCI", empty)
     monkeypatch.setattr(gpu, "SYS_MODULE", empty / "nvidia")
     monkeypatch.setattr(gpu, "NIXOS_SMI", empty / "nvidia-smi")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_volumes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Nor are its RAID arrays and file systems (test_storage.py makes its own)."""
+    empty = tmp_path_factory.mktemp("no-volumes")
+    monkeypatch.setattr(volumes, "SYS", empty)
+    monkeypatch.setattr(volumes, "PROC", empty)
 
 
 @pytest.fixture(autouse=True)

@@ -82,6 +82,7 @@ def _state_of_disk(d: DiskUsage, cfg: ResourcesSettings, now: datetime) -> Signa
         cause_marker=found[0].marker if found else None,
         details=details,
         retitle=True,
+        headline=True,  # says more than the log line of a program that could not write
     )
 
 

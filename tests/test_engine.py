@@ -168,6 +168,36 @@ def test_severity_rise_escalates_and_notifies(engine: Engine) -> None:
     assert event.incident.severity is Severity.CRITICAL
 
 
+def test_worse_says_what_is_worse_now(engine: Engine) -> None:
+    """ "Worse: memory pressure 12 %" would name the number that is not the problem any more."""
+    engine.process(sig("memory", message="memory pressure 12 %"))
+    engine.process(sig("memory", t=30, message="memory pressure 20 %"))
+    [event] = engine.process(
+        sig("memory", t=60, message="memory pressure 45 %", severity=Severity.CRITICAL)
+    )
+    assert event.incident.title == "memory: memory pressure 45 %"
+
+
+def test_worse_through_another_subject_keeps_the_title(engine: Engine) -> None:
+    engine.process(sig("example.com", source="dns", message="resolver fails", marker="dns"))
+    [event] = engine.process(
+        sig("finance", t=30, message="no name", marker="dns", severity=Severity.CRITICAL)
+    )
+    assert event.notify and event.incident.title == "example.com: resolver fails"
+
+
+def test_worse_with_the_same_severity_is_told_once(engine: Engine) -> None:
+    def said(t: float, message: str, worse: bool = False) -> Signal:
+        signal = sig("md0", t=t, message=message, severity=Severity.CRITICAL)
+        return signal.model_copy(update={"worse": worse})
+
+    assert pushes(engine.process(said(0, "no protection now"))) == ["opened"]
+    [event] = engine.process(said(60, "does not work", worse=True))
+    assert event.kind is EventKind.ESCALATED and event.notify
+    assert event.incident.title == "md0: does not work"
+    assert pushes(engine.process(said(120, "does not work"))) == []
+
+
 # -- correlation --------------------------------------------------------------------------
 
 
