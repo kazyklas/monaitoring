@@ -376,6 +376,20 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (key, step, ts)
     ) WITHOUT ROWID;
     """,
+    # v18: reminders. `told_at`: the newest message that said the problem is down.
+    # `ack_at`: when it was acknowledged. `reminded_until`: reminder times up to here are
+    # done. Old acknowledgements count from the update.
+    """
+    ALTER TABLE incidents ADD COLUMN told_at TEXT;
+    ALTER TABLE incidents ADD COLUMN ack_at TEXT;
+    ALTER TABLE incidents ADD COLUMN reminded_until TEXT;
+    UPDATE incidents SET told_at=(
+        SELECT MAX(n.ts) FROM notifications n WHERE n.incident_id=incidents.id
+        AND n.kind IN ('opened','reopened','escalated','flapping','improved','baseline'))
+        WHERE user_state='down' AND state!='resolved';
+    UPDATE incidents SET ack_at=strftime('%Y-%m-%dT%H:%M:%f000+00:00','now')
+        WHERE ack_by IS NOT NULL;
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -387,6 +401,7 @@ LEARNING_STARTED = "journal_learning_started"  # in `meta`
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
 OLD_NAMES = "notifier-names"  # the mark in `cleanups` of migration v11
 OPEN_PROBLEMS = "open_problems"  # the message kind: the list a new notifier gets
+REMINDER = "reminder"  # the message kind: problems that are still open
 # A waiting message of one of these kinds tells its notifier about the incident anyway.
 _TELLS_DOWN = ("opened", "reopened", "escalated", "flapping", "improved", "baseline")
 RESTART_DAYS = 2  # only the last 24 h are shown
@@ -477,6 +492,16 @@ class HeldRow:
     kind: str
     notifier: str
     more: str = ""  # lines about the problem, to write the message again
+
+
+@dataclass(frozen=True)
+class Reminding:
+    """An open problem that is known to be down, with what its reminders go by."""
+
+    incident: Incident
+    told_at: datetime | None
+    ack_at: datetime | None
+    reminded_until: datetime | None
 
 
 @dataclass(frozen=True)
@@ -1062,9 +1087,101 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE incidents SET flapping=? WHERE id=?", (int(flapping), incident_id))
 
-    def set_ack(self, incident_id: int, by: str | None) -> None:
+    def set_ack(self, incident_id: int, by: str | None, when: datetime | None = None) -> None:
+        at = _ts(when or utcnow()) if by else None
         with self._tx() as c:
-            c.execute("UPDATE incidents SET ack_by=? WHERE id=?", (by, incident_id))
+            c.execute("UPDATE incidents SET ack_by=?, ack_at=? WHERE id=?", (by, at, incident_id))
+
+    # -- reminders -----------------------------------------------------------------------
+
+    def set_told(self, incident_ids: Sequence[int], when: datetime) -> None:
+        """A message says that these are down: reminders count from here."""
+        with self._tx() as c:
+            c.executemany(
+                "UPDATE incidents SET told_at=? WHERE id=?",
+                [(_ts(when), i) for i in incident_ids],
+            )
+
+    def reminding(self, now: datetime, ids: Sequence[int] | None = None) -> list[Reminding]:
+        """The open problems the user knows to be down, of `ids` if given."""
+        query = "SELECT * FROM incidents WHERE state IN ('open','diagnosed') AND user_state=?"
+        params: list[Any] = [UserState.DOWN.value]
+        if ids is not None:
+            query += f" AND id IN ({','.join('?' * len(ids))})"
+            params += ids
+        return [
+            Reminding(
+                self._incident(r, now),
+                _dt(r["told_at"]),
+                _dt(r["ack_at"]),
+                _dt(r["reminded_until"]),
+            )
+            for r in self._all(query, tuple(params))
+        ]
+
+    def last_reminder_at(self) -> datetime | None:
+        row = self._one(
+            "SELECT ts FROM notifications WHERE kind=? ORDER BY id DESC LIMIT 1", (REMINDER,)
+        )
+        return _dt(row["ts"]) if row else None
+
+    def pending_reminders(self, notifier: str) -> list[tuple[int, datetime, list[int]]]:
+        """(row id, when queued, incident ids) of the reminders that wait for this notifier."""
+        rows = self._all(
+            "SELECT id, ts, payload FROM notifications"
+            " WHERE kind=? AND notifier=? AND state='pending'",
+            (REMINDER, notifier),
+        )
+        return [
+            (r["id"], datetime.fromisoformat(r["ts"]), reminded_ids(json.loads(r["payload"])))
+            for r in rows
+        ]
+
+    def waiting_news(self, notifier: str) -> set[int]:
+        """Incidents about which a message that says "down" still waits for this notifier."""
+        marks = ",".join("?" for _ in _TELLS_DOWN)
+        rows = self._all(
+            "SELECT incident_id, payload FROM notifications WHERE state='pending'"
+            f" AND notifier=? AND kind IN ({marks})",
+            (notifier, *_TELLS_DOWN),
+        )
+        found: set[int] = set()
+        for r in rows:
+            found.add(r["incident_id"])
+            covers = _json_object(r["payload"]).get("covers")  # the start-up summary
+            if isinstance(covers, list):
+                found.update(covers)
+        return found
+
+    def listed_since(self, notifier: str, since: datetime) -> set[int]:
+        """Incidents in a list of open problems that was written for this notifier since."""
+        rows = self._all(
+            "SELECT payload FROM notifications WHERE kind=? AND notifier=? AND ts>?"
+            " AND state IN ('pending','sent')",
+            (OPEN_PROBLEMS, notifier, _ts(since)),
+        )
+        return {i for r in rows for i in reminded_ids(json.loads(r["payload"]))}
+
+    def add_reminders(
+        self,
+        done: dict[int, datetime],
+        messages: Sequence[dict[str, Any]],
+        replaced: Sequence[int],
+    ) -> None:
+        """In one transaction, so that a crash neither loses nor repeats a reminder:
+        `done` is how far each incident is reminded, `messages` are keyword arguments of
+        `enqueue_notification`, `replaced` the waiting rows they take over from."""
+        with self._tx() as c:
+            c.executemany(
+                "UPDATE incidents SET reminded_until=? WHERE id=?",
+                [(_ts(until), i) for i, until in done.items()],
+            )
+            c.executemany(
+                "UPDATE notifications SET state='superseded' WHERE id=?",
+                [(i,) for i in replaced],
+            )
+            for message in messages:
+                _insert_notification(c, **message)
 
     def record_reopen(self, incident_id: int, when: datetime, window_s: int) -> int:
         """Record a reopen and return how many happened within the flap window."""
@@ -2115,13 +2232,17 @@ class Store:
             )
 
     def notifications_for(self, incident_id: int) -> list[NotificationRecord]:
+        # A reminder is one message about several: it stands in the history of each.
         rows = self._all(
-            "SELECT * FROM notifications WHERE incident_id=? ORDER BY id", (incident_id,)
+            "SELECT * FROM notifications WHERE incident_id=? OR (kind=? AND EXISTS ("
+            "SELECT 1 FROM json_each(payload, '$.incidents') AS j"
+            " WHERE json_extract(j.value, '$.id')=?)) ORDER BY id",
+            (incident_id, REMINDER, incident_id),
         )
         return [
             NotificationRecord(
                 id=r["id"],
-                incident_id=r["incident_id"],
+                incident_id=incident_id,
                 ts=datetime.fromisoformat(r["ts"]),
                 kind=r["kind"],
                 priority=r["priority"],
@@ -2547,6 +2668,11 @@ def _keep_runs(c: sqlite3.Connection, name: str) -> None:
         " (SELECT id FROM job_runs WHERE job=? ORDER BY id DESC LIMIT ?)",
         (name, name, JOB_RUNS_KEPT),
     )
+
+
+def reminded_ids(payload: dict[str, Any]) -> list[int]:
+    """The incidents that a reminder or a list of open problems names."""
+    return [int(i["id"]) for i in payload.get("incidents", [])]
 
 
 def _insert_notification(

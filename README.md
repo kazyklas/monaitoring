@@ -1,7 +1,7 @@
 # monaitoring
 
 AI monitoring for a single Linux host: it detects failures, explains them, and notifies you
-once per problem.
+once per problem, with a few reminders for a serious one that nobody acknowledged.
 
 ![The monaitoring dashboard with made-up data: three open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
 
@@ -21,8 +21,9 @@ once per problem.
 - **Watches jobs** such as backups: it tells you when one fails, hangs or does not run.
 - **Folds** signals into one incident per problem (a broken service's container, unit, log
   and website check are one), with reopen, flapping and shared-cause handling, so you get
-  one push per problem. After a boot or a NixOS rebuild it stays quiet while the host
-  settles, then sends one summary of what is still broken.
+  one push per problem (and a few reminders while a serious one is not acknowledged). After a
+  boot or a NixOS rebuild it stays quiet while the host settles, then sends one summary of what
+  is still broken.
 - **Diagnoses** every incident with a model you choose (local OpenAI-compatible server,
   Anthropic API, or a Claude subscription through Claude Code), from a redacted evidence
   bundle. Every quoted log line is checked against the evidence. `monaitoring eval` shows how

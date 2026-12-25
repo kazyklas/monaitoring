@@ -369,7 +369,7 @@ async def test_a_webhook_that_refuses_the_list(tmp_path: Path) -> None:
     world = World(tmp_path)
     await broken_slack(world, "a")
     world.code["hook.test"] = 400
-    world.start(HOOK)
+    world.start(HOOK, notify_rules={"remind_major": []})
     await world.run(3600)
     assert world.tried.count("hook.test") == 1
     del world.code["hook.test"]

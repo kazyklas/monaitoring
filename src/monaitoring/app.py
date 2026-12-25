@@ -2140,6 +2140,7 @@ class Monitor:
         settling = self.config.settle.enabled and self.settle.active(now)
         if time.monotonic() >= self._lists_from and not settling and not self._unqueued:
             self.outbox.tell_unheard(now)
+            self.outbox.remind(now)  # after the lists: they say the same
 
     async def prune_forever(self) -> None:
         r = self.config.retention
@@ -2953,7 +2954,7 @@ def build_app(
     @app.post("/api/incidents/{incident_id}/ack")
     async def ack(incident_id: int, monitor: MonitorDep, actor: ActorDep) -> Incident:
         _require(monitor, incident_id)
-        monitor.store.set_ack(incident_id, actor)
+        monitor.store.set_ack(incident_id, actor, monitor.now())
         monitor.bus.publish("incident", {"id": incident_id})
         return monitor.store.get_incident(incident_id)
 

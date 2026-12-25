@@ -8,7 +8,7 @@ import { BrokenChecks, FailingChannels } from "@/components/failing";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api, getToken, setToken } from "@/lib/api";
-import { clock } from "@/lib/format";
+import { clock, settingText } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { signIn, signOut, useSession } from "@/lib/session";
 import type { ContextSource, Settings } from "@/lib/types";
@@ -384,8 +384,6 @@ export function SettingsPage() {
   );
 }
 
-const text = (v: unknown) => (Array.isArray(v) ? v.join(", ") || "-" : String(v));
-
 function KeyValues({ title, values }: { title: string; values: Record<string, unknown> }) {
   return (
     <div>
@@ -395,8 +393,8 @@ function KeyValues({ title, values }: { title: string; values: Record<string, un
           <div key={k} className="flex justify-between gap-2 border-t border-border py-0.5 first:border-0 max-md:flex-wrap">
             <dt className="text-fg-2 md:wrap-break-word">{k}</dt>
             {/* On a phone there is no hover, so a long value wraps there instead of ending in "...". */}
-            <dd className="ml-auto min-w-0 text-right md:truncate" title={text(v)}>
-              {text(v)}
+            <dd className="ml-auto min-w-0 text-right md:truncate" title={settingText(k, v)}>
+              {settingText(k, v)}
             </dd>
           </div>
         ))}

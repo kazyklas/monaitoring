@@ -309,7 +309,7 @@ class MatrixNotifier(_Chat):
             if message.outbox_id
             else f"monaitoring-test-{secrets.token_hex(8)}"
         )
-        if message.kind == "open_problems":
+        if message.kind in ("open_problems", "reminder"):
             # This one is written again before each try. Under the old id the server would
             # keep the old text, and the new one would be lost.
             txn += "-" + hashlib.sha256(plain.encode()).hexdigest()[:16]

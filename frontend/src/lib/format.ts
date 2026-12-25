@@ -51,3 +51,20 @@ export function ms(n: number | null | undefined): string {
 export function pct(n: number | null | undefined, digits = 0): string {
   return n == null ? "-" : `${n.toFixed(digits)}%`;
 }
+
+/** 21600 -> "6h", the way the config writes it. */
+const written = (s: number) =>
+  s % 86400 === 0 ? `${s / 86400}d` : s % 3600 === 0 ? `${s / 3600}h` : `${Math.round(s / 60)}m`;
+
+/** A value of the config as text, for Settings: lists with commas, pairs as "name value". */
+export function settingText(key: string, v: unknown): string {
+  if (Array.isArray(v)) {
+    // The times of reminders have no unit in their name.
+    if (key.startsWith("remind_")) return v.map(written).join(", ") || "never";
+    return v.join(", ") || "-";
+  }
+  if (v !== null && typeof v === "object") {
+    return Object.entries(v).map(([name, value]) => `${name} ${value}`).join(", ") || "-";
+  }
+  return String(v);
+}

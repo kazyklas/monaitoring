@@ -22,10 +22,18 @@ import httpx
 
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
-from ..models import CHECKS_MARKER, Incident, Severity, UserState, one_line, utcnow
+from ..models import CHECKS_MARKER, Incident, Severity, UserState, is_outage, one_line, utcnow
 from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
-from ..store import OPEN_PROBLEMS, OutboxRow, Store, is_storage_error
+from ..store import (
+    OPEN_PROBLEMS,
+    REMINDER,
+    OutboxRow,
+    Reminding,
+    Store,
+    is_storage_error,
+    reminded_ids,
+)
 from ..trust import refusal
 from .base import (
     ADDRESS_STATUSES,
@@ -60,6 +68,7 @@ from .oncall import (
     PagerDutyNotifier,
     SplunkOnCallNotifier,
 )
+from .reminder import ACKNOWLEDGED_AFTER, GAP, MERGE, render_reminder, times_left
 from .smtp import EmailNotifier
 from .thread import OneThread
 
@@ -322,6 +331,7 @@ _TAGS = {
     "test": "bell",
     CHANNEL_WARNING: "warning",
     OPEN_PROBLEMS: "clipboard",
+    REMINDER: "alarm_clock",
 }
 
 
@@ -617,6 +627,8 @@ class Outbox:
         payload = _payload(event)
         if event.kind is EventKind.BASELINE:
             payload["covers"] = list(told)  # for a sync while the summary still waits
+        if event.notify and (down or event.kind is EventKind.IMPROVED):
+            self.store.set_told(told, not_before or now)
         queued = 0
         for notifier in self.notifiers.values():
             if inc.severity.rank < notifier.min_severity.rank:
@@ -675,6 +687,119 @@ class Outbox:
             for i in self.store.unheard_down(notifier.name, now)
             if not i.muted and i.severity.rank >= notifier.min_severity.rank
         ]
+
+    def remind(self, now: datetime) -> None:
+        """Say the open problems again whose time has come (reminder.py), all in one
+        message for each chat channel and webhook. On-call tools repeat by themselves.
+        Called by the sweep."""
+        self.sync()
+        last = self.store.last_reminder_at()
+        # `abs`: after the clock was set back, the old time must not hold them for long.
+        if last is not None and abs(now - last) < GAP:
+            return
+        held = {row.incident_id for row in self.store.held_notifications(now)}
+        due: list[Reminding] = []
+        done: dict[int, datetime] = {}
+        started = False
+        for c in self.store.reminding(now):
+            soon = [t for t in times_left(c, self.rules) if t <= now + MERGE]
+            if not soon or c.incident.id in held or not self._may_remind(c, now):
+                continue
+            started |= min(soon) <= now
+            due.append(c)
+            done[c.incident.id] = max(now, *soon)
+        if not started:
+            return
+        messages, replaced = [], []
+        for name, notifier in self.notifiers.items():
+            if notifier.pages:
+                continue
+            # A reminder that still waits is taken into this one.
+            waiting = self.store.pending_reminders(name)
+            older = [
+                c
+                for _, created_at, listed in waiting
+                for c in self._unchanged([i for i in listed if i not in done], created_at, now)
+            ]
+            told = self.store.listed_since(name, now - GAP)
+            names = [c for c in self._hears(notifier, due + older) if c.incident.id not in told]
+            replaced += [row_id for row_id, _, _ in waiting]
+            if names:
+                title, body, priority, payload = self._reminder_text(names, now)
+                messages.append(
+                    {
+                        "incident_id": None,
+                        "ts": now,
+                        "kind": REMINDER,
+                        "priority": priority,
+                        "notifier": name,
+                        "title": title,
+                        "body": body,
+                        "payload": payload,
+                    }
+                )
+        self.store.add_reminders(done, messages, replaced)
+
+    def _may_remind(self, c: Reminding, now: datetime) -> bool:
+        """Not while muted or going up and down, and not about a lost internet connection:
+        nothing outside can be told while it lasts, and after it there is nothing to say."""
+        incident = c.incident
+        if incident.muted or is_outage(incident):
+            return False
+        window = self.rules.flap_window_s
+        return not (incident.flapping and self.store.reopen_count(incident.id, now, window))
+
+    def _hears(self, notifier: Notifier, due: list[Reminding]) -> list[Reminding]:
+        """Those a reminder may tell this notifier: never the first thing it hears."""
+        waiting = self.store.waiting_news(notifier.name)
+        return [
+            c
+            for c in due
+            if c.incident.severity.rank >= notifier.min_severity.rank
+            and c.incident.id not in waiting
+            and not self.store.is_unheard(notifier.name, c.incident.id)
+        ]
+
+    def _reminder_text(
+        self, due: list[Reminding], now: datetime
+    ) -> tuple[str, str, str, dict[str, Any]]:
+        cause = ""
+        if len(due) == 1:
+            latest = self.store.latest_diagnosis(due[0].incident.id)
+            if latest and latest.result:
+                cause = str(latest.result.get("probable_cause") or "")
+        return render_reminder(due, now, self.redact, cause)
+
+    def _unchanged(self, ids: list[int], queued: datetime, now: datetime) -> list[Reminding]:
+        """Those of a reminder queued at `queued` that it is still true for."""
+        found = []
+        for c in self.store.reminding(now, ids):
+            if not self._may_remind(c, now):
+                continue
+            if c.told_at is not None and c.told_at > queued:
+                continue  # a newer message told about it
+            # Acknowledged since it was queued: only the one reminder after 7 days stays.
+            after = c.ack_at + ACKNOWLEDGED_AFTER if c.ack_at else None
+            if c.incident.ack_by and (after is None or after > queued + MERGE):
+                continue
+            found.append(c)
+        return found
+
+    def _write_reminder_again(
+        self, notifier: Notifier, row: OutboxRow, now: datetime
+    ) -> OutboxRow | None:
+        """The reminder as it is true now, just before a try. A problem that is over, or
+        that a newer message told about, is left out. None when nothing is left: dropped."""
+        due = self._unchanged(reminded_ids(row.payload), row.created_at, now)
+        due = self._hears(notifier, due)
+        if not due:
+            self.store.drop_notification(row.id)
+            return None
+        title, body, priority, payload = self._reminder_text(due, now)
+        self.store.rewrite_notification(
+            row.id, kind=REMINDER, priority=priority, title=title, body=body, payload=payload
+        )
+        return replace(row, title=title, body=body, priority=priority, payload=payload)
 
     def _page_unheard(self, name: str, incident: Incident, now: datetime) -> None:
         latest = self.store.latest_diagnosis(incident.id)
@@ -757,6 +882,8 @@ class Outbox:
                 payload=_payload(event),
                 due=now if send else None,
             )
+        if send:  # it says "down" now, not when it was queued
+            self.store.set_told([incident_id], now)
 
     def drop_held(self, incident_id: int) -> None:
         """Forget the waiting alert of an incident: nobody was told yet."""
@@ -996,6 +1123,11 @@ class Outbox:
                             continue
                     if row.kind == OPEN_PROBLEMS:
                         current = self._write_list_again(notifier, row, clock())
+                        if current is None:
+                            continue
+                        row = current
+                    elif row.kind == REMINDER:
+                        current = self._write_reminder_again(notifier, row, clock())
                         if current is None:
                             continue
                         row = current
