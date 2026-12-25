@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Meter } from "@/components/charts";
+import { HIGH_PRESSURE, HistoryLine } from "@/components/history";
 import { bytes, pct } from "@/lib/format";
 import type { Pressure, PressureValues, Vitals } from "@/lib/types";
 
@@ -23,6 +24,7 @@ export function SwapMeter({ vitals }: { vitals: Vitals }) {
           in {bytes(Math.round(moveIn))}/s · out {bytes(Math.round(moveOut))}/s
         </div>
       )}
+      <HistoryLine k="swap" now={(100 * used) / total} />
     </div>
   );
 }
@@ -73,6 +75,18 @@ export function PressureValuesRow({ pressure }: { pressure: Pressure | null }) {
           </button>
         ))}
       </div>
+      <HistoryLine
+        k="pressure:memory"
+        now={pressure.memory?.some?.avg60}
+        caption="Memory: time with some program waiting"
+        atLeast={HIGH_PRESSURE}
+      />
+      <HistoryLine
+        k="pressure:io"
+        now={pressure.io?.some?.avg60}
+        caption="Drives: time with some program waiting"
+        atLeast={HIGH_PRESSURE}
+      />
       {tip && (
         <div
           role="tooltip"

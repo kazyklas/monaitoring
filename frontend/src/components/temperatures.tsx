@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { useState } from "react";
+import { HistoryLine } from "@/components/history";
 import { Button } from "@/components/ui/button";
 import type { FanSpeed, Sensor } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -40,6 +41,10 @@ export function Temperatures({ sensors, fans }: { sensors: Sensor[]; fans: FanSp
           );
         })}
       </div>
+      {GROUPS.map(([group, label]) => {
+        const top = hottest(sensors, group);
+        return top && <HistoryLine key={group} k={`temp:${top.key}`} now={top.celsius} caption={label} />;
+      })}
       <Button size="sm" className="mt-2" aria-expanded={all} onClick={() => setAll(!all)}>
         {all ? "Hide sensors" : "All sensors and fans"}
       </Button>

@@ -42,6 +42,8 @@ from .discovery import AddressSource, Discovery
 from .disks import DiskUsage, judge, words
 from .engine import Engine, Event
 from .events import EventBus
+from .history import DAY as DAY_S
+from .history import HOUR, MINUTE, TEN, History, values_of
 from .host import Vitals
 from .images import Images, build_rows
 from .jobs import Jobs
@@ -490,6 +492,22 @@ def config(server: ServerConfig) -> Config:
 # -- stand-ins -----------------------------------------------------------------------------
 
 
+def _past(key: str, value: float, hours_ago: float) -> float:
+    """What a value was some hours ago, made up so that it ends at what is shown now."""
+    began = OPEN[0].ago / 60  # hours since the newest problem began
+    if key == "memory" and began <= hours_ago < began + 9:  # a program that leaks
+        return value + 46 * (1 - (hours_ago - began) / 9)
+    if key == "disk:/srv/backup":  # grew slowly, then filled up in one night
+        if hours_ago < 8:
+            return value - (value - 74.0) * min(1.0, max(0.0, hours_ago - 3) / 5)
+        return 74.0 - (hours_ago - 8) / 24 * 0.4
+    if key == "disk:/srv/photos":
+        return value - hours_ago / 24 * 0.3
+    if key == "disk:/":
+        return value - hours_ago / 24 * 0.05
+    return value
+
+
 class DemoStore(Store):
     """The real store in memory. Visitors can press the buttons for ever, so what a button
     adds is limited."""
@@ -768,6 +786,8 @@ class DemoMonitor(Monitor):
         # Websites that do not answer now, and what the check says.
         self._down = {"paperless": "HTTP 500"}
         self.vitals = self._vitals()
+        self.history = History(cfg.history, store)
+        self._seed_history()
         self._seed()
         self.images = self._images()
 
@@ -1032,6 +1052,23 @@ class DemoMonitor(Monitor):
                     steps.append((over + after, functools.partial(self._sweep, over + after)))
         # The number keeps the order of steps that happen at the same moment.
         return [(when, n, step) for n, (when, step) in enumerate(steps) if when <= self.started]
+
+    def _seed_history(self) -> None:
+        """A month of values: disks that fill up, and memory that grew until the newest
+        problem began."""
+        assert self.vitals is not None
+        self.history.add(self.vitals)  # the sizes of the disks
+        now = int(self.started.timestamp())
+        rows = []
+        for step, keep in ((MINUTE, DAY_S), (TEN, 7 * DAY_S), (HOUR, 30 * DAY_S)):
+            for ts in range((now - keep) // step * step + step, now, step):
+                for key, value in values_of(self.vitals).items():
+                    past = _past(key, value, (now - ts) / HOUR)
+                    wave = math.sin(ts / 1900 + len(key))
+                    avg = max(0.0, past + (0 if key.startswith("disk:") else wave))
+                    high = avg if key.startswith("disk:") else avg + 2
+                    rows.append((key, step, ts, round(10 * avg), round(10 * high)))
+        self.store.add_samples(rows)
 
     def _seed(self) -> None:
         self._probe_results()

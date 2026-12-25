@@ -261,6 +261,12 @@
 #  probe_hourly_days: 90         # the hourly values
 #  incident_days: 365            # resolved incidents, daily summaries, sent messages
 
+## A short history of processor, memory, disks and temperatures, for the lines on the dashboard
+## and so that the AI sees what grew before a problem. It is on by default.
+#history:
+#  enabled: true
+#  days: 30                      # how long the hourly values are kept (1 to 365)
+
 ## The Images page: container images, the containers using them, containers still running an
 ## older image than their tag, and (opt-in) whether the registry has a newer image for a tag
 ## or a newer version tag.

@@ -184,6 +184,10 @@ async def test_every_route_and_page_answers() -> None:
         digests = (await call("GET", "/api/digests")).json()
         assert digests
         await call("GET", "/api/mutes")
+        month = (await call("GET", "/api/host/history", "/api/host/history?hours=720")).json()
+        series = {s["key"]: s["points"] for s in month["series"]}
+        assert {"cpu", "memory", "disk:/srv/backup", "temp:k10temp/Tctl"} <= set(series)
+        assert series["disk:/srv/backup"][0][1] < 70 < 90 < series["disk:/srv/backup"][-1][1]
         jobs = (await call("GET", "/api/jobs")).json()
         assert [j["state"] for j in jobs].count("late") == 1 and len(jobs) == 3
         forget = "/api/jobs/{name}"

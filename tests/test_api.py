@@ -924,3 +924,34 @@ async def test_settings_show_retention_as_written() -> None:
     async with live_server(config) as live, httpx.AsyncClient(base_url=live.url) as c:
         retention = (await c.get("/api/settings")).json()["retention"]
     assert retention == {"probe_days": 7, "probe_hourly_days": 90, "incident_days": "forever"}
+
+
+async def test_host_history_limits_unknown_keys_and_gaps(tmp_path: Path) -> None:
+    config = make_config(tmp_path, history={"days": 2})
+    async with live_server(config) as live, httpx.AsyncClient(base_url=live.url) as c:
+        now = int(datetime.now(UTC).timestamp()) // 60 * 60
+        live.monitor.store.add_samples(
+            [("memory", 60, now - n * 60, 415, 500) for n in (1, 2, 200, 201)]
+        )
+        answer = (await c.get("/api/host/history", params={"key": "memory", "hours": 4})).json()
+        points = answer["series"][0]["points"]
+        assert answer["step_s"] == 60 and answer["days"] == 2
+        assert [p[0] for p in points] == [now - n * 60 for n in (201, 200, 2, 1)]  # a gap
+        assert points[0][1:] == [41.5, 50.0]
+        few = await c.get("/api/host/history", params={"hours": 4, "points": 2})
+        assert len(few.json()["series"][0]["points"]) <= 2
+        unknown = await c.get("/api/host/history?key=nothing&key=memory&hours=4")
+        assert [s["key"] for s in unknown.json()["series"]] == ["nothing", "memory"]
+        assert unknown.json()["series"][0]["points"] == []
+        early = await c.get("/api/host/history", params={"until": "2000-01-01T00:00:00"})
+        assert early.status_code == 200 and early.json()["series"] == []
+        for query in (
+            "hours=0",
+            "hours=49",
+            "hours=nan",
+            "points=1",
+            "points=301",
+            "until=soon",
+            "&".join(["key=a"] * 101),
+        ):
+            assert (await c.get(f"/api/host/history?{query}")).status_code == 422, query

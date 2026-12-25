@@ -1414,6 +1414,13 @@ class RetentionConfig(_Section):
         return "forever" if days is None else days
 
 
+class HistoryConfig(_Section):
+    """The history of memory, processor, disks and temperatures (history.py)."""
+
+    enabled: bool = True
+    days: int = Field(default=30, ge=1, le=365)  # how long the hourly values are kept
+
+
 class Config(_Section):
     server: ServerConfig = Field(default_factory=ServerConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -1422,6 +1429,7 @@ class Config(_Section):
     notify: list[NotifierConfig] = Field(default_factory=list)
     notify_rules: NotifyRules = Field(default_factory=NotifyRules)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    history: HistoryConfig = Field(default_factory=HistoryConfig)
     apps: list[AppConfig] = Field(default_factory=list)
     jobs: list[JobConfig] = Field(default_factory=list, max_length=MAX_JOBS)
     models: ModelsConfig = Field(default_factory=ModelsConfig)

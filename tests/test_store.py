@@ -474,3 +474,19 @@ def test_migration_v16_adds_jobs_to_a_v15_database(tmp_path: Path) -> None:
     store.delete_job("backup")
     assert store.job_runs("backup") == []
     store.close()
+
+
+def test_migration_v17_adds_the_history_to_an_older_database(tmp_path: Path) -> None:
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    for step in range(16):
+        for statement in _split(MIGRATIONS[step]):
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version=16")
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 17
+    store.add_samples([("memory", 60, 120, 400, 500)])
+    assert store.sample_keys() == ["memory"]

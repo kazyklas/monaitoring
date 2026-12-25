@@ -37,6 +37,7 @@ from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
 from .files import MAX_SITE_NOTES_BYTES, read_start
+from .history import PROCESSOR_SENSORS, History
 from .host import (
     NIX_PROFILES,
     Journal,
@@ -120,6 +121,7 @@ PARTS = (
     "storage",
     "previous_boot",
     "unit_state",
+    "trend",
     "unit_logs",
     "dependencies",
     "host_errors",
@@ -398,7 +400,9 @@ class Collector:
         jobs: Jobs | None = None,
         storage: StorageReader | None = None,
         drives: Callable[[], list[str]] | None = None,
+        history: History | None = None,
     ) -> None:
+        self.history = history
         self.jobs = jobs
         self.storage = storage
         self.drives = drives
@@ -487,6 +491,7 @@ class Collector:
             "storage": lambda: self._storage(incident, signals, now),
             "previous_boot": lambda: self._previous_boot(signals),
             "unit_state": lambda: self._unit_state(logged, web),
+            "trend": lambda: self._trend(start, now, subjects, signals),
             "unit_logs": lambda: self._unit_logs(units, start, now, web),
             "dependencies": lambda: self._dependencies(logged, containers, web),
             "host_errors": lambda: self._host_errors(start, now, signals),
@@ -1026,6 +1031,29 @@ class Collector:
         if self.drives is None or not (about_drives or marker.startswith(("disk-", "drive-"))):
             return ""
         return "\n".join(self.drives())
+
+    async def _trend(
+        self,
+        began: datetime,
+        now: datetime,
+        subjects: list[tuple[str, str, Any]],
+        signals: list[SignalRecord],
+    ) -> str:
+        """How the values of the computer went before the problem, in words."""
+        if self.history is None:
+            return ""
+        about = [f"disk:{s}" for k, s, _ in subjects if k.startswith("disk:")]
+        said = [s.message for s in signals]
+        for signal in signals:
+            if signal.source == "heat":
+                said.append(str(signal.details.get("more", "")))
+                if signal.message.startswith("processor"):  # it names no sensor
+                    about.append(PROCESSOR_SENSORS)
+            if signal.source == "drive":
+                said.append(f"drive/{signal.subject}")
+            if signal.source == "gpu":
+                about.append("gpu:")  # the values of every card
+        return await asyncio.to_thread(self.history.trend, began, now, about, said)
 
     async def _resources(self, signals: list[SignalRecord], own: set[str]) -> str:
         """The totals, then who uses them. What the incident is about comes early: what is

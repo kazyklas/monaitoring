@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -362,9 +363,23 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX job_runs_job ON job_runs(job, id);
     """,
+    # v17: the history of the values of the computer (history.py). `step` is the seconds one
+    # row stands for, `ts` when they began (seconds since 1970), `avg` and `high` are whole
+    # tenths. Without a rowid and with short numbers a row stays small.
+    """
+    CREATE TABLE host_samples (
+        key TEXT NOT NULL,
+        step INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        avg INTEGER NOT NULL,
+        high INTEGER NOT NULL,
+        PRIMARY KEY (key, step, ts)
+    ) WITHOUT ROWID;
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
+SAMPLE_BATCH = 2000  # rows of `host_samples` that one step of the clean-up may change
 PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
 PATTERNS_PER_SOURCE = 500
 PATTERNS_KEPT = 20_000
@@ -506,6 +521,17 @@ class JobRun:
     result: str  # "running", "ok", "failed" or "lost" (never ended)
 
 
+class SampleJob(NamedTuple):
+    """One piece of the clean-up of `host_samples`: the rows of `key` and `step` with
+    lo <= ts < hi are deleted, or with `roll_to` added up into rows of that step."""
+
+    key: str
+    step: int
+    lo: int
+    hi: int
+    roll_to: int = 0
+
+
 class DatabaseVersionError(Exception):
     """The database is of a format this version cannot use. The text says what is wrong
     with the file and what to do; it reads after the file's path."""
@@ -571,7 +597,8 @@ class Store:
             return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:  # a thread may be in the middle of a query (history.py)
+            self._conn.close()
         if self.folder_lock is not None:
             os.close(self.folder_lock)
             self.folder_lock = None
@@ -2243,6 +2270,97 @@ class Store:
             "SELECT unit, SUM(n) AS n FROM unit_restarts WHERE hour>? GROUP BY unit", (_ts(since),)
         )
         return {r["unit"]: int(r["n"]) for r in rows}
+
+    # -- history of the values of the computer (history.py) ------------------------------
+
+    def add_samples(self, rows: list[tuple[str, int, int, int, int]]) -> None:
+        """(key, step, time, average, highest), one transaction. The same time again (the
+        clock went back) takes the place of what is there."""
+        with self._tx() as c:
+            c.executemany(
+                "INSERT OR REPLACE INTO host_samples(key, step, ts, avg, high) VALUES (?,?,?,?,?)",
+                rows,
+            )
+
+    def sample_keys(self) -> list[str]:
+        # One look into the index for each key, not through all rows.
+        rows = self._all(
+            "WITH RECURSIVE k(key) AS (SELECT MIN(key) FROM host_samples UNION ALL"
+            " SELECT (SELECT MIN(key) FROM host_samples WHERE key>k.key) FROM k"
+            " WHERE k.key IS NOT NULL) SELECT key FROM k WHERE key IS NOT NULL"
+        )
+        return [r["key"] for r in rows]
+
+    def newest_sample(self, key: str, step: int) -> int:
+        """The time of the newest row, 0 without one."""
+        row = self._one(
+            "SELECT MAX(ts) AS ts FROM host_samples WHERE key=? AND step=?", (key, step)
+        )
+        return 0 if row is None else row["ts"] or 0
+
+    def sample_series(
+        self, key: str, levels: Sequence[int], start: int, end: int, width: int
+    ) -> list[tuple[int, float, int]]:
+        """(number of the piece, average, highest) for pieces of `width` seconds from
+        `start`. `levels`: the steps to read, the coarsest first; each finer one only adds
+        what is newer than the rows before it."""
+        parts: list[str] = []
+        params: list[Any] = [start, width]
+        lo = start
+        with self._lock:
+            for step in levels:
+                parts.append(
+                    "SELECT ts, step, avg, high FROM host_samples"
+                    " WHERE key=? AND step=? AND ts>=? AND ts<=?"
+                )
+                params += [key, step, lo, end]
+                newest = self._one(
+                    "SELECT MAX(ts) AS ts FROM host_samples"
+                    " WHERE key=? AND step=? AND ts>=? AND ts<=?",
+                    (key, step, lo, end),
+                )
+                if newest is not None and newest["ts"] is not None:
+                    lo = newest["ts"] + step
+            rows = self._all(
+                "SELECT (ts-?)/? AS n, SUM(avg*step)*1.0/SUM(step) AS a, MAX(high) AS h"
+                f" FROM ({' UNION ALL '.join(parts)}) GROUP BY n ORDER BY n",
+                tuple(params),
+            )
+        return [(r["n"], r["a"], r["h"]) for r in rows]
+
+    def tidy_samples(self, jobs: deque[SampleJob], budget_s: float) -> None:
+        """One transaction: jobs from the front until `budget_s` or enough rows. A delete
+        with rows left stays at the front."""
+        began = time.monotonic()
+        changed = 0
+        with self._tx() as c:
+            while jobs and changed < SAMPLE_BATCH and time.monotonic() - began < budget_s:
+                job = jobs[0]
+                if job.roll_to:
+                    # Only buckets that have no row yet, so a missed pass is made up for.
+                    cur = c.execute(
+                        "INSERT INTO host_samples(key, step, ts, avg, high)"
+                        " SELECT f.key, ?1, f.ts - f.ts % ?1,"
+                        " CAST(ROUND(AVG(f.avg)) AS INTEGER), MAX(f.high)"
+                        " FROM host_samples f WHERE f.key=?2 AND f.step=?3"
+                        " AND f.ts>=?4 AND f.ts<?5 AND NOT EXISTS"
+                        " (SELECT 1 FROM host_samples c WHERE c.key=f.key AND c.step=?1"
+                        " AND c.ts = f.ts - f.ts % ?1)"
+                        " GROUP BY f.ts - f.ts % ?1",
+                        (job.roll_to, job.key, job.step, job.lo, job.hi),
+                    )
+                    jobs.popleft()
+                    changed += max(cur.rowcount, 0)
+                else:
+                    cur = c.execute(
+                        "DELETE FROM host_samples WHERE key=?1 AND step=?2 AND ts IN"
+                        " (SELECT ts FROM host_samples WHERE key=?1 AND step=?2"
+                        " AND ts>=?3 AND ts<?4 LIMIT ?5)",
+                        (job.key, job.step, job.lo, job.hi, SAMPLE_BATCH),
+                    )
+                    changed += cur.rowcount
+                    if cur.rowcount < SAMPLE_BATCH:
+                        jobs.popleft()
 
     # -- retention -----------------------------------------------------------------------
 

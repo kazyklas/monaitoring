@@ -62,6 +62,7 @@ CANNOT = {
     "vitals": "read the values of the host",
     "selfcheck": "report on its own checks",
     "prune": "delete old data",
+    "history": "keep the history of the values of the host",
     "discovery": "look for services behind the proxy",
     "digest": "send the daily digest",
     "heartbeat": "send the heartbeat",
