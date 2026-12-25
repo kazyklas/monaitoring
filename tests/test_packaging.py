@@ -10,10 +10,12 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 
 from monaitoring.config import ContainersDetector
+from monaitoring.containers import ContainerClient
 from monaitoring.detectors import systemd
 
 CONTAINER = Path(__file__).parents[1] / "packaging" / "container"
@@ -34,6 +36,35 @@ def test_the_socket_proxy_has_no_network_and_answers_on_a_shared_socket() -> Non
         if line.split()[:1] == ["bind"]
     ]
     assert binds == [["bind", "unix@/run/proxy/api.sock", "mode", "660", "gid", "9130"]]
+    # Who stopped a container (Docker's events, Podman's details), and events only with an
+    # end time: without one the answer never ends.
+    text = (CONTAINER / "socket-proxy.cfg").read_text()
+    [libpod] = re.findall(r"acl libpod path_reg (\S+)", text)
+    assert re.search(libpod, "/v4.0.0/libpod/containers/web/json")
+    assert not re.search(libpod, "/v4.0.0/libpod/containers/web/export")
+    assert "http-request deny unless reads || container || libpod || events three ours past" in text
+
+
+async def test_the_socket_proxy_passes_the_question_about_events_that_is_really_asked() -> None:
+    """Without a filter /events shows the commands that run inside containers."""
+    text = (CONTAINER / "socket-proxy.cfg").read_text()
+    [query] = re.findall(r"acl three query -m reg '(.+)'", text)
+    [filters] = re.findall(r"acl ours url_param\(filters\),url_dec -m reg '(.+)'", text)
+    asked: list[httpx.URL] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url)
+        return httpx.Response(200)
+
+    client = ContainerClient("http://docker.test")
+    client._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url="http://docker.test"
+    )
+    await client.events("0123456789abcdef" * 4)
+    await client.aclose()
+    assert re.search(query, asked[0].query.decode())
+    assert re.search(filters, asked[0].params["filters"])
+    assert not re.search(filters, asked[0].params["filters"].replace("stop", "exec_create"))
 
 
 def test_the_compose_file_needs_no_setting_and_never_blocks_monaitoring() -> None:

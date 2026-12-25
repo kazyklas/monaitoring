@@ -58,6 +58,9 @@ class Containers:
             raise httpx.HTTPError("removed")
         return {"Name": f"/{name}", "State": {"Status": "exited", "ExitCode": 1}}
 
+    async def ended(self, name: str, info: dict[str, Any]) -> str:
+        return ""
+
     async def logs(self, name: str, tail: int = 100, since: datetime | None = None) -> list[str]:
         self.since[name] = since
         return self.lines.get(name, [f"log of {name}"])

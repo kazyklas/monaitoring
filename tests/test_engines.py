@@ -10,13 +10,15 @@ import json
 import os
 import socket
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -42,8 +44,21 @@ from monaitoring.store import Store
 class Box:
     state: str = "running"
     code: int = 0
-    policy: str = "always"
+    policy: str = "no"
     error: str = ""
+    oom: bool = False
+    by_user: bool = False  # Podman: `StoppedByUser`
+    # Docker: what was logged, as (seconds before the end, action, signal). None: a crash.
+    events: list[tuple[float, str, str]] | None = None
+    end: int = 1  # another number: another `FinishedAt`
+    stop_signal: str = ""
+
+
+EPOCH = 1_700_000_000
+
+
+def finished(box: Box) -> str:
+    return datetime.fromtimestamp(EPOCH + box.end * 100, UTC).isoformat()
 
 
 class Fake:
@@ -59,6 +74,9 @@ class Fake:
         self.asked: list[str] = []  # the containers whose details were asked
         self.answers = 0  # lists that were answered
         self.image = "sha256:" + "a" * 64
+        self.version = "5.0.0"
+        self.events = ""  # or "refused", "empty", "garbage", "endless", "huge", "broken"
+        self.questions: list[str] = []  # who was asked about: events and Podman's details
         self.server: asyncio.Server | None = None
 
     def id(self, name: str) -> str:
@@ -81,19 +99,56 @@ class Fake:
             return 200, [self._entry(n) for n in self.boxes]
         if path.startswith("/images/json"):
             return 200, [{"Id": self.image, "RepoTags": ["img:1"]}]
-        wanted = path.split("/")[2]
+        wanted = path.split("/")[4 if path.startswith("/v4.0.0/") else 2]
         name = next((n for n in self.boxes if wanted in (n, self.id(n))), "")
         if not name:
             return 404, {}
         box = self.boxes[name]
         if "/logs" in path:
             return 200, f"a line of {self.kind} {name}"
+        if path.startswith("/v4.0.0/libpod/"):
+            said = {"Status": box.state} | ({"StoppedByUser": True} if box.by_user else {})
+            return 200, {"State": said}
         return 200, {
+            "Id": self.id(name),
             "Name": f"/{name}",
-            "State": {"Status": box.state, "Error": box.error, "ExitCode": box.code},
+            "State": {
+                "Status": box.state,
+                "Error": box.error,
+                "ExitCode": box.code,
+                "OOMKilled": box.oom,
+                "FinishedAt": finished(box),
+            },
             "RestartCount": 0,
+            "Config": {"StopSignal": box.stop_signal, "StopTimeout": 10},
             "HostConfig": {"RestartPolicy": {"Name": box.policy}},
         }
+
+    def _events(self, path: str) -> tuple[int, str]:
+        query = parse_qs(urlsplit(path).query)
+        assert "until" in query and "since" in query  # without them the answer never ends
+        [wanted] = json.loads(query["filters"][0])["container"]
+        self.questions.append(wanted.rpartition("-")[2])
+        if self.events in ("refused", "broken"):
+            return (403 if self.events == "refused" else 500), ""
+        if self.events == "garbage":
+            return 200, "<html>no</html>\n"
+        if self.events == "huge":
+            return 200, "{}\n" * 400_000
+        box = next(b for n, b in self.boxes.items() if self.id(n) == wanted)
+        logged = box.events if box.events is not None else [(0, "die", "")]
+        if self.events == "empty":
+            logged = []
+        end = EPOCH + box.end * 100
+        lines = [
+            {
+                "Action": action,
+                "timeNano": int((end - ago) * 1e9),
+                "Actor": {"Attributes": {"signal": sent} if sent else {}},
+            }
+            for ago, action, sent in [(3600, "start", ""), *logged]
+        ]
+        return 200, "".join(json.dumps(line) + "\n" for line in lines)
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -103,6 +158,13 @@ class Fake:
                 await reader.read()  # until the client gives up
                 self.hanging -= 1
                 return
+            if path.startswith("/events") and self.events == "endless":
+                wanted = parse_qs(urlsplit(path).query)["filters"][0]
+                self.questions.append(json.loads(wanted)["container"][0].rpartition("-")[2])
+                writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}\n")
+                await writer.drain()
+                await reader.read()  # until the client gives up
+                return
             if path.startswith("/containers/json"):
                 await asyncio.sleep(self.delay.get("list", 0))
                 self.answers += self.delay.get("list", 0) > 0
@@ -110,9 +172,11 @@ class Fake:
                 wanted = path.split("/")[2]
                 self.asked.append(wanted.rpartition("-")[2])
                 await asyncio.sleep(self.delay.get("details", 0))
-            code, data = self._answer(path)
+            if path.startswith("/v4.0.0/libpod/"):
+                self.questions.append(path.split("/")[4].rpartition("-")[2])
+            code, data = self._events(path) if path.startswith("/events") else self._answer(path)
             body = data.encode() if isinstance(data, str) else json.dumps(data).encode()
-            server = "Docker/29.0 (linux)" if self.kind == "Docker" else "Libpod/5.0.0"
+            server = "Docker/29.0 (linux)" if self.kind == "Docker" else f"Libpod/{self.version}"
             writer.write(
                 f"HTTP/1.1 {code} X\r\nServer: {server}\r\nConnection: close\r\n"
                 f"Content-Length: {len(body)}\r\n\r\n".encode()
@@ -514,8 +578,12 @@ async def test_a_restart_of_monaitoring(tmp_path: Path, folder: Path, boot: Boot
         ("Docker", Box("exited", 137, policy="no"), ": it has no restart policy, so nothing"),
         ("Docker", Box("created", error="token=" + "t" * 20), ": token="),
         ("Docker", Box("exited", 2), ": exited with code 2"),
-        ("Docker", Box("exited", 0), ""),
-        ("Podman", Box("exited", 0), ": Podman starts containers after a boot only when"),
+        ("Docker", Box("exited", 0, policy="always"), ""),
+        (
+            "Podman",
+            Box("exited", 0, policy="always"),
+            ": Podman starts containers after a boot only when",
+        ),
     ],
 )
 async def test_a_container_that_does_not_come_back_after_a_boot(
@@ -978,3 +1046,408 @@ async def test_the_mounts_of_every_engine(
         docker.mute = True
         names = [name for name, _sources in await asyncio.wait_for(engines.mount_sources(), 5)]
         assert names == ["web (podman)", "mail"]
+
+
+# -- stopped on purpose (issue #47) --------------------------------------------------------
+
+STOP = [(10.0, "kill", "15"), (0.01, "kill", "9"), (0.0, "die", ""), (-0.01, "stop", "")]
+POLITE = [(0.01, "kill", "15"), (0.0, "die", ""), (-0.01, "stop", "")]
+KILL = [(0.01, "kill", "9"), (0.0, "die", "")]
+CRASH = [(0.0, "die", "")]
+HUP = [(3600.0 - 60, "kill", "1"), (0.0, "die", "")]  # reloaded, a crash an hour later
+
+
+def podman(folder: Path, **boxes: Box) -> Fake:
+    return Fake(folder / "podman.sock", "Podman", **boxes)
+
+
+def docker(folder: Path, **boxes: Box) -> Fake:
+    return Fake(folder / "docker.sock", **boxes)
+
+
+async def ended(watch: Watch, fake: Fake, box: Box, times: int = 3, name: str = "web") -> None:
+    await watch.check()
+    fake.boxes[name] = box
+    await watch.check(times)
+
+
+@pytest.mark.parametrize("policy", ["no", "on-failure", "unless-stopped", "always"])
+@pytest.mark.parametrize(
+    ("kind", "box"),
+    [
+        ("Docker", Box("exited", 137, events=STOP)),
+        ("Docker", Box("exited", 0, events=POLITE)),
+        ("Docker", Box("exited", 1, events=[(0.0, "stop", "")])),  # stopped in a crash loop
+        ("Docker", Box("exited", 137, events=KILL)),
+        ("Docker", Box("exited", 131, events=KILL, stop_signal="SIGQUIT")),
+        ("Podman", Box("exited", 137, by_user=True)),
+        ("Podman", Box("exited", 0, by_user=True)),
+    ],
+    ids=["stop", "polite", "crash-loop", "kill", "own-signal", "podman", "podman-polite"],
+)
+async def test_a_stop_through_the_engine_says_nothing(
+    tmp_path: Path, folder: Path, kind: str, box: Box, policy: str
+) -> None:
+    box = replace(box, policy=policy)
+    fake = (docker if kind == "Docker" else podman)(folder, web=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await ended(watch, fake, box)
+        assert watch.open() == {} and watch.events == []
+        # Once per end; Podman with the flag set: its details and its events.
+        assert fake.questions == ["web"] * (2 if kind == "Podman" else 1)
+        [saved] = json.loads(watch.store.meta("containers") or "")["engines"].values()
+        assert saved["running"] == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "box", "said"),
+    [
+        ("Docker", Box("exited", 3, events=CRASH), "container exited with code 3"),
+        ("Docker", Box("exited", 137, events=CRASH), "container exited with code 137"),
+        ("Docker", Box("exited", 2, events=HUP), "container exited with code 2"),
+        (
+            "Docker",
+            Box("exited", 2, events=[(5.0, "kill", "1"), (0.0, "die", "")]),
+            "container exited with code 2",
+        ),
+        (  # a `kill` long before the end did not end it
+            "Docker",
+            Box("exited", 2, events=[(600.0, "kill", "15"), (0.0, "die", "")]),
+            "container exited with code 2",
+        ),
+        (
+            "Docker",
+            Box("exited", 137, oom=True, events=KILL),
+            "container was killed (out of memory)",
+        ),
+        ("Podman", Box("exited", 3), "container exited with code 3"),
+        ("Podman", Box("exited", 137), "container exited with code 137"),
+    ],
+    ids=["crash", "kill-9", "hup-then-crash", "hup-just-before", "old-kill", "oom", "p3", "p137"],
+)
+@pytest.mark.parametrize("policy", ["no", "always"])
+async def test_a_crash_is_still_reported(
+    tmp_path: Path, folder: Path, kind: str, box: Box, said: str, policy: str
+) -> None:
+    fake = (docker if kind == "Docker" else podman)(folder, web=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await ended(watch, fake, replace(box, policy=policy), times=1)
+        # One that the engine starts again by itself is told only when it stays stopped.
+        assert bool(watch.open()) is (policy == "no")
+        await watch.check(3)
+        assert watch.open() == {"container:web": said}
+        assert [k for k, _ in watch.events] == ["opened"]
+        assert len(fake.questions) <= 1
+
+
+async def test_one_that_is_started_again_at_once_is_not_reported(
+    tmp_path: Path, folder: Path
+) -> None:
+    fake = docker(folder, web=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await ended(watch, fake, Box("exited", 1, policy="always"), times=1)
+        fake.boxes["web"] = Box(policy="always")
+        await watch.check(3)
+        assert watch.open() == {} and watch.events == []
+
+
+async def test_a_container_that_cannot_be_started(tmp_path: Path, folder: Path) -> None:
+    fake = docker(folder, web=Box(), db=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes["web"] = Box("exited", 128, policy="always", error="port\nis token=" + "t" * 20)
+        fake.boxes["db"] = Box("exited", 0, policy="no", error="no such file")
+        await watch.check(3)
+        said = watch.open()
+        assert said["container:db"] == "container could not be started: no such file"
+        assert said["container:web"].startswith("container could not be started: port is token=")
+        assert "t" * 20 not in said["container:web"]
+
+
+@pytest.mark.parametrize("code", [0, 2, 137])
+@pytest.mark.parametrize("policy", ["no", "always"])
+async def test_docker_stop_closes_an_open_incident_without_recovered(
+    tmp_path: Path, folder: Path, code: int, policy: str
+) -> None:
+    fake = docker(folder, web=Box(policy=policy))
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        sick = dataclass_status(fake, "web")
+        await watch.check()
+        assert watch.open() == {"container:web": "container is unhealthy"}
+        sick()
+        watch.events.clear()
+        fake.boxes["web"] = Box("exited", code, policy=policy, events=[(0.0, "stop", "")])
+        await watch.check(3)
+        assert watch.open() == {} and watch.events == []
+        [incident] = watch.store.list_incidents()
+        assert incident.state.value == "resolved"
+        # Started again and it crashes: a new problem, told at once.
+        fake.boxes["web"] = Box()
+        await watch.check()
+        fake.boxes["web"] = Box("exited", 1, end=2)
+        await watch.check()
+        assert [k for k, _ in watch.events] == ["opened"]
+
+
+def dataclass_status(fake: Fake, name: str) -> Callable[[], None]:
+    """Make one container unhealthy; the returned call makes it healthy again."""
+    plain = fake._entry
+
+    def entry(n: str) -> dict[str, Any]:
+        found = plain(n)
+        if n == name and fake.boxes[n].state == "running":
+            found["Status"] = "Up 1 hour (unhealthy)"
+        return found
+
+    fake._entry = entry  # type: ignore[method-assign]
+    return lambda: setattr(fake, "_entry", plain)
+
+
+@pytest.mark.parametrize("answer", ["refused", "empty", "garbage", "huge"])
+async def test_events_that_say_nothing(
+    tmp_path: Path, folder: Path, answer: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    boxes = {n: Box() for n in ("kept", "killed", "failed")}
+    fake = docker(folder, **boxes)
+    fake.events = answer
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes = {
+            "kept": Box("exited", 1, policy="unless-stopped"),
+            "killed": Box("exited", 137),
+            "failed": Box("exited", 1),
+        }
+        await watch.check()
+        assert watch.open() == {"container:failed": "container exited with code 1"}
+        await watch.check(3)
+        assert watch.open() == {"container:failed": "container exited with code 1"}
+        assert [k for k, _ in watch.events] == ["opened"]
+        assert sorted(fake.questions) == ["failed", "kept", "killed"]
+    refusals = [r for r in caplog.messages if "does not say who stopped" in r]
+    assert len(refusals) == (answer in ("refused", "garbage", "huge"))
+
+
+@pytest.mark.parametrize("answer", ["endless", "broken"])
+async def test_a_question_that_fails_is_asked_again_and_swallows_no_crash(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    monkeypatch.setattr(containers, "EVENTS_TIMEOUT_S", 1.0)
+    fake = docker(folder, web=Box(), db=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.events = answer
+        fake.boxes = {"web": Box("exited", 1), "db": Box("exited", 1, policy="no")}
+        await watch.check(2)
+        assert watch.open() == {}
+        fake.events = ""  # the engine answers again
+        fake.boxes["db"].events = STOP
+        await watch.check()
+        assert watch.open() == {"container:web": "container exited with code 1"}
+        # Never answered: after three checks it is judged without.
+        fake.boxes["web"] = Box()
+        await watch.check()
+        fake.events = answer
+        fake.boxes["web"] = Box("exited", 4, end=2)
+        watch.events.clear()
+        await watch.check(2)
+        assert watch.open() == {}
+        await watch.check(2)  # a reopened incident has the new words one check later
+        assert watch.open() == {"container:web": "container exited with code 4"}
+
+
+@pytest.mark.parametrize(
+    ("version", "events"), [("4.3.1", ""), ("5.0.0", "refused"), ("4.7.0", "")]
+)
+async def test_podman_before_4_7_or_behind_a_proxy(
+    tmp_path: Path, folder: Path, version: str, events: str
+) -> None:
+    fake = podman(folder, web=Box(), db=Box())
+    fake.version = version
+    if events:  # a proxy that refuses Podman's own API
+        plain = fake._answer
+        fake._answer = lambda p: (403, {}) if "libpod" in p else plain(p)  # type: ignore[method-assign]
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes = {
+            "web": Box("exited", 137, policy="no", by_user=True),
+            "db": Box("exited", 3, by_user=True),
+        }
+        await watch.check(3)
+        asks = version >= "4.7" and not events
+        said = {} if asks else {"container:db": "container exited with code 3"}
+        assert watch.open() == said  # unknown: 137 says nothing, 3 is a crash
+        assert bool(fake.questions) is (version >= "4.7")
+
+
+async def test_stopped_while_monaitoring_was_down(tmp_path: Path, folder: Path) -> None:
+    fake = docker(folder, web=Box(), db=Box())
+    async with running(fake):
+        first = Watch(tmp_path, fake)
+        await first.check()
+        fake.boxes = {"web": Box("exited", 137, events=STOP), "db": Box("exited", 1)}
+        watch = Watch(tmp_path, fake, store=first.store)
+        await watch.check(3)
+        assert watch.open() == {"container:db": "container exited with code 1"}
+        # Restarted with the incident open and the events gone: it stays as it is.
+        fake.events = "empty"
+        fake.boxes["db"] = Box("exited", 1, policy="always")
+        watch = Watch(tmp_path, fake, store=first.store)
+        watch.events.clear()
+        await watch.check(3)
+        assert watch.open() == {"container:db": "container exited with code 1"}
+        assert watch.events == []
+
+
+async def test_docker_stop_before_a_reboot(tmp_path: Path, folder: Path, boot: Boot) -> None:
+    fake = docker(folder, web=Box(policy="unless-stopped"), mail=Box())
+    async with running(fake):
+        first = Watch(tmp_path, fake)
+        await first.check()
+        fake.boxes["web"] = Box("exited", 0, policy="unless-stopped", events=POLITE)
+        fake.boxes["mail"] = Box("exited", 137, policy="unless-stopped", events=STOP)
+        await first.check()
+        boot.start("second", 10_000)
+        watch = Watch(tmp_path, fake, store=first.store)
+        await watch.check(3)
+        assert watch.open() == {} and watch.events == []
+
+
+async def test_a_hundred_stopped_at_once(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = docker(folder, **{f"box{i}": Box() for i in range(100)})
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        for _ in range(100):  # the running ones are asked in turn
+            await watch.check()
+            if len(set(fake.asked)) == 100:
+                break
+        fake.boxes = {n: Box("exited", 137, events=STOP) for n in fake.boxes}
+        monkeypatch.setattr(detector_module, "INSPECT_BUDGET_S", 1.0)
+        fake.delay["details"] = 0.05  # not all fit into one check
+        await watch.check()
+        assert len(fake.questions) < 100 and watch.open() == {}
+        for _ in range(100):
+            await watch.check()
+            if len(fake.questions) == 100:
+                break
+        await watch.check(3)
+        assert sorted(fake.questions) == sorted(fake.boxes)  # each once
+        assert watch.open() == {} and watch.events == []
+
+
+async def test_the_engine_that_has_the_container_is_asked(tmp_path: Path, folder: Path) -> None:
+    one, other = two(folder)
+    async with running(one, other):
+        watch = Watch(tmp_path, one, other)
+        await watch.check()
+        other.boxes["web"] = Box("exited", 137, by_user=True)
+        await watch.check(3)
+        assert other.questions == ["web", "web"] and one.questions == []
+        assert watch.open() == {}
+
+
+async def test_the_evidence_says_how_it_ended(tmp_path: Path, folder: Path) -> None:
+    fake = docker(folder, web=Box(), db=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes["web"] = Box("exited", 137, events=STOP)
+        await watch.check()
+        asked = len(fake.questions)
+        tools = watch.monitor.toolbox
+        said = await tools._t_container_info({"name": "web"})
+        assert "Ended=stopped on purpose through the engine" in said
+        assert len(fake.questions) == asked  # known already
+        fake.boxes["db"] = Box("exited", 1)  # not seen by the detector yet
+        evidence = await watch.monitor.collector._container("db")()
+        assert "Ended=by itself" in evidence
+
+
+@pytest.mark.parametrize(
+    ("logged", "code", "policy", "answer", "said"),
+    [
+        (["kill", "die"], 3, "no", "", "container exited with code 3"),  # reloaded, then crashed
+        (["kill", "die"], 1, "always", "", "container exited with code 1"),
+        (["kill", "kill", "die"], 137, "no", "", None),  # reloaded, then `podman kill`
+        (["kill", "die"], 3, "no", "refused", None),  # the events cannot be read
+    ],
+    ids=["hup-crash", "hup-crash-always", "hup-kill", "no-events"],
+)
+async def test_podman_after_a_reload_signal(
+    tmp_path: Path,
+    folder: Path,
+    logged: list[str],
+    code: int,
+    policy: str,
+    answer: str,
+    said: str | None,
+) -> None:
+    """Podman keeps `StoppedByUser` after any `podman kill`, also a HUP to reload."""
+    fake = podman(folder, web=Box())
+    fake.events = answer
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        events = [(0.0, action, "") for action in logged]
+        await ended(watch, fake, Box("exited", code, policy, by_user=True, events=events))
+        assert watch.open() == ({"container:web": said} if said else {})
+
+
+async def test_one_that_is_started_from_outside_and_dies_each_time(
+    tmp_path: Path, folder: Path
+) -> None:
+    """Every check finds a new end: the wait for the engine's restart is allowed once."""
+    fake = docker(folder, web=Box(policy="unless-stopped"))
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        for end in (2, 3):
+            fake.boxes["web"] = Box("exited", 3, "unless-stopped", end=end)
+            await watch.check()
+        assert watch.open() == {"container:web": "container exited with code 3"}
+
+
+@pytest.mark.parametrize("skew", [-3600, 3600])
+async def test_the_events_of_an_engine_whose_clock_is_off(skew: int) -> None:
+    asked: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200)
+
+    client = containers.ContainerClient("http://docker.test")
+    client._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url="http://docker.test"
+    )
+    client._skew = skew
+    before = time.time()
+    await client.events("a" * 64)
+    # Its `Date` header has whole seconds, rounded down: one more, or the newest are cut off.
+    assert float(asked[0].url.params["until"]) >= before + skew + 0.999
+    await client.aclose()
+
+
+async def test_events_that_never_answer_hold_up_one_question_per_check(
+    tmp_path: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(containers, "EVENTS_TIMEOUT_S", 1.0)
+    fake = docker(folder, **{f"c{i:02}": Box() for i in range(30)}, web=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.events = "endless"
+        fake.boxes = {n: Box("exited", 137) for n in fake.boxes} | {"web": Box("exited", 3)}
+        for check in (1, 2, 3):
+            assert watch.open() == {}
+            await watch.check()
+            assert len(fake.questions) == check  # not one for each container
+        assert watch.open() == {"container:web": "container exited with code 3"}

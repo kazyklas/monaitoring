@@ -106,6 +106,7 @@
           <li><a href="#raid">RAID and file systems</a></li>
           <li><a href="#crashes">Crashes</a></li>
           <li><a href="#engines">Docker and Podman</a></li>
+          <li><a href="#stopped-containers">Stopping a container</a></li>
           <li><a href="#images">Container images</a></li>
           <li><a href="#jobs">Jobs and backups</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
@@ -461,7 +462,7 @@ services.monaitoring = {
           </p>
           <p>
             The steps work with Docker and with Podman. You edit no file to get a monitor that sees failed
-            services, the log and stopped containers. Images exist for <code>amd64</code> and <code>arm64</code> (for
+            services, the log and crashed containers. Images exist for <code>amd64</code> and <code>arm64</code> (for
             example a Raspberry Pi with a 64-bit system). The image is published from the first tagged release.
             Until then, build it in the folder of the checkout, after step 2:
             <code>sudo docker build -t ghcr.io/kazyklas/monaitoring:latest -f ../../Containerfile ../..</code>
@@ -577,7 +578,7 @@ sudo docker compose restart monaitoring</pre>
             <li>The line <code>/sys/fs/cgroup:/sys/fs/cgroup:ro</code> mounts the control groups of the computer read-only. With it monaitoring can tell which service or container uses the memory and the processor, and which service listens on which port. Without it everything else works.</li>
             <li>Two protections of the system are switched off for it, because it could not do its work with them: <code>label=disable</code> (SELinux on Fedora and RHEL; also for the socket proxy) and <code>apparmor=unconfined</code> (AppArmor on Ubuntu and Debian, which forbids D-Bus in Docker containers). Nothing on the host is relabelled.</li>
             <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>. With no <code>config.yaml</code> in it, monaitoring runs with its defaults (it sends nothing) and the overview page says so. A file with a mistake is an error. If Docker made the folder, it belongs to root: use <code>sudo</code> to put the file there. After a change run <code>sudo docker compose restart monaitoring</code>.</li>
-            <li>The container socket is <b>never</b> mounted into monaitoring: a small proxy stands in front of it. It opens no port and has no network. It answers on a socket file that only the two containers see, and lets through five reads: the container list, one container's details, its log, the image list, and the disk use of images, containers and volumes. Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>. monaitoring finds it without any setting.</li>
+            <li>The container socket is <b>never</b> mounted into monaitoring: a small proxy stands in front of it. It opens no port and has no network. It answers on a socket file that only the two containers see, and lets through only reads: the container list, one container's details, its log, the image list, the disk use of images, containers and volumes, and the two that say <a href="#stopped-containers">who stopped a container</a> (Podman's details of one container, and the events: only the starts, signals and ends of one container, up to now). Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>. monaitoring finds it without any setting.</li>
             <li><code>CONTAINER_SOCKET</code> in <code>.env</code> is the socket the proxy reads. The default is Docker's, <code>/var/run/docker.sock</code>. Podman run by root: <code>/run/podman/podman.sock</code>.</li>
           </ul>
           <h4 id="container-disks">Watch the disks of the computer</h4>
@@ -1429,7 +1430,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>systemd</code></td><td>a unit fails (hook or scan): a service, mount, automount, swap space, socket, path or timer (<a href="#mounts-timers">mounts, sockets and timers</a>). Or a service restarts 3 times in 10 min, or is not back 60 s after a crash (<a href="#self-restart">services that restart themselves</a>). Or a <a href="#timers">timer</a> does not start its job any more (minor). Or monaitoring cannot ask systemd for 5 minutes ("monaitoring cannot see systemd", major)</td><td>the unit is healthy; a timer works again; systemd answers again</td></tr>
               <tr><td><code>journal</code></td><td>a source logs 10 errors in 5 min (a message only if they are <a href="#log-errors">new</a>), or a line matches a pattern (a kill for lack of memory is left to <code>resources</code>, see there). A line may be up to 64 KiB long; a longer one is counted, but its text is not read. One read takes at most 16 MiB and 2,000 entries, the newest ones</td><td>fewer than 10 of its <a href="#log-errors">own lines</a> in 5 min, and no pattern, for 15 min, once the log has been read up to now</td></tr>
               <tr><td><code>journal</code> and <code>resources</code>: the system log</td><td>reading the log failed 3 times in a row (major, "monaitoring cannot read the system log")</td><td>3 good reads in a row</td></tr>
-              <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min; or a container that ran before the computer was started again does not run 5 minutes after the start (see <a href="#engines">Docker and Podman</a>)</td><td>it runs again, or is removed</td></tr>
+              <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min (not one that <a href="#stopped-containers">you stop yourself</a>); or a container that ran before the computer was started again does not run 5 minutes after the start (see <a href="#engines">Docker and Podman</a>)</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>containers</code>: the engine</td><td>Docker or Podman answered before and now fails 3 checks in a row (critical, source <code>container-engine</code>, one incident for each engine)</td><td>it answers again</td></tr>
               <tr><td><code>resources</code></td><td>a <a href="#disks">disk</a> is full or was switched to read-only, or does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), or a disk that should be there is <a href="#disk-missing">not mounted</a> 3 checks in a row, memory over 95 %, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again, can be written again, is mounted again, or is not watched or expected any more (OOM: after 30 min)</td></tr>
               <tr><td><code>gpu</code></td><td>a <a href="#graphics-card">graphics card</a> is over 85 °C or its own lower limit, slows itself down for 5 minutes, or its fan stands still over 80 °C; with <code>gpu_memory_percent</code>, its memory is nearly full; an NVIDIA card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error</td><td>a reading says that it is over; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
@@ -1801,6 +1802,27 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>A container that was already stopped when monaitoring first saw it is not reported: only one it saw running. monaitoring only sends GET requests, and a read-only socket proxy is the safe way to give it access.</li>
             <li><b>After an update</b> you may see more containers than before. A container that was already stopped stays quiet. One that is unhealthy, or restarts over and over, is reported.</li>
           </ul>
+          <h3 id="stopped-containers">A container that you stop yourself</h3>
+          <p>When you, or a tool such as Compose, Portainer or Watchtower, stop a container through Docker or Podman, you get no message, whatever exit code it ends with. A container that crashed is still reported. For each stopped container monaitoring saw running, it asks the engine once who ended it:</p>
+          <ul>
+            <li><b>Podman 4.7 or newer</b> says whether it was stopped or killed through Podman. It says so also after <code>podman kill --signal=HUP</code> (to reload), so monaitoring then reads Podman's events too: without a signal since the last start it was a stop. With one, the exit code decides: 0, 130, 137 and 143 are a stop, any other code is a crash.</li>
+            <li><b>Docker</b> keeps a list of events. <code>docker stop</code> and <code>docker kill</code> are in it, a crash is not. It keeps only the last 256 events of all containers, and none after Docker was restarted.</li>
+            <li><b>A signal that did not end it</b>, such as <code>docker kill --signal=HUP</code> to reload, is not a stop.</li>
+          </ul>
+          <p>Sometimes nobody can say: an older Podman, a socket proxy that refuses the question, or events that are gone. Then:</p>
+          <ul>
+            <li>With the restart policy <code>always</code> or <code>unless-stopped</code>, a container that is still stopped at the next check was stopped on purpose.</li>
+            <li>Exit code 137 (killed) alone is not reported. A kill for lack of memory is still reported, by the engine or by the memory check.</li>
+            <li>Any other error code is reported as a crash.</li>
+          </ul>
+          <p>Good to know:</p>
+          <ul>
+            <li>A crashed container with <code>always</code> or <code>unless-stopped</code> is started again by the engine. So it is reported only if it is still stopped at the next check. A crash loop is reported by its restarts. This wait happens once: something else that keeps starting a container that dies at once is reported at the second check.</li>
+            <li>If the engine does not answer the question, monaitoring asks again at the next check. After 3 checks without an answer it treats it as "nobody can say". While the engine stays silent, only one container per check asks.</li>
+            <li>If the engine confirms that you stopped a container, its open incident (crash loop, unhealthy) closes without "Recovered", and its history says "stopped on purpose". When you start it again and it fails, that is a new problem. Without that confirmation the rules above apply.</li>
+            <li>An incident that already says that the container exited stays open until the container runs again or is removed, or you press <b>Resolve</b>. Only a clear answer that it was stopped on purpose closes it.</li>
+          </ul>
+
           <h2 id="images">Container images</h2>
 <div class="code"><pre data-lang="yaml">images:
   enabled: true          # off by default
@@ -1832,7 +1854,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             the overview, through <code>GET /api/images</code> (<code>newer</code> and <code>newer_major</code> per image) and as the
             metrics <code>monaitoring_images</code>, <code>monaitoring_images_newer_version</code> and
             <code>monaitoring_containers_recreate_needed</code>. A socket proxy must allow the image list
-            (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>; the compose file's proxy allows it). The disk use of Docker and Podman in <code>disk_usage</code> needs <code>GET /system/df</code> too; a proxy that refuses it only leaves that line out. Private registries show as <code>unknown</code> for now.
+            (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>, and <code>EVENTS=1</code>, which is on by default, for <a href="#stopped-containers">stopped containers</a>; the compose file's proxy allows all of it). The disk use of Docker and Podman in <code>disk_usage</code> needs <code>GET /system/df</code> too; a proxy that refuses it only leaves that line out. Private registries show as <code>unknown</code> for now.
           </p>
 
           <h2 id="jobs">Jobs and backups</h2>
@@ -3347,6 +3369,12 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>Podman</b>: a restart policy alone does not start a container after a boot. Also enable the service that does: <code>sudo systemctl enable podman-restart.service</code>, or <code>systemctl --user enable podman-restart.service</code> and <code>loginctl enable-linger</code> for your own containers (<a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html#restart-policy">Podman's manual</a>). It starts containers with <code>--restart=always</code>; newer versions of Podman also those with <code>unless-stopped</code> that you did not stop. It does not start <code>on-failure</code> ones. So set <code>--restart=always</code>, or use a <a href="https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html">Quadlet unit</a>.</li>
           </ul>
           <p>You stopped it on purpose? Press <b>Resolve</b>, or remove the container.</p>
+          <h4 id="stopped-got-message">I stopped a container and got a message</h4>
+          <p>monaitoring could not ask who stopped it, and the container ended with an error code other than 137. See <a href="#stopped-containers">A container that you stop yourself</a>. Check these, then press <b>Resolve</b> on the incident:</p>
+          <ul>
+            <li>The log says "does not say who stopped a container": your socket proxy refuses the question. The compose file's proxy needs the current <code>socket-proxy.cfg</code>, then <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>). <code>docker-socket-proxy</code> needs <code>EVENTS=1</code> for Docker; it does not let Podman's own details through.</li>
+            <li>Podman older than 4.7 cannot say (Debian 12 has 4.3). Set <code>--restart=always</code> or <code>unless-stopped</code>: a container that stays stopped is then taken as stopped by you.</li>
+          </ul>
           <h4 id="doctor">Start here: <code>monaitoring doctor</code></h4>
           <p>It looks at your installation and says in plain words what is wrong and what to do.</p>
           <div class="table-wrap"><table>

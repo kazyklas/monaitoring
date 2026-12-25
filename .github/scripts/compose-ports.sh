@@ -42,6 +42,14 @@ docker pull -q "$curl_image"
 expect 200 9130 9130 GET '/containers/json?all=true'
 expect 200 9130 9130 GET /images/json
 expect 200 9130 9130 GET /system/df
+# The one question about events that passes: the starts, signals and ends of one container.
+filters="%7B%22container%22%3A%5B%22$(printf 'a%.0s' {1..64})%22%5D%2C%22event%22%3A%5B%22start%22%2C%22kill%22%2C%22die%22%2C%22stop%22%5D%7D"
+expect 200 9130 9130 GET "/events?since=1&until=2&filters=$filters"
+expect 403 9130 9130 GET '/events?since=1&until=2'
+expect 403 9130 9130 GET "/events?since=1&until=9999999999&filters=$filters"
+# Docker does not have Podman's API: the proxy lets it through, the engine answers 404.
+expect 404 9130 9130 GET /v4.0.0/libpod/containers/x/json
+expect 403 9130 9130 GET /v4.0.0/libpod/containers/x/export
 expect 403 9130 9130 GET /containers/x/export
 expect 403 9130 9130 GET '/containers/x/archive?path=/etc'
 expect 403 9130 9130 POST /containers/x/stop

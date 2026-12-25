@@ -1180,11 +1180,12 @@ class Monitor:
         incidents = {incident_id for incident_id, _key, _subject in reported.values()}
         await self._emit(signals, functools.partial(self._title_checks, incidents))
 
-    def _close_containers(self, names: set[str]) -> None:
-        """The containers of an engine that was removed: resolving it ends them too."""
+    def _close_containers(self, names: set[str], note: str) -> None:
+        """Containers that are not waited for any more: stopped on purpose, or of an engine
+        that was removed."""
         for incident_id, key, subject in self.store.active_failing_keys("container:"):
             if subject in names:
-                self._close_quietly(incident_id, key, subject, "its engine was removed")
+                self._close_quietly(incident_id, key, subject, note)
 
     def _close_quietly(self, incident_id: int, key: str, subject: str, note: str) -> None:
         """For something that is not watched any more. Nobody hears "Recovered"."""

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the documented container install (website/docs/index.html, the <pre id="container-...">
-# blocks) as they are, then checks what a user expects from it: a failed unit, a stopped
-# container and a line in the log each open an incident. After that the mistakes that used to
+# blocks) as they are, then checks what a user expects from it: a failed unit, a crashed
+# container and a line in the log each open an incident, a container stopped by hand does not. After that the mistakes that used to
 # end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID, a user that
 # the host does not know. Then backup, restore, update and remove of the guides (#114). Only
 # the address of the repository is replaced by this checkout, and `compose pull` in the update
@@ -75,7 +75,7 @@ failed() {
 }
 cleanup() {
   [ -d "$dir" ] && compose down -v >/dev/null 2>&1
-  sudo "$engine" rm -f "$victim" "$victim-port" >/dev/null 2>&1
+  sudo "$engine" rm -f "$victim" "$victim-stop" "$victim-port" >/dev/null 2>&1
   sudo rm -f "/etc/systemd/system/$unit"
   sudo systemctl daemon-reload
   sudo systemctl reset-failed "$unit" 2>/dev/null
@@ -182,9 +182,12 @@ metrics: {enabled: true}
 EOF_CONFIG
 start
 
-# A stopped container is reported only when monaitoring has seen it running.
+# A container that ends is reported only when monaitoring has seen it running.
 step="a container that runs"
-sudo "$engine" run -d --name "$victim" --entrypoint sleep "$image" 3600 >/dev/null
+sudo "$engine" run -d --name "$victim" --entrypoint sh "$image" \
+  -c 'until [ -e /tmp/fail ]; do sleep 1; done; exit 3' >/dev/null
+# As PID 1 it ignores TERM, so `stop` ends it with 137.
+sudo "$engine" run -d --name "$victim-stop" --entrypoint sleep "$image" 3600 >/dev/null
 token=$(sudo "$engine" exec monaitoring cat /data/admin-token)
 owner_says() {
   local answer
@@ -195,8 +198,13 @@ wait_for "the engine is used" owner_says /api/settings 'at /run/proxy/api.sock"'
 if says /api/settings /run/proxy; then die "the settings name a path without a login"; fi
 seen=$(checks)
 wait_for "two more checks of the containers" checks_done $((seen + 1))
-sudo "$engine" stop -t 1 "$victim" >/dev/null
-wait_for "an incident for the stopped container" says /api/incidents "$victim"
+sudo "$engine" stop -t 1 "$victim-stop" >/dev/null
+sudo "$engine" exec "$victim" touch /tmp/fail
+wait_for "an incident for the crashed container" says /api/incidents "$victim: container exited"
+seen=$(checks)
+wait_for "two more checks of the containers" checks_done $((seen + 1))
+step="no incident for the stopped container"
+if says /api/incidents "$victim-stop"; then die "a container stopped by hand is reported"; fi
 
 step="doctor in the container"
 output=$(sudo "$engine" exec monaitoring monaitoring doctor) || die "doctor failed: $output"

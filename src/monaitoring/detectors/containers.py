@@ -1,8 +1,14 @@
 """Containers (Podman and Docker): crashed, unhealthy, or restarting over and over.
 
 A container that is merely stopped is not a problem: only one that was seen running and
-then exited with an error (or was OOM-killed) counts as failed. That keeps containers
-somebody stopped on purpose, or one-shot jobs that ended cleanly, out of the alerts.
+then exited with an error (or was OOM-killed) counts as failed. That keeps one-shot jobs
+that ended cleanly out of the alerts.
+
+A stop through the engine is not a problem either, whatever the exit code. The engine is
+asked who ended a container (`who_ended`), once per end. One that was stopped on purpose is
+forgotten at once, and its open incident closes without "Recovered". Where nobody can say,
+the restart policy decides (`always` and `unless-stopped` start a crashed one again), and a
+killed one (137) is left alone.
 
 Every engine of the list is watched by itself (`_EngineWatch`). An engine is watched too:
 once it has answered, `ENGINE_FAILURES` failed checks in a row are one incident. While it is
@@ -30,6 +36,7 @@ import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -37,16 +44,34 @@ import httpx
 
 from .. import settle
 from ..config import ContainersDetector as ContainerSettings
-from ..containers import ContainerClient, ContainerInfo, Engines, Listing, as_dict
+from ..containers import (
+    PURPOSE,
+    SELF,
+    UNKNOWN,
+    ContainerClient,
+    ContainerInfo,
+    Engines,
+    Listing,
+    as_dict,
+    ended_without_asking,
+    who_ended,
+)
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow
 from ..store import Store, is_storage_error
 
 log = logging.getLogger(__name__)
 
 SOURCE = "container"
-CLEAN_EXIT = {0, 143}  # exited normally, or stopped with SIGTERM (`docker stop`)
+CLEAN_EXIT = {0, 130, 143}  # exited normally, or ended by Ctrl+C or SIGTERM
 # After a boot these exit codes say nothing: a shutdown ends containers with them.
-SHUTDOWN_EXIT = {0, 137, 143}
+SHUTDOWN_EXIT = {0, 130, 137, 143}
+# These policies start a crashed container again: one that stays stopped was stopped by
+# somebody, or cannot be started.
+RESTARTING_POLICIES = ("always", "unless-stopped")
+ASK_TRIES = 3  # checks in which the engine did not answer before it counts as unknown
+STOPPED_NOTE = "stopped on purpose"
+# How the messages about an end begin: an incident that says so has been judged already.
+END_MESSAGES = ("container exited", "container was killed", "container could not be started")
 STOPPED_STATES = {"exited", "dead"}
 RUNNING_STATES = {"running", "paused"}
 ENGINE_SOURCE = "container-engine"
@@ -112,6 +137,20 @@ def _names(value: object) -> list[str]:
     return [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
 
 
+@dataclass
+class _End:
+    """What is known about one end of a stopped container."""
+
+    id: str
+    finished: str = ""  # `FinishedAt`: tells one end from the next
+    answer: str = ""  # who ended it; "" while that is not known
+    since: int = 0  # the check that got the answer
+    tries: int = 0
+    oom: bool = False
+    error: str = ""  # why it could not be started
+    policy: str = ""
+
+
 class _EngineWatch:
     """What is known about one engine and its containers, by the names that are shown."""
 
@@ -143,6 +182,13 @@ class _EngineWatch:
         self.asked: dict[str, int] = {}  # name: the check that last asked for its details
         self.details: dict[str, dict[str, Any] | None] = {}  # None: it has none to give
         self.tried: set[str] = set()  # names whose details were asked for in this check
+        self.ends: dict[str, _End] = {}  # of the stopped containers that were asked about
+        # The question who ended a container: the first of a check goes alone, so that an
+        # engine that never answers costs one time limit, not one per container.
+        self.first_question = asyncio.Lock()
+        self.answering = False  # it answered the question in this check
+        self.hung = False  # it did not, in this check
+        self.hung_checks = 0  # checks in a row in which it did not
 
     @property
     def names(self) -> set[str]:
@@ -350,8 +396,16 @@ class _EngineWatch:
         )
         uptime = _uptime()
         booted = uptime is None or uptime >= BOOT_WAIT_S
+        stopped = {c.name for c in containers if c.state in STOPPED_STATES}
+        for c in containers:
+            if c.name not in stopped:  # it runs again: its next end is another one
+                self.ends.pop(c.name, None)
+                parent.engines.drop_end(c.id)
+        for gone in set(self.ends) - stopped:
+            del self.ends[gone]
         await self._ask(containers, failing_keys, booted and not settling)
         unknown: set[str] = set()  # not asked in this check: nothing changes for them
+        on_purpose: set[str] = set()
         problem: str | None
         details: dict[str, object]
         for c in containers:
@@ -379,7 +433,20 @@ class _EngineWatch:
                     if c.state == "running" or c.name in self.running:
                         running_now.add(c.name)
                     continue
-                problem, severity, details = self._problem(c, now, window, failing_keys)
+                outcome = ""
+                if c.name in self.ends and self._concerns(c.name, failing_keys):
+                    outcome = self._outcome(c, failing_keys)
+                if outcome == "purpose":
+                    on_purpose.add(c.name)
+                    continue
+                if outcome == "silent":
+                    continue
+                if outcome == "wait":
+                    unknown.add(c.name)
+                    if c.name in self.running:
+                        running_now.add(c.name)
+                    continue
+                problem, severity, details = self._problem(c, now, window, outcome == "bad")
             if c.state == "running":
                 running_now.add(c.name)
             if problem:
@@ -408,6 +475,7 @@ class _EngineWatch:
                     )
                 )
         self.running = running_now
+        self._stopped_on_purpose(on_purpose, failing_keys)
         up = {c.name for c in containers if c.state in RUNNING_STATES}
         self._remember(up, unknown, settling)
         for gone in set(self.restarts) - seen:
@@ -433,6 +501,20 @@ class _EngineWatch:
             )
         return signals
 
+    def _stopped_on_purpose(self, names: set[str], failing: set[str]) -> None:
+        """Forgotten at once, so that a `docker stop` before a reboot is no container that did
+        not come back. An open incident ends without "Recovered"."""
+        for name in names:
+            self.remembered.discard(name)
+            self.misses.pop(name, None)
+            self.restarts.pop(name, None)  # a later crash loop is counted from the start
+        if closing := {n for n in names if f"{SOURCE}:{n}" in failing}:
+            self.parent.close(closing, STOPPED_NOTE)
+
+    def _concerns(self, name: str, failing: set[str]) -> bool:
+        """Whether the end of this stopped container matters: it ran, or has an incident."""
+        return name in self.running or name in self.remembered or f"{SOURCE}:{name}" in failing
+
     def _remember(self, up: set[str], unknown: set[str], settling: bool) -> None:
         for name in up:
             self.misses.pop(name, None)
@@ -449,7 +531,7 @@ class _EngineWatch:
             if c.state != "restarting":
                 return report and why == "boot" and c.name not in self.why
         if c.state in STOPPED_STATES:
-            return c.name in self.running or f"{SOURCE}:{c.name}" in failing
+            return self._concerns(c.name, failing)
         return c.state in ("running", "restarting") and not c.unhealthy
 
     async def _ask(self, found: list[ContainerInfo], failing: set[str], report: bool) -> None:
@@ -457,6 +539,7 @@ class _EngineWatch:
         first those that fail or have stopped, then the others in turn."""
         self.checks += 1
         self.details, self.tried = {}, set()
+        self.answering = self.hung = False
         due = [c for c in found if self._needs_details(c, failing, report)]
         due.sort(
             key=lambda c: (
@@ -470,6 +553,10 @@ class _EngineWatch:
         async def worker() -> None:
             for c in queue:  # shared: each container is taken by one worker
                 await self._inspect(c.name)
+                if c.name in self.lost:  # its own rules: it should run
+                    pass
+                elif c.state in STOPPED_STATES and self._concerns(c.name, failing):
+                    await self._who_ended(c)
                 if time.monotonic() >= deadline:
                     break
 
@@ -489,12 +576,113 @@ class _EngineWatch:
         except (httpx.HTTPError, ValueError):
             self.details[name] = None
 
+    async def _who_ended(self, c: ContainerInfo) -> None:
+        """Ask who ended a container, once per end. A question that was not answered is
+        asked again at the next check, `ASK_TRIES` times."""
+        if self.client is None:
+            return
+        end = self.ends.get(c.name)
+        if end is None:
+            end = self.ends[c.name] = _End(c.id)
+        answered = c.name in self.details
+        info = self.details.get(c.name) or {}
+        state = as_dict(info.get("State"))
+        finished = str(state.get("FinishedAt") or "")
+        if end.id != c.id or (end.answer and info and finished != end.finished):
+            # It ran in between, unseen. The wait is for the engine's own restart, so it
+            # is allowed once: one that waited already does not wait again.
+            end = self.ends[c.name] = _End(c.id, since=end.since)
+        if end.answer:
+            return
+        if info:
+            end.finished = finished
+            end.oom = bool(state.get("OOMKilled"))
+            end.error = self._error(state)
+            policy = as_dict(as_dict(info.get("HostConfig")).get("RestartPolicy")).get("Name")
+            end.policy = str(policy or "")
+        answer: str | None = None
+        if answered:
+            # `UNKNOWN` also for details that the engine will not give.
+            answer = ended_without_asking(self.client, info) if info else UNKNOWN
+            if answer is None:
+                answer = await self._ask_engine(self.client, c, info)
+        if answer is None:
+            end.tries += 1
+            # An engine that stayed silent for this long is not waited for, one by one.
+            if end.tries < ASK_TRIES and self.hung_checks < ASK_TRIES:
+                return
+            answer = UNKNOWN
+        end.answer, end.since = answer, end.since or self.checks
+        if answer != UNKNOWN:
+            self.parent.engines.keep_end(c.id, end.finished, answer)
+
+    async def _ask_engine(
+        self, client: ContainerClient, c: ContainerInfo, info: dict[str, Any]
+    ) -> str | None:
+        """None: not answered. After one time limit no other container asks in this check."""
+        if not self.answering:
+            async with self.first_question:
+                if not (self.answering or self.hung):
+                    return await self._question(client, c, info)
+        return None if self.hung else await self._question(client, c, info)
+
+    async def _question(
+        self, client: ContainerClient, c: ContainerInfo, info: dict[str, Any]
+    ) -> str | None:
+        try:
+            answer = await who_ended(client, c.id, info)
+        except (TimeoutError, httpx.TransportError):
+            if not self.hung:
+                self.hung = True
+                self.hung_checks += 1
+            return None
+        except httpx.HTTPError:  # an error of the engine, about this one
+            answer = None
+        self.answering, self.hung_checks = True, 0
+        return answer
+
+    def _is_failing(self, name: str) -> bool:
+        key = f"{SOURCE}:{name}"
+        return any(k == key for _i, k, _s in self.parent.store.active_failing_keys(key))
+
+    def _outcome(self, c: ContainerInfo, failing: set[str]) -> str:
+        """What a stopped container that was asked about means: "purpose", "silent" (say
+        nothing), "wait" (say nothing yet), "bad" or "fine"."""
+        end = self.ends[c.name]
+        key = f"{SOURCE}:{c.name}"
+        bad = bool(end.oom or end.error) or (
+            c.exit_code is not None and c.exit_code not in CLEAN_EXIT
+        )
+        # An incident that already says how it ended: only a stop that is proven ends it.
+        told = (
+            bad
+            and key in failing
+            and any(
+                self.parent.store.last_message(i, k).startswith(END_MESSAGES)
+                for i, k, _s in self.parent.store.active_failing_keys(key)
+                if k == key
+            )
+        )
+        answer = SELF if told and end.answer == UNKNOWN else end.answer
+        if answer == PURPOSE:
+            return "purpose"
+        if not told and end.policy in RESTARTING_POLICIES:
+            if end.since >= self.checks:
+                return "wait"  # the engine may be about to start it again
+            if answer == UNKNOWN:
+                return "purpose"  # it stayed stopped, so somebody stopped it
+        if answer == UNKNOWN and c.exit_code == 137 and not end.oom:
+            return "silent"  # killed, by whom nobody can say; no memory is checked apart
+        return "bad" if bad else "fine"
+
     def _known_enough(self, c: ContainerInfo, failing: set[str]) -> bool:
         """Whether this check can say something about the container."""
-        if not self._needs_details(c, failing, False) or c.name in self.details:
+        if not self._needs_details(c, failing, False):
             return True
-        # A stopped one that was asked and gave no answer is judged by its exit code.
-        return c.state in STOPPED_STATES and c.name in self.tried
+        if c.state in STOPPED_STATES:
+            end = self.ends.get(c.name)
+            return end is not None and bool(end.answer)
+        return c.name in self.details
 
     def _not_back(self, c: ContainerInfo) -> str:
         """The message for a container that did not come back after a boot, with the reason
@@ -506,10 +694,15 @@ class _EngineWatch:
             why = self.why[c.name] = self._reason(c, info)
         return f"{BOOT_MESSAGE}: {why}" if why else BOOT_MESSAGE
 
+    def _error(self, state: dict[str, Any]) -> str:
+        """Why the engine could not start it, as it may be shown."""
+        error = str(state.get("Error") or "").strip()
+        return one_line(self.parent.redact(error), WHY_CHARS) if error else ""
+
     def _reason(self, c: ContainerInfo, info: dict[str, Any]) -> str:
         state = as_dict(info.get("State"))
-        if error := str(state.get("Error") or "").strip():
-            return one_line(self.parent.redact(error), WHY_CHARS)
+        if error := self._error(state):
+            return error
         if state.get("OOMKilled"):
             return "it was killed (out of memory)"
         if c.exit_code is not None and c.exit_code not in SHUTDOWN_EXIT:
@@ -537,21 +730,22 @@ class _EngineWatch:
         return ""
 
     def _problem(
-        self, c: ContainerInfo, now: datetime, window: timedelta, failing: set[str]
+        self, c: ContainerInfo, now: datetime, window: timedelta, ended_badly: bool
     ) -> tuple[str | None, Severity, dict[str, object]]:
         cfg = self.parent.cfg
-        key = f"{SOURCE}:{c.name}"
         if c.state in STOPPED_STATES:
-            was_running = c.name in self.running
-            oom = False
-            if was_running or key in failing:
-                info = self.details.get(c.name)
-                oom = bool(as_dict((info or {}).get("State")).get("OOMKilled"))
-            bad = oom or (c.exit_code is not None and c.exit_code not in CLEAN_EXIT)
-            if bad and (was_running or key in failing):
-                why = "was killed (out of memory)" if oom else f"exited with code {c.exit_code}"
-                return f"container {why}", Severity.MAJOR, {"exit_code": c.exit_code}
-            return None, Severity.MAJOR, {}
+            end = self.ends.get(c.name)
+            if end is None or not ended_badly:
+                return None, Severity.MAJOR, {}
+            if not (c.name in self.running or self._is_failing(c.name)):
+                return None, Severity.MAJOR, {}
+            if end.oom:
+                problem = "container was killed (out of memory)"
+            elif end.error:
+                problem = f"container could not be started: {end.error}"
+            else:
+                problem = f"container exited with code {c.exit_code}"
+            return problem, Severity.MAJOR, {"exit_code": c.exit_code}
         if c.unhealthy:
             return "container is unhealthy", Severity.MAJOR, {}
         if c.state in ("running", "restarting"):
@@ -586,7 +780,7 @@ class ContainerDetector:
         store: Store,
         listed: Callable[[list[ContainerInfo]], None] | None = None,
         redact: Callable[[str], str] = lambda text: text,
-        close: Callable[[set[str]], None] = lambda names: None,
+        close: Callable[[set[str], str], None] = lambda names, note: None,
     ) -> None:
         self.close = close  # ends the incidents of these containers without "Recovered"
         self.listed = listed  # gets the whole list after every good answer (topology.py)
@@ -630,7 +824,8 @@ class ContainerDetector:
     def forget(self, key: str) -> None:
         """An engine that was removed and resolved: it and its containers are not watched."""
         if (watch := self._watches.pop(key, None)) is not None:
-            self.close(watch.failing | watch.names | set(watch.lost))
+            names = watch.failing | watch.names | set(watch.lost)
+            self.close(names, "its engine was removed")
         self.engines.forget(key)
 
     def _gone_for_good(self, watch: _EngineWatch) -> bool:

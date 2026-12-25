@@ -3,7 +3,7 @@
 monaitoring only ever sends GET requests. Mount the socket read-only, or better, put a
 read-only socket proxy in front and point `detectors.containers.sockets` at it: a writable
 Docker socket is root on the host. The compose file's proxy (packaging/container/
-socket-proxy.cfg) answers on a socket file and lets through only the five GETs used here.
+socket-proxy.cfg) answers on a socket file and lets through only the GETs used here.
 A proxy on a TCP port must not be reachable from the network; `check_container_api` checks.
 
 One `ContainerClient` talks to one entry of the list. `Engines` holds them all, asks them at
@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
 import os
 import re
+import signal
 import socket
 import stat
 import struct
@@ -25,6 +27,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -59,6 +62,25 @@ PATIENCE_S = 2.0
 MOUNTS_S = 4.0
 # Names with the engine in them ("web (podman)") are remembered, but not for ever.
 MAX_CLAIMS = 2000
+
+# Who ended a stopped container.
+PURPOSE = "purpose"  # somebody stopped it through the engine
+SELF = "self"  # it ended by itself
+UNKNOWN = "unknown"
+ENDED_SAID = {PURPOSE: "stopped on purpose through the engine", SELF: "by itself"}
+# For the events of one container, or Podman's own details of it.
+EVENTS_TIMEOUT_S = 2.0
+EVENTS_BYTES = 1_000_000
+EVENTS_LINES = 2000  # Docker keeps 256; parsing is done on the event loop
+# Podman says `StoppedByUser` from this version on.
+PODMAN_SAYS_FROM = (4, 7)
+# Docker's time to end a container before it kills it, and what `die` may come after that.
+STOP_TIMEOUT_S = 10
+KILL_SLACK_S = 5
+DEADLY = {signal.SIGKILL, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT}
+# Podman names no signal: after a `kill`, only these exit codes are those of a stop.
+STOPPED_EXIT = {0, 130, 137, 143}
+MAX_ENDS = 1000
 
 
 @dataclass(frozen=True)
@@ -308,6 +330,9 @@ class ContainerClient:
         self.denied = False  # the socket is there, and this user may not use it
         self.problem: str | None = None  # why the last read of the container list failed
         self.engine = "Container engine"  # "Docker" or "Podman", once it has said so
+        self.version: tuple[int, ...] = ()  # of Podman, as far as it has said so
+        self._skew = 0.0  # seconds that the engine's clock is ahead of ours
+        self._refused = False  # the question who ended a container was refused, and logged
         self._http: httpx.AsyncClient | None = None
         self._looked_at: float | None = None
         self._closed = False
@@ -441,6 +466,11 @@ class ContainerClient:
             self.engine = "Docker"
         elif server.startswith("Libpod/"):
             self.engine = "Podman"
+            said = re.match(r"Libpod/(\d{1,6})\.(\d{1,6})", server)
+            self.version = (int(said[1]), int(said[2])) if said else ()
+        with suppress(ValueError, TypeError):  # no `Date`, or one we cannot read
+            skew = parsedate_to_datetime(resp.headers.get("date", "")).timestamp() - time.time()
+            self._skew = skew if abs(skew) > 2 else 0.0  # it has whole seconds only
         return data
 
     async def mount_sources(self) -> list[tuple[str, list[str]]]:
@@ -535,6 +565,53 @@ class ContainerClient:
         data = (await self._get(f"/containers/{quote(name, safe='')}/json")).json()
         return data if isinstance(data, dict) else {}
 
+    async def stopped_by_user(self, container_id: str) -> bool:
+        """Podman's own details: whether it was stopped or killed through Podman. The field
+        is left out when it is false."""
+        if not valid_name(container_id):
+            raise ValueError("invalid container name")
+        path = f"/v4.0.0/libpod/containers/{quote(container_id, safe='')}/json"
+        state = as_dict(as_dict((await self._get(path)).json()).get("State"))
+        if not state:
+            raise ValueError("the container details have no State")
+        return state.get("StoppedByUser") is True
+
+    async def events(self, container_id: str, since: int = 1) -> list[dict[str, Any]]:
+        """What the engine still has of the starts, signals, ends and stops of one container.
+        Docker keeps the last 256 events of all containers."""
+        filters = {"container": [container_id], "event": ["start", "kill", "die", "stop"]}
+        # With `until` in the past the answer ends at once; without it, never. An engine
+        # whose clock is off says the time in whole seconds only: add the one that is lost.
+        until = time.time() + self._skew + (1 if self._skew else 0)
+        # The compose file's proxy lets through only this shape (socket-proxy.cfg).
+        params = {
+            "since": str(since),
+            "until": f"{until:.3f}",
+            "filters": json.dumps(filters, separators=(",", ":")),
+        }
+        body = bytearray()
+        async with self._client.stream("GET", "/events", params=params) as resp:
+            resp.raise_for_status()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > EVENTS_BYTES or body.count(b"\n") > EVENTS_LINES:
+                    raise ValueError("too many events")
+        found = [json.loads(line) for line in body.splitlines() if line.strip()]
+        return [e for e in found if isinstance(e, dict)]
+
+    def refused(self, exc: Exception) -> None:
+        """One line when the engine or its proxy will not say who ended a container."""
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
+            return  # the container is gone
+        if not self._refused:
+            self._refused = True
+            log.warning(
+                "containers: %s does not say who stopped a container (%s); a socket proxy must "
+                "allow GET /events, or for Podman GET /v4.0.0/libpod/containers/<id>/json",
+                self.label,
+                self._why(exc),
+            )
+
     async def logs(self, name: str, tail: int = 100, since: datetime | None = None) -> list[str]:
         if not valid_name(name):
             raise ValueError("invalid container name")
@@ -564,6 +641,128 @@ class Listing:
     answered: bool = False  # one of its entries answered at least once
     missing: bool = False  # it has no socket any more
     waiting: bool = False  # no answer yet, and its time limit is not over
+
+
+def _number(name: object) -> int:
+    """A signal as Docker writes it: `15`, `SIGQUIT`, `QUIT` or `RTMIN+3`."""
+    text = str(name or "").upper().removeprefix("SIG")
+    if text.isascii() and text.isdigit() and len(text) < 4:
+        return int(text)
+    base, plus, offset = text.partition("+")
+    found = getattr(signal, f"SIG{base}", None)
+    if not isinstance(found, int):
+        return 0
+    return found + (int(offset) if plus and offset.isascii() and offset.isdigit() else 0)
+
+
+def _ns(event: dict[str, Any]) -> int:
+    try:
+        return int(event.get("timeNano") or int(event.get("time") or 0) * 1_000_000_000)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _from_events(events: list[dict[str, Any]], info: dict[str, Any], kind: str) -> str:
+    """What follows the last `start` of a container. `docker stop` logs `kill`, `die` and
+    `stop` (only `stop` while it is being restarted), `docker kill` logs `kill` and `die`, a
+    crash only `die`. A `kill` that did not end it (HUP to reload) says nothing."""
+    config = as_dict(info.get("Config"))
+    found = [(str(e.get("Action") or e.get("status") or ""), e) for e in sorted(events, key=_ns)]
+    starts = [i for i, (action, _e) in enumerate(found) if action == "start"]
+    after = found[starts[-1] + 1 :] if starts else found
+    if any(action == "stop" for action, _e in after):
+        return PURPOSE
+    ends = [e for action, e in after if action == "die"]
+    if not ends:
+        return UNKNOWN  # no longer kept, or the daemon was started again
+    try:
+        timeout = config.get("StopTimeout")
+        window = (STOP_TIMEOUT_S if timeout is None else max(0, int(timeout))) + KILL_SLACK_S
+    except (TypeError, ValueError, OverflowError):
+        window = STOP_TIMEOUT_S + KILL_SLACK_S
+    deadly = DEADLY | {_number(config.get("StopSignal"))}
+    for action, event in after:
+        sent = as_dict(as_dict(event.get("Actor")).get("Attributes")).get("signal")
+        if action == "kill" and _number(sent) in deadly - {0}:
+            # The `kill` of a `docker kill` can be logged a moment after its `die`.
+            if -1 <= (_ns(ends[-1]) - _ns(event)) / 1e9 <= window:
+                return PURPOSE
+    # Where the engine did not say what it is, a lone `die` proves nothing: Podman has one
+    # also for `podman stop`.
+    return SELF if kind == "Docker" else UNKNOWN
+
+
+def ended_without_asking(client: ContainerClient, info: dict[str, Any]) -> str | None:
+    """What `inspect` alone says about who ended a container; None: the engine knows more."""
+    state = as_dict(info.get("State"))
+    if state.get("OOMKilled") or str(state.get("Error") or "").strip():
+        return SELF  # the kernel ended it, or it could not be started
+    finished = str(state.get("FinishedAt") or "")
+    if not finished or finished.startswith("0001-"):
+        return UNKNOWN
+    if client.engine == "Podman" and client.version < PODMAN_SAYS_FROM:
+        return UNKNOWN  # its events say `die` whoever ended it
+    return None
+
+
+def _started(info: dict[str, Any]) -> float:
+    """When the run that ended began, in seconds; 0 when the engine does not say."""
+    try:
+        moment = datetime.fromisoformat(str(as_dict(info.get("State")).get("StartedAt")))
+        return max(0.0, moment.timestamp())
+    except (ValueError, OverflowError):
+        return 0.0
+
+
+async def _podman_flagged(client: ContainerClient, container_id: str, info: dict[str, Any]) -> str:
+    """Podman's `StoppedByUser` stays set after any `podman kill`, also one that only asks a
+    program to reload: without a `kill` in this run it was a stop, with one the exit code
+    says whether that ended it."""
+    started = _started(info)
+    try:
+        events = await client.events(container_id, since=max(1, int(started) - 1))
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code >= 500:
+            raise
+        client.refused(exc)
+        return PURPOSE
+    except (ValueError, RecursionError) as exc:
+        client.refused(ValueError(str(exc)))
+        return PURPOSE
+    found = [(str(e.get("Action") or e.get("status") or ""), e) for e in sorted(events, key=_ns)]
+    starts = [i for i, (action, _e) in enumerate(found) if action == "start"]
+    if starts:
+        run = found[starts[-1] + 1 :]
+    else:
+        run = [(action, e) for action, e in found if _ns(e) >= started * 1e9]
+    if not any(action == "kill" for action, _e in run):
+        return PURPOSE
+    code = as_dict(info.get("State")).get("ExitCode")
+    return PURPOSE if code in STOPPED_EXIT else SELF
+
+
+async def who_ended(client: ContainerClient, container_id: str, info: dict[str, Any]) -> str:
+    """Who ended a stopped container: `PURPOSE`, `SELF` or `UNKNOWN`. `info` is its
+    `inspect`. Raises `TimeoutError` or `httpx.HTTPError` when the engine did not answer and
+    may answer later."""
+    if (known := ended_without_asking(client, info)) is not None:
+        return known
+    try:
+        async with asyncio.timeout(EVENTS_TIMEOUT_S):
+            if client.engine == "Podman":
+                if not await client.stopped_by_user(container_id):
+                    return SELF
+                return await _podman_flagged(client, container_id, info)
+            if not valid_name(container_id):
+                return UNKNOWN
+            return _from_events(await client.events(container_id), info, client.engine)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code >= 500:
+            raise
+        client.refused(exc)
+    except (ValueError, RecursionError) as exc:  # not the answer of a container API
+        client.refused(ValueError(str(exc)))
+    return UNKNOWN
 
 
 async def _wait_patiently(tasks: list[asyncio.Task[Any]], patience: float) -> None:
@@ -598,6 +797,7 @@ class Engines:
         self._kinds: dict[str, str] = {}
         self._routes: dict[str, tuple[ContainerClient, str]] = {}  # id: (client, engine)
         self._answering: dict[str, ContainerClient] = {}
+        self._ends: dict[str, tuple[str, str]] = {}  # id: (FinishedAt, who ended it)
         if not self._found():
             log.info("containers: no usable engine socket yet; looking again while running")
 
@@ -930,6 +1130,34 @@ class Engines:
         client, real = await self._target(name)
         return await client.inspect(real)
 
+    def keep_end(self, container_id: str, finished: str, answer: str) -> None:
+        self._ends.pop(container_id, None)
+        self._ends[container_id] = (finished, answer)
+        while len(self._ends) > MAX_ENDS:
+            del self._ends[next(iter(self._ends))]
+
+    def drop_end(self, container_id: str) -> None:
+        self._ends.pop(container_id, None)
+
+    async def ended(self, name: str, info: dict[str, Any]) -> str:
+        """How a stopped container ended, in words for the evidence; "" when nobody knows.
+        The engine is asked only when the answer is not known yet."""
+        state = as_dict(info.get("State"))
+        if state.get("Status") not in ("exited", "dead"):
+            return ""
+        container_id, finished = str(info.get("Id") or ""), str(state.get("FinishedAt") or "")
+        known = self._ends.get(container_id)
+        if known and known[0] == finished:
+            return ENDED_SAID.get(known[1], "")
+        try:
+            client, _real = await self._target(name)
+            answer = await who_ended(client, container_id, info)
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            return ""
+        if answer != UNKNOWN:
+            self.keep_end(container_id, finished, answer)
+        return ENDED_SAID.get(answer, "")
+
     async def logs(self, name: str, tail: int = 100, since: datetime | None = None) -> list[str]:
         client, real = await self._target(name)
         return await client.logs(real, tail, since)
@@ -1013,8 +1241,9 @@ def demux(raw: bytes) -> str:
     return out.decode(errors="replace")
 
 
-def describe_container(info: dict[str, Any]) -> str:
-    """The parts of `inspect` that explain a failure, as key=value lines."""
+def describe_container(info: dict[str, Any], ended: str = "") -> str:
+    """The parts of `inspect` that explain a failure, as key=value lines. `ended` is what
+    `Engines.ended` says."""
     state = info.get("State") or {}
     config = info.get("Config") or {}
     host = info.get("HostConfig") or {}
@@ -1031,6 +1260,8 @@ def describe_container(info: dict[str, Any]) -> str:
         f"RestartCount={info.get('RestartCount')}",
         f"RestartPolicy={(host.get('RestartPolicy') or {}).get('Name')}",
     ]
+    if ended:
+        lines.append(f"Ended={ended}")
     if health:
         lines.append(f"Health={health.get('Status')}")
         for entry in (health.get("Log") or [])[-3:]:
