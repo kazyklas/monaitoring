@@ -129,12 +129,19 @@ self: {
         )
 
     def incident(subject, states, words=""):
-        machine.wait_until_succeeds(
-            "curl -sf http://127.0.0.1:9130/api/incidents | jq -e '.[] | select("
-            f"(.title | startswith(\"{subject}:\") and contains(\"{words}\"))"
-            f" and (.state | test(\"{states}\")))'",
-            timeout=90,
-        )
+        try:
+            machine.wait_until_succeeds(
+                "curl -sf http://127.0.0.1:9130/api/incidents | jq -e '.[] | select("
+                f"(.title | startswith(\"{subject}:\") and contains(\"{words}\"))"
+                f" and (.state | test(\"{states}\")))'",
+                timeout=90,
+            )
+        finally:
+            print(
+                machine.succeed(
+                    "curl -sf http://127.0.0.1:9130/api/incidents | jq -c '.[] | [.state, .title]'"
+                )
+            )
 
     active, over = "open|diagnosed", "recovered|resolved"
     machine.succeed(
@@ -164,18 +171,13 @@ self: {
     machine.succeed("mdadm /dev/md0 --add /dev/loop1")
     incident("RAID md0", over)
 
-    # RAID5: one drive, then one too many. mdadm refuses that, so the kernel is asked; it
-    # fails the drive and answers "busy".
-    machine.succeed("mdadm /dev/md1 --fail /dev/loop4")
-    incident("RAID md1", active, "runs with 2 of 3 drives: /mnt-five has no protection now")
-    machine.execute("echo faulty > /sys/block/md1/md/dev-loop5/state")
-    incident("RAID md1", active, "does not work (only 1 drive of 3 left): /mnt-five")
-
+    # The name of the drive comes from the ZFS event daemon.
     machine.succeed("zpool offline tank loop9")
-    incident("ZFS pool tank", active, "works, but a drive is missing or has errors")
+    incident(
+        "ZFS pool tank", active, "works, but a drive is missing or has errors: drive loop9 is offline"
+    )
     machine.succeed("zpool online tank loop9")
     incident("ZFS pool tank", over)
-    print(machine.succeed("journalctl -o json --no-pager -g class=statechange | tail -n 3"))
 
     # Btrfs sees a missing drive when it is mounted without it.
     machine.succeed(
@@ -189,10 +191,25 @@ self: {
     )
     incident("Btrfs /mnt-data", over)
 
-    # Errors of file systems: a counter of ext4, a line of the kernel for XFS.
+    # Errors of file systems: a counter of ext4, a line of the kernel for XFS. In the same
+    # moment they are one incident, with the title of the first.
     machine.succeed("echo test > /sys/fs/ext4/loop7/trigger_fs_error")
     incident("file system of /mnt-ext", active, "has 1 new error")
     machine.succeed("xfs_io -x -c shutdown /mnt-xfs")
-    incident("file system of /mnt-xfs", active, "XFS reports damage")
+    machine.wait_until_succeeds(
+        "for i in $(curl -sf http://127.0.0.1:9130/api/incidents | jq '.[].id'); do"
+        " curl -sf http://127.0.0.1:9130/api/incidents/$i; done | jq -e '.signals[]"
+        " | select(.subject == \"file system of /mnt-xfs\")"
+        " | select(.message | contains(\"XFS reports damage\"))'",
+        timeout=90,
+    )
+
+    # RAID5: one drive, then one too many. mdadm refuses that, so the kernel is asked; it
+    # fails the drive and answers "busy". This comes last: it cannot be repaired, and whatever
+    # loses a drive in the same moment joins its incident.
+    machine.succeed("mdadm /dev/md1 --fail /dev/loop4")
+    incident("RAID md1", active, "runs with 2 of 3 drives: /mnt-five has no protection now")
+    machine.execute("echo faulty > /sys/block/md1/md/dev-loop5/state")
+    incident("RAID md1", active, "does not work (only 1 drive of 3 left): /mnt-five")
   '';
 }
