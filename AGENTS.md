@@ -161,7 +161,8 @@ steps of the docs with Docker and with Podman (`.github/scripts/compose-install.
 uv run ruff check .                 # lint (E, F, I, UP, B, ASYNC; line length 100)
 uv run ruff format --check .        # formatting; fix with: uv run ruff format .
 uv run mypy                         # strict, over src/
-uv run pytest                       # whole suite, a few seconds
+.github/scripts/tests.sh            # whole suite, a part per processor at the same time: 1 to 3 minutes
+uv run pytest                       # the same, one test after the other: about 7 minutes
 uv run pytest tests/test_detectors.py -k dns    # a subset
 # The reverse proxy examples of the docs with the real programs (skipped without them):
 nix shell --inputs-from . nixpkgs#caddy nixpkgs#nginx nixpkgs#traefik nixpkgs#openssl -c uv run pytest tests/test_proxy_examples.py
@@ -504,7 +505,7 @@ why anything that looks relevant was skipped. The PR template
 ### Always
 
 - [ ] Code, with type hints; `ruff check`, `ruff format --check`, `mypy` pass.
-- [ ] Tests added or updated; `uv run pytest` passes.
+- [ ] Tests added or updated; the whole suite passes (`.github/scripts/tests.sh`).
 - [ ] Dashboard builds (`npm run build`) and `npm test` passes if anything in `frontend/` or
       the API changed.
 - [ ] A new field, page or route that the dashboard shows also has a value in the demo
