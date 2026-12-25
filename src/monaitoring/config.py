@@ -1277,6 +1277,8 @@ class NixosConfig(_Section):
     # https://HOST/api/v1 (Gitea/Forgejo).
     api_url: HttpUrl | None = None
     max_prs_per_day: int = Field(default=3, ge=1, le=50)
+    # No new request while so many of monaitoring are still open and wait for a review.
+    max_open_prs: int = Field(default=5, ge=1, le=50)
     refresh_s: float = Field(default=900, ge=60, le=_MONTH)  # how often the checkout is fetched
 
     @field_validator("repo")

@@ -15,8 +15,11 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from .config import Forge, NixosConfig
+from .fetch import fetch
 
 OPEN_LIMIT_S = 30.0  # for the whole API call
+LIST_LIMIT_S = 15.0
+LIST_BYTES = 10 * 1024 * 1024  # 100 pull requests of GitHub are a few MiB
 
 
 class ForgeError(Exception):
@@ -87,6 +90,47 @@ class ForgeApi:
             return None
         url = data.get("web_url" if self.kind == "gitlab" else "html_url")
         return url if isinstance(url, str) and url.startswith("https://") else None
+
+    async def open_branches(self, http: httpx.AsyncClient, token: str) -> list[str]:
+        """The branches of the requests that are open: the first page of the list. Only of
+        this repository: anybody can open a request from a fork of a public one, with any name
+        for the branch."""
+        url, headers, _ = self.request(PullRequest("", "", "", ""), token)  # the same address
+        if self.kind == "gitlab":
+            params = {"state": "opened", "per_page": "100"}
+        else:  # Gitea gives 50 at most
+            params = {"state": "open", "per_page": "100", "limit": "50"}
+        try:
+            resp = await fetch(
+                http,
+                "GET",
+                url,
+                params=params,
+                headers=headers,
+                deadline_s=LIST_LIMIT_S,
+                max_bytes=LIST_BYTES,
+            )
+            if resp.status_code != 200:
+                raise ForgeError(f"HTTP {resp.status_code}")
+            data = await asyncio.to_thread(resp.json)
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError) as exc:
+            raise ForgeError(type(exc).__name__) from None
+        try:
+            if self.kind == "gitlab":
+                branches = [
+                    item["source_branch"]
+                    for item in data
+                    if item["source_project_id"] == item["target_project_id"]
+                ]
+            else:  # `repo` is null when the fork was deleted
+                branches = [
+                    item["head"]["ref"]
+                    for item in data
+                    if (item["head"]["repo"] or {}).get("id") == item["base"]["repo"]["id"]
+                ]
+        except (TypeError, KeyError, AttributeError):
+            raise ForgeError("an answer that is not a list of requests") from None
+        return [b for b in branches if isinstance(b, str)]
 
     async def open(self, http: httpx.AsyncClient, pr: PullRequest, token: str) -> str:
         """Open the request; returns its web URL."""

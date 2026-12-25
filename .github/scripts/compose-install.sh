@@ -9,7 +9,8 @@
 #
 # Usage: compose-install.sh docker|podman, from anywhere. Needs passwordless sudo, python3,
 # curl, and the image already in root's storage under the name in compose.yaml. It changes
-# how journald keeps the log for a while: run it only on a throwaway machine, as CI does.
+# how journald keeps the log and the time zone for a while: run it only on a throwaway
+# machine, as CI does.
 set -Eeuo pipefail
 
 engine=$1
@@ -21,6 +22,7 @@ url=http://127.0.0.1:9130
 victim=monaitoring-ci-victim
 unit=monaitoring-ci-fails.service
 journal_moved=
+zone_before=
 step="reading the docs"
 
 python3 -I - "$root/website/docs/index.html" "$work" "$root" "$engine" <<'PY'
@@ -80,6 +82,7 @@ cleanup() {
   sudo systemctl daemon-reload
   sudo systemctl reset-failed "$unit" 2>/dev/null
   sudo userdel monaitoring-container 2>/dev/null
+  [ -z "$zone_before" ] || sudo timedatectl set-timezone "$zone_before"
   restore_journal
   sudo rm -rf "$work"
 }
@@ -155,8 +158,12 @@ step="compose without .env"
 if refusal=$(compose config 2>&1); then die "compose did not ask for JOURNAL_GID"; fi
 grep -q JOURNAL_GID <<<"$refusal" || die "the refusal does not name JOURNAL_GID: $refusal"
 
+# The image is in UTC: its times and `digest.at` have to follow this computer.
+zone_before=$(timedatectl show -p Timezone --value)
+sudo timedatectl set-timezone Asia/Kathmandu
 run "$engine-setup"
 run "$engine-start"
+wait_for "the time zone of the computer" logged "times are in Asia/Kathmandu, as on the computer"
 run health
 grep -q '"status":"ok"' <<<"$output" || die "the health answer is not ok"
 run "$engine-test"

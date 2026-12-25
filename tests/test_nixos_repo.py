@@ -2,12 +2,14 @@
 with proposed fixes (nixos.pr_enabled). Issue #15: every tier in nixos.pr_tiers may propose,
 one request per incident across tiers."""
 
+import asyncio
 import base64
 import json
 import logging
 import os
 import shutil
 import subprocess
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +91,7 @@ def make_repo(
     pr: bool = False,
     url: str = "https://github.com/owner/nixos-config",
     handler: Any = None,
+    store: Store | None = None,
     **cfg: Any,
 ) -> NixosRepo:
     token_file = tmp_path / "gh-token"
@@ -114,6 +117,7 @@ def make_repo(
         state,
         http,
         lambda: Redactor([("SECRET", SECRET), ("gh-token", TOKEN)]),
+        store=store or Store(tmp_path / "m.db"),  # the same file: a restart finds it
         host="myhost",
     )
     repo.repo = f"file://{remote}"  # git talks to the local remote; the API URL stays GitHub
@@ -144,6 +148,7 @@ def toolbox(repo: NixosRepo | None) -> ToolBox:
 def test_off_by_default() -> None:
     cfg = Config()
     assert not cfg.nixos.enabled and not cfg.nixos.pr_enabled
+    assert (cfg.nixos.max_prs_per_day, cfg.nixos.max_open_prs) == (3, 5)
     assert cfg.nixos.pr_tiers == [1, 2]  # once pull requests are on, every tier may propose
     assert not cfg.nixos.may_propose(1) and not cfg.nixos.may_propose(2)
 
@@ -330,6 +335,8 @@ EDIT = {
 
 def github(seen: list[httpx.Request]) -> Any:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":  # which requests are open
+            return httpx.Response(200, json=[])
         seen.append(request)
         return httpx.Response(
             201, json={"html_url": "https://github.com/owner/nixos-config/pull/9"}
@@ -663,7 +670,7 @@ async def test_one_pull_request_per_incident_across_tiers(tmp_path: Path, remote
     assert len(seen) == 1
     url = "https://github.com/owner/nixos-config/pull/9"
 
-    repo._prs.clear()  # a restart: only the stored diagnosis remembers the request
+    repo.store = Store(":memory:")  # an older database: only the diagnosis has the link
     result = await d.diagnose(incident, {"signals": "nginx failed"}, 2, utcnow())
     assert result is not None
     assert "nixos_propose_fix ONCE" not in tier2.systems[0]
@@ -846,6 +853,8 @@ async def test_a_fallback_never_opens_a_second_pull_request(tmp_path: Path, remo
 
 def forge_server(seen: list[httpx.Request], reply: dict[str, Any], status: int = 201) -> Any:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
         seen.append(request)
         return httpx.Response(status, json=reply)
 
@@ -949,9 +958,10 @@ async def test_forge_errors_never_show_the_token(
         await repo.propose_fix(9, "fix", "", [EDIT])
     assert "HTTP 422" in str(exc.value) and "pushed" in str(exc.value)
     assert TOKEN not in str(exc.value)
-    # The branch was pushed once; a retry is refused instead of pushing again.
+    # The branch was pushed once; also after a restart it is not tried again.
+    again = make_repo(tmp_path, remote, pr=True, url=forge_url, handler=forge_server([], reply))
     with pytest.raises(ToolError, match="not retrying"):
-        await repo.propose_fix(9, "fix", "", [EDIT])
+        await again.propose_fix(9, "fix", "", [EDIT])
 
 
 @pytest.mark.parametrize(
@@ -1001,3 +1011,108 @@ def test_forge_set_explicitly_for_a_self_hosted_instance(tmp_path: Path) -> None
     assert cfg.nixos.effective_forge() == "gitea"
     # Without pull requests the forge does not matter (a read-only checkout of any host).
     assert parse_config({"nixos": {"enabled": True, "repo": "https://git.example.org/a/b"}})
+
+
+async def test_the_daily_limit_stays_over_a_restart(tmp_path: Path, remote: Path) -> None:
+    first = make_repo(tmp_path, remote, pr=True, handler=github([]), max_prs_per_day=1)
+    await first.propose_fix(1, "one", "", [EDIT])
+    again = make_repo(tmp_path, remote, pr=True, handler=github([]), max_prs_per_day=1)
+    assert again.prs_today() == 1
+    with pytest.raises(ToolError, match="daily limit"):
+        await again.propose_fix(2, "two", "", [EDIT])
+
+
+async def test_a_stop_between_the_push_and_the_request_counts(tmp_path: Path, remote: Path) -> None:
+    def stopped(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
+        raise asyncio.CancelledError  # monaitoring ends while the forge is asked
+
+    first = make_repo(tmp_path, remote, pr=True, handler=stopped)
+    with pytest.raises(asyncio.CancelledError):
+        await first.propose_fix(1, "one", "", [EDIT])
+    seen: list[httpx.Request] = []
+    again = make_repo(tmp_path, remote, pr=True, handler=github(seen))
+    assert again.prs_today() == 1
+    assert [r["state"] for r in again.status()["requests"]] == ["started"]
+    with pytest.raises(RepoError, match="already exists"):
+        await again.propose_fix(1, "one", "", [EDIT])
+    assert not seen
+
+
+async def test_a_push_that_is_refused_does_not_use_up_the_day(tmp_path: Path, remote: Path) -> None:
+    hook = remote / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    repo = make_repo(tmp_path, remote, pr=True, handler=github([]))
+    with pytest.raises(RepoError, match="declined"):  # not "already exists"
+        await repo.propose_fix(1, "one", "", [EDIT])
+    assert [r["state"] for r in repo.status()["requests"]] == ["not pushed"]
+    assert repo.prs_today() == 0
+
+
+def test_the_daily_limit_counts_the_last_24_hours(tmp_path: Path, remote: Path) -> None:
+    repo = make_repo(tmp_path, remote, pr=True)
+    for age in (timedelta(hours=25), timedelta(hours=23), -timedelta(days=900)):
+        repo.store.add_pull_request(1, "b", 1, utcnow() - age)
+    assert repo.prs_today() == 1  # not the old one, not the one of a wrong clock
+
+
+def open_requests(kind: str, branches: list[str]) -> Any:
+    """A forge that lists these open requests and adds the ones that are opened. Strangers
+    have two more, from forks: one of them is deleted."""
+
+    def entry(branch: str, repo: int | None) -> dict[str, Any]:
+        if kind == "gitlab":
+            return {"source_branch": branch, "source_project_id": repo, "target_project_id": 1}
+        head = {"ref": branch, "repo": {"id": repo} if repo else None}
+        return {"head": head, "base": {"ref": "main", "repo": {"id": 1}}}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            forks = [entry("monaitoring/myhost/incident-7", repo) for repo in (2, None)]
+            return httpx.Response(200, json=[*forks, *(entry(b, 1) for b in branches)])
+        sent = json.loads(request.content)
+        branches.append(sent.get("head") or sent["source_branch"])
+        url = "https://forge.test/pull/9"
+        return httpx.Response(201, json={"html_url": url, "web_url": url})
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("kind", "url"),
+    [
+        ("github", "https://github.com/owner/nixos-config"),
+        ("gitlab", "https://gitlab.com/g/p"),
+        ("gitea", "https://codeberg.org/o/r"),
+    ],
+)
+async def test_two_at_once_with_one_place_left_open_only_one(
+    tmp_path: Path, remote: Path, kind: str, url: str
+) -> None:
+    branches = ["monaitoring/myhost/incident-90", "monaitoring/otherhost/incident-1", "fix"]
+    handler = open_requests(kind, branches)
+    repo = make_repo(tmp_path, remote, pr=True, url=url, handler=handler, max_open_prs=2)
+    first, second = await asyncio.gather(
+        repo.propose_fix(1, "one", "", [EDIT]),
+        repo.propose_fix(2, "two", "", [EDIT]),
+        return_exceptions=True,
+    )
+    assert first == "https://forge.test/pull/9"
+    assert str(second) == ("2 requests of monaitoring are open and wait for a review; no new one")
+    assert len(branches) == 4 and repo.prs_today() == 1
+
+
+async def test_a_forge_that_does_not_list_leaves_the_daily_limit(
+    tmp_path: Path, remote: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            raise httpx.ConnectTimeout(f"no answer for {TOKEN}")
+        return httpx.Response(201, json={"html_url": "https://forge.test/pull/9"})
+
+    repo = make_repo(tmp_path, remote, pr=True, handler=handler, max_open_prs=1)
+    assert await repo.propose_fix(1, "one", "", [EDIT]) == "https://forge.test/pull/9"
+    assert caplog.text.count("only the daily limit counts") == 1 and TOKEN not in caplog.text

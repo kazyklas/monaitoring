@@ -534,6 +534,16 @@ sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
             dashboard says "Setup is not finished", do what it says.
           </p>
           <p>
+            <b>Time zone.</b> monaitoring takes the time zone of your computer (from systemd, over <code>/run/dbus</code>),
+            so the times in messages and <code>digest.at</code> mean your clock. Its log says, for example,
+            <code>times are in Europe/Prague, as on the computer</code>. A change of the zone is noticed within an hour.
+            If the log says <code>times are in UTC</code>, the computer did not answer: add the zone to the
+            <code>monaitoring</code> service in <code>compose.yaml</code> and start again. A <code>TZ</code> that you set
+            always wins.
+          </p>
+          <div class="code"><pre data-lang="yaml">    environment:
+      TZ: Europe/Prague</pre></div>
+          <p>
             <b>5. Say where messages go</b> (you can do this later). Open <code>config/config.yaml</code> in an editor
             and fill in <code>notify</code>, as in the <a href="#quickstart">quick start</a>. For a random ntfy topic run
             <code>sudo docker exec monaitoring monaitoring gen-token --topic</code>. Then check the file and restart:
@@ -1379,7 +1389,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>pr_tiers</code></td><td><code>[1, 2]</code></td><td>Which tiers may propose a fix, each with its fallbacks: <code>1</code> (<code>models.default</code>), <code>2</code> (<code>models.escalation</code>). <code>[2]</code> keeps pull requests to tier 2. A listed tier whose models all have <code>tools: false</code> cannot propose; config validation warns.</td></tr>
               <tr><td><code>forge</code></td><td>detected</td><td><code>github</code> (github.com), <code>gitlab</code> (gitlab.com or a host with "gitlab" in it), <code>gitea</code> for Gitea and Forgejo (codeberg.org or a host with "gitea"/"forgejo" in it). Required with <code>pr_enabled</code> when the host gives nothing away.</td></tr>
               <tr><td><code>api_url</code></td><td>the forge's usual root</td><td>API root for self-hosted instances: <code>https://HOST/api/v3</code> (GitHub Enterprise), <code>/api/v4</code> (GitLab), <code>/api/v1</code> (Gitea/Forgejo). Must be <code>https://</code>.</td></tr>
-              <tr><td><code>max_prs_per_day</code></td><td><code>3</code></td><td>Pull requests per 24 h, all tiers together, at most one per incident.</td></tr>
+              <tr><td><code>max_prs_per_day</code></td><td><code>3</code></td><td>Pull requests per 24 h, all tiers together, at most one per incident. Kept over a restart. 1 to 50.</td></tr>
+              <tr><td><code>max_open_prs</code></td><td><code>5</code></td><td>No new request while this many of monaitoring from this computer are open. 1 to 50 (<a href="#pr-limits">limits</a>).</td></tr>
               <tr><td><code>refresh_s</code></td><td><code>15m</code></td><td>How often the checkout is fetched. <code>1m</code> to <code>30d</code>.</td></tr>
             </tbody>
           </table></div>
@@ -1399,7 +1410,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>redact.values_from_all_keys</code></td><td><code>false</code></td><td>Remove every value of 6 characters or more from these files, the harmless ones too.</td></tr>
               <tr><td><code>redact.emails</code></td><td>automatic</td><td>Replace the part of an e-mail address before the <code>@</code>. Unset: on when any model or fallback is hosted (<code>anthropic</code>, <code>claude-code</code>, or an <code>openai</code> address outside your network), else off. In your network means: an address that is not public (loopback, private, or <code>100.64.0.0/10</code> as used by Tailscale), a name without a dot, or a name that ends in <code>.local</code>, <code>.lan</code>, <code>.internal</code>, <code>.home.arpa</code> or <code>.ts.net</code>.</td></tr>
               <tr><td><code>digest.enabled</code></td><td><code>false</code></td><td>Send a daily summary.</td></tr>
-              <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>Host local time.</td></tr>
+              <tr><td><code>digest.at</code></td><td><code>"08:00"</code></td><td>When to send it, <code>HH:MM</code> on the clock of the computer (<a href="#digest">details</a>).</td></tr>
               <tr><td><code>digest.when_quiet</code></td><td><code>true</code></td><td>Also send "all good" on a quiet day, so a missing digest means something.</td></tr>
               <tr><td><code>heartbeat.url</code> / <code>url_file</code></td><td>none</td><td>Dead-man's switch URL (healthchecks.io, Uptime Kuma push). A secret: prefer <code>url_file</code>.</td></tr>
               <tr><td><code>heartbeat.interval_s</code></td><td><code>60s</code></td><td>Ping interval while healthy. <code>10s</code> to <code>7d</code>.</td></tr>
@@ -1781,7 +1792,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <h4 id="end-of-support">The end of support</h4>
           <p>After the end of support a system gets no security updates. monaitoring reads <code>SUPPORT_END</code> in <code>/etc/os-release</code> (Fedora, AlmaLinux and NixOS have it). On Debian and Ubuntu it reads the dates of the package <code>distro-info-data</code>, if that is installed. If no date is known, it says nothing. There is no table of dates in monaitoring itself, because it would be wrong a year later.</p>
           <p>From 60 days before, the Overview and the daily summary say <code>Fedora 43 gets no security updates after 8 December 2027 (in 58 days)</code>. After that day there is one <b>minor</b> problem. Set <code>support_end: false</code> to switch this off.</p>
-          <p><b>In the container</b> monaitoring can check the clock (without the question to systemd when the system bus is not mounted) and see a needed restart from the package logs (<code>/var/log</code> is mounted). The container does not know the time zone of the computer, and some logs do not name it, so only what was installed at least 14 hours after the start of the computer counts there. It cannot see the end of support, because <code>/etc/os-release</code> there belongs to the image.</p>
+          <p><b>In the container</b> monaitoring can check the clock (without the question to systemd when the system bus is not mounted) and see a needed restart from the package logs (<code>/var/log</code> is mounted). Some package logs do not name a time zone. The container takes it from the computer (<a href="#install-container">container</a>). When it is not known, only what was installed at least 14 hours after the start of the computer counts there. It cannot see the end of support, because <code>/etc/os-release</code> there belongs to the image.</p>
           <p>To switch everything off: <code>detectors.upkeep.enabled: false</code>.</p>
 
           <h3 id="raid">RAID and file systems</h3>
@@ -2620,7 +2631,8 @@ Wrong answers:
           <ul>
             <li><b>Read access.</b> A shallow checkout in <code>&lt;state_dir&gt;/nixos-repo</code>, fetched at start and every <code>refresh_s</code>. Every incident's evidence gets a <b>NixOS config</b> part: repository, branch, commit, and the <code>.nix</code> lines that mention the affected services, so even a tier 1 model without tools sees them.</li>
             <li><b>Three read tools</b> for models with tools: <code>nixos_list_files</code>, <code>nixos_read_file</code> (with line numbers) and <code>nixos_search</code> (plain text, not a regular expression). Paths are checked in code: nothing outside the checkout, nothing under <code>.git</code>, no symlinks out. Results are redacted like every tool result.</li>
-            <li><b>Pull requests</b> (the tiers in <code>pr_tiers</code>, both by default). The model is told to call <code>nixos_propose_fix</code> only when the evidence shows the cause is in the configuration and it is sure of the change. It takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, commits as <code>monaitoring</code>, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) per day, all tiers together. Every provider of an allowed tier gets the tool, fallbacks included. Once an incident has a request, whichever tier opened it, no tier gets the tool again for that incident: later runs (a fallback, tier 2 escalating after tier 1 opened one, a follow-up question) are told the existing link instead, also after a restart. If the push worked but opening the request failed, it is not retried. <code>pr_tiers: [2]</code> keeps pull requests to tier 2 (the behaviour before <code>pr_tiers</code> existed). The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
+            <li><b>Pull requests</b> (the tiers in <code>pr_tiers</code>, both by default). The model is told to call <code>nixos_propose_fix</code> only when the evidence shows the cause is in the configuration and it is sure of the change. It takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, commits as <code>monaitoring</code>, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) in 24 hours, all tiers together (<a href="#pr-limits">limits</a>). Every provider of an allowed tier gets the tool, fallbacks included. Once an incident has a request, whichever tier opened it, no tier gets the tool again for that incident: later runs (a fallback, tier 2 escalating after tier 1 opened one, a follow-up question) are told the existing link instead, also after a restart. If the push worked but opening the request failed, it is not retried. <code>pr_tiers: [2]</code> keeps pull requests to tier 2 (the behaviour before <code>pr_tiers</code> existed). The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
+            <li id="pr-limits"><b>Limits.</b> monaitoring writes each push into its database, so a restart or an update does not start the count again. A push counts even if monaitoring was stopped before the request was opened. One that failed does not. Before a new request it also asks the forge once which requests are open. When <code>max_open_prs</code> (5) of them come from monaitoring on this computer and still wait for you, it opens no new one. Requests from forks do not count. If the forge does not answer, only the daily limit counts. <b>Settings</b> lists the last ten requests: link, incident, time, and what became of it: opened, not pushed, failed (pushed, but the request was refused) or not finished. It does not know whether you merged one.</li>
             <li><b>Tier 1 and small models.</b> Tier 1 runs without tools by default (<code>tools: auto</code>). When it may open pull requests, <code>auto</code> gives it the four <code>nixos_*</code> tools and nothing else, so a small local model is not handed the host tools too; <code>tools: true</code> gives it all tools, <code>tools: false</code> none. A model server without function calling gets one pass over the evidence instead, and opens no request.</li>
             <li><b>The token</b> is read from <code>token_file</code> only when needed and handed to git as an HTTP Basic header scoped to the repository's host, through the environment: never in the URL, on a command line, in a git config file or in a log, scrubbed from error messages, and redacted from everything monaitoring stores or sends. Forge API calls send it in the forge's own header. Without pull requests, a read-only token is enough for a private repository.</li>
           </ul>
@@ -2914,7 +2926,7 @@ Wrong answers:
           <h2 id="digest">Daily digest and heartbeat</h2>
 <div class="code"><pre data-lang="yaml">digest:
   enabled: true
-  at: "08:00"          # host local time
+  at: "08:00"          # the clock of the computer
 heartbeat:
   url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
           <p>
@@ -2923,6 +2935,12 @@ heartbeat:
             except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
             down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
             (<code>when_quiet: false</code> skips it).
+          </p>
+          <p>
+            It comes once a day at <code>at</code>, by the clock on the wall, also on the days when the clocks change. A time
+            that such a day does not have (02:30 in spring) comes an hour later. If the computer sleeps at that time, the
+            summary comes within a minute after it wakes up. One sent by hand before <code>at</code> does not replace the
+            daily one. In the container the time zone comes from the computer (<a href="#install-container">container</a>).
           </p>
           <p>
             When the AI was used, one line says what it used on the last full day (UTC), for example

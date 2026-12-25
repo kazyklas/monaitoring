@@ -270,6 +270,7 @@ class ToolSession:
     # May this run propose a fix to the NixOS repository (nixos.pr_enabled, a tier in
     # nixos.pr_tiers, and no request for this incident yet)?
     write: bool = False
+    tier: int | None = None  # of the model that asks, kept with a proposed fix
     # Only the nixos_* tools: tier 1 on `tools: auto` when it may propose a fix, so a small
     # model gets the repository without the host tools it was not configured for.
     nixos_only: bool = False
@@ -412,9 +413,15 @@ class ToolBox:
         incident_id: int | None = None,
         write: bool = False,
         nixos_only: bool = False,
+        tier: int | None = None,
     ) -> ToolSession:
         return ToolSession(
-            self, max_calls, incident_id=incident_id, write=write, nixos_only=nixos_only
+            self,
+            max_calls,
+            incident_id=incident_id,
+            write=write,
+            nixos_only=nixos_only,
+            tier=tier,
         )
 
     async def call(
@@ -433,7 +440,11 @@ class ToolBox:
                 session.pull_request = known
                 return f"already proposed for this incident: {known}"
             url = await self.nixos.propose_fix(
-                session.incident_id, args.get("title"), args.get("body"), args.get("edits")
+                session.incident_id,
+                args.get("title"),
+                args.get("body"),
+                args.get("edits"),
+                tier=session.tier,
             )
             if url.startswith("https://"):
                 session.pull_request = url

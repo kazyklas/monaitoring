@@ -396,6 +396,22 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE incident_subjects ADD COLUMN drive TEXT NOT NULL DEFAULT '';
     """,
+    # v20: the requests opened in the NixOS repository (nixos_repo.py), for the daily limit
+    # and "one per incident" after a restart. No foreign key: a row of the last day must
+    # outlive its incident. `state`: started (written before the push), not pushed (the push
+    # failed: not counted), open, failed (pushed, but the request failed).
+    """
+    CREATE TABLE pull_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        incident_id INTEGER NOT NULL,
+        branch TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        tier INTEGER,
+        state TEXT NOT NULL,
+        ts TEXT NOT NULL
+    );
+    CREATE INDEX pull_requests_incident ON pull_requests(incident_id);
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -2305,8 +2321,12 @@ class Store:
             )
         return int(cur.lastrowid or 0)
 
-    def last_digest_at(self) -> datetime | None:
-        row = self._one("SELECT MAX(ts) AS ts FROM digests")
+    def last_digest_at(self, until: datetime | None = None) -> datetime | None:
+        """The newest summary; with `until`, a later one is not counted."""
+        where = "" if until is None else " WHERE ts<=?"
+        row = self._one(
+            "SELECT MAX(ts) AS ts FROM digests" + where, () if until is None else (_ts(until),)
+        )
         return _dt(row["ts"]) if row else None
 
     def list_digests(self, limit: int = 30) -> list[dict[str, Any]]:
@@ -2561,6 +2581,47 @@ class Store:
                     if cur.rowcount < SAMPLE_BATCH:
                         jobs.popleft()
 
+    # -- requests in the NixOS repository ------------------------------------------------
+
+    def add_pull_request(
+        self, incident_id: int, branch: str, tier: int | None, ts: datetime
+    ) -> int:
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO pull_requests(incident_id, branch, tier, state, ts)"
+                " VALUES (?,?,?,'started',?)",
+                (incident_id, branch, tier, _ts(ts)),
+            )
+        return int(cur.lastrowid or 0)
+
+    def finish_pull_request(self, row: int, state: str, url: str = "") -> None:
+        with self._tx() as c:
+            c.execute("UPDATE pull_requests SET state=?, url=? WHERE id=?", (state, url, row))
+
+    def pull_requests_between(self, since: datetime, until: datetime) -> int:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM pull_requests WHERE ts>? AND ts<=? AND state!='not pushed'",
+            (_ts(since), _ts(until)),
+        )
+        return int(row["n"]) if row else 0
+
+    def pull_request_of(self, incident_id: int) -> tuple[str, str, str] | None:
+        """(state, address, branch) of the newest row; an opened one wins."""
+        row = self._one(
+            "SELECT state, url, branch FROM pull_requests WHERE incident_id=?"
+            " ORDER BY url='', state!='failed', id DESC LIMIT 1",
+            (incident_id,),
+        )
+        return (row["state"], row["url"], row["branch"]) if row else None
+
+    def recent_pull_requests(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self._all(
+            "SELECT incident_id, branch, url, state, ts FROM pull_requests"
+            " ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
     # -- retention -----------------------------------------------------------------------
 
     def prune(
@@ -2625,6 +2686,13 @@ class Store:
                 )
                 c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
                 c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
+                # At least a day old (the key's lower bound), so the daily limit keeps what
+                # it counts. A live incident keeps its row: one request per incident.
+                c.execute(
+                    "DELETE FROM pull_requests WHERE ts<?"
+                    " AND incident_id NOT IN (SELECT id FROM incidents)",
+                    (incident_cutoff,),
+                )
         return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
 
     # -- image registry checks -----------------------------------------------------------

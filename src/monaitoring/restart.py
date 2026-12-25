@@ -126,7 +126,7 @@ class RestartReader:
         rpm: Callable[[], str | None] = lambda: shutil.which("rpm"),
         monotonic: Callable[[], float] = time.monotonic,
         notify: Path = NOTIFY_REBOOT,  # Ubuntu's packages ask for a restart with this
-        image: bool = False,  # in the container: its time zone is not the host's
+        image: bool = False,  # in the container: its time zone may not be the host's
     ) -> None:
         self.run = run
         self.logs = host.PACKAGE_LOGS if logs is None else logs
@@ -134,13 +134,18 @@ class RestartReader:
         self.rpm = rpm
         self.monotonic = monotonic
         self.notify = notify
-        self.after = ZONES if image else timedelta()
+        self.image = image
         self._started = monotonic()
         # what the logs said, for the files as they were
         self._logged: (
             tuple[tuple[datetime, list[tuple[str, int, int]]], list[Reason], Changes] | None
         ) = None
         self._rpm: tuple[datetime, float, list[Reason] | None, bool] | None = None
+
+    @property
+    def after(self) -> timedelta:
+        """How long after the boot a log entry counts. With `TZ` set the zone is known."""
+        return ZONES if self.image and not os.environ.get("TZ") else timedelta()
 
     async def read(self, booted: datetime) -> Found:
         reasons, complete, ostree = await asyncio.to_thread(self._markers)
@@ -217,6 +222,7 @@ class RestartReader:
                 files.append((str(path), found.st_mtime_ns, found.st_size))
             except OSError:
                 files.append((str(path), 0, 0))
+        files.append((os.environ.get("TZ", ""), 0, 0))  # times without a zone change with it
         last = self._logged
         if last is None or abs(last[0][0] - booted) > SAME_BOOT or last[0][1] != files:
             out = Changes()

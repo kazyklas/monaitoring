@@ -67,6 +67,7 @@ CANNOT = {
     "discovery": "look for services behind the proxy",
     "digest": "send the daily digest",
     "heartbeat": "send the heartbeat",
+    "timezone": "read the time zone of the computer",
     "nixos": "read the NixOS repository",
     "images": "check the container images",
 }

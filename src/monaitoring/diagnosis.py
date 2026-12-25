@@ -581,12 +581,16 @@ class Diagnoser:
         if not takes_tools:
             return None
         return self.toolbox.session(
-            cfg.max_tool_calls, incident_id=incident_id, write=write, nixos_only=nixos_only
+            cfg.max_tool_calls,
+            incident_id=incident_id,
+            write=write,
+            nixos_only=nixos_only,
+            tier=tier,
         )
 
     def pull_request_for(self, incident_id: int) -> str | None:
         """The request already opened for an incident, by any tier: the repository's record,
-        else an earlier stored diagnosis (which survives a restart)."""
+        else an earlier stored diagnosis (requests from before the repository kept them)."""
         nixos = self.toolbox.nixos if self.toolbox else None
         if nixos is not None and (url := nixos.pull_request_for(incident_id)):
             return url

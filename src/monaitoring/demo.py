@@ -747,6 +747,42 @@ class _Tls:
         }
 
 
+class _Nixos:
+    """For the Settings page only: a linked repository with two requests."""
+
+    def __init__(self, now: datetime) -> None:
+        self.now = now
+
+    def status(self) -> dict[str, Any]:
+        repo = "https://github.com/example/nixos-config"
+        return {
+            "repo": repo,
+            "branch": "main",
+            "path": "hosts/myhost",
+            "commit": "4f2a9c1d0b7e",
+            "fetched_at": self.now.isoformat(),
+            "error": None,
+            "pr_enabled": True,
+            "pr_tiers": [1, 2],
+            "forge": "github",
+            "prs_today": 1,
+            "max_prs_per_day": 3,
+            "requests": [
+                {
+                    "incident": incident,
+                    "branch": f"monaitoring/myhost/incident-{incident}",
+                    "url": url,
+                    "state": state,
+                    "at": (self.now - timedelta(hours=hours)).isoformat(),
+                }
+                for incident, url, state, hours in (
+                    (1, f"{repo}/pull/12", "opened", 3),
+                    (2, "", "failed", 50),
+                )
+            ],
+        }
+
+
 class _Settle:
     def status(self, now: datetime) -> SettleStatus:
         return SettleStatus(enabled=True, active=False, demo=True)
@@ -796,7 +832,7 @@ class DemoMonitor(Monitor):
         self.unit_scan = None
         self.timers = None
         self.unit_reports = None
-        self.nixos = None
+        self.nixos = _Nixos(self.now())  # type: ignore[assignment]
         self.drives = None
         self.upkeep = self._upkeep()
         self.probe_detector = None
