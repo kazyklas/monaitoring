@@ -15,7 +15,7 @@ import socket
 import sqlite3
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import (
     AbstractAsyncContextManager,
     aclosing,
@@ -1296,6 +1296,10 @@ class Monitor:
                 except Exception:  # the website's own result must not be lost with it
                     log.exception("the certificate check for %s failed", target)
         return found
+
+    def dns_looks(self) -> Mapping[str, tuple[datetime, bool]]:
+        """DNS name -> when it was looked up last and whether that worked."""
+        return next((d.looks for d in self.detectors if isinstance(d, DnsDetector)), {})
 
     async def emit(self, signal: Signal) -> None:
         await self._emit([signal])
@@ -2674,6 +2678,7 @@ def build_app(
             host=monitor.host_name(),
             restart=monitor.upkeep.restart_line(monitor.now()) if monitor.upkeep else "",
             support=monitor.upkeep.support_line(monitor.now()) if monitor.upkeep else "",
+            checked=_checked(monitor),
         )
 
     @app.get("/api/host/history")
@@ -2706,6 +2711,7 @@ def build_app(
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             _links(monitor),
+            checked=_checked(monitor),
         )
 
     @app.get("/api/services/{name:path}")
@@ -2717,7 +2723,8 @@ def build_app(
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
             _links(monitor),
-            quiet_logs=True,
+            checked=_checked(monitor),
+            pages=True,
         )
         match = next((x for x in all_services if x.key == name), None) or next(
             (x for x in all_services if x.name == name), None
@@ -3309,6 +3316,15 @@ async def _ping_body(request: Request) -> tuple[bytes, bool]:
 
 def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:
     return [(p.name, str(p.url)) for p in monitor.all_probes()]
+
+
+def _checked(monitor: Monitor) -> dashboard.Checked:
+    det = monitor.config.detectors
+    return dashboard.Checked(
+        probe_every_s=det.probes.interval_s if det.probes.enabled else None,
+        dns_every_s=det.dns.interval_s if det.dns.enabled else None,
+        dns_looks=monitor.dns_looks(),
+    )
 
 
 def _links(monitor: Monitor) -> dashboard.LinkTable:

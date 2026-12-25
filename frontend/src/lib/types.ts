@@ -79,6 +79,8 @@ export interface Service {
   links: ServiceLink[];
   /** Automatic restarts of a systemd service in the last 24 h; null: none seen. */
   restarts_24h: number | null;
+  /** A website or DNS name that is checked. Else "ok" only says: no open problem. */
+  own_check: boolean;
 }
 
 export interface Disk {

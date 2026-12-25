@@ -3062,12 +3062,31 @@ scrape_configs:
           <h2 id="dashboard">Dashboard</h2>
           <p>
             <code>http://127.0.0.1:9130/</code>, on the same port as the API. The <b>Overview</b> banner says whether anything
-            is wrong and why; below it are every watched service with its 24 h uptime, the open incidents and the host's
+            is wrong and why; below it are the <a href="#tiles">tiles</a> under <b>Services</b>, the open incidents and the host's
             vitals, with the <a href="#temperatures">temperatures</a> in the box of the computer. A service with a <a href="#links">link</a> has an open button that opens it in a new tab; the tile
             itself opens the service's page, which lists its links under <b>Open</b>. The <b>incident page</b> puts the diagnosis first, with copyable fix and verify commands, then the
             evidence tabs (bundle, tool calls), a timeline and a follow-up chat that sees the same evidence. <b>Digest</b>
             keeps past daily digests, <b>Images</b> lists the <a href="#images">container images</a>, and <b>Settings</b> shows the effective config, the notifiers, <a href="#ai-cost">what the AI used</a> and the admin token
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
+          </p>
+          <p id="tiles">
+            <b>Which tiles there are.</b> A tile is something that is checked right now, or something that has a problem
+            right now:
+          </p>
+          <ul>
+            <li>Every website that monaitoring checks, and every name in <code>detectors.dns.names</code>. They are always there.
+              With <code>detectors.probes.enabled: false</code> or <code>detectors.dns.enabled: false</code> that kind has no tiles.</li>
+            <li>Everything else (a service, a container, a disk, an app, …) only while it has an open problem. Muted, it says <b>Muted</b>.
+              The tile goes when the problem ends. The <b>incidents</b> and their pages still lead to its page.
+              Temperatures have no tile; they are in the <b>Host</b> card.</li>
+          </ul>
+          <p>
+            A website or name is <b>Degraded</b> when its last check failed but there is no problem yet. It is <b>Unknown</b>
+            when it was not checked for three times its <code>interval_s</code>, at least 5 minutes, for example just after
+            monaitoring was off; the tile says when it was checked last. A DNS name is also unknown before its first check
+            after a start. Tiles that are down come first, then degraded and unknown, then muted, then OK. When more than 24
+            tiles are OK, the others are behind <b>Show all</b>. <b>Healthy</b> counts only websites and DNS names.
+            What else monaitoring watches is under <b>What is watched</b> in <b>Settings</b>.
           </p>
           <p id="history">
             <b>How the values went.</b> monaitoring keeps the processor, memory, swap, load, pressure, the disks, the
@@ -3214,7 +3233,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident: <code>{"hours": 24}</code>. <code>{"forever": true}</code> mutes the incident's watched things with no end, also for later incidents. <code>DELETE</code> unmutes (and lifts a permanent mute set this way).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Run tier 2 now ("Investigate deeper").</td></tr>
               <tr><td><code>POST /api/incidents/{id}/messages</code></td><td>admin</td><td>Ask a follow-up question: <code>{"text": "..."}</code>.</td></tr>
-              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>read</td><td>Watched services and their history; a systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>) and is listed also without an incident. A mount, socket or timer is listed only while it has an open incident. Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
+              <tr><td><code>GET /api/services</code>, <code>/api/services/{name}</code></td><td>read</td><td>The list is the <a href="#tiles">tiles</a>: websites and DNS names, and what has an open incident. <code>/api/services/{name}</code> also answers for everything that ever had an incident still in the history, and for a service that systemd restarted. <code>own_check</code> is <code>true</code> for a website or DNS name that is checked; for anything else the status <code>ok</code> only means that no problem is open. A systemd service with automatic restarts in the last 24 hours has <code>restarts_24h</code> (else <code>null</code>). Each has <code>links</code> (<code>[{url, source}]</code>, source <code>caddy</code>, <code>traefik</code> or <code>config</code>).</td></tr>
               <tr><td><code>GET /api/mutes</code></td><td>read</td><td>Active mutes.</td></tr>
               <tr><td><code>POST /api/mutes</code></td><td>admin</td><td>Mute a watched thing: <code>{"key": "source:subject", "hours": 24}</code> (up to 30 days), or <code>{"key": "...", "forever": true}</code>. Mutes carry <code>forever: true</code> when they have no end.</td></tr>
               <tr><td><code>GET /api/settle</code></td><td>read</td><td>Whether notifications are held after a boot or rebuild: <code>{enabled, active, until, cause, notify_critical, demo}</code>; <code>demo</code> is <code>true</code> only in the <a href="#quickstart">demo</a>.</td></tr>

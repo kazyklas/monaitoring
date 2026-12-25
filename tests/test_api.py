@@ -769,6 +769,7 @@ async def test_43_a_unit_that_only_restarted_quietly_has_a_page(
         await scan(unit_app)
     async with client(unit_app) as c:
         service = (await c.get("/api/services/systemd:app.service")).json()["service"]
+        assert (await c.get("/api/services")).json() == []  # only restarted: no tile
     assert service["restarts_24h"] == 1
     assert service["status"] == "ok"
 

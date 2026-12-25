@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 
 from monaitoring import app as app_module
+from monaitoring import dashboard
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import (
     Config,
@@ -22,8 +23,9 @@ from monaitoring.config import (
     ProbeConfig,
     ServerConfig,
 )
+from monaitoring.detectors import dns as dns_module
 from monaitoring.events import EventBus
-from monaitoring.models import Signal, SignalStatus
+from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.providers import Completion
 from monaitoring.store import Store
 
@@ -283,3 +285,92 @@ def test_stop_does_not_wait_for_open_dashboards() -> None:
 
     cfg = server_config(object(), Config())
     assert cfg.timeout_graceful_shutdown is not None and cfg.timeout_graceful_shutdown <= 5
+
+
+def tiles(data: dict[str, object]) -> dict[str, str]:
+    return {s["key"]: s["status"] for s in data["services"]}  # type: ignore[attr-defined]
+
+
+async def test_a_thing_without_a_check_has_a_tile_only_while_it_has_a_problem(
+    app: FastAPI,
+) -> None:
+    m = mon(app)
+
+    async def emit(status: SignalStatus) -> None:
+        await m.emit(Signal(source="container", subject="old", status=status, message="exited"))
+
+    always = {"probe:jellyfin", "dns:example.com"}
+    async with client(app) as c:
+        await emit(SignalStatus.FAILING)
+        assert tiles((await c.get("/api/overview")).json())["container:old"] == "down"
+        m.store.set_mute("container:old", m.now() + timedelta(hours=1))
+        assert tiles((await c.get("/api/overview")).json())["container:old"] == "muted"
+        await emit(SignalStatus.OK)
+        # Muted or not: what works again, or was removed, has no tile, but keeps its page.
+        assert set(tiles((await c.get("/api/overview")).json())) == always
+        assert {s["key"] for s in (await c.get("/api/services")).json()} == always
+        assert (await c.get("/api/services/container:old")).status_code == 200
+    await settle(m)
+
+
+def test_a_website_that_was_not_checked_for_a_while_is_unknown() -> None:
+    store, now = Store(":memory:"), datetime.now(UTC)
+    probes = [("old", "http://192.0.2.1/"), ("fresh", "http://192.0.2.2/")]
+    store.add_probe_result("old", now - timedelta(days=3), True, 5.0, 200, None)
+    store.add_probe_result("fresh", now - timedelta(minutes=4), True, 5.0, 200, None)
+    out = {s.name: s for s in dashboard.services(store, now, probes, [])}
+    assert (out["old"].status, out["fresh"].status) == ("unknown", "ok")
+    assert out["old"].last_checked == now - timedelta(days=3)
+
+
+async def test_a_dns_name_is_what_the_last_look_found(tmp_path: Path) -> None:
+    answers: list[str | None] = [None, "timeout"]
+
+    async def look(name: str) -> str | None:
+        return answers.pop(0)
+
+    cfg = DnsDetector(names=["example.org"], failures_to_open=3)
+    detector = dns_module.DnsDetector(cfg, system=look)
+
+    def status(dns_every_s: float | None = 60) -> list[str]:
+        checked = dashboard.Checked(dns_every_s=dns_every_s, dns_looks=detector.looks)
+        found = dashboard.services(
+            Store(":memory:"), datetime.now(UTC), [], cfg.names, checked=checked
+        )
+        return [s.status for s in found]
+
+    assert status() == ["unknown"]
+    await detector.check()
+    assert status() == ["ok"]
+    await detector.check()
+    assert status() == ["degraded"]  # failed, but not often enough for a problem
+    assert status(dns_every_s=None) == []  # the check is switched off
+
+
+def test_tiles_are_ordered_bad_first_and_else_as_in_the_config() -> None:
+    store, now = Store(":memory:"), datetime.now(UTC)
+    names = ["fine", "stale", "failing-once", "broken", "quiet", "also-fine"]
+    for name in ("fine", "broken", "quiet", "also-fine"):
+        store.add_probe_result(name, now, True, 5.0, 200, None)
+    store.add_probe_result("failing-once", now, False, None, 500, "HTTP 500")
+    store.set_mute("probe:quiet", now + timedelta(hours=1))
+    store.create_incident(
+        fingerprint="f",
+        title="t",
+        severity=Severity.MAJOR,
+        opened_at=now,
+        key="probe:broken",
+        subject="broken",
+        message="m",
+        cause_marker=None,
+        user_state=None,
+    )
+    out = dashboard.services(store, now, [(n, "http://192.0.2.1/") for n in names], [])
+    assert [s.name for s in out] == [
+        "broken",
+        "stale",
+        "failing-once",
+        "quiet",
+        "fine",
+        "also-fine",
+    ]

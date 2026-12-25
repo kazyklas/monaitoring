@@ -1,5 +1,5 @@
 import { CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { byUrgency, Disks } from "@/components/disks";
@@ -16,6 +16,7 @@ import { OpenLinkButton } from "@/components/links";
 import { JobsCard } from "@/components/jobs";
 import { StatusMark } from "@/components/status";
 import { UsageList } from "@/components/usage";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ago, bytes, clock, duration, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
@@ -60,32 +61,14 @@ export function OverviewPage() {
           <Card>
             <CardHeader>
               <CardTitle>Services</CardTitle>
-              <span className="flex items-center gap-2 text-xs text-fg-2">
-                <span className="rounded-full bg-surface-2/70 px-2.5 py-1">
-                  <span className="num text-fg">{data.services.length}</span> watched
+              {down > 0 && (
+                <span className="rounded-full bg-bad/10 px-2.5 py-1 text-xs text-bad">
+                  <span className="num">{down}</span> down
                 </span>
-                {down > 0 && (
-                  <span className="rounded-full bg-bad/10 px-2.5 py-1 text-bad">
-                    <span className="num">{down}</span> down
-                  </span>
-                )}
-              </span>
+              )}
             </CardHeader>
             <CardContent>
-              {data.services.length === 0 ? (
-                <p className="text-sm text-fg-2">
-                  Nothing watched yet. Add <code className="num">probes:</code> to the config, or
-                  wait for systemd to report a unit.
-                </p>
-              ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-                  {data.services.map((s) => (
-                    <Part key={s.key}>
-                      <ServiceTile s={s} />
-                    </Part>
-                  ))}
-                </div>
-              )}
+              <ServiceGrid services={data.services} problems={data.open_count > 0} />
             </CardContent>
           </Card>
           <Part>
@@ -123,6 +106,53 @@ export function OverviewPage() {
   );
 }
 
+const SHOWN = 24;
+const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
+
+/** The tiles come ordered, the good ones last. Only good ones are folded. */
+function ServiceGrid({ services, problems }: { services: Service[]; problems: boolean }) {
+  const [all, setAll] = useState(false);
+  const good = services.filter((s) => s.status === "ok");
+  const folded = new Set(good.slice(SHOWN).map((s) => s.key));
+  if (services.length === 0) {
+    return (
+      <div className="flex flex-col gap-1.5 text-sm text-fg-2">
+        <p className="text-fg">
+          {problems ? "No service or website has a problem right now." : "Nothing has a problem right now."}
+        </p>
+        <p>
+          Websites that you add under <code className="num">probes:</code> get a tile here (
+          <a href={`${DOCS}#cfg-probes`} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:underline">
+            how to add one
+          </a>
+          ).
+        </p>
+        <Link to="/settings#watching" className="font-medium text-accent hover:underline">
+          What is watched
+        </Link>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+        {services
+          .filter((s) => all || !folded.has(s.key))
+          .map((s) => (
+            <Part key={s.key}>
+              <ServiceTile s={s} />
+            </Part>
+          ))}
+      </div>
+      {folded.size > 0 && (
+        <Button size="sm" className="self-start" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${services.length}`}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function Hero({ data }: { data: Overview }) {
   const ok = data.status === "ok";
   const first = data.incidents[0];
@@ -136,7 +166,9 @@ function Hero({ data }: { data: Overview }) {
   const avgLatency = withLatency.length
     ? withLatency.reduce((a, s) => a + (s.latency_ms ?? 0), 0) / withLatency.length
     : null;
-  const healthy = data.services.filter((s) => s.status === "ok").length;
+  // Only what has a check of its own can be counted as healthy.
+  const checked = data.services.filter((s) => s.own_check);
+  const healthy = checked.filter((s) => s.status === "ok").length;
 
   const status = (
     <div
@@ -200,17 +232,19 @@ function Hero({ data }: { data: Overview }) {
           <Part>
             <WatchingLine />
           </Part>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <Kpi
-              icon={Server}
-              label="Healthy"
-              value={
-                <>
-                  {healthy}
-                  <span className="text-fg-2">/{data.services.length}</span>
-                </>
-              }
-            />
+          <div className={cn("grid grid-cols-2 gap-3", checked.length > 0 ? "sm:grid-cols-4" : "sm:grid-cols-3")}>
+            {checked.length > 0 && (
+              <Kpi
+                icon={Server}
+                label="Healthy"
+                value={
+                  <>
+                    {healthy}
+                    <span className="text-fg-2">/{checked.length}</span>
+                  </>
+                }
+              />
+            )}
             <Kpi
               icon={Siren}
               label="Open incidents"
@@ -350,7 +384,11 @@ function ServiceTile({ s }: { s: Service }) {
           {link && <OpenLinkButton link={link} name={s.name} />}
         </span>
         <span className="text-right">
-          {s.latency_ms != null && (
+          {s.status === "unknown" && s.own_check ? (
+            <span className="block text-[11px] text-fg-2">
+              {s.last_checked ? `checked ${ago(s.last_checked)}` : "not checked yet"}
+            </span>
+          ) : s.latency_ms != null && (
             <span className="num block text-base leading-tight font-semibold">{ms(s.latency_ms)}</span>
           )}
           {s.uptime_24h != null && (

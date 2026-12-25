@@ -815,7 +815,7 @@ async def test_heat_is_no_service_and_what_is_only_shown_is_not_down(tmp_path: P
     tiles = services(run.store, utcnow(), [], [])
     assert [(s.name, s.status) for s in tiles] == [("shop", "down")]
     # Every one of them has a page, which the incident links to.
-    pages = {s.name: s.status for s in services(run.store, utcnow(), [], [], quiet_logs=True)}
+    pages = {s.name: s.status for s in services(run.store, utcnow(), [], [], pages=True)}
     assert pages == {"shop": "down", "program chromium": "ok", HOT_SUBJECT: "down"}
 
 

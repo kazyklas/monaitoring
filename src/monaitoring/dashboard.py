@@ -1,8 +1,12 @@
 """Read models for the dashboard: overview, services, incident rows.
 
-A "service" is a watched thing: every configured probe, every DNS name, and every subject
-that ever had an incident (systemd units, apps). Its status comes from open incidents
-first, then from the latest probe result.
+A "service" is a thing with a page: every website and DNS name, and every subject that
+ever had an incident (systemd units, containers, apps). Its status comes from open
+incidents first, then from the latest check.
+
+A tile on the first page is something that is checked right now, or something that has an
+open problem. Nothing else gets one: a green tile for a thing that nobody looks at, or
+that no longer exists, would be wrong.
 
 Links (where a person opens a service) match by name: see `link_key`.
 """
@@ -10,7 +14,7 @@ Links (where a person opens a service) match by name: see `link_key`.
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
@@ -22,7 +26,6 @@ from .host import Vitals
 from .jobs import JobOutput
 from .logsources import is_covered
 from .models import (
-    OTHER_UNITS,
     DiagnosisRecord,
     Incident,
     IncidentState,
@@ -49,6 +52,11 @@ KINDS = {
 }
 # Sources that use the severity `info` for what is worth a look, but no failure.
 ONLY_SHOWN = ("journal:", "crashes:", "heat:")
+# A check is out of date after this many of its intervals, but never sooner than STALE_MIN_S.
+STALE_INTERVALS = 3
+STALE_MIN_S = 300
+# Tiles: what is broken first. Within a group the order of the config.
+ORDER: dict[Status, int] = {"down": 0, "degraded": 1, "unknown": 1, "muted": 2, "ok": 3}
 # Kinds that take a probe's discovered links by name. Others get only configured links.
 LINK_KINDS = {"probe", "unit", "container"}
 
@@ -133,6 +141,29 @@ class ServiceSummary(BaseModel):
     last_checked: datetime | None = None
     links: list[ServiceLink] = []  # where to open it: proxy routes, or the config
     restarts_24h: int | None = None  # units systemd restarted by itself; None: none seen
+    # A website or DNS name that is checked. For everything else `ok` only says that
+    # no problem is open.
+    own_check: bool = False
+
+
+@dataclass(frozen=True)
+class Checked:
+    """Which websites and DNS names are looked at, and how often."""
+
+    probe_every_s: float | None = 60  # None: the check is switched off
+    dns_every_s: float | None = 60
+    # DNS name -> when it was looked up last and whether that worked
+    dns_looks: Mapping[str, tuple[datetime, bool]] = field(default_factory=dict)
+
+
+def _result(now: datetime, look: tuple[datetime, bool] | None, every_s: float) -> bool | None:
+    """What the last check found. None: there is none, or it is out of date: monaitoring
+    was off, or the check hangs."""
+    if look is None:
+        return None
+    when, ok = look
+    old = timedelta(seconds=max(STALE_INTERVALS * every_s, STALE_MIN_S))
+    return ok if now - when <= old else None
 
 
 def link_key(name: str) -> str:
@@ -278,19 +309,28 @@ def services(
     dns_names: list[str],
     links: LinkTable | None = None,
     *,
-    quiet_logs: bool = False,
+    checked: Checked | None = None,
+    pages: bool = False,
 ) -> list[ServiceSummary]:
-    """`probes` is (name, url) from the config. `quiet_logs`: also what is no tile but has a
-    page: temperatures, and what only had `info` incidents, as many log sources."""
+    """The tiles, in the order of the page. `probes` is (name, url) from the config.
+
+    `pages`: instead everything that has a page, in no particular order: also what works
+    again, was removed or was only restarted."""
+    checked = checked or Checked()
     active = store.list_incidents(ACTIVE, limit=500, info=False)
     active += store.list_incidents(ACTIVE, limit=500, info=True)
+    broken: dict[int, list[tuple[str, str]]] = {}
+    for incident_id, key, subject in store.active_failing_keys(""):
+        broken.setdefault(incident_id, []).append((key, subject))
     failing: dict[str, Incident] = {}
+    subjects: dict[str, str] = {}  # of what has an open problem
     for inc in active:
-        for key in store.failing_keys(inc.id):
+        for key, subject in broken.get(inc.id, ()):
             # Known errors in its log and the like do not make a service "down". A website or
             # an app that the owner gave the severity `info` is down when it fails.
             if not (inc.severity is Severity.INFO and key.startswith(ONLY_SHOWN)):
                 failing.setdefault(key, inc)
+                subjects[key] = subject
     muted = store.muted_keys(now)
 
     seen: set[str] = set()
@@ -306,14 +346,18 @@ def services(
             return "unknown", None
         return ("ok" if ok else "degraded"), None
 
+    every = checked.probe_every_s
     for name, url in probes:
+        if every is None and not pages:
+            break
         key = f"probe:{name}"
         seen.add(key)
         last = store.probe_history(name, 1)
+        look = (last[0].ts, last[0].ok) if last else None
         buckets = _buckets(store, name, now, 24, 3600)
         checks = sum(b.checks for b in buckets)
         ok = sum(b.ok for b in buckets)
-        status, inc_id = status_for(key, last[0].ok if last else None)
+        status, inc_id = status_for(key, None if every is None else _result(now, look, every))
         out.append(
             ServiceSummary(
                 name=name,
@@ -326,30 +370,41 @@ def services(
                 buckets=buckets,
                 open_incident=inc_id,
                 last_checked=last[0].ts if last else None,
+                own_check=every is not None,
             )
         )
+    every = checked.dns_every_s
     for name in dns_names:
+        if every is None and not pages:
+            break
         key = f"dns:{name}"
         seen.add(key)
-        status, inc_id = status_for(key, True)
+        look = checked.dns_looks.get(name)
+        status, inc_id = status_for(key, None if every is None else _result(now, look, every))
         out.append(
-            ServiceSummary(name=name, key=key, kind="dns", status=status, open_incident=inc_id)
+            ServiceSummary(
+                name=name,
+                key=key,
+                kind="dns",
+                status=status,
+                open_incident=inc_id,
+                last_checked=look[0] if look else None,
+                own_check=every is not None,
+            )
         )
-    keys = store.subject_keys() if quiet_logs else store.service_keys()
-    for key, subject in sorted(keys, key=lambda ks: ks[1]):
+    others = dict(subjects)
+    if pages:
+        others.update(store.subject_keys())
+    for key, subject in sorted(others.items(), key=lambda ks: ks[1]):
         # monaitoring's own troubles (its checks, systemd or the log out of sight) are
         # incidents, not services of the host.
         if key in seen or key.startswith(("monaitoring:", "job:")):  # jobs have a card
             continue
-        # "The computer is too hot: ok" says nothing: temperatures have a place of their own.
-        if key.startswith("heat:") and not quiet_logs:
+        # Temperatures have a place of their own on the page.
+        if key.startswith("heat:") and not pages:
             continue
         seen.add(key)
         status, inc_id = status_for(key, True)
-        # A mount, timer or socket is no service: in the grid only while it has an incident.
-        if inc_id is None and not quiet_logs and _kind(key) == "unit":
-            if subject.endswith(OTHER_UNITS):
-                continue
         out.append(
             ServiceSummary(
                 name=subject, key=key, kind=_kind(key), status=status, open_incident=inc_id
@@ -359,21 +414,24 @@ def services(
     for summary in out:
         if summary.kind == "unit":
             summary.restarts_24h = restarts.get(summary.name)
-    # A unit that only restarted quietly never had an incident, and still gets a page.
-    listed = {summary.name for summary in out if summary.kind == "unit"}
-    for unit in sorted(restarts.keys() - listed):
-        key = f"systemd:{unit}"
-        status, inc_id = status_for(key, True)
-        out.append(
-            ServiceSummary(
-                name=unit,
-                key=key,
-                kind="unit",
-                status=status,
-                open_incident=inc_id,
-                restarts_24h=restarts[unit],
+    if pages:
+        # A unit that only restarted quietly never had an incident, and still gets a page.
+        listed = {summary.name for summary in out if summary.kind == "unit"}
+        for unit in sorted(restarts.keys() - listed):
+            key = f"systemd:{unit}"
+            status, inc_id = status_for(key, True)
+            out.append(
+                ServiceSummary(
+                    name=unit,
+                    key=key,
+                    kind="unit",
+                    status=status,
+                    open_incident=inc_id,
+                    restarts_24h=restarts[unit],
+                )
             )
-        )
+    else:
+        out.sort(key=lambda s: ORDER[s.status])  # stable: the order within a group stays
     if links is not None:
         for summary in out:
             summary.links = links.get(summary.name, summary.kind)
@@ -396,6 +454,7 @@ def overview(
     host: str | None = None,
     restart: str = "",
     support: str = "",
+    checked: Checked | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100, info=False)]
     muted = store.muted_keys(now)
@@ -417,7 +476,7 @@ def overview(
         open_count=len(rows),
         headline=headline,
         incidents=rows,
-        services=services(store, now, probes, dns_names, links),
+        services=services(store, now, probes, dns_names, links, checked=checked),
         vitals=vitals,
         diagnosis_enabled=diagnosis_enabled,
         failing=failing or [],

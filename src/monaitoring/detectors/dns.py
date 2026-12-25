@@ -11,6 +11,7 @@ import asyncio
 import socket
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 import dns.asyncquery
@@ -139,6 +140,8 @@ class DnsDetector:
         self.public = public or make_resolver(cfg.public_resolvers)
         self._streak: dict[str, int] = {}
         self.checked = False  # a check has run to its end
+        # name -> when it was looked up last and whether that worked, for its tile
+        self.looks: dict[str, tuple[datetime, bool]] = {}
 
     def not_watched(self, key: str) -> str | None:
         return None if key.removeprefix("dns:") in self.cfg.names else NOT_IN_CONFIG
@@ -166,6 +169,7 @@ class DnsDetector:
         now = utcnow()
         started = time.monotonic() if self.outside is None else self.outside.connection.clock()
         sys_err = await self.system(name)
+        self.looks[name] = (utcnow(), sys_err is None)
         if sys_err is None:
             self._streak[name] = 0
             if self.outside is not None:
