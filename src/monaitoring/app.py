@@ -450,7 +450,13 @@ class Monitor:
         self._build_detectors()
         unit_props = units if hasattr(units, "unit_properties") else None
         self.nixos: NixosRepo | None = (
-            NixosRepo(config.nixos, config.server.state_dir, self.send_client, self.redaction)
+            NixosRepo(
+                config.nixos,
+                config.server.state_dir,
+                self.send_client,
+                self.redaction,
+                store=store,
+            )
             if config.nixos.enabled
             else None
         )
@@ -2869,6 +2875,7 @@ def build_app(
             containers = None if containers is None else HIDDEN
             if nixos is not None:
                 nixos |= {k: HIDDEN for k in ("repo", "path", "error") if nixos[k]}
+                nixos["requests"] = []  # their addresses and branches name repo and host
         return Settings(
             limited=limited,
             version=__version__,

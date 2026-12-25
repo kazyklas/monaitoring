@@ -634,6 +634,17 @@ export interface NixosRepoStatus {
   forge: "github" | "gitlab" | "gitea" | null;
   prs_today: number;
   max_prs_per_day: number;
+  /** The last ten, newest first. What monaitoring did: whether one was merged is not known. */
+  requests: NixosRequest[];
+}
+
+export interface NixosRequest {
+  incident: number;
+  branch: string;
+  /** Empty while there is none. */
+  url: string;
+  state: "started" | "not pushed" | "opened" | "failed";
+  at: string;
 }
 
 export type ImageStatus =

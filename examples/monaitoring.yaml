@@ -236,7 +236,8 @@
 #  #pr_tiers: [1, 2]     # tiers that may open one (default both); [2] = tier 2 only
 #  #forge: gitlab        # github | gitlab | gitea (Forgejo too); detected from the host
 #  #api_url: https://git.example.org/api/v4   # self-hosted API root, if not the usual one
-#  #max_prs_per_day: 3
+#  #max_prs_per_day: 3   # in 24 h, also over a restart
+#  #max_open_prs: 5      # no new one while this many wait for a review
 #  #refresh_s: 15m
 
 ## Free text about this host (setup, known quirks); the model reads it with every incident

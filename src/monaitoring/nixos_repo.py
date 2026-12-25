@@ -10,7 +10,8 @@ included) may propose a fix, one per incident across all tiers: exact-text edits
 a separate worktree, committed, and pushed to a new branch `monaitoring/<host>/incident-<id>`
 (never with force, never to the default branch), then opened as a pull request (GitHub,
 Gitea/Forgejo) or merge request (GitLab, see forges.py) for a person to review. Nothing is
-ever applied to the host.
+ever applied to the host. The database remembers each push (table `pull_requests`), so that
+`max_prs_per_day` and "one per incident" hold over a restart.
 
 The token is read from `token_file` at use time and given to git through the environment
 (an HTTP header scoped to the repository's host), never through the URL, the command line
@@ -26,9 +27,10 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import time
-from collections import deque
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -39,6 +41,7 @@ from .config import NixosConfig
 from .files import read_secret_file
 from .forges import ForgeApi, ForgeError, PullRequest, forge_for
 from .models import utcnow
+from .store import Store, is_storage_error
 from .tools import ToolError
 
 log = logging.getLogger(__name__)
@@ -49,6 +52,7 @@ MAX_LIST = 400
 MAX_READ_LINES = 400
 MAX_MATCHES = 100
 CONTEXT_MATCHES = 40
+CLOCK_AHEAD = timedelta(hours=1)
 MAX_EDITS = 20
 MAX_EDIT_BYTES = 200 * 1024
 REDACTED_MARK = "«redacted:"
@@ -94,6 +98,7 @@ class NixosRepo:
         http: httpx.AsyncClient,
         redact: Callable[[], Callable[[str], str]] | None = None,
         *,
+        store: Store,
         host: str | None = None,
     ) -> None:
         assert cfg.repo is not None
@@ -103,6 +108,7 @@ class NixosRepo:
         self.dir = state_dir / "nixos-repo"
         self.http = http
         self.redact = redact
+        self.store = store
         self.host = host or _host_label()
         self._lock = asyncio.Lock()
         self._fetched_mono: float | None = None
@@ -110,8 +116,6 @@ class NixosRepo:
         self.base_branch: str | None = cfg.branch
         self.fetched_at: Any = None
         self.error: str | None = None
-        self._prs: dict[int, str] = {}  # incident id -> pull request URL (or branch)
-        self._pr_times: deque[float] = deque()
         self.forge: ForgeApi | None = forge_for(cfg) if cfg.effective_forge() else None
         # The user name sent with the token over HTTPS; any works on GitHub for a read-only
         # checkout of an unknown host.
@@ -365,10 +369,32 @@ class NixosRepo:
     # -- pull requests ------------------------------------------------------------------
 
     def prs_today(self) -> int:
-        cutoff = time.monotonic() - 86400
-        while self._pr_times and self._pr_times[0] < cutoff:
-            self._pr_times.popleft()
-        return len(self._pr_times)
+        now = utcnow()
+        # A row far in the future is of a clock that was wrong: it must not count for years.
+        return self.store.pull_requests_between(now - timedelta(days=1), now + CLOCK_AHEAD)
+
+    async def _too_many_open(self) -> None:
+        """Ask the forge once; a question that fails leaves only the daily limit."""
+        if self.forge is None:
+            return
+        token = ""
+        try:
+            token = self._token() or ""
+            if not token:
+                return  # said after the push, which fails for the same reason
+            branches = await self.forge.open_branches(self.http, token)
+        except (ForgeError, RepoError) as exc:
+            log.warning(
+                "nixos repository: cannot ask which requests are open (%s); only the daily "
+                "limit counts",
+                self._scrub(str(exc), token),
+            )
+            return
+        waiting = sum(1 for b in branches if b.startswith(f"monaitoring/{self.host}/"))
+        if waiting >= self.cfg.max_open_prs:
+            raise ToolError(
+                f"{waiting} requests of monaitoring are open and wait for a review; no new one"
+            )
 
     def _check_edits(self, edits: Any) -> list[tuple[str, str, str]]:
         if not isinstance(edits, list) or not 0 < len(edits) <= MAX_EDITS:
@@ -418,21 +444,20 @@ class NixosRepo:
             changed.append(path.relative_to(root.resolve()).as_posix())
         return changed
 
-    async def propose_fix(self, incident_id: int | None, title: Any, body: Any, edits: Any) -> str:
+    async def propose_fix(
+        self,
+        incident_id: int | None,
+        title: Any,
+        body: Any,
+        edits: Any,
+        *,
+        tier: int | None = None,
+    ) -> str:
         """Push the edits to a new branch and open a pull request; returns its URL."""
         if not self.cfg.pr_enabled:
             raise ToolError("pull requests are not enabled (nixos.pr_enabled)")
         if incident_id is None:
             raise ToolError("a fix can only be proposed for an incident")
-        if incident_id in self._prs:
-            if known := self.pull_request_for(incident_id):
-                return known
-            raise ToolError(
-                f"a fix was already pushed for this incident ({self._prs[incident_id]}), but "
-                "opening its request failed; not retrying"
-            )
-        if self.prs_today() >= self.cfg.max_prs_per_day:
-            raise ToolError(f"daily limit of {self.cfg.max_prs_per_day} pull requests reached")
         if not isinstance(title, str) or not 0 < len(title.strip()) <= 120 or "\n" in title:
             raise ToolError("title must be one line of 1-120 characters")
         if not isinstance(body, str) or len(body) > 20_000:
@@ -445,7 +470,21 @@ class NixosRepo:
             "Nothing was applied to the host; review before merging."
         )
         branch = f"monaitoring/{self.host}/incident-{incident_id}"
+        # One at a time up to the request itself: the next one then sees its row, and the
+        # forge lists what this one opened.
         async with self._lock:
+            if known := self.store.pull_request_of(incident_id):
+                state, url, pushed = known
+                if url:
+                    return url
+                if state == "failed":
+                    raise ToolError(
+                        f"a fix was already pushed for this incident (branch {pushed}), but "
+                        "opening its request failed; not retrying"
+                    )
+            if self.prs_today() >= self.cfg.max_prs_per_day:
+                raise ToolError(f"daily limit of {self.cfg.max_prs_per_day} pull requests reached")
+            await self._too_many_open()
             try:
                 await self._fetch()  # propose against the newest commit
             except RepoError as exc:
@@ -474,6 +513,8 @@ class NixosRepo:
                     "commit", "--quiet", "--no-verify", "-m", title, "-m", body,
                     cwd=work, extra_env=who,
                 )  # fmt: skip
+                # Before the push: a stop between it and the request must count.
+                row = self._remember(incident_id, branch, tier)
                 try:
                     # No "+": never a force push. A branch that exists is left alone.
                     await self._git(
@@ -481,17 +522,37 @@ class NixosRepo:
                         cwd=work,
                     )  # fmt: skip
                 except RepoError as exc:
-                    if "rejected" in str(exc) or "already exists" in str(exc):
+                    self._finish(row, "not pushed")
+                    # Not "[remote rejected]": then a rule of the repository refused it.
+                    if "[rejected]" in str(exc) or "already exists" in str(exc):
                         raise RepoError(f"branch {branch} already exists on the remote") from None
                     raise
             finally:
                 await self._remove_worktree(work)
-        self._pr_times.append(time.monotonic())
-        self._prs[incident_id] = f"branch {branch}"
-        url = await self._open_pull_request(branch, title, body)
-        self._prs[incident_id] = url
+            try:
+                url = await self._open_pull_request(branch, title, body)
+            except RepoError:
+                self._finish(row, "failed")
+                raise
+            self._finish(row, "open", url)
         log.info("nixos repository: opened %s for incident #%d", url, incident_id)
         return url
+
+    def _remember(self, incident_id: int, branch: str, tier: int | None) -> int:
+        try:
+            return self.store.add_pull_request(incident_id, branch, tier, utcnow())
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            raise RepoError("the database cannot be written, so nothing was pushed") from None
+
+    def _finish(self, row: int, state: str, url: str = "") -> None:
+        try:
+            self.store.finish_pull_request(row, state, url)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            log.warning("nixos repository: cannot save what became of a request (%s)", exc)
 
     async def _remove_worktree(self, work: Path) -> None:
         if work.exists():  # noqa: ASYNC240
@@ -519,9 +580,9 @@ class NixosRepo:
             raise RepoError(f"branch {branch} pushed, but {self._scrub(str(exc), token)}") from None
 
     def pull_request_for(self, incident_id: int) -> str | None:
-        """The pull request already opened for an incident (this process's lifetime)."""
-        url = self._prs.get(incident_id)
-        return url if url and url.startswith("https://") else None
+        """The pull request already opened for an incident."""
+        known = self.store.pull_request_of(incident_id)
+        return known[1] if known and known[1].startswith("https://") else None
 
     def status(self) -> dict[str, Any]:
         """For the Settings page: never the token or its path."""
@@ -537,6 +598,17 @@ class NixosRepo:
             "forge": self.forge.kind if self.forge else None,
             "prs_today": self.prs_today(),
             "max_prs_per_day": self.cfg.max_prs_per_day,
+            "requests": [
+                {
+                    "incident": r["incident_id"],
+                    "branch": r["branch"],
+                    "url": r["url"],
+                    # What monaitoring did; whether it was merged is not known.
+                    "state": "opened" if r["state"] == "open" else r["state"],
+                    "at": r["ts"],
+                }
+                for r in self.store.recent_pull_requests()
+            ],
         }
 
 

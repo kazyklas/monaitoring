@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { AiUsage } from "@/components/ai-use";
 import { ConfigProblems } from "@/components/config-problems";
 import { WatchingCard } from "@/components/coverage";
@@ -305,6 +306,26 @@ export function SettingsPage() {
                 : "not linked"}
             </span>
           </div>
+          {data.nixos && data.nixos.requests.length > 0 && (
+            <ul className="pb-1.5 text-xs text-fg-2" aria-label="Last requests in the NixOS repository">
+              {data.nixos.requests.map((r) => (
+                <li key={`${r.at}-${r.branch}`} className="flex flex-wrap gap-x-2 py-0.5">
+                  {r.url ? (
+                    <a href={r.url} target="_blank" rel="noreferrer" className="min-w-0 break-all text-accent underline underline-offset-2">
+                      request {r.url.split("/").pop()}
+                    </a>
+                  ) : (
+                    <span className="min-w-0 break-all">branch {r.branch}</span>
+                  )}
+                  <Link to={`/incidents/${r.incident}`} className="num text-accent underline underline-offset-2">
+                    #{r.incident}
+                  </Link>
+                  <span className="num">{clock(r.at)}</span>
+                  <span className="ml-auto">{r.state === "started" ? "not finished" : r.state}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className={row}>
             <span className="shrink-0">Containers</span>
             <span className="ml-auto min-w-0 text-right break-words text-fg-2">{data.containers ?? "off"}</span>
