@@ -35,7 +35,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
-      - run: uv run pytest
+      - run: .github/scripts/tests.sh # pytest, in parts at the same time
 
   dashboard:
     runs-on: ubuntu-latest

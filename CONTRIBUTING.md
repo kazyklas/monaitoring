@@ -45,8 +45,9 @@ For something large, open an issue first, so that no work is lost. Then:
 1. Fork the repository and make a branch from `main`.
 2. Change the code. A fix comes with a test that fails without it.
 3. Run `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy` and
-   `uv run pytest`. If you changed `frontend/`, also run `npm --prefix frontend run build`
-   and `npm --prefix frontend test`.
+   `uv run pytest` (about 7 minutes; `.github/scripts/tests.sh` runs the same tests in
+   parts at the same time, in 1 to 3 minutes). If you changed `frontend/`, also run
+   `npm --prefix frontend run build` and `npm --prefix frontend test`.
 4. Open a pull request. It asks what changes, in a few easy sentences.
 
 [AGENTS.md](AGENTS.md) has the details: what lives where, the rules of the code, and the

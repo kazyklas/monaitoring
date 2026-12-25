@@ -230,11 +230,14 @@ async def test_two_runs_at_once(live: Live, tmp_path: Path) -> None:
 
 
 async def test_sigterm_reaches_the_command(live: Live, tmp_path: Path) -> None:
+    # It waits for the signal. In a handler, `print` fails when the first one is not over yet.
     code = (
-        "import signal, sys, time\n"
-        "signal.signal(signal.SIGTERM, lambda *a: (print('cleaning', flush=True), sys.exit(9)))\n"
+        "import signal, sys\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
         "print('ready', flush=True)\n"
-        "time.sleep(60)\n"
+        "signal.sigwait({signal.SIGTERM})\n"
+        "print('cleaning', flush=True)\n"
+        "sys.exit(9)\n"
     )
     process = await start(live, tmp_path, python(code))
     assert process.stdout
