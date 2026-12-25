@@ -301,3 +301,30 @@ def incident_title(subject: str, message: str) -> str:
 def fingerprint(source: str, subject: str, message: str) -> str:
     """Descriptive fingerprint for history and diagnosis. Not used to find open incidents."""
     return f"{source}|{subject}|{normalise_message(message)}"
+
+
+class GpuInfo(BaseModel):
+    """A graphics card. Everything that a card cannot say is None."""
+
+    name: str  # what it is shown as; the model, with its address when two are alike
+    temperature_c: float | None = None
+    memory_used_mb: float | None = None
+    memory_total_mb: float | None = None
+    utilization_percent: float | None = None
+    model: str = ""
+    index: int | None = None
+    uuid: str | None = None
+    bus: str | None = None  # PCI address, "0000:01:00.0"
+    maker: Literal["nvidia", "amd", "intel"] = "nvidia"
+    memory_temperature_c: float | None = None
+    temperature_limit_c: float | None = None  # what the card itself calls too hot
+    power_w: float | None = None
+    power_limit_w: float | None = None
+    fan_percent: float | None = None  # what the driver asks of the fan
+    fan_rpm: float | None = None
+    slowed_heat: bool | None = None  # it slows itself down because it is too hot
+    slowed_power: bool | None = None  # ... because its power supply asks for it
+    ecc_errors: int | None = None  # memory errors that could not be corrected, since the start
+    integrated: bool = False  # built into the processor
+    asleep: bool = False  # switched off to save power, and not asked
+    heat_alert: bool = Field(default=True, exclude=True)  # its temperature can be an alert

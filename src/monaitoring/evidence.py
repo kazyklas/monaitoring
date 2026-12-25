@@ -51,7 +51,7 @@ from .jobs import SOURCE as JOB_SOURCE
 from .jobs import Jobs
 from .logpatterns import pattern_of
 from .logsources import journal_matches
-from .models import Incident, SignalRecord, SignalStatus, one_line
+from .models import GpuInfo, Incident, SignalRecord, SignalStatus, one_line
 from .oomkills import (
     TABLE_GREP,
     TABLE_HEADER_GREP,
@@ -177,6 +177,41 @@ def _usec(value: object) -> str:
     return "-"
 
 
+def _short(value: float) -> str:
+    """24576 and 48.3, not 24576.0 and 48.31."""
+    return f"{value:.1f}".removesuffix(".0")
+
+
+def _format_gpu(g: GpuInfo) -> str:
+    """One line for each card. What the card does not say is left out."""
+    said = []
+    if g.asleep:
+        said.append("asleep to save power")
+    if g.temperature_c is not None:
+        said.append(f"{_short(g.temperature_c)} C")
+    if g.memory_temperature_c is not None:
+        said.append(f"memory {_short(g.memory_temperature_c)} C")
+    if g.memory_used_mb is not None and g.memory_total_mb is not None:
+        said.append(f"{_short(g.memory_used_mb)}/{_short(g.memory_total_mb)} MiB")
+    if g.utilization_percent is not None:
+        said.append(f"{_short(g.utilization_percent)}% busy")
+    if g.power_w is not None:
+        of = "" if g.power_limit_w is None else f" of {_short(g.power_limit_w)}"
+        said.append(f"{_short(g.power_w)}{of} W")
+    asked = None if g.fan_percent is None else f"asked to run at {_short(g.fan_percent)}%"
+    if g.fan_rpm is not None:
+        said.append(f"fan {_short(g.fan_rpm)} rpm" + (f" ({asked})" if asked else ""))
+    elif asked:
+        said.append(f"fan {asked}")
+    if g.slowed_heat:
+        said.append("slows itself down: too hot")
+    if g.slowed_power:
+        said.append("slows down: weak power supply or loose power cable")
+    if g.ecc_errors:
+        said.append(f"{g.ecc_errors} memory errors it could not correct since it started")
+    return f"gpu {g.name}: {', '.join(said) or 'no values'}"
+
+
 def format_vitals(v: Vitals) -> str:
     lines = [f"cpu: {v.cpu_percent if v.cpu_percent is not None else '?'}% of {v.cpu_count}"]
     if v.load:
@@ -202,11 +237,7 @@ def format_vitals(v: Vitals) -> str:
     if len(disks) > MOST_DISKS:
         lines.append(f"and {len(disks) - MOST_DISKS} more disks")
     lines += [f"disk {p.path}: {p.reason}" for p in v.disk_problems]
-    for g in v.gpus:
-        lines.append(
-            f"gpu {g.name}: {g.temperature_c} C, {g.memory_used_mb}/{g.memory_total_mb} MiB, "
-            f"{g.utilization_percent}% busy"
-        )
+    lines += [_format_gpu(g) for g in v.gpus]
     return "\n".join(lines)
 
 

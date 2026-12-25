@@ -42,14 +42,13 @@ from .discovery import AddressSource, Discovery
 from .disks import DiskUsage, judge, words
 from .engine import Engine, Event
 from .events import EventBus
-from .gpu import GpuInfo
 from .host import Vitals
 from .images import Images, build_rows
 from .jobs import Jobs
 from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
 from .metrics import Metrics
-from .models import FOREVER, Severity, Signal, SignalStatus, utcnow
+from .models import FOREVER, GpuInfo, Severity, Signal, SignalStatus, utcnow
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
@@ -1175,6 +1174,12 @@ class DemoMonitor(Monitor):
                     memory_used_mb=4120,
                     memory_total_mb=12288,
                     utilization_percent=18,
+                    memory_temperature_c=58,
+                    power_w=48,
+                    power_limit_w=170,
+                    fan_percent=34,
+                    slowed_heat=False,
+                    slowed_power=False,
                 )
             ],
             uptime_s=23 * 86400 + 4 * 3600,

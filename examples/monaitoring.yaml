@@ -78,6 +78,9 @@
 ##       full when it is over disk_percent in use and has less than disk_free_gb (GiB) free.
 ##       One that becomes read-only, unreadable or silent for 60 s is reported too, and one
 ##       that should be mounted (/etc/fstab, or there for 24 h) and is not.
+##       Graphics cards: gpu_slowdown: false stays quiet when an NVIDIA card slows itself down.
+##       gpu_memory_percent: 95 reports one whose memory is fuller than that for 5 min (off
+##       unless set: a local AI server fills the memory on purpose).
 #  #storage:   { interval_s: 1m }
 ##       RAID (md), ZFS and Btrfs that lost a drive, and errors of file systems.
 #  #pressure:  { memory_percent: 10, io_percent: 40, cpu_percent: 60, swap: true }

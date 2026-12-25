@@ -434,6 +434,9 @@ class ResourcesDetector(_Section):
     disk_free_gb: float = Field(default=100, ge=0, le=1_000_000)
     memory_percent: float = Field(default=95, gt=0, le=100)
     gpu_temp_c: float = Field(default=85, gt=0, le=200)
+    gpu_slowdown: bool = True  # an NVIDIA card slows down: too hot, or too little power
+    # Off by default: a local AI server fills the memory of the card on purpose.
+    gpu_memory_percent: float | None = Field(default=None, ge=50, le=100)
     oom: bool = True  # report OOM kills from the kernel journal
 
 

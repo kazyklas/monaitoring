@@ -29,7 +29,7 @@ from typing import IO, Any, cast
 from pydantic import BaseModel, Field
 
 from .disks import WAIT_S, DiskProblem, DiskReader, DiskUsage
-from .gpu import GpuInfo, GpuReader
+from .gpu import GpuReader
 from .journaloutput import (
     KILL_WAIT_S,
     LEFT_OUT,
@@ -43,6 +43,7 @@ from .journaloutput import (
     run_bounded,
 )
 from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
+from .models import GpuInfo
 from .mounts import Missing
 
 log = logging.getLogger(__name__)
@@ -177,7 +178,7 @@ class VitalsReader:
             disks_missing=reading.missing,
             disks_serial=reading.serial,
             gpus=list(
-                (await self.gpu.read(self.gpu_wait_s if gpu_wait_s is None else gpu_wait_s)).cards
+                (await self.gpu.read(self.gpu_wait_s if gpu_wait_s is None else gpu_wait_s)).every
             ),
             uptime_s=uptime,
             last_switch=last_nixos_switch(),

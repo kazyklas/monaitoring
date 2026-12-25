@@ -812,7 +812,7 @@ async def test_a_read_that_never_answers(box: Box, monkeypatch: pytest.MonkeyPat
     finally:
         release.set()
     for _ in range(100):
-        if reader._call is not None and reader._call.done():
+        if reader._thread._call is not None and reader._thread._call.done():
             break
         await asyncio.sleep(0.01)
     monkeypatch.setattr(volumes, "read", lambda **_: volumes.Found())

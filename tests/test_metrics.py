@@ -24,7 +24,7 @@ from monaitoring.config import (
 )
 from monaitoring.detectors import run_periodic
 from monaitoring.detectors.http_probe import HttpProbeDetector
-from monaitoring.models import Signal, SignalStatus
+from monaitoring.models import GpuInfo, Signal, SignalStatus
 from monaitoring.store import Store
 
 from .conftest import live_server
@@ -348,3 +348,29 @@ def test_tokens_by_kind(tmp_path: Path) -> None:
         if s.name.endswith("_total")
     }
     assert counted == {"input": 1, "cache_write": 2, "cache_read": 3, "output": 4}
+
+
+async def test_graphics_cards(app: FastAPI) -> None:
+    monitor_ = monitor(app)
+    assert "monaitoring_gpu_" not in await scrape(app)  # nothing read yet
+    monitor_.vitals = await monitor_.vitals_reader.read()
+    cards = [
+        GpuInfo(
+            name="Card (01:00.0)",
+            temperature_c=52,
+            utilization_percent=18,
+            memory_used_mb=1024,
+            memory_total_mb=2048,
+            power_w=210,
+        ),
+        GpuInfo(name="Card (02:00.0)", asleep=True),
+    ]
+    monitor_.vitals = monitor_.vitals.model_copy(update={"gpus": cards})
+    text = await scrape(app)
+    label = {"gpu": "Card (01:00.0)"}
+    assert value(text, "monaitoring_gpu_temperature_celsius", **label) == 52
+    assert value(text, "monaitoring_gpu_utilization_ratio", **label) == 0.18
+    assert value(text, "monaitoring_gpu_memory_used_bytes", **label) == 2**30
+    assert value(text, "monaitoring_gpu_memory_total_bytes", **label) == 2**31
+    assert value(text, "monaitoring_gpu_power_watts", **label) == 210
+    assert "02:00.0" not in text  # unknown values are left out
