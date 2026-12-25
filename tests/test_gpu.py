@@ -220,10 +220,17 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
 
 
 @pytest.fixture
+def no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For tests of other things: a hot card is told at the first reading."""
+    monkeypatch.setattr("monaitoring.detectors.gpu.HOT_FOR_S", 0)
+
+
+@pytest.fixture
 def store() -> Store:
     return Store(":memory:")
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_one_card_keeps_its_model_as_name(machine: Machine, store: Store) -> None:
     watch = Watch(machine, store)
     machine.say(row(0, "35.08"))
@@ -238,6 +245,7 @@ async def test_one_card_keeps_its_model_as_name(machine: Machine, store: Store) 
     assert incident.title == f"{MODEL}: GPU at 92 °C"
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_two_equal_cards_one_hot(machine: Machine, store: Store) -> None:
     machine.say(row(0, 92) + row(1, 45))
     machine.plug(2)
@@ -373,6 +381,7 @@ async def test_one_of_two_is_gone(machine: Machine, store: Store) -> None:
     assert not watch.open()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_an_open_temperature_incident_gets_the_new_words(
     machine: Machine, store: Store
 ) -> None:
@@ -481,6 +490,7 @@ async def test_gone_from_sys_without_a_reboot_is_broken(machine: Machine, store:
     assert "stopped answering" in watch.open()[0].title
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_a_second_card_of_the_model(machine: Machine, store: Store) -> None:
     watch = Watch(machine, store)
     machine.say(row(0, 92))
@@ -536,6 +546,7 @@ async def test_xid_of_an_address_without_a_card(machine: Machine, store: Store) 
     assert not watch.open()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_a_card_that_comes_back_hot_or_cool_after_xid(machine: Machine, store: Store) -> None:
     watch = Watch(machine, store)
     machine.say(row(0, 92))
@@ -618,6 +629,7 @@ async def test_endless_output(machine: Machine) -> None:
     assert state.state == "hangs"
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_a_sleeping_card_is_not_woken(machine: Machine, store: Store) -> None:
     """Of a laptop: asked every 30 s, it would never sleep."""
     machine.power(1, "active")
@@ -686,6 +698,7 @@ async def test_a_card_of_a_virtual_machine(machine: Machine, store: Store) -> No
     assert not watch.open()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_only_one_of_two_cards_is_lent(machine: Machine, store: Store) -> None:
     machine.say(row(0) + row(1, model=OTHER))
     machine.plug(2)
@@ -955,6 +968,37 @@ def slow(bits: str, temp: int = 70) -> dict[str, Any]:
     return {"out": row(0, temp), "extra": {BITS: bits}}
 
 
+async def test_a_card_at_its_limit_is_at_most_one_message(machine: Machine, store: Store) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    # A minute hot and a minute cool is not hot; three hot ones are.
+    for temp in [86, 84] * 15 + [86, 86, 86, 84] * 8:
+        machine.say(row(0, temp))
+        await every_minute(watch, clock, 1)
+        watch.sweep(0)
+    assert [kind for kind, _ in watch.told()] == [EventKind.OPENED]
+
+
+async def test_a_hot_card_is_over_5_degrees_below_or_after_10_minutes(
+    machine: Machine, store: Store
+) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    machine.say(row(0, 90))
+    await every_minute(watch, clock, 3)
+    machine.say(row(0, 80))  # 5 degrees below: at once
+    await every_minute(watch, clock, 1)
+    assert not watch.open()
+    machine.say(row(0, 90))
+    await every_minute(watch, clock, 3)
+    machine.say(row(0, 81))  # below, but not clearly; also after a restart
+    again = Watch(machine, store, clock=clock)
+    await every_minute(again, clock, 10)
+    assert len(again.open()) == 1 and not again.told()
+    await every_minute(again, clock, 1)
+    assert not again.open()
+
+
 async def test_slowing_down_for_5_minutes(machine: Machine, store: Store) -> None:
     clock = Clock()
     watch = Watch(machine, store, clock=clock)
@@ -986,6 +1030,7 @@ async def test_the_power_supply(machine: Machine, store: Store) -> None:
     assert incident.severity is Severity.MINOR and "power cable" in incident.title
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_no_message_about_slowing_down_when_it_is_switched_off(
     machine: Machine, store: Store
 ) -> None:
@@ -1011,6 +1056,7 @@ async def test_one_reading_and_a_long_time_are_not_5_minutes(
     assert not watch.incidents()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_hot_and_slowed_is_one_message(machine: Machine, store: Store) -> None:
     clock = Clock()
     watch = Watch(machine, store, clock=clock)
@@ -1286,6 +1332,7 @@ async def test_a_file_that_never_answers(machine: Machine) -> None:
     await reader.aclose()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_a_hot_amd_card_and_its_own_limit(machine: Machine, store: Store) -> None:
     only_others(machine)
     card = amd(machine, temp=80, temp1_crit=75000)
@@ -1311,6 +1358,7 @@ async def test_the_fan_of_an_amd_card(machine: Machine, store: Store) -> None:
     assert not watch.open()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_a_card_that_is_taken_out_while_it_is_hot(machine: Machine, store: Store) -> None:
     only_others(machine)
     card = amd(machine, temp=95)
@@ -1326,6 +1374,7 @@ async def test_a_card_that_is_taken_out_while_it_is_hot(machine: Machine, store:
     assert not again.open() and not again.told()
 
 
+@pytest.mark.usefixtures("no_wait")
 async def test_a_hot_card_that_falls_asleep(machine: Machine, store: Store) -> None:
     only_others(machine)
     card = amd(machine, temp=95)

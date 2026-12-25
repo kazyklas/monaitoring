@@ -731,6 +731,10 @@ def test_auth_read_and_frame_ancestors_defaults() -> None:
 
 def test_the_limit_of_the_graphics_memory_is_off_unless_set() -> None:
     assert parse_config({}).detectors.resources.gpu_memory_percent is None
+    resources = parse_config({}).detectors.resources
+    assert (resources.memory_for_s, resources.disk_for_s) == (300, 120)
+    with pytest.raises(ConfigError):
+        parse_config({"detectors": {"resources": {"disk_for_s": -1}}})
     assert parse_config({}).detectors.resources.gpu_slowdown is True
     config = parse_config({"detectors": {"resources": {"gpu_memory_percent": 90}}})
     assert config.detectors.resources.gpu_memory_percent == 90

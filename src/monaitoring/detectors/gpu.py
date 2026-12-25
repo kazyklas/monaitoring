@@ -37,6 +37,7 @@ from ..host import Journal, in_image
 from ..models import GpuInfo, Severity, Signal, SignalStatus, one_line, utcnow
 from ..store import Store, is_storage_error
 from ..usage import program_name
+from .held import Held
 from .journalwatch import LogPosition, LogRead, logged_at
 
 log = logging.getLogger(__name__)
@@ -57,6 +58,8 @@ PROBLEMS = (FAN, HOT, POWER, SLOW, MEMORY)
 MAJOR_PROBLEMS = (FAN, HOT)
 HOLD_S = {POWER: 300.0, SLOW: 300.0, MEMORY: 300.0}  # at every reading for this long
 HOLD_READINGS = {FAN: 2}
+HOT_FOR_S = 120.0  # over the limit at every reading for this long
+HOT_CLEAR_C = 5  # this far below the limit ends it at once, else 10 min below it
 FAN_TEMP_C = 80  # above it, a fan that stands still is broken
 GONE_READINGS = 3  # without an AMD or Intel card before its incident is closed
 MAX_ALERTS = 2 * MAX_CARDS
@@ -144,6 +147,7 @@ class GpuDetector:
         self._fails: dict[str, int] = {}
         # (identity, problem) -> (first reading, newest reading, readings): not held long yet
         self._pending: dict[tuple[str, str], tuple[float, float, int]] = {}
+        self._heat: dict[str, Held] = {}  # identity -> what the last temperatures said
         self._missing: dict[str, int] = {}  # identity -> readings without this card
         self._serial = 0
         self._mine: set[str] = set()  # the keys of `ttl_keys` that are ours
@@ -314,12 +318,16 @@ class GpuDetector:
 
     # -- heat, fans, slowing down and memory ------------------------------------------------
 
+    def _limit(self, info: GpuInfo) -> float:
+        """The temperature above which the card is hot."""
+        if info.temperature_limit_c is None:
+            return self.cfg.gpu_temp_c
+        return min(self.cfg.gpu_temp_c, info.temperature_limit_c)
+
     def _conditions(self, info: GpuInfo) -> dict[str, bool | None]:
         """What this reading says about each problem. None: it does not say."""
         temperature = info.temperature_c
-        limit = self.cfg.gpu_temp_c
-        if info.temperature_limit_c is not None:
-            limit = min(limit, info.temperature_limit_c)
+        limit = self._limit(info)
         hot: bool | None = False
         if info.heat_alert:
             hot = None if temperature is None else temperature > limit
@@ -345,7 +353,9 @@ class GpuDetector:
             MEMORY: memory,
         }
 
-    def _judge(self, ident: str, said: dict[str, bool | None], at: float, new: bool) -> set[str]:
+    def _judge(
+        self, ident: str, said: dict[str, bool | None], cool: bool, at: float, new: bool
+    ) -> set[str]:
         """The open problems of a card after this reading."""
         alerts = self._alerts.get(ident)
         on = set(alerts.on) if alerts else set()
@@ -354,6 +364,16 @@ class GpuDetector:
         # Longer than this between two readings, and they are not "for 5 minutes".
         most_apart = max(2 * self.interval_s, 60) + self.reader.good_for_s
         for problem, value in said.items():
+            if problem == HOT:
+                if value is not None:  # a temperature that is not known changes nothing
+                    held = self._heat.setdefault(ident, Held()).look(
+                        above=value, clear=cool, at=at, wait_s=HOT_FOR_S, most_apart=most_apart
+                    )
+                    if held:
+                        on.add(HOT)
+                    elif held is False:
+                        on.discard(HOT)
+                continue
             key = ident, problem
             if not value:
                 self._pending.pop(key, None)
@@ -377,6 +397,7 @@ class GpuDetector:
         """No problem of this card is open any more."""
         if alerts := self._alerts.get(ident):
             alerts.on = []
+        self._heat.pop(ident, None)
         for problem in PROBLEMS:
             self._pending.pop((ident, problem), None)
 
@@ -436,7 +457,11 @@ class GpuDetector:
         """(the open problems, what to say about them). Empty signals with open problems:
         this reading does not say how they are."""
         said = self._conditions(info)
-        on = self._judge(ident, said, state.at, new)
+        temperature = info.temperature_c
+        cool = not info.heat_alert or (
+            temperature is not None and temperature <= self._limit(info) - HOT_CLEAR_C
+        )
+        on = self._judge(ident, said, cool, state.at, new)
         self._keep(ident, subject, on)
         true = [p for p in PROBLEMS if p in on and said[p]]
         if not true:
@@ -445,6 +470,9 @@ class GpuDetector:
         message = self._words(true[0], info)
         details = self._details(info)
         return on, [self._signal(subject, message, now, severity=severity, details=details)]
+
+    def _heating(self, info: GpuInfo) -> bool:
+        return bool(self._conditions(info)[HOT])
 
     def _answers(
         self, card: Card, info: GpuInfo, state: GpuState, new: bool, now: datetime
@@ -456,6 +484,8 @@ class GpuDetector:
             self._xids.pop(card.subject, None)  # its end is a recovery, not silence
             card.down = False
             return signals
+        if self._heating(info):
+            return []  # no "temperature ok" for a card that is too hot but not for long yet
         if not card.down:
             # A card that was hot and is cool again recovers, whatever else was logged.
             if card.subject in self._xids and not had:
@@ -482,7 +512,7 @@ class GpuDetector:
                 out.append(self._signal(info.name, "sleeps to save power", now, failing=False))
             elif info.maker not in state.unknown:
                 on, signals = self._readings(ident, info.name, info, state, new, now)
-                if not on:
+                if not on and not self._heating(info):
                     signals = [self._signal(info.name, "the card answers", now, failing=False)]
                 out += signals
         for ident, alerts in list(self._alerts.items()):
@@ -493,6 +523,7 @@ class GpuDetector:
             if self._missing[ident] >= GONE_READINGS:
                 self._retired = [*self._retired, alerts.subject][-MAX_EVENTS:]
                 del self._alerts[ident], self._missing[ident]
+                self._heat.pop(ident, None)
         return out
 
     def _resting(self, card: Card, state: GpuState, now: datetime) -> list[Signal] | None:

@@ -14,12 +14,11 @@ import pytest
 from monaitoring import coverage, volumes
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import NotifyRules, parse_config
-from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import StorageDetector as StorageSettings
 from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.resources import _state_of_disk
 from monaitoring.detectors.storage import EVENT_PREFIX, EVENT_TTL_S, StorageDetector
-from monaitoring.disks import DiskUsage
+from monaitoring.disks import DiskUsage, judge
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.evidence import Collector
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
@@ -580,7 +579,8 @@ async def test_a_disk_that_turns_read_only_gives_the_title(box: Box) -> None:
     assert told(await host.check()) == [EventKind.OPENED]
     disk = DiskUsage(path="/", total_bytes=9, used_bytes=1, free_bytes=8, percent=11, failed=True)
     now = utcnow()
-    (event,) = host.engine.process(_state_of_disk(disk, ResourcesSettings(), now))
+    found = judge(disk, percent=90, free_gb=100)
+    (event,) = host.engine.process(_state_of_disk(disk, found, now))
     assert event.kind is EventKind.ESCALATED and event.notify
     assert event.incident.title.startswith("/: disk / became read-only")
 

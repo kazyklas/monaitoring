@@ -453,6 +453,9 @@ class ResourcesDetector(_Section):
     disk_percent: float = Field(default=90, gt=0, le=100)
     disk_free_gb: float = Field(default=100, ge=0, le=1_000_000)
     memory_percent: float = Field(default=95, gt=0, le=100)
+    # Over the limit at every reading for this long before it is a problem; 0: at once.
+    disk_for_s: int = Field(default=120, ge=0, le=86400)
+    memory_for_s: int = Field(default=300, ge=0, le=86400)
     gpu_temp_c: float = Field(default=85, gt=0, le=200)
     gpu_slowdown: bool = True  # an NVIDIA card slows down: too hot, or too little power
     # Off by default: a local AI server fills the memory of the card on purpose.

@@ -92,7 +92,7 @@ class FakeReader:
 
 
 async def test_resources_flags_full_disk_and_high_memory() -> None:
-    cfg = ResourcesDetector(oom=False)
+    cfg = ResourcesDetector(oom=False, memory_for_s=0, disk_for_s=0)
     det = ResourcesDet(cfg, ["/"], reader=FakeReader(95, mem=97))  # type: ignore[arg-type]
     by_key = {s.key: s for s in await det.check()}
     assert (
