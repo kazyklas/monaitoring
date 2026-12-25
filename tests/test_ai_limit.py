@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from monaitoring import aiuse
+from monaitoring import aiuse, together
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, ModelConfig, ProviderConfig
 from monaitoring.diagnosis import ask_fitted
@@ -115,6 +115,13 @@ def hits() -> Hits:
 
 
 LINE = "No AI explanation: the limit of {} for today is used up."
+
+
+@pytest.fixture(autouse=True)
+def one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests are about one question for each problem. The common question about many,
+    and what it takes of the limit, is tested in test_together.py."""
+    monkeypatch.setattr(together, "AT_LEAST", 1000)
 
 
 async def test_a_paid_model_is_asked_at_most_50_times_a_day(tmp_path: Path, hits: Hits) -> None:

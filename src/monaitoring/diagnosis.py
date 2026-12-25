@@ -21,13 +21,15 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_validator
 
+from . import together
 from .aiuse import DailyLimit, daily_limit, day_of, left_out_text, next_day
 from .config import Config, ModelConfig, ProviderConfig
 from .context_window import LOG_CHARS, PROSE_CHARS, SPARE_TOKENS, TOOL_CHARS, Window
@@ -320,6 +322,22 @@ def read_reply(text: str) -> DiagnosisResult:
     return DiagnosisResult.model_validate(extract_json(text))
 
 
+@dataclass(frozen=True)
+class GroupAnswer:
+    """A usable answer to a common question, ready to be stored with each problem."""
+
+    result: DiagnosisResult
+    explains: frozenset[int]  # none: no common cause
+    listed: int  # the first this many problems were in the question
+    check: dict[str, Any]
+    provider: Provider
+    fallback: bool
+    started: datetime
+    duration_ms: int
+    tokens: int | None
+    stored: dict[str, Any]  # the result as it is stored, without "group"
+
+
 def failure_text(exc: Exception) -> str:
     """What to say about a diagnosis that gave no result (before redaction)."""
     if isinstance(exc, ProviderError):
@@ -505,7 +523,7 @@ class Diagnoser:
         self._slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
         # What monaitoring asks by itself waits here before it waits for a slot. So a
         # person who asks waits for one running answer, not for a hundred of them.
-        self._own_turn = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
+        self.line = together.Line(MAX_CONCURRENT_CALLS)
         self.metrics: Metrics | None = None
         # The first provider of each tier; `fallbacks` holds the rest of its chain, built from
         # the tier's `fallbacks` config in the same order.
@@ -659,6 +677,9 @@ class Diagnoser:
         now: datetime,
         *,
         auto: bool = False,
+        entry: together.Entry | None = None,
+        with_others: Callable[[], Awaitable[bool]] | None = None,
+        group: dict[str, int] | None = None,
     ) -> DiagnosisResult | None:
         """Run one tier and store the outcome (done or failed). Returns the result or None.
 
@@ -667,67 +688,249 @@ class Diagnoser:
         others did not.
 
         `auto`: monaitoring asks by itself, not a person. Only then does the daily limit of
-        tier 1 apply, and only then is the run counted for it."""
+        tier 1 apply, and only then is the run counted for it.
+
+        `entry`: its place in the line. `with_others` is called when the turn has come; True
+        means that it asked about this one and others together, so nothing is left to do
+        here. It is None too when another such question took the entry while it waited.
+        `group` is stored with the result (the second AI, asked for a common question)."""
         chain = self.chain(tier)
         limited = auto and tier == 1
-        counted = counted_paid = False  # this run is in the count of the day already
-        left: Provider | None = None  # the first that the limit left out
-        asked = False
         if limited and chain and self.left_out_now(now):
             # No need to wait for a slot to learn this: a count only rises during its day.
             self._leave_out(incident.id, chain[0][1], now)
             return None
-        async with self._own_turn if auto else contextlib.nullcontext(), self._slots:
+        async with self._place(entry or self.line.ticket(incident.id) if auto else None) as mine:
+            if not mine:
+                return None
             if auto and tier == 2 and self.budget_left(now) <= 0:
                 # Some was left when this run got in line; those before it took the rest.
                 log.info("#%d stays with tier 1: tier 2 is used up for today", incident.id)
                 return None
-            for i, (cfg, provider) in enumerate(chain):
-                when = utcnow() if asked else now
-                paid = cfg is not None and cfg.hosted()
-                # Read and counted without an await in between: two runs cannot both take
-                # the last one.
-                limit = self.daily_limit(when) if limited else None
-                if limit is not None and limit.reached:
-                    if (limit.every and not counted) or (
-                        not limit.every and paid and not counted_paid
-                    ):
-                        left = left or provider
-                        continue
-                result = await self._diagnose(
+            if with_others is not None and await with_others():
+                return None
+
+            async def one(
+                provider: Provider,
+                cfg: ProviderConfig | None,
+                when: datetime,
+                fallback: bool,
+                counts: dict[str, int],
+            ) -> DiagnosisResult | None:
+                return await self._diagnose(
                     provider,
                     cfg,
                     incident,
                     parts,
                     tier,
                     when,
-                    i > 0,
+                    fallback,
                     purpose="auto" if auto else "asked",
-                    counts={
-                        "counted": int(limited and not counted),
-                        "counted_paid": int(limited and paid and not counted_paid),
-                    },
+                    counts=counts,
+                    group=group,
                 )
-                asked = True
-                counted = counted or limited
-                counted_paid = counted_paid or (limited and paid)
-                if result is not None:
-                    self.failed.discard(tier)
-                    return result
-                if i + 1 < len(chain):
-                    nxt = chain[i + 1][1]
-                    log.info(
-                        "diagnosis tier %d of #%d: falling back to %s/%s",
-                        tier,
-                        incident.id,
-                        nxt.name,
-                        nxt.model,
-                    )
-        if asked:
-            self.failed.add(tier)
+
+            result, left = await self._through_chain(
+                tier, chain, limited, now, one, f"of #{incident.id}"
+            )
         if left is not None:
             self._leave_out(incident.id, left, now)
-        return None
+        return result
+
+    @contextlib.asynccontextmanager
+    async def _place(self, entry: together.Entry | None) -> AsyncIterator[bool]:
+        """A slot for one question. With an entry, its place in the line first; False when a
+        common question took it from there."""
+        if entry is None:
+            async with self._slots:
+                yield True
+            return
+        if not await self.line.get(entry):
+            yield False
+            return
+        try:
+            async with self._slots:
+                yield True
+        finally:
+            self.line.put()
+
+    async def _through_chain[T](
+        self,
+        tier: int,
+        chain: list[tuple[ProviderConfig | None, Provider]],
+        limited: bool,
+        now: datetime,
+        attempt: Callable[
+            [Provider, ProviderConfig | None, datetime, bool, dict[str, int]],
+            Awaitable[T | None],
+        ],
+        about: str,
+    ) -> tuple[T | None, Provider | None]:
+        """Ask the providers of a tier until one answers, within the daily limit: (the
+        answer, the first provider that the limit left out when none answered)."""
+        counted = counted_paid = False  # this run is in the count of the day already
+        left: Provider | None = None  # the first that the limit left out
+        asked = False
+        for i, (cfg, provider) in enumerate(chain):
+            when = utcnow() if asked else now
+            paid = cfg is not None and cfg.hosted()
+            # Read and counted without an await in between: two runs cannot both take
+            # the last one.
+            limit = self.daily_limit(when) if limited else None
+            if limit is not None and limit.reached:
+                if (limit.every and not counted) or (not limit.every and paid and not counted_paid):
+                    left = left or provider
+                    continue
+            counts = {
+                "counted": int(limited and not counted),
+                "counted_paid": int(limited and paid and not counted_paid),
+            }
+            result = await attempt(provider, cfg, when, i > 0, counts)
+            asked = True
+            counted = counted or limited
+            counted_paid = counted_paid or (limited and paid)
+            if result is not None:
+                self.failed.discard(tier)
+                return result, None
+            if i + 1 < len(chain):
+                nxt = chain[i + 1][1]
+                log.info(
+                    "diagnosis tier %d %s: falling back to %s/%s",
+                    tier,
+                    about,
+                    nxt.name,
+                    nxt.model,
+                )
+        if asked:
+            self.failed.add(tier)
+        return None, left
+
+    async def ask_group(
+        self,
+        head: list[str],
+        listed: list[tuple[int, str]],
+        parts: dict[str, str],
+        now: datetime,
+    ) -> GroupAnswer | None:
+        """One question of tier 1 about several problems: `listed` is (number, its line),
+        `head` further lines above them. It runs in the place that the caller has. None: it
+        failed, or the daily limit left nothing to ask."""
+        numbers = [number for number, _ in listed]
+        lines = [line for _, line in listed]
+        redact = self.redactor()
+
+        async def one(
+            provider: Provider,
+            cfg: ProviderConfig | None,
+            when: datetime,
+            fallback: bool,
+            counts: dict[str, int],
+        ) -> GroupAnswer | None:
+            self.store.add_ai_use(
+                day_of(when), 1, provider.name, provider.model, "auto", runs=1, **counts
+            )
+            started = time.monotonic()
+            build = partial(together.build_messages, head, lines, parts, DONE)
+            completion: Completion | None = None
+            try:
+                completion, fitted, short = await ask_fitted(
+                    provider,
+                    cfg,
+                    SYSTEM_PROMPT + together.PROMPT_ADDENDUM,
+                    build,
+                    json_output=True,
+                    session=None,
+                )
+                raw = extract_json(completion.text)
+                result = DiagnosisResult.model_validate(raw)
+            except Exception as exc:
+                spent: Completion | ProviderError | None = completion
+                if spent is None and isinstance(exc, ProviderError):
+                    spent = exc
+                self._count(
+                    provider,
+                    1,
+                    "auto",
+                    when,
+                    ok=False,
+                    tokens=spent.tokens if spent else None,
+                    kinds=spent.kinds if spent else None,
+                )
+                log.warning(
+                    "diagnosis of %d problems together failed: %s",
+                    len(numbers),
+                    redact(failure_text(exc))[:600],
+                )
+                self._observe(provider, 1, started, None, ok=False)
+                return None
+            self._count(
+                provider,
+                1,
+                "auto",
+                when,
+                ok=True,
+                tokens=completion.tokens,
+                kinds=completion.kinds,
+            )
+            check = quote_check(result, fitted.parts)
+            self._observe(
+                provider,
+                1,
+                started,
+                None,
+                ok=True,
+                tokens=completion.tokens,
+                token_kinds=completion.kinds,
+                confidence=result.confidence,
+            )
+            assert isinstance(fitted, together.Asked)
+            explains = together.explained(raw.get("explains"), numbers[: fitted.listed])
+            invented = check["checked"] > 0 and len(check["missing"]) == check["checked"]
+            if len(explains) < 2 or invented:
+                explains = frozenset()
+            stored = result.model_dump(mode="json") | {"prompt_version": PROMPT_VERSION}
+            if seen := seen_of(parts, fitted, short):
+                stored["seen"] = seen
+            return GroupAnswer(
+                result,
+                explains,
+                fitted.listed,
+                check,
+                provider,
+                fallback,
+                when,
+                _ms(started),
+                completion.tokens,
+                stored,
+            )
+
+        chain = self.chain(1)
+        answer, _ = await self._through_chain(
+            1, chain, True, now, one, f"of {len(numbers)} problems"
+        )
+        return answer
+
+    def keep_shared(
+        self, answer: GroupAnswer, incident_id: int, group: dict[str, Any], *, first: bool
+    ) -> None:
+        """The common answer as the diagnosis of one of its problems. The tokens stand at
+        the first one only: the run was one."""
+        diag_id = self.store.start_diagnosis(
+            incident_id,
+            1,
+            answer.provider.name,
+            answer.provider.model,
+            answer.started,
+            fallback=answer.fallback,
+        )
+        self.store.finish_diagnosis(
+            diag_id,
+            status="done",
+            duration_ms=answer.duration_ms,
+            tokens=answer.tokens if first else None,
+            result=answer.stored | {"group": group},
+            quote_check=answer.check,
+        )
 
     def _leave_out(self, incident_id: int, provider: Provider, now: datetime) -> None:
         limit = self.daily_limit(now)
@@ -799,6 +1002,7 @@ class Diagnoser:
         *,
         purpose: str,
         counts: dict[str, int],
+        group: dict[str, int] | None = None,
     ) -> DiagnosisResult | None:
         # Counted before the request: a run that was started has cost money, also when
         # monaitoring is killed before the answer.
@@ -856,6 +1060,8 @@ class Diagnoser:
         stored = result.model_dump(mode="json") | {"prompt_version": PROMPT_VERSION}
         if seen := seen_of(parts, fitted, short):
             stored["seen"] = seen
+        if group:
+            stored["group"] = group
         # Also when an earlier (failed) attempt of this incident opened it.
         pull_request = (session.pull_request if session else None) or self.pull_request_for(
             incident.id

@@ -207,6 +207,8 @@ class Event:
     # What the title cannot hold, from the signal: what to do, and what else is affected. A
     # message about a higher severity also names here what is new ("New: ...").
     more: str = ""
+    # What the diagnosis of this message starts with, when it is about other problems too.
+    headline: str = ""
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)

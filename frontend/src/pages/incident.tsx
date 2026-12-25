@@ -14,7 +14,7 @@ import { api, ApiError } from "@/lib/api";
 import { clock, duration, full, ms } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { servicePath } from "@/lib/service-path";
-import type { Diagnosis, IncidentDetail, JobOutput, SeenInfo } from "@/lib/types";
+import type { Diagnosis, DiagnosisGroup, IncidentDetail, JobOutput, SeenInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
@@ -34,6 +34,7 @@ const PART_LABELS: Record<string, string> = {
   network: "Network",
   resources: "Resources",
   history: "History",
+  same_time: "Same time",
   site_notes: "Site notes",
   nixos_config: "NixOS config",
   containers: "Containers",
@@ -225,6 +226,7 @@ export function IncidentPage() {
               latest={latest}
               running={running}
               diagnoses={data.diagnoses}
+              incidentId={inc.id}
               busy={busy != null}
               onAsk={() => act("ask", () => api.post(`/api/incidents/${inc.id}/investigate`, { tier: 1 }))}
             />
@@ -319,12 +321,14 @@ function DiagnosisCard({
   latest,
   running,
   diagnoses,
+  incidentId,
   busy,
   onAsk,
 }: {
   latest: Diagnosis | undefined;
   running: boolean;
   diagnoses: Diagnosis[];
+  incidentId: number;
   busy: boolean;
   onAsk: () => void;
 }) {
@@ -379,6 +383,7 @@ function DiagnosisCard({
         </span>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {r.group && r.group.count > 1 && <TogetherNote group={r.group} incidentId={incidentId} />}
         <div>
           <p className="text-lg leading-snug font-semibold">{r.summary}</p>
           <p className="mt-1 text-base leading-snug">{r.probable_cause}</p>
@@ -464,6 +469,28 @@ function DiagnosisCard({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** Says that the answer is about several problems, with links to them. */
+function TogetherNote({ group, incidentId }: { group: DiagnosisGroup; incidentId: number }) {
+  const n = group.count - 1;
+  const first = group.first === incidentId;
+  const shown = first ? (group.others ?? []) : [group.first];
+  const more = first ? n - shown.length : 0;
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 rounded-xl border border-border bg-surface-2 px-3.5 py-2 text-sm">
+      <span>
+        Together with {n} other problem{n === 1 ? "" : "s"}
+        {first ? ":" : ", the first:"}
+      </span>
+      {shown.map((id) => (
+        <Link key={id} to={`/incidents/${id}`} className="num text-accent underline underline-offset-2">
+          #{id}
+        </Link>
+      ))}
+      {more > 0 && <span>and {more} more</span>}
+    </p>
   );
 }
 

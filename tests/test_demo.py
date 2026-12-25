@@ -23,7 +23,15 @@ from fastapi.routing import APIRoute
 
 from monaitoring.cli import main, server_config
 from monaitoring.config import Config, ServerConfig
-from monaitoring.demo import OLD, OPEN, SERVICES, Timing, config, create_demo_app
+from monaitoring.demo import (
+    OLD,
+    OPEN,
+    SERVICES,
+    UNPLUGGED,
+    Timing,
+    config,
+    create_demo_app,
+)
 from monaitoring.listener import open_sockets
 
 from .conftest import live_server, raw_client
@@ -149,7 +157,10 @@ async def test_every_route_and_page_answers() -> None:
         usage = (await call("GET", "/api/usage")).json()
         assert usage["entries"][0]["name"] == "container jellyfin" and not usage["reason"]
         incidents = (await call("GET", "/api/incidents")).json()
-        assert len(incidents) == len(OPEN) + len(OLD) + 1  # and the late job
+        assert len(incidents) == len(OPEN) + len(OLD) + len(UNPLUGGED) + 1  # and the late job
+        unplugged = min(i["id"] for i in incidents if "network cable" in str(i["summary"]))
+        detail = (await call("GET", f"/api/incidents/{unplugged}")).json()
+        assert len(detail["diagnoses"][0]["result"]["group"]["others"]) == 4
         for row in incidents:
             url = f"/api/incidents/{row['id']}"
             detail = (await call("GET", "/api/incidents/{incident_id}", url)).json()

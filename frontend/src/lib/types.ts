@@ -297,6 +297,7 @@ export interface DiagnosisResult {
   pull_request?: string | null;
   /** Set only when the model did not get all of the collected text. */
   seen?: SeenInfo | null;
+  group?: DiagnosisGroup;
 }
 
 export interface SeenInfo {
@@ -335,6 +336,16 @@ export interface ClaudeCodeStatus {
 export interface ModelInfo extends ProviderInfo {
   /** Tried in order when the provider before fails. */
   fallbacks?: ProviderInfo[];
+}
+
+/** One answer for several problems that began at the same time. */
+export interface DiagnosisGroup {
+  /** The oldest of them. */
+  first: number;
+  /** How many the answer explains, this one included. */
+  count: number;
+  /** Only at the first one: up to 10 of the others. */
+  others?: number[];
 }
 
 export interface Diagnosis {
