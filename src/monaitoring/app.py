@@ -60,6 +60,7 @@ from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
+from .detectors.storage import EVENT_PREFIX, EVENT_TTL_S, StorageDetector
 from .detectors.systemd import (
     DbusUnits,
     SystemdWatchDetector,
@@ -132,6 +133,7 @@ from .tools import ToolBox
 from .topology import Topology
 from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
 from .usage import UsageReader, gpu_processes
+from .volumes import Reader as StorageReader
 from .watchdog import Watchdog
 
 log = logging.getLogger(__name__)
@@ -327,6 +329,7 @@ class Monitor:
             remember=remember,
         )
         self.gpu_reader = GpuReader(redact=self.redact)  # one for the whole program
+        self.storage_reader = StorageReader(container=in_image())
         self.vitals_reader = VitalsReader(
             disks=DiskReader(
                 self.disk_list, percent=resources.disk_percent, free_gb=resources.disk_free_gb
@@ -374,6 +377,7 @@ class Monitor:
             usage=self.usage,
             disks=self.disk_walker,
             gpu=self._graphics_users,
+            storage=self.storage_reader,
             journal=self.journal,
             units=unit_props,  # type: ignore[arg-type]
             vitals=self.vitals_reader,
@@ -647,6 +651,21 @@ class Monitor:
                     position=self.log_position,
                 )
             )
+        if det.storage.enabled:
+            # Errors of file systems are events: nobody says when they are fixed.
+            self.engine.ttl[EVENT_PREFIX] = EVENT_TTL_S
+            self.detectors.append(
+                StorageDetector(
+                    det.storage,
+                    self.storage_reader,
+                    self.store,
+                    self._close_quietly,
+                    journal=self.journal,
+                    redact=self.redact,
+                    health=self.log_reads,
+                    position=self.log_position,
+                )
+            )
         if det.pressure.enabled:
             self.detectors.append(
                 PressureDetector(det.pressure, self.store, containers=self.containers)
@@ -663,13 +682,14 @@ class Monitor:
                     health=self.log_reads,
                     kills_reported_elsewhere=det.resources.enabled and det.resources.oom,
                     xids_reported_elsewhere=det.resources.enabled,
+                    storage_reported_elsewhere=det.storage.enabled,
                     position=self.log_position,
                 )
             )
         # "Cannot read the system log" is reported again on every check while true. If nothing
         # reads any more (journalctl gone, the detectors switched off), it closes quietly.
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
-        reads_log = det.journal.enabled or det.resources.enabled
+        reads_log = det.journal.enabled or det.resources.enabled or det.storage.enabled
         if reads_log and self.journal.available:
             self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:

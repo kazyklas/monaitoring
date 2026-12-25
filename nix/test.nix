@@ -1,6 +1,8 @@
 # NixOS VM test: the module starts monaitoring, the OnFailure hook reports a failed unit,
 # monaitoring's own units do not report themselves, /metrics serves Prometheus text, and a
-# linked NixOS configuration repository (nixosRepo) is checked out.
+# linked NixOS configuration repository (nixosRepo) is checked out. RAID1, RAID5, Btrfs and ZFS
+# out of loop devices lose drives, and ext4 and XFS report an error: made-up files in the unit
+# tests cannot show that Linux really writes what monaitoring reads.
 self: {
   name = "monaitoring";
   nodes.machine =
@@ -54,9 +56,19 @@ self: {
           forge = "gitea"; # read-only here; checks that the option reaches the config
         };
         settings.metrics.enabled = true;
+        settings.detectors.storage.interval_s = 5;
       };
+      boot.swraid.enable = true;
+      boot.swraid.mdadmConf = "PROGRAM ${pkgs.coreutils}/bin/true"; # silences its warning
+      boot.supportedFilesystems = [
+        "btrfs"
+        "xfs"
+        "zfs"
+      ];
+      boot.zfs.forceImportRoot = false;
+      networking.hostId = "00000001"; # ZFS asks for one
       environment.etc."monaitoring-env".text = "OPENAI_API_KEY=sk-test";
-      environment.systemPackages = [ pkgs.curl pkgs.jq ];
+      environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.mdadm pkgs.btrfs-progs ];
       systemd.services.broken = {
         serviceConfig = {
           Type = "oneshot";
@@ -108,5 +120,78 @@ self: {
         "curl -sf http://127.0.0.1:9130/metrics"
         " | grep -E '^monaitoring_signals_total\\{source=\"systemd\",status=\"failing\"\\} [1-9]'"
     )
+
+    def watched(words):
+        machine.wait_until_succeeds(
+            "curl -sf http://127.0.0.1:9130/api/coverage"
+            f" | jq -e '.areas[] | select(.id == \"storage\") | .detail | test(\"{words}\")'",
+            timeout=90,
+        )
+
+    def incident(subject, states, words=""):
+        machine.wait_until_succeeds(
+            "curl -sf http://127.0.0.1:9130/api/incidents | jq -e '.[] | select("
+            f"(.title | startswith(\"{subject}:\") and contains(\"{words}\"))"
+            f" and (.state | test(\"{states}\")))'",
+            timeout=90,
+        )
+
+    active, over = "open|diagnosed", "recovered|resolved"
+    machine.succeed(
+        "for i in $(seq 0 10); do truncate -s 320M /var/tmp/$i.img;"
+        " losetup /dev/loop$i /var/tmp/$i.img; done",
+        "mdadm --create /dev/md0 --run --assume-clean --level=1 --raid-devices=2 /dev/loop[01]",
+        "mdadm --create /dev/md1 --run --assume-clean --level=5 --raid-devices=3 /dev/loop[456]",
+        "mkfs.ext4 -q /dev/md1",
+        "mkfs.ext4 -q /dev/loop7",
+        "mkfs.xfs -q /dev/loop10",
+        "mkfs.btrfs -q -d raid1 -m raid1 /dev/loop2 /dev/loop3 && btrfs device scan",
+        "zpool create tank mirror loop8 loop9",
+        "mkdir /mnt-data /mnt-five /mnt-ext /mnt-xfs",
+        "mount /dev/loop2 /mnt-data && mount /dev/md1 /mnt-five",
+        "mount /dev/loop7 /mnt-ext && mount /dev/loop10 /mnt-xfs",
+    )
+    counted = machine.succeed("ls /sys/fs/ext4/*/errors_count | wc -l").strip()
+    watched(
+        "2 RAID arrays, 1 ZFS pool, 1 Btrfs file system,"
+        f" errors of {int(counted) + 1} file systems"
+    )
+
+    # A mirror: a drive fails, and is put back.
+    machine.succeed("mdadm /dev/md0 --fail /dev/loop1")
+    machine.wait_until_succeeds("mdadm /dev/md0 --remove /dev/loop1", timeout=30)
+    incident("RAID md0", active, "runs with 1 of 2 drives")
+    machine.succeed("mdadm /dev/md0 --add /dev/loop1")
+    incident("RAID md0", over)
+
+    # RAID5: one drive, then one too many. The kernel fails it, but answers "busy".
+    machine.succeed("mdadm /dev/md1 --fail /dev/loop4")
+    incident("RAID md1", active, "runs with 2 of 3 drives: /mnt-five has no protection now")
+    machine.execute("mdadm /dev/md1 --fail /dev/loop5")
+    incident("RAID md1", active, "does not work (only 1 drive of 3 left): /mnt-five")
+
+    machine.succeed("zpool offline tank loop9")
+    incident("ZFS pool tank", active, "works, but a drive is missing or has errors")
+    machine.succeed("zpool online tank loop9")
+    incident("ZFS pool tank", over)
+    print(machine.succeed("journalctl -o json --no-pager -g class=statechange | tail -n 3"))
+
+    # Btrfs sees a missing drive when it is mounted without it.
+    machine.succeed(
+        "umount /mnt-data && losetup -d /dev/loop3 && btrfs device scan --forget",
+        "mount -o degraded /dev/loop2 /mnt-data",
+    )
+    incident("Btrfs /mnt-data", active, "runs with 1 of 2 drives")
+    machine.succeed(
+        "umount /mnt-data && losetup /dev/loop3 /var/tmp/3.img && btrfs device scan",
+        "mount /dev/loop2 /mnt-data",
+    )
+    incident("Btrfs /mnt-data", over)
+
+    # Errors of file systems: a counter of ext4, a line of the kernel for XFS.
+    machine.succeed("echo test > /sys/fs/ext4/loop7/trigger_fs_error")
+    incident("file system of /mnt-ext", active, "has 1 new error")
+    machine.succeed("xfs_io -x -c shutdown /mnt-xfs")
+    incident("file system of /mnt-xfs", active, "XFS reports damage")
   '';
 }

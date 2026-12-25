@@ -21,6 +21,7 @@ const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 const PART_LABELS: Record<string, string> = {
   signals: "Signals",
   job: "Job",
+  storage: "RAID and file systems",
   unit_logs: "Logs",
   host_errors: "Host errors",
   unit_state: "Unit state",

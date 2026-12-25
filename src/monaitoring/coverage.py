@@ -508,6 +508,34 @@ def _gpu(m: Monitor) -> dict[str, Any]:
     return _is("watching", f"temperature of {_names(hot, 'graphics card')}")
 
 
+def _storage(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.storage.enabled:
+        return _off("detectors.storage.enabled")
+    if _failed(m, "storage"):
+        return _broken()
+    found = _detector(m, "storage")
+    if found is None or found.found is None:
+        return _is("starting")
+    seen = found.found
+    parts = []
+    if arrays := [a for a in seen.arrays if not a.container]:
+        parts.append(_count(len(arrays), "RAID array"))
+    if seen.pools:
+        parts.append(_count(len(seen.pools), "ZFS pool"))
+    if seen.btrfs:
+        parts.append(_count(len(seen.btrfs), "Btrfs file system"))
+    log_readable = found.journal is not None and found.journal.available
+    errors = len(seen.ext4) + (seen.others if log_readable else 0)
+    if errors:
+        parts.append(f"errors of {_count(errors, 'file system')}")
+    if parts:
+        return _is("watching", ", ".join(parts))
+    if seen.others:
+        reason = "Their errors are only in the system log, which monaitoring cannot read."
+        return _is("missing", reason=reason, fix="Let monaitoring read the system log.")
+    return _is("missing", reason="This computer has no RAID, ZFS or Btrfs.")
+
+
 def _pressure(m: Monitor) -> dict[str, Any]:
     cfg = m.config.detectors.pressure
     if not cfg.enabled:
@@ -646,6 +674,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "network": ("Network", "#cfg-detectors", False, _network),
     "vpn": ("VPN", "#cfg-detectors", False, _vpn),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
+    "storage": ("RAID and file systems", "#raid", False, _storage),
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
@@ -661,6 +690,7 @@ DETECTOR_AREAS = {
     "dns": ("dns",),
     "systemd": ("services",),
     "resources": ("disks", "memory", "gpu"),
+    "storage": ("storage",),
     "pressure": ("pressure",),
     "tls": ("certificates",),
     "network": ("network", "vpn"),

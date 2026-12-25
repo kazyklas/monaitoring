@@ -64,6 +64,8 @@ from .settle import describe as describe_host_event
 from .store import Store
 from .topology import Served, Topology
 from .usage import Entry, Usage, UsageReader, memory_line, value_line
+from .volumes import Reader as StorageReader
+from .volumes import describe, drive_names
 
 if TYPE_CHECKING:
     from .nixos_repo import NixosRepo
@@ -72,6 +74,7 @@ log = logging.getLogger(__name__)
 
 UNIT_LOG_LINES = 300
 HOST_ERROR_LINES = 150
+STORAGE_LINES = 30  # of the kernel, about the drives
 CHANGE_LINES = 200
 CONTAINER_LOG_LINES = 100
 PROBE_ROWS = 60
@@ -112,6 +115,7 @@ PARTS = (
     "nixos_config",
     "signals",
     "job",
+    "storage",
     "unit_state",
     "unit_logs",
     "dependencies",
@@ -341,8 +345,10 @@ class Collector:
         disks: DiskWalker | None = None,
         gpu: Callable[[], Awaitable[list[str]]] | None = None,
         jobs: Jobs | None = None,
+        storage: StorageReader | None = None,
     ) -> None:
         self.jobs = jobs
+        self.storage = storage
         self.usage = usage
         self.disks = disks
         self.gpu = gpu
@@ -415,6 +421,7 @@ class Collector:
             ),
             "signals": self._async(lambda: self._signals(incident)),
             "job": self._async(lambda: self._jobs(subjects, now)),
+            "storage": lambda: self._storage(incident, signals, now),
             "unit_state": lambda: self._unit_state(logged, web),
             "unit_logs": lambda: self._unit_logs(units, start, now, web),
             "dependencies": lambda: self._dependencies(logged, containers, web),
@@ -825,6 +832,38 @@ class Collector:
             query["grep"] = grep
         return lambda: self.journal.read(since=since, until=until, lines=lines, **query)
 
+    async def _storage(self, incident: Incident, signals: list[SignalRecord], now: datetime) -> str:
+        """For an incident about a drive: the state of all arrays and pools, and what the
+        kernel wrote about the drives that are involved."""
+        mine = [s for s in signals if s.source == "storage"]
+        if self.storage is None or not (mine or incident.cause_marker == "drive-lost"):
+            return ""
+        found = await self.storage.read()
+        out = describe(found)
+        devices: list[str] = []
+        for signal in mine:
+            if isinstance(listed := signal.details.get("drives"), list):
+                devices += [str(d) for d in listed]
+        for array in found.arrays:
+            if array.degraded or array.failed:
+                devices += array.members
+        names = await asyncio.to_thread(drive_names, list(dict.fromkeys(devices)))
+        names = names[:8]
+        if names and self.journal.available:
+            grep = rf"\b({'|'.join(names)})(p?[0-9]+)?\b"
+            try:
+                lines = await self.journal.read(
+                    since=self._began(incident) - timedelta(hours=1),
+                    until=now,
+                    grep=grep,
+                    matches=("_TRANSPORT=kernel",),
+                    lines=STORAGE_LINES,
+                )
+                out += [f"kernel lines about {', '.join(names)}:", *newest(lines, STORAGE_LINES)]
+            except JournalError:
+                out.append("(the system log could not be read)")
+        return "\n".join(out)
+
     async def _host_errors(self, start: datetime, now: datetime) -> str:
         if not self.journal.available:
             return ""
@@ -1088,7 +1127,7 @@ class Collector:
 
 # Who comes first when there is not room for all: (parts, share of the room).
 _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
-    (("signals", "unit_state"), 0.15),
+    (("signals", "storage", "unit_state"), 0.15),
     (("job", "unit_logs"), 0.40),
     (("containers",), 0.15),
     (("host_errors",), 0.15),
@@ -1108,7 +1147,7 @@ _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
 # An incident about memory, swap, pressure or a disk: who uses them is worth more than the
 # log of the computer.
 _SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
-    (("signals", "unit_state", "job"), 0.15),
+    (("signals", "storage", "unit_state", "job"), 0.15),
     (("resources",), 0.35),
     (("unit_logs",), 0.25),
     (("containers",), 0.10),

@@ -778,6 +778,7 @@ class DemoMonitor(Monitor):
             "dns": f"1 name: {DNS_NAMES[0]}",
             "network": "the default route",
             "disks": "/, /srv/backup, /srv/photos",
+            "storage": "1 RAID array, errors of 2 file systems",
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
             "gpu": f"temperature of {GPU}",

@@ -18,7 +18,8 @@ known, or became known since it began; the database says which, also after a res
 
 Kills for lack of memory are left out of both reads while the resources detector reports them by
 name (`oomkills.is_reported_kill`), and the graphics driver's Xid errors while the gpu detector
-reports them (`gpu.parse_xid`).
+reports them (`gpu.parse_xid`), and the kernel's lines about damaged file systems and failed
+RAID drives while the storage detector reports those (`volumes.is_reported_line`).
 
 Lines from containers are the exception: Podman's and Docker's journald log drivers give
 everything a container prints on stderr priority err, and many programs log INFO lines and
@@ -55,6 +56,7 @@ from ..logsources import source_name
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow, waits_for_summary
 from ..oomkills import is_reported_kill
 from ..store import PATTERNS_KEPT, Store, is_storage_error
+from ..volumes import is_reported_line
 from .journalwatch import LogPosition, LogRead, logged_at
 
 log = logging.getLogger(__name__)
@@ -177,7 +179,9 @@ class JournalDetector:
         kills_reported_elsewhere: bool = False,
         xids_reported_elsewhere: bool = False,
         position: LogPosition | None = None,
+        storage_reported_elsewhere: bool = False,
     ) -> None:
+        self.storage_reported_elsewhere = storage_reported_elsewhere
         self.kills_reported_elsewhere = kills_reported_elsewhere
         self.xids_reported_elsewhere = xids_reported_elsewhere
         self.redact = redact
@@ -231,6 +235,8 @@ class JournalDetector:
 
     def _left_out(self, entry: dict[str, str]) -> bool:
         if self.xids_reported_elsewhere and parse_xid(entry):
+            return True
+        if self.storage_reported_elsewhere and is_reported_line(entry):
             return True
         return self.kills_reported_elsewhere and is_reported_kill(entry)
 
@@ -305,6 +311,7 @@ class JournalDetector:
 
         signals: list[Signal] = []
         hit_pattern: dict[str, tuple[str, str]] = {}
+        kernel_hit: set[str] = set()  # of those, the lines the kernel wrote
         written: dict[str, datetime] = {}  # the newest line that matched a pattern
         for e in matches:
             subject = source_name(e, redact)
@@ -320,6 +327,8 @@ class JournalDetector:
             if pattern and subject not in hit_pattern:
                 # Redact before cutting: half a secret no longer looks like one.
                 hit_pattern[subject] = (pattern, self.redact(e["message"])[:300])
+                if e["transport"] == "kernel":
+                    kernel_hit.add(subject)
                 if len(e["message"]) > 4096:
                     await asyncio.sleep(0)  # hundreds of very long lines: let others run
 
@@ -334,6 +343,11 @@ class JournalDetector:
 
         for subject, (pattern, line) in hit_pattern.items():
             earlier, more = self._earlier(written[subject], now)
+            cause = CAUSES.get(pattern.lower())
+            # A drive that dies: the same incident as its degraded array. Only the kernel
+            # is believed, programs say "I/O error" about their networks too.
+            if pattern.lower() == "i/o error" and subject in kernel_hit:
+                cause = "drive-lost"
             signals.append(
                 Signal(
                     source=SOURCE,
@@ -342,7 +356,7 @@ class JournalDetector:
                     message=f"logged {pattern!r}{earlier}",
                     severity=Severity.MAJOR,
                     ts=now,
-                    cause_marker=CAUSES.get(pattern.lower()),
+                    cause_marker=cause,
                     details={"line": line} | more,
                     since=written[subject],
                 )

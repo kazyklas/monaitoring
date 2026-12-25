@@ -72,6 +72,12 @@ class Signal(BaseModel):
     # Says more exactly what happened than what else is in an incident (a kill names the
     # program): if the first signal of its source to join says so, it gives the title.
     headline: bool = False
+    # With `retitle`: the numbers in the message are news (a rebuild at 40 %, then 50 %), so
+    # the title follows them too.
+    new_numbers: bool = False
+    # Told again, once, although the incident is not more severe than before: a RAID that ran
+    # without protection does not work any more. Set only for the signal that brings the news.
+    worse: bool = False
     # For a failure read from log lines: since when the lines that it needs were written.
     # Lines from before its service was healthy again only go into the history.
     since: AwareDatetime | None = None
