@@ -40,10 +40,9 @@ const TITLES: Record<Filter, string> = {
   used: "In use",
 };
 
-function NewerCell({ row }: { row: ImageRow }) {
-  if (!row.newer && !row.newer_major) return <span className="text-fg-2">-</span>;
+function NewerBadges({ row }: { row: ImageRow }) {
   return (
-    <div className="flex flex-col items-start gap-1">
+    <>
       {row.newer && (
         <Badge className="status-mark border-warn/40 bg-warn/10 whitespace-nowrap text-warn" title="Newest version in the same major">
           <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
@@ -56,8 +55,41 @@ function NewerCell({ row }: { row: ImageRow }) {
           major <span className="num">{row.newer_major}</span>
         </Badge>
       )}
-    </div>
+    </>
   );
+}
+
+const NO_VERSION =
+  "monaitoring finds no version in this tag. It only sees when the registry has another image for it.";
+const NEWEST =
+  "The tag list of the registry has no higher version of this kind. Rebuilds of the same version are not counted.";
+
+function Word({ text, explained }: { text: string; explained: string }) {
+  return (
+    <span className="relative whitespace-nowrap text-fg-2" title={explained}>
+      {text}
+      <span className="sr-only">. {explained}</span>
+    </span>
+  );
+}
+
+function NewerCell({ row, majors }: { row: ImageRow; majors: boolean }) {
+  const found = row.newer != null || row.newer_major != null;
+  const problem = row.versions_error && (
+    <div className="max-w-[220px] text-[11px] break-words text-fg-2">Version list: {row.versions_error}</div>
+  );
+  if (found || problem) {
+    return (
+      <div className="flex flex-col items-start gap-1">
+        <NewerBadges row={row} />
+        {problem}
+      </div>
+    );
+  }
+  if (row.versioned === false) return <Word text="cannot tell" explained={NO_VERSION} />;
+  // With majors hidden there may be a newer major: only say what is known.
+  if (row.versioned) return <Word text={majors ? "newest" : "newest in its major"} explained={NEWEST} />;
+  return <span className="text-fg-2">-</span>;
 }
 
 function StatusBadge({ row }: { row: ImageRow }) {
@@ -199,7 +231,7 @@ export function ImagesPage() {
                       </td>
                       <td className="num px-3 py-2.5 text-right whitespace-nowrap text-fg-2">{bytes(r.size_bytes)}</td>
                       <td className="px-3 py-2.5">
-                        <NewerCell row={r} />
+                        <NewerCell row={r} majors={data.majors} />
                       </td>
                       <td className="px-5 py-2.5">
                         <StatusBadge row={r} />

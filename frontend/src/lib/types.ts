@@ -664,6 +664,10 @@ export interface ImageRow {
   newer: string | null;
   /** The newest version tag in a higher major (16.4 -> 17.2), with images.majors. */
   newer_major: string | null;
+  /** Whether the tag names a version; null when that was not asked. */
+  versioned: boolean | null;
+  /** Why the registry's tag list was not read, or not to its end. */
+  versions_error: string | null;
 }
 
 export interface ImagesReport {
