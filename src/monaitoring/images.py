@@ -35,7 +35,7 @@ import httpx
 from pydantic import BaseModel
 
 from .config import ImagesConfig
-from .containers import LOOK_AGAIN_S, ContainerClient, ContainerInfo, valid_name
+from .containers import LOOK_AGAIN_S, ContainerInfo, Engines, Listing, valid_name
 from .fetch import DeadlineExceeded, ResponseTooLarge, fetch
 from .models import utcnow
 from .store import Store
@@ -389,6 +389,7 @@ class LocalImage:
     digests: set[tuple[str, str]] = field(default_factory=set)  # (registry/repo, digest)
     containers: list[str] = field(default_factory=list)
     recreate: list[str] = field(default_factory=list)
+    engine: str = ""  # set when there is more than one engine
 
     @property
     def own_digests(self) -> set[str]:
@@ -461,6 +462,7 @@ class ImageRow(BaseModel):
     created: datetime | None
     size_bytes: int | None
     containers: list[str]
+    engine: str = ""  # "Docker" or "Podman", when there is more than one engine
     recreate: list[str]  # containers still running an older image than this tag
     status: ImageStatus
     detail: str | None
@@ -546,7 +548,7 @@ class Images:
     def __init__(
         self,
         cfg: ImagesConfig,
-        client: ContainerClient,
+        client: Engines,
         http: httpx.AsyncClient,
         store: Store,
         on_change: Callable[[], None] | None = None,
@@ -571,29 +573,56 @@ class Images:
         if not self.client.available:
             return  # no engine socket yet; `report` says so
         try:
-            raw = await self.client.images()
-            containers = await self.client.ps()
-        except httpx.HTTPStatusError as exc:
-            code = exc.response.status_code
-            hint = "; a socket proxy needs IMAGES=1" if code == 403 else ""
-            self.error = f"the container API refused the image list (HTTP {code}){hint}"
-            return
+            listings = await self.client.listings(wait_all=True)
         except (httpx.HTTPError, ValueError) as exc:
             self.error = f"container API unreachable ({type(exc).__name__})"
             return
+        done = await asyncio.gather(*(self._read(x) for x in listings))
+        errors = [text for _rows, text in done if text]
+        found = [
+            (x.kind, rows)
+            for x, (rows, _text) in zip(listings, done, strict=True)
+            if rows is not None
+        ]
+        if len(listings) > 1:
+            errors = [
+                f"{x.kind or x.key}: {text}" if text else ""
+                for x, (_rows, text) in zip(listings, done, strict=True)
+            ]
+        self.error = "; ".join(e for e in errors if e) or None
+        if not found:
+            return
+        for kind, rows in found:
+            # Two engines can have the same image: two rows, told apart by the engine.
+            for row in rows:
+                row.engine = kind if len(listings) > 1 else ""
+        self.rows = sorted((r for _kind, rows in found for r in rows), key=lambda r: r.reference)
+        self.refreshed_at = utcnow()
+
+    async def _read(self, listing: Listing) -> tuple[list[LocalImage] | None, str]:
+        """The rows of one engine, or why there are none."""
+        containers, client = listing.containers, listing.client
+        if containers is None:
+            return None, f"container API unreachable ({type(listing.error).__name__})"
+        try:
+            raw = await client.images()
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            hint = "; a socket proxy needs IMAGES=1" if code == 403 else ""
+            return None, f"the container API refused the image list (HTTP {code}){hint}"
+        except (httpx.HTTPError, ValueError) as exc:
+            return None, f"container API unreachable ({type(exc).__name__})"
         configured: dict[str, str] = {}
         for c in containers:
             if parse_reference(c.image) is None and valid_name(c.id):
                 try:
-                    info = await self.client.inspect(c.id)
+                    info = await client.inspect(c.id)
                 except (httpx.HTTPError, ValueError):
                     continue
                 image = (info.get("Config") or {}).get("Image")
                 if isinstance(image, str):
                     configured[c.id] = image
-        self.rows = build_rows(raw, containers, configured)
-        self.error = None
-        self.refreshed_at = utcnow()
+        return build_rows(raw, containers, configured), ""
 
     def due(self, now: datetime) -> list[Ref]:
         """Tags to ask the registry about now; images in use first."""
@@ -672,7 +701,7 @@ class Images:
                 if not self.client.available:
                     await asyncio.sleep(LOOK_AGAIN_S)
                     continue
-                if self.cfg.registry_check and self.error is None:
+                if self.cfg.registry_check and self.rows:
                     await self.check_due(utcnow())
                 self.store.prune_image_checks(utcnow() - CHECK_KEEP)
                 if self.on_change is not None:
@@ -713,6 +742,7 @@ class Images:
                     created=row.created,
                     size_bytes=row.size_bytes,
                     containers=row.containers,
+                    engine=row.engine,
                     recreate=row.recreate,
                     status=status,
                     detail=detail,

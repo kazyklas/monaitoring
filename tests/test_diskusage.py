@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from monaitoring.containers import ContainerClient
 from monaitoring.diskusage import (
     TURN,
     DiskWalker,
@@ -24,6 +23,8 @@ from monaitoring.diskusage import (
     holds_containers,
     walk_folders,
 )
+
+from .conftest import FakeClient, engines_of
 
 GIB = 2**30
 MIB = 2**20
@@ -277,16 +278,9 @@ def test_inside_a_container_the_volumes_say_where_the_engine_keeps_its_files(
 async def test_the_engine_is_named_from_inside_a_container(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Engine(ContainerClient):
-        def __init__(self) -> None:
-            self.engine = "Docker"
-            self.endpoint = "/run/proxy/api.sock"
-
-        @property
-        def available(self) -> bool:
-            return True
-
+    class Engine(FakeClient):
         async def ps(self) -> list[object]:  # type: ignore[override]
+            self.engine = "Docker"
             return []
 
         async def system_df(self) -> dict[str, object]:
@@ -294,10 +288,10 @@ async def test_the_engine_is_named_from_inside_a_container(
 
     monkeypatch.setattr("monaitoring.diskusage.ENGINE_DIRS", {"Docker": str(tmp_path / "none")})
     monkeypatch.setattr("monaitoring.diskusage.holds_containers", lambda path: True)
-    walker = DiskWalker([str(tmp_path)], Engine(), journalctl="/bin/false", root=str)
+    walker = DiskWalker([str(tmp_path)], engines_of(Engine()), journalctl="/bin/false", root=str)
     assert "Docker: images" not in str(await walker.describe(str(tmp_path)))
     monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
-    walker = DiskWalker([str(tmp_path)], Engine(), journalctl="/bin/false", root=str)
+    walker = DiskWalker([str(tmp_path)], engines_of(Engine()), journalctl="/bin/false", root=str)
     assert "Docker: images 48.0 GiB" in str(await walker.describe(str(tmp_path)))
 
 

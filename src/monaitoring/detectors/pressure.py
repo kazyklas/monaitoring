@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import PressureDetector as PressureSettings
-from ..containers import ContainerClient
+from ..containers import Engines
 from ..memstat import (
     SWAP_BUSY_BYTES_PER_S,
     PressureValues,
@@ -52,7 +52,7 @@ class PressureDetector:
         cfg: PressureSettings,
         store: Store,
         *,
-        containers: ContainerClient | None = None,
+        containers: Engines | None = None,
         proc: Path = Path("/proc"),
         cgroups: Path = CGROUP_ROOT,
         clock: Callable[[], float] = time.monotonic,

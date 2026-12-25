@@ -12,7 +12,8 @@ once per problem.
 - **Detects** failed and crash-looping systemd units, journal errors (only new ones send a
   message), failing HTTP probes,
   DNS, containers, every disk (full, read-only, hanging or missing), broken RAID and file system errors, drives about to die, memory, swap and system pressure, graphics card heat and slowdowns, OOM kills,
-  expiring TLS certificates and network loss. Plain code, no AI. Caddy and Traefik routes
+  expiring TLS certificates and network loss. It watches Docker and Podman side by side and tells
+  you when a container does not come back after a reboot. Plain code, no AI. Caddy and Traefik routes
   become probes on their own.
 - **Watches jobs** such as backups: it tells you when one fails, hangs or does not run.
 - **Folds** signals into one incident per problem (a broken service's container, unit, log

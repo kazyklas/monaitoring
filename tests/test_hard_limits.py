@@ -26,7 +26,7 @@ async def trickling(web_server, drip):  # type: ignore[no-untyped-def]
 
 
 async def test_container_api(trickling: str) -> None:
-    client = ContainerClient([trickling], timeout_s=0.3)
+    client = ContainerClient(trickling, timeout_s=0.3)
     with pytest.raises(httpx.ReadTimeout):
         await client.ps()
     assert client.problem == "no answer in 0.3 s"

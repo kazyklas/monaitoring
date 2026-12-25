@@ -128,6 +128,8 @@ class Event:
     incident_ids: tuple[int, ...] = ()
     # BASELINE only: the boot or rebuild whose settle period this summary closes.
     settle: HostEvent | None = None
+    # With `settle`: the titles of those incidents, in the order of `subjects`.
+    titles: tuple[str, ...] = ()
     # Opened or reopened during a settle period: no diagnosis yet (it starts when the
     # period ends and the incident is still failing).
     quiet: bool = False
@@ -791,6 +793,7 @@ class Engine:
                 subjects=subjects,
                 incident_ids=tuple(i.id for i in told),
                 settle=cause,
+                titles=tuple(i.title for i in told) if cause else (),
             )
         ]
 

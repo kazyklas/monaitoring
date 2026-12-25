@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import ServerConfig
-from .containers import ContainerClient, describe_container
+from .containers import Engines, describe_container
 from .detectors.dns import SystemResolver, make_resolver
 from .detectors.systemd import SystemdUnavailable
 from .diskusage import DiskWalker
@@ -341,7 +341,7 @@ class ToolBox:
         journal: Journal | None,
         units: Any | None,  # UnitSource with unit_properties; Any to avoid an import cycle
         unit_names: Callable[[], Awaitable[list[str]]] | None,
-        containers: ContainerClient | None,
+        containers: Engines | None,
         probe_urls: Callable[[], list[str]],
         http: httpx.AsyncClient,
         vitals: VitalsReader,

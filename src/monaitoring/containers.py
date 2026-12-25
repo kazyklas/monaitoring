@@ -5,6 +5,10 @@ read-only socket proxy in front and point `detectors.containers.sockets` at it: 
 Docker socket is root on the host. The compose file's proxy (packaging/container/
 socket-proxy.cfg) answers on a socket file and lets through only the five GETs used here.
 A proxy on a TCP port must not be reachable from the network; `check_container_api` checks.
+
+One `ContainerClient` talks to one entry of the list. `Engines` holds them all, asks them at
+the same time, sees when two entries are one engine, and gives containers of the same name
+in two engines different names.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import socket
 import stat
 import struct
 import time
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +32,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from .clients import new_client
+from .host import in_image
 from .journaloutput import clean
 
 log = logging.getLogger(__name__)
@@ -44,6 +50,15 @@ LOOKUP_ROUND_S = 1.0
 LOOKUP_TIMEOUT_S = 1.0
 ASK_AGAIN_S = 300.0
 _RUNS = ("running", "paused")  # these have their ports in the list
+# Once one engine has answered, the others are not waited for longer than this, so that a
+# slow one delays nobody. Its answer is used at the next check.
+PATIENCE_S = 2.0
+# The folders of the containers are asked for once, when a disk is missing, so an answer that
+# comes late is lost. A slow engine on a small computer needs 3 s for its list. Shorter than
+# the 5 s the caller waits: an engine that hangs must not take the other answers with it.
+MOUNTS_S = 4.0
+# Names with the engine in them ("web (podman)") are remembered, but not for ever.
+MAX_CLAIMS = 2000
 
 
 @dataclass(frozen=True)
@@ -61,13 +76,14 @@ class ContainerInfo:
     compose: str = ""  # "project/service"
     ports: tuple[tuple[str, int], ...] = ()  # published TCP ports: (address, port)
     addresses: tuple[str, ...] = ()  # its own addresses in the engine's networks
+    engine: str = ""  # "Docker" or "Podman", once the engine has said so
 
     @property
     def unhealthy(self) -> bool:
         return "(unhealthy)" in self.status
 
 
-def _dict(value: object) -> dict[str, Any]:
+def as_dict(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
@@ -81,17 +97,17 @@ def parse_container(c: dict[str, Any]) -> ContainerInfo:
     code = c.get("ExitCode")  # podman sets it; docker only in the status text
     if code is None and match:
         code = int(match.group(1))
-    labels = _dict(c.get("Labels"))
+    labels = as_dict(c.get("Labels"))
     project = str(labels.get("com.docker.compose.project") or "")
     service = str(labels.get("com.docker.compose.service") or "")
     ports = c.get("Ports")
     published = [
         (str(p.get("IP") or ""), p["PublicPort"])
-        for p in (map(_dict, ports) if isinstance(ports, list) else ())
+        for p in (map(as_dict, ports) if isinstance(ports, list) else ())
         if isinstance(p.get("PublicPort"), int) and p.get("Type", "tcp") == "tcp"
     ]
-    networks = _dict(_dict(c.get("NetworkSettings")).get("Networks"))
-    addresses = [str(_dict(n).get("IPAddress") or "") for n in networks.values()]
+    networks = as_dict(as_dict(c.get("NetworkSettings")).get("Networks"))
+    addresses = [str(as_dict(n).get("IPAddress") or "") for n in networks.values()]
     return ContainerInfo(
         id=str(c.get("Id", "")),
         name=name,
@@ -114,10 +130,10 @@ def _bound_ports(details: dict[str, Any]) -> tuple[tuple[str, int], ...]:
     if not isinstance(host, dict):
         raise ValueError("the container details have no HostConfig")
     found: list[tuple[str, int]] = []
-    for key, bindings in _dict(host.get("PortBindings")).items():
+    for key, bindings in as_dict(host.get("PortBindings")).items():
         if not str(key).endswith("/tcp") or not isinstance(bindings, list):
             continue
-        for binding in map(_dict, bindings):
+        for binding in map(as_dict, bindings):
             port = str(binding.get("HostPort") or "")
             if port.isascii() and port.isdigit() and 0 < int(port) <= 65535:
                 found.append((str(binding.get("HostIp") or ""), int(port)))
@@ -277,121 +293,116 @@ async def _check_container_api(
 
 
 class ContainerClient:
-    """Talks to the first socket (or http URL) from the list that exists.
+    """One entry of `detectors.containers.sockets`: a unix socket or an http(s) URL.
 
-    The engine may start after monaitoring, so the choice is made when the client is used:
-    while there is none, it looks again every `LOOK_AGAIN_S`. A choice is kept, also while
-    the engine is down, so two engines do not take turns. Only one that never answered can
-    be given up (`try_next`), because a socket file may be left over with nobody behind it.
+    The engine may start after monaitoring, so the socket is looked for when the client is
+    used: while there is none, again every `LOOK_AGAIN_S`. Once found it is kept, also while
+    the engine is down, until `forget` says that it is gone for good.
     """
 
-    def __init__(self, sockets: list[str], timeout_s: float = 10) -> None:
-        self.sockets = sockets
+    def __init__(self, entry: str, timeout_s: float = 10) -> None:
+        self.entry = entry
         self.timeout_s = timeout_s
-        self.endpoint: str | None = None
-        self.answered = False  # the container list was read from this endpoint at least once
-        self.denied = False  # no socket is in use, and one of them may not be used
+        self.found = False  # there is something to talk to
+        self.answered = False  # the container list was read from it at least once
+        self.denied = False  # the socket is there, and this user may not use it
         self.problem: str | None = None  # why the last read of the container list failed
         self.engine = "Container engine"  # "Docker" or "Podman", once it has said so
-        self._clients: dict[str, httpx.AsyncClient] = {}
+        self._http: httpx.AsyncClient | None = None
         self._looked_at: float | None = None
         self._closed = False
+        self._listing: asyncio.Task[list[ContainerInfo]] | None = None
+        self._given_up: asyncio.Task[list[ContainerInfo]] | None = None  # nobody waited
+        # The answer of a read that came too late, until the detector has used it.
+        self.late: asyncio.Task[list[ContainerInfo]] | None = None
         # By container id, forgotten when it leaves the list: its ports, and when to ask
         # again for those that could not be read.
         self._published: dict[str, tuple[tuple[str, int], ...]] = {}
         self._ask_after: dict[str, float] = {}
         self._lookup_logged = False
-        self._look()
-        if self.endpoint is None:
-            log.info("containers: no usable engine socket yet; looking again while running")
-
-    @property
-    def available(self) -> bool:
-        """Whether there is something to talk to (not whether it answers)."""
-        self._look()
-        return self.endpoint is not None
 
     @property
     def label(self) -> str:
-        """The endpoint without secrets: the incident subject, and safe to show."""
-        endpoint = self.endpoint or ""
-        return _without_userinfo(endpoint) if _is_url(endpoint) else endpoint
-
-    def describe(self) -> str:
-        """One line for Settings: what is used, or why nothing is."""
-        if not self.available:
-            if not self.sockets:
-                return "no socket configured (detectors.containers.sockets)"
-            looked = ", ".join(_without_userinfo(c) if _is_url(c) else c for c in self.sockets)
-            denied = [c for c in self.sockets if not _is_url(c) and socket_state(c) == "denied"]
-            if denied:
-                return (
-                    f"no usable socket: no permission for {', '.join(denied)} (looked at {looked})"
-                )
-            return f"no socket found, looked at {looked}"
-        if self.problem is not None:
-            who = f"{self.engine} at " if self.answered else ""
-            return f"{who}{self.label} does not answer ({self.problem})"
-        if not self.answered:
-            return f"{self.label} (not asked yet)"
-        return f"{self.engine} at {self.label}"
-
-    def _look(self) -> None:
-        if self.endpoint is not None or self._closed:
-            return
-        now = time.monotonic()
-        if self._looked_at is not None and now - self._looked_at < LOOK_AGAIN_S:
-            return
-        self._looked_at = now
-        denied = False
-        for candidate in self.sockets:
-            if _is_url(candidate) or usable_socket(candidate):
-                self._use(candidate)
-                return
-            denied = denied or socket_state(candidate) == "denied"
-        self.denied = denied
-
-    def _use(self, candidate: str) -> None:
-        self.endpoint = candidate
-        self.problem = None
-        self.engine = "Container engine"
-        log.info("containers: using %s", self.label)
-
-    def try_next(self) -> None:
-        """Give up an endpoint that never answered for the next usable one, if any."""
-        if self.answered or self.endpoint is None or self.endpoint not in self.sockets:
-            return
-        i = self.sockets.index(self.endpoint)
-        for candidate in self.sockets[i + 1 :] + self.sockets[:i]:
-            if candidate != self.endpoint and (_is_url(candidate) or usable_socket(candidate)):
-                self._use(candidate)
-                return
+        """The entry without secrets: the incident subject, and safe to show."""
+        return _without_userinfo(self.entry) if _is_url(self.entry) else self.entry
 
     @property
-    def _client(self) -> httpx.AsyncClient | None:
-        endpoint = self.endpoint
-        if endpoint is None:
-            return None
-        client = self._clients.get(endpoint)
-        if client is None:
-            if _is_url(endpoint):
-                client = new_client(base_url=endpoint.rstrip("/"), timeout=self.timeout_s)
+    def identity(self) -> str:
+        """The same for two entries that are one socket (a link to it)."""
+        return self.entry if _is_url(self.entry) else os.path.realpath(self.entry)
+
+    @property
+    def missing(self) -> bool:
+        """Whether there is no socket (any more). A URL is never missing."""
+        return not _is_url(self.entry) and socket_state(self.entry) == "missing"
+
+    def look(self) -> bool:
+        if self.found or self._closed:
+            return self.found
+        now = time.monotonic()
+        if self._looked_at is not None and now - self._looked_at < LOOK_AGAIN_S:
+            return False
+        self._looked_at = now
+        state = "usable" if _is_url(self.entry) else socket_state(self.entry)
+        self.denied = state == "denied"
+        if state == "usable":
+            self.found = True
+            self.problem = None
+            self.engine = "Container engine"
+            log.info("containers: using %s", self.label)
+        return self.found
+
+    def forget(self) -> None:
+        """The engine is gone for good: start again, as before it was ever found."""
+        self.found = self.answered = False
+        self.problem = None
+        self.late = self._given_up = None
+        self._looked_at = None
+
+    def give_up(self, task: asyncio.Task[list[ContainerInfo]]) -> None:
+        self._given_up = task
+
+    def listing(self) -> asyncio.Task[list[ContainerInfo]]:
+        """The read of the container list that runs now, or a new one. Two callers share
+        it, and a slow one is not asked again while it still runs."""
+        if self._listing is None or self._listing.done():
+            self._listing = asyncio.create_task(self.ps())
+            self._listing.add_done_callback(self._listed)
+        return self._listing
+
+    def _listed(self, task: asyncio.Task[list[ContainerInfo]]) -> None:
+        # Nobody may be waiting any more: a bug of ours must not vanish without a line.
+        if task.cancelled():
+            return
+        if task is self._given_up:
+            self.late = task
+        if (exc := task.exception()) is None:
+            return
+        if not isinstance(exc, (httpx.HTTPError, ValueError)):
+            log.error("containers: reading the list of %s failed", self.label, exc_info=exc)
+
+    @property
+    def _client(self) -> httpx.AsyncClient:
+        if self._http is None:
+            if _is_url(self.entry):
+                self._http = new_client(base_url=self.entry.rstrip("/"), timeout=self.timeout_s)
             else:
-                client = new_client(
-                    transport=httpx.AsyncHTTPTransport(uds=endpoint),
+                self._http = new_client(
+                    transport=httpx.AsyncHTTPTransport(uds=self.entry),
                     base_url="http://container-api",
                     timeout=self.timeout_s,
                 )
-            self._clients[endpoint] = client
-        return client
+        return self._http
 
     async def aclose(self) -> None:
         self._closed = True
-        for client in list(self._clients.values()):
-            await client.aclose()
+        if self._listing is not None:
+            self._listing.cancel()
+            await asyncio.gather(self._listing, return_exceptions=True)
+        if self._http is not None:
+            await self._http.aclose()
 
     async def _get(self, path: str, **params: Any) -> httpx.Response:
-        assert self._client is not None
         try:
             # For the whole answer: the client's timeout restarts with every byte.
             async with asyncio.timeout(self.timeout_s):
@@ -408,51 +419,46 @@ class ContainerClient:
             return f"no answer in {self.timeout_s:g} s"
         if isinstance(exc, ValueError):
             return "answer not understood"
-        if self.endpoint and not _is_url(self.endpoint):
-            if socket_state(self.endpoint) == "denied":
+        if not _is_url(self.entry):
+            if socket_state(self.entry) == "denied":
                 return "no permission"
         return "cannot connect" if isinstance(exc, httpx.ConnectError) else "connection failed"
 
     async def _list(self) -> list[Any]:
         """The container list. Remembers whether the engine answered, for Settings and the
-        `container engine does not answer` incident."""
-        endpoint = self.endpoint
+        `does not answer` incident."""
         try:
             resp = await self._get("/containers/json", all="true")
             data = resp.json()
             if not isinstance(data, list):
                 raise ValueError("the container list is not a list")
         except (httpx.HTTPError, ValueError) as exc:
-            if endpoint == self.endpoint:
-                self.problem = self._why(exc)
+            self.problem = self._why(exc)
             raise
-        if endpoint == self.endpoint:
-            self.answered, self.problem = True, None
-            server = resp.headers.get("server", "")
-            if server.startswith("Docker/"):
-                self.engine = "Docker"
-            elif server.startswith("Libpod/"):
-                self.engine = "Podman"
+        self.answered, self.problem = True, None
+        server = resp.headers.get("server", "")
+        if server.startswith("Docker/"):
+            self.engine = "Docker"
+        elif server.startswith("Libpod/"):
+            self.engine = "Podman"
         return data
 
     async def mount_sources(self) -> list[tuple[str, list[str]]]:
         """Every container with the folders of the computer that are mounted into it."""
-        if not self.available:
-            return []
         out = []
-        for c in map(_dict, await self._list()):
+        for c in map(as_dict, await self._list()):
             mounted = c.get("Mounts")
             sources = [
-                str(_dict(m).get("Source") or "")
+                str(as_dict(m).get("Source") or "")
                 for m in (mounted if isinstance(mounted, list) else [])
             ]
             out.append((parse_container(c).name, [s for s in sources if s]))
         return out
 
     async def ps(self) -> list[ContainerInfo]:
-        if not self.available:
-            return []
-        return [parse_container(c) for c in await self._list()]
+        data = await self._list()
+        kind = self.engine if self.engine in ("Docker", "Podman") else ""
+        return [replace(parse_container(c), engine=kind) for c in data]
 
     async def with_published_ports(self, found: list[ContainerInfo]) -> list[ContainerInfo]:
         """`found`, the whole list, with the ports of stopped containers. Docker lists them
@@ -513,8 +519,6 @@ class ContainerClient:
 
     async def images(self) -> list[dict[str, Any]]:
         """The raw image list (`Id`, `RepoTags`, `RepoDigests`, `Created`, `Size`)."""
-        if not self.available:
-            return []
         data = (await self._get("/images/json")).json()
         return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
 
@@ -544,6 +548,454 @@ class ContainerClient:
             **window,
         )
         return [clean(line) for line in demux(resp.content).splitlines()]
+
+
+@dataclass(frozen=True)
+class Listing:
+    """What one engine said this time."""
+
+    key: str  # the label of its first entry
+    labels: tuple[str, ...]  # of every entry that leads to it
+    client: ContainerClient  # the one that answered, else the first entry
+    kind: str  # "Docker", "Podman" or ""
+    containers: list[ContainerInfo] | None  # None: it did not answer
+    error: BaseException | None = None
+    reason: str = ""  # why it did not answer, in a few words
+    answered: bool = False  # one of its entries answered at least once
+    missing: bool = False  # it has no socket any more
+    waiting: bool = False  # no answer yet, and its time limit is not over
+
+
+async def _wait_patiently(tasks: list[asyncio.Task[Any]], patience: float) -> None:
+    """Wait until one has succeeded, and then only a little for the others. When none
+    succeeds, each is waited for until its own time limit."""
+    pending = set(tasks)
+    while pending:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        if any(not t.cancelled() and t.exception() is None for t in done):
+            break
+    if pending:
+        await asyncio.wait(pending, timeout=patience)
+
+
+class Engines:
+    """All the container engines of the list, in its order.
+
+    Two entries are one engine when they are the same socket file (a link), or when their
+    lists share a container (a proxy and the socket behind it): the later one is then only
+    used while the earlier one does not answer. A container keeps its name. Only when another
+    engine has one with the same name, the later one is called `web (podman)`, and keeps that
+    name while the program runs.
+    """
+
+    def __init__(self, sockets: list[str], timeout_s: float = 10) -> None:
+        self.sockets = sockets
+        self.clients = [ContainerClient(s, timeout_s) for s in dict.fromkeys(sockets)]
+        self._twins: dict[ContainerClient, ContainerClient] = {}  # later: earlier
+        self._claims: dict[tuple[str, str], str] = {}  # (engine, real name): shown name
+        self._reals: dict[tuple[str, str], str] = {}  # (engine, shown name): real name
+        self._known: dict[str, set[str]] = {}  # engine: the real names it had last
+        self._kinds: dict[str, str] = {}
+        self._routes: dict[str, tuple[ContainerClient, str]] = {}  # id: (client, engine)
+        self._answering: dict[str, ContainerClient] = {}
+        if not self._found():
+            log.info("containers: no usable engine socket yet; looking again while running")
+
+    def _found(self) -> list[ContainerClient]:
+        """The entries with something to talk to, without links to an earlier one."""
+        out: dict[str, ContainerClient] = {}
+        for c in self.clients:
+            if c.look():
+                out.setdefault(c.identity, c)
+        return list(out.values())
+
+    def _groups(self) -> list[list[ContainerClient]]:
+        found = self._found()
+        groups: dict[ContainerClient, list[ContainerClient]] = {}
+        for c in found:
+            first = self._twins.get(c)
+            if first is not None and first in groups:
+                groups[first].append(c)
+            else:
+                groups[c] = [c]
+        return list(groups.values())
+
+    @property
+    def available(self) -> bool:
+        """Whether there is something to talk to (not whether it answers)."""
+        return bool(self._found())
+
+    def kind(self, key: str) -> str:
+        return self._kinds.get(key, "")
+
+    def used(self) -> list[ContainerClient]:
+        """The client of each engine: the one that answered last."""
+        return [self._answering.get(g[0].label, g[0]) for g in self._groups()]
+
+    async def listings(self, *, wait_all: bool = False, consume: bool = False) -> list[Listing]:
+        """What each engine says. `wait_all` waits for every engine; the detector passes
+        `consume`: it has then used the answers that came late."""
+        groups = self._groups()
+        if not groups:
+            return []
+        current = {c: c.listing() for g in groups for c in g}
+        if wait_all:
+            await asyncio.wait(current.values())
+        else:
+            await _wait_patiently(list(current.values()), PATIENCE_S)
+        tasks = {}
+        for c, task in current.items():
+            if task.done():
+                tasks[c] = task
+            else:
+                c.give_up(task)
+                tasks[c] = c.late or task
+            if consume:
+                c.late = None
+        await self._same_by_images(groups, tasks)
+        found: list[Listing] = []
+        ids: dict[str, int] = {}  # container id: index in `found`
+        for group in groups:
+            listing = self._listing(group, tasks)
+            if listing.containers is None:
+                found.append(listing)
+                continue
+            same = next((ids[c.id] for c in listing.containers if c.id in ids), None)
+            if same is None:
+                ids.update({c.id: len(found) for c in listing.containers})
+                found.append(listing)
+                continue
+            # The same engine twice: from now on it counts once.
+            first = found[same]
+            for c in group:
+                self._twins[c] = next(g[0] for g in groups if g[0].label == first.key)
+            found[same] = replace(first, labels=first.labels + listing.labels)
+        for listing in found:
+            for label in listing.labels[1:]:
+                self._adopt(label, listing.key)
+        return [self._named(listing) for listing in found]
+
+    async def _same_by_images(
+        self,
+        groups: list[list[ContainerClient]],
+        tasks: dict[ContainerClient, asyncio.Task[Any]],
+    ) -> None:
+        """Without containers nothing shows that two entries are one engine. The same kind
+        of engine with exactly the same images is. `groups` is changed in place."""
+        empty: dict[str, list[list[ContainerClient]]] = {}
+        for group in groups:
+            task = tasks[group[0]]
+            if task.done() and task.exception() is None and not task.result():
+                if (kind := group[0].engine) in ("Docker", "Podman"):
+                    empty.setdefault(kind, []).append(group)
+        for same_kind in empty.values():
+            if len(same_kind) < 2:
+                continue
+            asked = [asyncio.create_task(g[0].images()) for g in same_kind]
+            _done, late = await asyncio.wait(asked, timeout=PATIENCE_S)
+            for task in late:
+                task.cancel()
+            await asyncio.gather(*asked, return_exceptions=True)
+            firsts: dict[frozenset[str], list[ContainerClient]] = {}
+            for group, images in zip(same_kind, asked, strict=True):
+                if images.cancelled():
+                    continue
+                if (exc := images.exception()) is not None:
+                    if not isinstance(exc, (httpx.HTTPError, ValueError)):
+                        raise exc  # a bug of ours
+                    continue
+                ids = frozenset(str(i.get("Id", "")) for i in images.result())
+                if not ids:
+                    continue
+                first = firsts.setdefault(ids, group)
+                if first is not group:
+                    for c in group:
+                        self._twins[c] = first[0]
+                    first += group
+                    groups.remove(group)
+
+    def _adopt(self, old: str, new: str) -> None:
+        """`old` turned out to be another way to the engine `new`: its names go there."""
+        if old not in self._known:
+            return
+        for claim, shown in [(c, s) for c, s in self._claims.items() if c[0] == old]:
+            self._unclaim(claim)
+            self._claim((new, claim[1]), shown)
+        self._known[new] = self._known.get(new, set()) | self._known.pop(old)
+        self._kinds.pop(old, None)
+        self._answering.pop(old, None)
+
+    def _listing(
+        self,
+        group: list[ContainerClient],
+        tasks: dict[ContainerClient, asyncio.Task[Any]],
+    ) -> Listing:
+        first = group[0]
+        results: dict[ContainerClient, list[ContainerInfo]] = {}
+        error: BaseException | None = None
+        waiting = False
+        for c in group:
+            task = tasks[c]
+            if not task.done():
+                waiting = True
+            elif (exc := task.exception()) is None:
+                results[c] = task.result()
+            elif isinstance(exc, (httpx.HTTPError, ValueError)):
+                error = error or exc
+            else:
+                raise exc  # a bug of ours
+        # A twin that no longer shares a single container is an engine of its own.
+        if first in results:
+            mine = {c.id for c in results[first]}
+            for c, other in results.items():
+                if c is not first and mine and other and not mine & {x.id for x in other}:
+                    self._twins.pop(c, None)
+        client = next(iter(results), first)
+        containers = results.get(client)
+        kind = next((c.engine for c in group if c.engine in ("Docker", "Podman")), "")
+        key = first.label
+        if kind:
+            self._kinds[key] = kind
+        if containers is not None:
+            self._answering[key] = client
+        same = {c.identity for c in group}
+        links = [c for c in self.clients if c.found and c not in group and c.identity in same]
+        return Listing(
+            key=key,
+            labels=tuple(c.label for c in (*group, *links)),
+            client=client,
+            kind=kind or self.kind(key),
+            containers=containers,
+            error=None if containers is not None else error,
+            reason="" if containers is not None else first.problem or "no answer yet",
+            waiting=containers is None and error is None and waiting,
+            answered=any(c.answered for c in group),
+            missing=all(c.missing for c in group),
+        )
+
+    # -- names ---------------------------------------------------------------------------
+
+    def _taken(self, key: str) -> set[str]:
+        return {
+            shown
+            for (other, real), shown in self._claims.items()
+            if other != key and real in self._known.get(other, ())
+        }
+
+    def _named(self, listing: Listing) -> Listing:
+        if listing.containers is None:
+            return listing
+        key = listing.key
+        taken = self._taken(key)
+        reals = {c.name for c in listing.containers}
+        # A plain name is free again when its container is gone from its engine.
+        for claim, shown in list(self._claims.items()):
+            if claim[0] == key and claim[1] not in reals and claim[1] == shown:
+                if claim[1] not in self._known.get(key, ()):
+                    self._unclaim(claim)
+        self._known[key] = reals
+        out: list[ContainerInfo] = []
+        for c in listing.containers:
+            claim = (key, c.name)
+            name = self._claims.get(claim)
+            if name is None or name in taken:
+                name = c.name
+                word = listing.kind.lower() or "engine"
+                number = 1
+                while name in taken:
+                    name = f"{c.name} ({word}{'' if number == 1 else f' {number}'})"
+                    number += 1
+                self._claim(claim, name)
+            self._routes[c.id] = (listing.client, key)
+            out.append(replace(c, name=name))
+        while len(self._claims) > MAX_CLAIMS:
+            self._unclaim(next(iter(self._claims)))
+        if len(self._routes) > 4 * MAX_CLAIMS:
+            self._routes = {c.id: (listing.client, key) for c in listing.containers}
+        return replace(listing, containers=out)
+
+    def _claim(self, claim: tuple[str, str], shown: str) -> None:
+        self._unclaim(claim)
+        self._claims[claim] = shown
+        self._reals[(claim[0], shown)] = claim[1]
+
+    def _unclaim(self, claim: tuple[str, str]) -> None:
+        shown = self._claims.pop(claim, None)
+        if shown is not None and self._reals.get((claim[0], shown)) == claim[1]:
+            del self._reals[(claim[0], shown)]
+
+    def real_name(self, key: str, shown: str) -> str:
+        return self._reals.get((key, shown), shown)
+
+    def renamed(self, key: str) -> dict[str, str]:
+        """Shown name to the engine's own, for the containers that have another one."""
+        here = self._known.get(key, set())
+        return {s: r for (k, r), s in self._claims.items() if k == key and s != r and r in here}
+
+    def may_be_of(self, key: str, name: str) -> bool:
+        """Whether a name that no list has may belong to this engine: only to the first
+        one, and only when no other engine has it."""
+        groups = self._groups()
+        return bool(groups) and groups[0][0].label == key and name not in self._taken(key)
+
+    def missing(self, key: str) -> bool:
+        """Whether no socket is there for this engine."""
+        return all(c.missing for c in self.clients if c.label == key)
+
+    def labels(self) -> set[str]:
+        return {c.label for c in self.clients}
+
+    def restore(self, key: str, kind: str, names: dict[str, str]) -> None:
+        """What was known before a restart of monaitoring: shown name to the engine's own."""
+        if kind:
+            self._kinds[key] = kind
+        for shown, real in names.items():
+            self._claim((key, real), shown)
+        self._known[key] = set(names.values())
+
+    def forget(self, key: str) -> None:
+        for c in self.clients:
+            if c.label == key:
+                c.forget()
+        self._twins = {
+            later: first
+            for later, first in self._twins.items()
+            if later.label != key and first.label != key
+        }
+        for claim in [c for c in self._claims if c[0] == key]:
+            self._unclaim(claim)
+        self._known.pop(key, None)
+        self._kinds.pop(key, None)
+        self._answering.pop(key, None)
+
+    # -- what callers ask ------------------------------------------------------------------
+
+    async def ps(self) -> list[ContainerInfo]:
+        """The containers of the engines that answer in time. Raises only when none
+        does."""
+        listings = await self.listings()
+        answers = [x.containers for x in listings if x.containers is not None]
+        if not answers:
+            if error := next((x.error for x in listings if x.error), None):
+                raise error
+        return [c for found in answers for c in found]
+
+    def _route(self, name: str) -> tuple[ContainerClient, str] | None:
+        """The client and the engine's own name (or id) for a shown name or an id."""
+        if route := self._routes.get(name):
+            return route[0], name
+        claims = [(k, r) for (k, r), shown in self._claims.items() if shown == name]
+        claims.sort(key=lambda c: c[1] not in self._known.get(c[0], ()))
+        for key, real in claims:
+            if client := self._answering.get(key):
+                return client, real
+        return None
+
+    async def _target(self, name: str) -> tuple[ContainerClient, str]:
+        route = self._route(name)
+        if route is None and self.available:
+            with suppress(httpx.HTTPError, ValueError):
+                await self.ps()  # a name with the engine in it is known only after this
+            route = self._route(name)
+        if route is not None:
+            return route
+        if not valid_name(name) or not (used := self.used()):
+            raise ValueError("invalid container name")
+        return used[0], name  # removed, say: the engine answers that it is not there
+
+    async def mount_sources(self) -> list[tuple[str, list[str]]]:
+        """The mounted folders of the containers of every engine that answers in time, by
+        shown name. An engine that hangs or fails leaves out only its own."""
+        keys = [(g[0].label, self._answering.get(g[0].label, g[0])) for g in self._groups()]
+        if not keys:
+            return []
+        tasks = {asyncio.create_task(c.mount_sources()): key for key, c in keys}
+        try:
+            done, _late = await asyncio.wait(tasks, timeout=MOUNTS_S)
+        finally:
+            for task in tasks:
+                task.cancel()
+        out = []
+        for task, key in tasks.items():
+            if task not in done:
+                continue
+            if (exc := task.exception()) is not None:
+                if not isinstance(exc, (httpx.HTTPError, ValueError)):
+                    raise exc  # a bug of ours
+                continue
+            out += [(self._claims.get((key, name), name), s) for name, s in task.result()]
+        return out
+
+    async def inspect(self, name: str) -> dict[str, Any]:
+        client, real = await self._target(name)
+        return await client.inspect(real)
+
+    async def logs(self, name: str, tail: int = 100, since: datetime | None = None) -> list[str]:
+        client, real = await self._target(name)
+        return await client.logs(real, tail, since)
+
+    def describe(self) -> str:
+        """One line for Settings: what is used, or why nothing is."""
+        groups = self._groups()
+        denied = [c for c in self.clients if not c.found and c.denied]
+        if not groups:
+            if not self.sockets:
+                return "no socket configured (detectors.containers.sockets)"
+            looked = ", ".join(c.label for c in self.clients)
+            if denied:
+                paths = ", ".join(c.label for c in denied)
+                advice = denied_advice(denied[0].entry)
+                return f"no usable socket: no permission for {paths} (looked at {looked}): {advice}"
+            return f"no socket found, looked at {looked}"
+        parts = []
+        for g in groups:
+            key = g[0].label
+            client = self._answering.get(key, g[0])
+            kind = self.kind(key) or client.engine
+            if client.problem is not None:
+                who = f"{kind} at " if client.answered else ""
+                parts.append(f"{who}{client.label} does not answer ({client.problem})")
+            elif not client.answered:
+                parts.append(f"{client.label} (not asked yet)")
+            else:
+                count = len(self._known.get(key, ()))
+                said = "1 container" if count == 1 else f"{count} containers"
+                if len(groups) == 1:
+                    parts.append(f"{kind} at {client.label}")
+                else:
+                    parts.append(f"{kind} at {client.label} ({said})")
+        for c in denied:
+            parts.append(f"no permission for {c.label}: {denied_advice(c.entry)}")
+        return "; ".join(parts)
+
+    def denied(self) -> list[ContainerClient]:
+        return [c for c in self.clients if not c.found and c.denied]
+
+    def status(self) -> list[tuple[ContainerClient, str, int]]:
+        """(client, kind, containers) of each engine, from what is known already."""
+        out = []
+        for g in self._groups():
+            key = g[0].label
+            client = self._answering.get(key, g[0])
+            out.append((client, self.kind(key), len(self._known.get(key, ()))))
+        return out
+
+    async def aclose(self) -> None:
+        for c in self.clients:
+            await c.aclose()
+
+
+def denied_advice(path: str) -> str:
+    """What to do about a socket that may not be used."""
+    if in_image():
+        return "use the socket proxy of compose.yaml"
+    if path.endswith("docker.sock"):
+        return (
+            "add the user monaitoring to the group docker, or better use a read-only socket proxy"
+        )
+    return (
+        "give the user monaitoring the group of this socket, or better use a read-only socket proxy"
+    )
 
 
 def demux(raw: bytes) -> str:

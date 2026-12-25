@@ -116,9 +116,9 @@ DOWN_EVENTS = frozenset(
 )
 
 
-def render(event: Event) -> tuple[str, str, str]:
+def render(event: Event, redact: Callable[[str], str] = str) -> tuple[str, str, str]:
     """(title, body, priority) of a message."""
-    title, body, priority = _render(event)
+    title, body, priority = _render(event, redact)
     told = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED)
     if event.more and event.kind in told:
         body = f"{body}\n{event.more}"
@@ -127,7 +127,15 @@ def render(event: Event) -> tuple[str, str, str]:
     return title, body, priority
 
 
-def _render(event: Event) -> tuple[str, str, str]:
+def _title_lines(titles: list[str], width: int = LIST_TITLE_CHARS) -> list[str]:
+    """One line for each of at most `BASELINE_LISTED` titles, then how many more."""
+    lines = [one_line(t, width) for t in titles[:BASELINE_LISTED]]
+    if len(titles) > BASELINE_LISTED:
+        lines.append(f"and {len(titles) - BASELINE_LISTED} more")
+    return lines
+
+
+def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
     """Return (title, body, priority) for an event."""
     inc = event.incident
     # A title written before the fix can still carry line breaks (old database rows); no
@@ -146,9 +154,16 @@ def _render(event: Event) -> tuple[str, str, str]:
                     f"{n} problem{'s' if n != 1 else ''} still failing after the "
                     f"{describe_host_event(event.settle)}"
                 )
-                body = (
-                    f"{shown}. Notifications were held while the host settled; problems that "
-                    "recovered in that time are not listed. Each is tracked as its own incident."
+                # Few incidents get their whole titles: what is lost in them is named.
+                width = max(LIST_TITLE_CHARS, min(200, 1500 // max(1, len(event.titles))))
+                titles = [one_line(redact(t), 200) for t in event.titles]
+                body = "\n".join(
+                    [
+                        *(_title_lines(titles, width) or [shown]),
+                        "Notifications were held while the host settled; problems that "
+                        "recovered in that time are not listed. Each is tracked as its own "
+                        "incident.",
+                    ]
                 )
                 return summary, body, "default"
             summary = (
@@ -236,9 +251,7 @@ def render_open_problems(
     n = len(worst_first)
     title = f"{n} problem{'s are' if n != 1 else ' is'} open right now"
     titles = [one_line(redact(i.title), 200) for i in worst_first]
-    lines = [one_line(t, LIST_TITLE_CHARS) for t in titles[:BASELINE_LISTED]]
-    if n > BASELINE_LISTED:
-        lines.append(f"and {n - BASELINE_LISTED} more")
+    lines = _title_lines(titles)
     lines.append(
         "You get this list because this channel is new, or its settings changed."
         " Details are in the dashboard."
@@ -584,7 +597,7 @@ class Outbox:
             return 0
         self.sync()
         now = now or utcnow()
-        title, body, priority = render(event)
+        title, body, priority = render(event, self.redact)
         inc = event.incident
         down = event.kind in DOWN_EVENTS
         told = event.incident_ids if event.kind is EventKind.BASELINE else (inc.id,)
@@ -659,7 +672,7 @@ class Outbox:
             page_only=True,
             diagnosis=latest.result if latest else None,
         )
-        title, body, priority = render(event)
+        title, body, priority = render(event, self.redact)
         self.store.supersede_pending(incident.id, name)
         self.store.enqueue_notification(
             incident_id=incident.id,
@@ -713,7 +726,7 @@ class Outbox:
                 note=note,
                 more=row.more,
             )
-            title, body, priority = render(event)
+            title, body, priority = render(event, self.redact)
             self.store.rewrite_notification(
                 row.id,
                 kind=row.kind,
@@ -1182,7 +1195,7 @@ class Outbox:
             if incident.user_state is not UserState.RECOVERED or incident.muted:
                 continue
             event = Event(EventKind.RECOVERED, incident, notify=True)
-            title, body, priority = render(event)
+            title, body, priority = render(event, self.redact)
             out.append(
                 {
                     "incident_id": incident_id,

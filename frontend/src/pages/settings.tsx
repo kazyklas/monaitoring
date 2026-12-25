@@ -307,7 +307,7 @@ export function SettingsPage() {
           </div>
           <div className={row}>
             <span className="shrink-0">Containers</span>
-            <span className="ml-auto min-w-0 text-right text-fg-2">{data.containers ?? "off"}</span>
+            <span className="ml-auto min-w-0 text-right break-words text-fg-2">{data.containers ?? "off"}</span>
           </div>
           <div className={row}>
             <span className="shrink-0">Discovered probes</span>

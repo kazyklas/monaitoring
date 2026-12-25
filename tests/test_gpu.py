@@ -588,8 +588,10 @@ async def test_a_process_that_cannot_be_killed(
         started.append(Unkillable())
         return started[-1]
 
-    watch = Watch(machine, store, timeout_s=0.05, kill_wait_s=0.05)
-    await watch.check()
+    watch = Watch(machine, store)
+    await watch.check()  # a real process, so with the normal time limits
+    reader = watch.detector.reader
+    reader.timeout_s = reader.kill_wait_s = 0.05
     monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
     await watch.check(6)
     assert len(started) == 1 and started[0].kills >= 1

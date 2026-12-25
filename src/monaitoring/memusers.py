@@ -8,12 +8,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .containers import ContainerClient
+from .containers import Engines
 from .usage import CGROUP_ROOT, UsageReader, read_usage, size
 
 
 async def describe_memory_users(
-    root: Path = CGROUP_ROOT, containers: ContainerClient | None = None, limit: int = 3
+    root: Path = CGROUP_ROOT, containers: Engines | None = None, limit: int = 3
 ) -> str:
     """ "jellyfin 6.1 GiB, postgres 3.0 GiB", or "" when nothing is found."""
     reader = UsageReader(containers, read=lambda: read_usage(root, between_s=0))

@@ -168,10 +168,12 @@ export function ImagesPage() {
                 </thead>
                 <tbody>
                   {rows.map((r) => (
-                    <tr key={`${r.reference}-${r.image_id}`} className="border-b border-border/60 last:border-0 align-top">
+                    <tr key={`${r.engine}-${r.reference}-${r.image_id}`} className="border-b border-border/60 last:border-0 align-top">
                       <td className="px-5 py-2.5">
                         <div className="num font-medium break-all max-sm:min-w-52">{r.reference}</div>
-                        <div className="num text-[11px] text-fg-2">{r.image_id}</div>
+                        <div className="num text-[11px] text-fg-2">
+                          {r.engine ? `${r.engine} · ${r.image_id}` : r.image_id}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5">
                         {r.containers.length === 0 ? (

@@ -30,7 +30,7 @@ from pathlib import Path
 
 import httpx
 
-from .containers import ContainerClient
+from .containers import Engines
 from .disks import DiskList
 from .host import NIX_PROFILES, in_image, nixos_generations
 from .journaloutput import run_bounded
@@ -402,7 +402,7 @@ class DiskWalker:
     def __init__(
         self,
         disks: list[str] | DiskList,
-        containers: ContainerClient | None = None,
+        containers: Engines | None = None,
         *,
         nix_profiles: Path = NIX_PROFILES,
         journalctl: str | None = None,
@@ -537,24 +537,31 @@ class DiskWalker:
         return [f"system log: {found[1]} (sudo journalctl --vacuum-size=500M makes it smaller)"]
 
     async def _engine(self, device: int, path: str) -> list[str]:
-        client = self.containers
-        if client is None or not client.available:
+        if self.containers is None or not self.containers.available:
             return []
         try:
-            await client.ps()  # says which engine it is
+            await self.containers.ps()  # says which engines they are
+        except (httpx.HTTPError, ValueError) as exc:
+            log.debug("no disk use of containers (%s)", type(exc).__name__)
+            return []
+        out: list[str] = []
+        for client in self.containers.used():
             folder = ENGINE_DIRS.get(client.engine)
-            if folder is None:
-                return []
-            if (client.endpoint or "").startswith("/run/user/"):
-                return []  # a user's Podman keeps its files elsewhere
+            if folder is None or client.problem is not None:
+                continue
+            if client.entry.startswith("/run/user/"):
+                continue  # a user's Podman keeps its files elsewhere
             if in_image():
                 here = holds_containers(path)
             else:
                 here = await self._on_disk(folder, device)
-            return describe_df(client.engine, await client.system_df()) if here else []
-        except (httpx.HTTPError, ValueError) as exc:  # also an older proxy that refuses it
-            log.debug("no disk use of containers (%s)", type(exc).__name__)
-            return []
+            if not here:
+                continue
+            try:
+                out += describe_df(client.engine, await client.system_df())
+            except (httpx.HTTPError, ValueError) as exc:  # also an older proxy that refuses it
+                log.debug("no disk use of containers (%s)", type(exc).__name__)
+        return out
 
     async def _generations(self, device: int) -> list[str]:
         if not await self._on_disk("/nix/store", device):

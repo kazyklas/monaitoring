@@ -23,7 +23,7 @@ from pathlib import Path
 import httpx
 
 from ..config import ResourcesDetector as ResourcesSettings
-from ..containers import ContainerClient
+from ..containers import Engines
 from ..disks import FULL_MARKER, STATE_NOTE, DiskProblem, DiskUsage, judge, words
 from ..host import Journal, Vitals, VitalsReader
 from ..memstat import read_vmstat
@@ -179,7 +179,7 @@ class ResourcesDetector:
         proc: Path = Path("/proc"),
         health: list[LogRead] | None = None,
         position: LogPosition | None = None,
-        containers: ContainerClient | None = None,
+        containers: Engines | None = None,
         store: Store | None = None,
         state_dir: str = "",
         close: Callable[[int, str, str, str], None] | None = None,

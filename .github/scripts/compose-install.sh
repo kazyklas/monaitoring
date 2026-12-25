@@ -249,14 +249,14 @@ sudo "$engine" exec -i monaitoring python3 - <<'PY' | tee "$work/space"
 import asyncio
 
 from monaitoring.config import parse_config
-from monaitoring.containers import ContainerClient
+from monaitoring.containers import Engines
 from monaitoring.diskusage import DiskWalker
 
 
 async def main() -> None:
-    client = ContainerClient(parse_config({}).detectors.containers.sockets)
+    engines = Engines(parse_config({}).detectors.containers.sockets)
     for path in ("/", "/data"):
-        print("\n".join(await DiskWalker([path], client).describe(path)))
+        print("\n".join(await DiskWalker([path], engines).describe(path)))
 
 
 asyncio.run(main())
