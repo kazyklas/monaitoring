@@ -81,6 +81,8 @@
 ##       disks: auto watches every local disk; [auto, "/mnt/nas"] a network drive too;
 ##       ["/", "/srv"] only these. disks_ignore: ["/mnt/scratch*"] leaves disks out. A disk is
 ##       full when it is over disk_percent in use and has less than disk_free_gb (GiB) free.
+##       It must stay full for disk_for_s (2m), memory over memory_percent (95) for memory_for_s
+##       (5m); 0 tells at once. A disk at 98 % with less than 10 GiB free does not wait.
 ##       One that becomes read-only, unreadable or silent for 60 s is reported too, and one
 ##       that should be mounted (/etc/fstab, or there for 24 h) and is not.
 ##       Graphics cards: gpu_slowdown: false stays quiet when an NVIDIA card slows itself down.

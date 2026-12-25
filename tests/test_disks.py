@@ -535,7 +535,7 @@ class Computer:
         self.reader = DiskReader(listed, clock=lambda: self.clock)
         self.events: list[Event] = []
         self.check = Check(
-            ResourcesDetector(oom=False),
+            ResourcesDetector(oom=False, disk_for_s=0),
             [],
             reader=VitalsReader(disks=self.reader),
             store=self.store,

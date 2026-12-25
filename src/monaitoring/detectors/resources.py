@@ -1,5 +1,8 @@
 """Resources: disk, memory, and OOM kills. Graphics cards have a detector of their own (gpu.py).
 
+Memory, disk space and file entries are a problem when they stay over the limit (`Held`), so
+that one peak sends nothing and a value that sits at the limit sends one message.
+
 Kills are read from the journal (kernel, systemd-oomd, earlyoom). The kernel's own counter
 catches the kernel kills the journal does not show. It says so only after the journal could be
 read, or when the time of the kill is too old to be read at all.
@@ -15,6 +18,7 @@ import asyncio
 import logging
 import shlex
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from functools import partial
@@ -24,7 +28,17 @@ import httpx
 
 from ..config import ResourcesDetector as ResourcesSettings
 from ..containers import Engines
-from ..disks import FULL_MARKER, STATE_NOTE, DiskProblem, DiskUsage, judge, words
+from ..disks import (
+    CRITICAL_FREE,
+    CRITICAL_PERCENT,
+    FULL_MARKER,
+    STATE_NOTE,
+    DiskProblem,
+    DiskUsage,
+    Finding,
+    judge,
+    words,
+)
 from ..host import Journal, Vitals, VitalsReader
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow
@@ -40,6 +54,7 @@ from ..oomkills import (
 )
 from ..store import Store, is_storage_error
 from ..usage import container_names, label, owner_of
+from .held import Held
 from .journalwatch import LogPosition, LogRead, logged_at
 from .pressure import MEMORY_MARKER
 
@@ -52,6 +67,15 @@ FAILS_TO_OPEN = 3  # checks in a row
 USERS_S = 5.0  # waited for the container API and for systemd, each
 USERS_NAMED = 5
 ON_PURPOSE = "If you took it out on purpose, press Resolve on the incident."
+# A problem ends at once this far below its limit, else after this long below it.
+MEMORY_CLEAR_POINTS = 5
+DISK_CLEAR_POINTS = 2
+DISK_CLEAR_FREE = 1.05  # of disk_free_gb
+
+
+def _since_boot() -> float:
+    """Seconds since the computer started, also those it slept: a sleep must show as a gap."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def _disk_problems(problems: list[DiskProblem], now: datetime) -> list[Signal]:
@@ -126,9 +150,8 @@ def _state_of_missing(m: Missing, users: list[str], since: datetime, now: dateti
     )
 
 
-def _state_of_disk(d: DiskUsage, cfg: ResourcesSettings, now: datetime) -> Signal:
+def _state_of_disk(d: DiskUsage, found: list[Finding], now: datetime) -> Signal:
     """One subject for each disk: the worst problem names it, the others stand behind."""
-    found = judge(d, percent=cfg.disk_percent, free_gb=cfg.disk_free_gb)
     details: dict[str, object] = {"total_bytes": d.total_bytes, "free_bytes": d.free_bytes}
     # "percent" is what says that there is something to find on a full disk (evidence.py).
     if not found or any(f.marker == FULL_MARKER for f in found):
@@ -174,7 +197,11 @@ class ResourcesDetector:
         state_dir: str = "",
         close: Callable[[int, str, str, str], None] | None = None,
         units: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
+        clock: Callable[[], float] = _since_boot,
     ) -> None:
+        self.clock = clock
+        self._held: dict[str, Held] = {}  # signal key -> what the last readings said
+        self._broken: set[str] = set()  # disks with a problem that is not about room
         self.containers = containers
         self.store = store  # for disks that are not watched any more, and their mutes
         self.close = close  # ends the incident of a subject without "recovered"
@@ -204,35 +231,95 @@ class ResourcesDetector:
         self._unnamed: list[tuple[datetime, int]] = []
 
     async def check(self) -> list[Signal]:
-        now = utcnow()
+        now, at = utcnow(), self.clock()
         v = self.last = await self.reader.read()
         self._gone(v)
         self._move_mute(v, now)
-        out = [_state_of_disk(d, self.cfg, now) for d in v.disks]
+        out = self._disks(v, now, at)
         out += _disk_problems(v.disk_problems, now)
-        if v.memory_percent is not None:
-            high = v.memory_percent > self.cfg.memory_percent
-            if not high:
-                self._users = None
-            elif self._users is None and self.memory_users is not None:
-                self._users = await self.memory_users()
-            users = f". Most memory: {self._users}" if high and self._users else ""
-            out.append(
-                Signal(
-                    source="memory",
-                    subject="ram",
-                    status=SignalStatus.FAILING if high else SignalStatus.OK,
-                    message=f"memory {v.memory_percent:.0f}% used{users}",
-                    severity=Severity.MAJOR,
-                    ts=now,
-                    cause_marker=MEMORY_MARKER if high else None,
-                    details={"percent": v.memory_percent},
-                )
-            )
+        out += await self._memory(v, now, at)
         out += await self._oom(now)
         # Last: a Resolve that is pressed while this check waits must still count.
         out += await self._missing(v, now)
         return out
+
+    def _look(self, key: str, *, above: bool, clear: bool, at: float, wait_s: float) -> bool | None:
+        return self._held.setdefault(key, Held()).look(
+            above=above,
+            clear=clear,
+            at=at,
+            wait_s=wait_s,
+            most_apart=max(2 * self.interval_s, 60),
+        )
+
+    def _disks(self, v: Vitals, now: datetime, at: float) -> list[Signal]:
+        cfg = self.cfg
+        # A disk without a reading starts to wait anew when it is back.
+        keys = {f"disk:{d.path}" for d in v.disks}
+        self._held = {k: h for k, h in self._held.items() if k in keys or k == "memory:ram"}
+        self._broken |= {p.path for p in v.disk_problems if p.kind in ("no-answer", "error")}
+        self._broken |= {m.name for m in v.disks_missing if m.reported}
+        if v.disks_watched is not None:
+            self._broken &= set(v.disks_watched)
+        out = []
+        for d in v.disks:
+            found = judge(d, percent=cfg.disk_percent, free_gb=cfg.disk_free_gb)
+            clearly = judge(
+                d,
+                percent=cfg.disk_percent,
+                free_gb=cfg.disk_free_gb * DISK_CLEAR_FREE,
+                margin=DISK_CLEAR_POINTS,
+            )
+            # Read-only and almost full cannot wait.
+            other = any(f.marker != FULL_MARKER for f in found)
+            almost_full = d.percent >= CRITICAL_PERCENT and d.free_bytes < CRITICAL_FREE
+            failing = self._look(
+                f"disk:{d.path}",
+                above=bool(found),
+                clear=not clearly,
+                at=at,
+                wait_s=0 if other or almost_full else cfg.disk_for_s,
+            )
+            # "Does not answer" or "is read-only" is over, also just below the limit.
+            if failing is None and not found and d.path in self._broken:
+                failing = False
+            if failing is not None:
+                self._broken.discard(d.path)
+                out.append(_state_of_disk(d, found, now))
+            if other:
+                self._broken.add(d.path)
+        return out
+
+    async def _memory(self, v: Vitals, now: datetime, at: float) -> list[Signal]:
+        if v.memory_percent is None:
+            return []
+        limit = self.cfg.memory_percent
+        high = self._look(
+            "memory:ram",
+            above=v.memory_percent > limit,
+            clear=v.memory_percent <= limit - MEMORY_CLEAR_POINTS,
+            at=at,
+            wait_s=self.cfg.memory_for_s,
+        )
+        if high is None:
+            return []
+        if not high:
+            self._users = None
+        elif self._users is None and self.memory_users is not None:
+            self._users = await self.memory_users()
+        users = f". Most memory: {self._users}" if high and self._users else ""
+        return [
+            Signal(
+                source="memory",
+                subject="ram",
+                status=SignalStatus.FAILING if high else SignalStatus.OK,
+                message=f"memory {v.memory_percent:.0f}% used{users}",
+                severity=Severity.MAJOR,
+                ts=now,
+                cause_marker=MEMORY_MARKER if high else None,
+                details={"percent": v.memory_percent},
+            )
+        ]
 
     async def _missing(self, v: Vitals, now: datetime) -> list[Signal]:
         if v.disks_watched is None:  # the list could not be made: nothing is known

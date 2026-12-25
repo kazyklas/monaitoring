@@ -52,7 +52,7 @@ from monaitoring.detectors.systemd import (
     UnitRecoveryDetector,
     UnitScanDetector,
 )
-from monaitoring.disks import DiskProblem
+from monaitoring.disks import DiskProblem, DiskUsage
 from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector, format_vitals
 from monaitoring.host import Journal, Vitals, VitalsReader
@@ -1011,7 +1011,7 @@ async def test_filling_the_memory_opens_one_incident_that_names_the_user(tmp_pat
             )  # fmt: skip
 
     resources = ResourcesDet(
-        ResourcesSettings(oom=False), ["/"], reader=Reader(), memory_users=users
+        ResourcesSettings(oom=False, memory_for_s=0), ["/"], reader=Reader(), memory_users=users
     )  # type: ignore[arg-type]
     det = host.detector(store)
     notifications = 0
@@ -1746,7 +1746,8 @@ def disk_watch(*paths: str) -> tuple[ResourcesDet, Clock, Engine]:
         return v.model_copy(update={"memory_percent": None, "gpus": []})
 
     reader.read = disks_only  # type: ignore[method-assign]
-    resources = ResourcesDet(ResourcesSettings(oom=False), list(paths), reader=reader)
+    settings = ResourcesSettings(oom=False, disk_for_s=0)
+    resources = ResourcesDet(settings, list(paths), reader=reader)
     return resources, clock, Engine(Store(":memory:"), NotifyRules())
 
 
@@ -2251,3 +2252,171 @@ async def test_probes_never_send_a_cookie_and_say_who_they_are(
     assert len(received) == 6
     assert cookies == [None] * 6
     assert all(a.startswith("monaitoring/") and "github.com/kazyklas" in a for a in agents)
+
+
+# -- memory and disks must stay too full ---------------------------------------------------
+
+
+class Meter:
+    """The resources check over made-up readings, one a minute, with a real engine."""
+
+    def __init__(self, store: Store | None = None, **settings: Any) -> None:
+        self.memory = 50.0
+        self.disk = 50.0
+        self.disks: list[DiskUsage] | None = None  # instead of the one of `disk`
+        self.problems: list[DiskProblem] = []
+        self.clock = 0.0
+        self.asked = 0
+        self.store = store or Store(":memory:")
+        self.engine = Engine(self.store, NotifyRules())
+        self.check = ResourcesDet(
+            ResourcesSettings(oom=False, **settings),
+            [],
+            reader=self,  # type: ignore[arg-type]
+            memory_users=self.users,
+            clock=lambda: self.clock,
+        )
+        self.told: list[EventKind] = []
+
+    async def users(self) -> str:
+        self.asked += 1
+        return "big 1 GiB"
+
+    def usage(self, percent: float, **more: Any) -> DiskUsage:
+        free = int((100 - percent) * GIB)  # of 100 GiB: less than disk_free_gb
+        return DiskUsage(
+            path="/", total_bytes=100 * GIB, used_bytes=100 * GIB - free,
+            free_bytes=free, percent=percent, **more,
+        )  # fmt: skip
+
+    async def read(self) -> Vitals:
+        disks = [self.usage(self.disk)] if self.disks is None else self.disks
+        return Vitals(
+            ts=utcnow(), cpu_percent=None, load=None, cpu_count=1,
+            memory_total_bytes=100, memory_used_bytes=int(self.memory),
+            memory_percent=self.memory, disks=disks, disk_problems=self.problems,
+            gpus=[], uptime_s=None, last_switch=None,
+        )  # fmt: skip
+
+    async def minute(self, memory: float | None = None, disk: float | None = None) -> list[Signal]:
+        self.memory = self.memory if memory is None else memory
+        self.disk = self.disk if disk is None else disk
+        signals = await self.check.check()
+        for signal in signals:
+            self.told += [e.kind for e in self.engine.process(signal) if e.notify]
+        self.clock += 60
+        return signals
+
+    def open(self) -> list[str]:
+        return sorted(k for _, k, _ in self.store.active_failing_keys(""))
+
+
+async def test_a_short_peak_of_memory_says_nothing() -> None:
+    meter = Meter()
+    for reading in [50, 96, *[50] * 10, *([97] * 4 + [50] * 16) * 3]:
+        await meter.minute(memory=reading)
+    assert meter.store.list_incidents() == []
+    assert meter.asked == 0  # the container API is only asked when a problem opens
+
+
+async def test_memory_that_stays_high_is_one_alert_and_ends_below_the_limit() -> None:
+    meter = Meter()
+    for _ in range(5):
+        await meter.minute(memory=96)
+    assert meter.open() == []
+    await meter.minute()  # 5 minutes after the first high reading
+    assert meter.open() == ["memory:ram"]
+    for _ in range(10):  # 92 % is below the limit, but not clearly
+        assert not [s for s in await meter.minute(memory=92) if s.source == "memory"]
+    assert meter.open() == ["memory:ram"]
+    await meter.minute()  # 10 minutes below it
+    assert meter.open() == []
+    assert meter.told == [EventKind.OPENED] and meter.asked == 1
+
+
+async def test_a_disk_at_the_limit_is_one_alert() -> None:
+    meter = Meter()
+    for reading in [90.1, 90.1, 90.1, 89.9] * 15:
+        await meter.minute(disk=reading)
+    assert meter.told == [EventKind.OPENED]
+    [incident] = meter.store.list_incidents()
+    assert incident.title == "/: disk / is 90% full"
+    await meter.minute(disk=88.0)  # clearly below: at once
+    assert meter.open() == []
+
+
+@pytest.mark.parametrize("more", [{"percent": 99.0}, {"percent": 50.0, "failed": True}])
+async def test_a_disk_that_cannot_wait_is_told_at_once(more: dict[str, Any]) -> None:
+    meter = Meter()
+    meter.disks = [meter.usage(**more)]
+    await meter.minute()
+    assert meter.open() == ["disk:/"]
+
+
+async def test_readings_far_apart_are_not_a_long_time() -> None:
+    meter = Meter()
+    await meter.minute(disk=95)
+    meter.clock += 8 * 3600  # the computer slept
+    await meter.minute()
+    assert meter.open() == []
+    await meter.minute()
+    await meter.minute()
+    assert meter.open() == ["disk:/"]
+
+
+async def test_after_a_restart_an_open_problem_stays_until_it_is_clearly_over() -> None:
+    first = Meter(disk_for_s=0)
+    await first.minute(disk=95)
+    again = Meter(first.store)
+    again.disk = 89.0
+    for _ in range(10):
+        await again.minute()
+        assert again.open() == ["disk:/"]
+    await again.minute()
+    assert again.open() == [] and again.told == []
+
+
+async def test_a_disk_that_answers_again_just_below_the_limit_is_over() -> None:
+    meter = Meter()
+    meter.disks, meter.problems = [], [DiskProblem(path="/", kind="no-answer", reason="hangs")]
+    await meter.minute()
+    meter.disks, meter.problems = None, []
+    await meter.minute(disk=89)
+    assert meter.open() == []
+
+
+async def test_without_a_waiting_time_the_first_reading_opens() -> None:
+    meter = Meter(memory_for_s=0)
+    await meter.minute(memory=96)
+    assert meter.open() == ["memory:ram"]
+
+
+def zfs_proc(tmp_path: Path, mounts: str) -> VitalsReader:
+    proc = tmp_path / "proc"
+    (proc / "spl/kstat/zfs").mkdir(parents=True)
+    (proc / "self").mkdir()
+    (proc / "meminfo").write_text("MemTotal: 1000 kB\nMemAvailable: 100 kB\n")
+    (proc / "spl/kstat/zfs/arcstats").write_text(
+        "13 1 0x01 147 39984 8170 2000\n"
+        "name                            type data\n"
+        f"c_min                           4    {100 * 1024}\n"
+        f"c_max                           4    {900 * 1024}\n"
+        f"size                            4    {600 * 1024}\n"
+    )
+    (proc / "self/mountinfo").write_text(mounts)
+    return VitalsReader(proc=proc)
+
+
+PROC_MOUNT = "22 1 0:5 / /proc rw - proc proc rw\n"
+
+
+@pytest.mark.parametrize(
+    ("more", "used"),
+    [
+        ("", 400 * 1024),  # 900 used, of which 500 of the ZFS cache come back
+        # In a system container meminfo is its own, but arcstats is the computer's.
+        ("40 22 0:50 /proc/meminfo /proc/meminfo rw - fuse.lxcfs lxcfs rw\n", 900 * 1024),
+    ],
+)
+def test_the_zfs_cache_is_not_used_memory(tmp_path: Path, more: str, used: int) -> None:
+    assert zfs_proc(tmp_path, PROC_MOUNT + more)._memory() == (1000 * 1024, used)

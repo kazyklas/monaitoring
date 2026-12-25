@@ -44,7 +44,7 @@ from .journaloutput import (
 )
 from .memstat import Pressure, SwapRate, read_pressure, read_swap, read_swap_devices
 from .models import FanInfo, GpuInfo, SensorInfo
-from .mounts import Missing
+from .mounts import Missing, read_mounts
 
 log = logging.getLogger(__name__)
 
@@ -157,7 +157,24 @@ class VitalsReader:
         avail = info.get("MemAvailable")
         if total is None or avail is None:
             return total, None
-        return total, total - avail
+        return total, max(0, total - avail - self._arc_given_back())
+
+    def _arc_given_back(self) -> int:
+        """The part of the ZFS cache (ARC) that is freed when programs need it. Linux counts
+        it as used. 0 when there is none or it is not known."""
+        stats: dict[str, int] = {}
+        try:
+            for line in (self.proc / "spl/kstat/zfs/arcstats").read_text().splitlines():
+                fields = line.split()
+                if len(fields) == 3 and fields[0] in ("size", "c_min"):
+                    stats[fields[0]] = int(fields[2])
+            spare = stats["size"] - stats["c_min"]
+        except (OSError, ValueError, KeyError):
+            return 0
+        # In a system container (LXC) a meminfo of its own lies over the real one, but
+        # arcstats is still the one of the whole computer: the two do not go together.
+        table = read_mounts(str(self.proc / "self/mountinfo"))
+        return max(0, spare) if table and "/proc/meminfo" not in table else 0
 
     async def read(self, disk_wait_s: float = WAIT_S, gpu_wait_s: float | None = None) -> Vitals:
         reading = await self.disks.read(disk_wait_s)
