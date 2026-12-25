@@ -170,6 +170,11 @@ def click_url(base_url: str | None, message: Message) -> str | None:
         return f"{base}/digest"
     if message.kind == "channel_failing":
         return f"{base}/settings"
+    if message.kind == "reminder":
+        listed = message.payload.get("incidents") or []
+        if len(listed) == 1:
+            return f"{base}/incidents/{listed[0]['id']}"
+        return f"{base}/incidents"
     if message.kind in ("baseline", "open_problems"):  # about several incidents
         return f"{base}/incidents"
     if message.incident_id:

@@ -10,6 +10,7 @@ from .detectors.tls import CertStatus, describe, time_left
 from .disks import judge, words
 from .host import Vitals
 from .models import Incident, IncidentState, Severity
+from .notifiers.reminder import span
 from .settle import describe as describe_host_event
 from .store import Store
 
@@ -87,6 +88,15 @@ def build(
     )
     critical = sum(1 for i in incidents if i.severity is Severity.CRITICAL)
     lines: list[str] = []
+    long_open = sorted(
+        (i for i in open_now if now - i.down_since > timedelta(days=1)),
+        key=lambda i: i.down_since,
+    )
+    if long_open:
+        lines.append("Open for more than a day:")
+        lines += [f"- {span(now - i.down_since)}: #{i.id} {i.title}" for i in long_open[:LISTED]]
+        if len(long_open) > LISTED:
+            lines.append(f"- and {len(long_open) - LISTED} more")
     if incidents:
         head = f"{len(incidents)} incident{'s' if len(incidents) != 1 else ''} in 24 h"
         if critical:
@@ -116,7 +126,7 @@ def build(
         lines.append(jobs_line)
     if ai_line:
         lines.append(ai_line)
-    older_open = [i for i in open_now if i.opened_at < since]
+    older_open = [i for i in open_now if i.opened_at < since and i not in long_open]
     if older_open:
         lines.append(
             "Still open from before: " + ", ".join(f"#{i.id} {i.title}" for i in older_open[:5])

@@ -109,6 +109,8 @@ ITEMS: dict[str, Any] = {
     "to": "a@nas.lan",
     "pr_tiers": 1,
     "files": "/etc/a",
+    "remind_critical": "1h",
+    "remind_major": "1d",
 }
 
 

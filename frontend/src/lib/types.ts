@@ -548,7 +548,7 @@ export interface Settings {
   problems: ConfigProblem[];
   version: string;
   detectors: Record<string, Record<string, unknown>>;
-  notify_rules: Record<string, number>;
+  notify_rules: Record<string, number | number[]>;
   retention: Record<string, number | "forever">;
   probes: { name: string; severity: Severity; expect_status: number | null }[];
   notifiers: { name: string; type: string; min_severity: Severity }[];

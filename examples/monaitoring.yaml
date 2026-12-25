@@ -253,6 +253,9 @@
 ##  Hide the part of e-mail addresses before the "@" (unset: only with a hosted model):
 #  #emails: true
 
+## Say an open problem again when nobody acknowledged it (these are the defaults; []: never).
+#notify_rules: {remind_critical: [1h, 6h, 1d, 3d, 7d], remind_major: [1d, 7d]}
+
 ## A daily summary push, and a ping to an outside dead-man's switch while all is well.
 #digest:
 #  enabled: true

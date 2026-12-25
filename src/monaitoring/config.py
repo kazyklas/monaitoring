@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     HttpUrl,
@@ -981,6 +982,19 @@ class JobConfig(_Section):
         return value
 
 
+def _remind_after(value: Any) -> int:
+    """One time of `remind_critical` or `remind_major`, with a sentence for a person."""
+    seconds = written_seconds(value)
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        raise ValueError("write a time such as 30m, 6h or 1d")
+    if not 600 <= seconds <= _YEAR:
+        raise ValueError("write a time of at least 10 minutes and at most 366d")
+    return int(seconds)
+
+
+RemindAfter = Annotated[int, BeforeValidator(_remind_after), Field(ge=600, le=_YEAR)]
+
+
 class NotifyRules(_Section):
     reopen_window_s: int = Field(default=30 * 60, ge=0, le=_WEEK)
     # The 2nd reopen within the window counts as flapping: one notice, then silence.
@@ -994,6 +1008,17 @@ class NotifyRules(_Section):
     # Keep retrying a notification (backoff capped at 15 min), also after refusals, for this
     # long, then give up and report it in /api/health.
     delivery_ttl_s: int = Field(default=_DAY, ge=60, le=_MONTH)
+    # When an open problem that nobody acknowledged is said again, counted from the last
+    # message that said it is down. An empty list: never.
+    remind_critical: list[RemindAfter] = Field(
+        default_factory=lambda: [_HOUR, 6 * _HOUR, _DAY, 3 * _DAY, _WEEK], max_length=10
+    )
+    remind_major: list[RemindAfter] = Field(default_factory=lambda: [_DAY, _WEEK], max_length=10)
+
+    @field_validator("remind_critical", "remind_major")
+    @classmethod
+    def _in_order(cls, times: list[int]) -> list[int]:
+        return sorted(set(times))
 
 
 class PriceConfig(_Section):
