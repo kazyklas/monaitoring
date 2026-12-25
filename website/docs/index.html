@@ -1053,9 +1053,20 @@ bantime = 1h</pre></div>
             Each check is one GET. The status code of the answer decides; the page itself is not downloaded, so a camera
             stream or a live log page that never ends counts as up. This also means that a page which sends its status
             and then stops counts as up. Redirects are followed. The whole check has to finish within
-            <code>timeout_s</code> (see <a href="#cfg-detectors">detectors</a>). The latency shown is the time until the
-            status arrives.
+            <code>timeout_s</code> (see <a href="#cfg-detectors">detectors</a>, or set it for one website). The latency
+            shown is the time until the status arrives.
           </p>
+          <p>
+            <b>A word on the page.</b> With <code>expect_text</code> or <code>reject_text</code> monaitoring also reads
+            the page. The status decides first; a wrong status is reported as before. Then the text decides:
+          </p>
+          <ul>
+            <li>It is plain text, not a pattern. Capital and small letters count.</li>
+            <li>monaitoring looks in what the server sends (the source of the page), not in what a browser shows. It runs no JavaScript, and <code>&amp;uuml;</code> in the source is not <code>ü</code>.</li>
+            <li>It reads at most the first 256 KiB, in the character set that the answer names in its <code>Content-Type</code> header, else UTF-8.</li>
+            <li>It stops as soon as the answer is clear. A page that never ends is judged by what arrived within <code>timeout_s</code>.</li>
+            <li>The texts from your config show up in messages, on the dashboard and in the evidence for the AI. Do not write a password there.</li>
+          </ul>
           <p>
             Each check is a new visitor. monaitoring opens a new connection, keeps no cookies and signs in nowhere.
             Only while it follows the redirects of one check does it hand cookies back, like a browser does, and then
@@ -1067,6 +1078,10 @@ bantime = 1h</pre></div>
           <p>
             With <code>https</code>, the certificate must come from an authority that this computer trusts.
             <a href="#own-certificate">A certificate of your own</a> works as soon as you install its authority on this computer.
+            For a device that signed its own certificate, such as a router or a printer, you can set <code>tls: ignore</code>.
+            Then this check accepts any certificate, also an expired one or one for another name, also after a redirect to
+            another host. The website is left out of the <a href="#one-certificate">certificate check</a>: you are not warned
+            about its date. It also means that monaitoring cannot tell your device from somebody who pretends to be it.
           </p>
           <p>At most 400 checks run at once. With more, the others wait for their turn; their time limit starts then.</p>
           <div class="table-wrap"><table>
@@ -1077,6 +1092,11 @@ bantime = 1h</pre></div>
               <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of the incident when it fails. <code>minor</code> or <code>info</code> is also the highest that its <a href="#one-certificate">certificate</a> gets: it does not become critical.</td></tr>
               <tr><td><code>expect_status</code></td><td>none</td><td>Exact status required; otherwise anything up to <code>max_ok_status</code> is up. A number from 100 to 999.</td></tr>
               <tr><td><code>max_ok_status</code></td><td><code>399</code></td><td>Highest status that counts as up.</td></tr>
+              <tr><td><code>expect_text</code></td><td>none</td><td>The page must hold this text, or the check fails with <code>the page does not say "…"</code>. 1 to 200 characters.</td></tr>
+              <tr><td><code>reject_text</code></td><td>none</td><td>The page must not hold this text, or the check fails with <code>the page says "…"</code>. 1 to 200 characters.</td></tr>
+              <tr><td><code>tls</code></td><td><code>verify</code></td><td><code>ignore</code> accepts any certificate and leaves the website out of the certificate check.</td></tr>
+              <tr><td><code>timeout_s</code></td><td><code>detectors.probes.timeout_s</code> (10)</td><td>Time limit for this website. More than 0, at most 60. Websites are checked in rounds, and a round ends when its slowest check ends: while this website does not answer, news about the others come this much later. So keep it as short as you can.</td></tr>
+              <tr><td><code>failures_to_open</code></td><td><code>detectors.probes.failures_to_open</code> (2)</td><td>Failed checks in a row before an incident of this website opens. 1 to 1000.</td></tr>
               <tr><td><code>container</code></td><td>none</td><td>Name of the container behind the URL, so that a failed check joins that container's <a href="#one-service">incident</a>. Only needed when monaitoring does not find it by itself. To see what it found, open an incident of this website and look at the line <code>served by:</code> in the probe history of its evidence.</td></tr>
               <tr><td><code>unit</code></td><td>none</td><td>The same for a systemd service: <code>nextcloud</code> means <code>nextcloud.service</code>. Set <code>unit</code> or <code>container</code>, not both.</td></tr>
               <tr><td><code>link</code></td><td>none</td><td>Where you open the service (<code>http</code>/<code>https</code> only). Shown on the dashboard, never probed; replaces the discovered <a href="#links">links</a>.</td></tr>
@@ -1099,6 +1119,23 @@ bantime = 1h</pre></div>
 links:
   nas.service: https://nas.lan:5001/
   grafana: [https://grafana.example.com/, https://grafana.lan:3000/]</pre></div>
+          <p>A page that shows an error although it answers 200:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: wiki
+    url: http://127.0.0.1:8080/
+    reject_text: database error
+    # or the other way round: expect_text: Main page</pre></div>
+          <p>A router or a printer with its own certificate:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: router
+    url: https://192.0.2.1/
+    tls: ignore</pre></div>
+          <p>A slow website, which gets more time and more tries, while the others stay as they are:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: archive
+    url: http://127.0.0.1:8090/
+    timeout_s: 30
+    failures_to_open: 5</pre></div>
 
           <h3 id="cfg-detectors">detectors</h3>
           <p>Every detector is on by default (<code>enabled: true</code>) and switches itself off when its source is missing. Each has an <code>interval_s</code>, from <code>1s</code> to <code>7d</code> unless its row says otherwise.</p>
@@ -2193,7 +2230,7 @@ ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin
             <li><b>What was found.</b> One line in the probe history, such as <code>served by: wiki.service (listens on 127.0.0.1:8080; last seen 2026-11-27 14:03)</code>. If nothing is found it says <code>served by: not found</code>, so that the model knows.</li>
             <li><b>A service that is down.</b> It no longer listens. So monaitoring looks at the listening ports at the start and every 5 minutes, and remembers what it saw for 30 days (at most 500 ports).</li>
             <li><b>The proxy.</b> After a 502, 503 or 504 through a proxy, or when a connection through the proxy fails: the state of the proxy and at most 40 lines of its log. First come errors that name the website, then up to 10 other errors, then other lines that name it. The proxy is what listens on port 80 or 443 of this computer.</li>
-            <li><b>What the page says.</b> If the last check got a wrong status, monaitoring opens the page once more (at most 10 s and 16 KiB, at most 3 pages). The first 500 characters of the text go into the evidence, without tags and scripts and with secrets removed. A page that is not text is not read. With <code>diagnosis.http_check: off</code> no page is opened.</li>
+            <li><b>What the page says.</b> If the last check got a wrong status or a wrong text, monaitoring opens the page once more (at most 10 s and 16 KiB, or 256 KiB to look for your text again; at most 3 pages). The first 500 characters of the text go into the evidence, without tags and scripts and with secrets removed. A page that is not text is not read. With <code>diagnosis.http_check: off</code> no page is opened.</li>
             <li><b>Certificates.</b> Who issued it, up to 5 names it is for, and the last 30 log lines of the service that renews it (<code>certbot</code>, <code>acme-*</code>, <code>lego</code> or <code>dehydrated</code>), if there is one. Caddy and Traefik renew certificates themselves: then it is what the proxy's log says about this certificate in the last 7 days. A certificate that no known authority signed gives no issuer and no names.</li>
             <li><b>Neighbours.</b> For a Compose service, the state of the other containers of its project (at most 20).</li>
           </ul>
@@ -2267,7 +2304,7 @@ ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin
               <tr><td><code>unit_status</code></td><td>State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, ExecStart). Only units on this host.</td></tr>
               <tr><td><code>unit_logs</code></td><td>Journal of one unit, newest lines last, repeated lines folded.</td></tr>
               <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit. The matches are in time order, newest last. The newest 200 are kept (of at most 1,000 read); the result says how many older ones were left out.</td></tr>
-              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. Only <a href="#ai-reach">addresses of what is watched or of this problem</a>; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
+              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. For a watched website with <code>tls: ignore</code> it accepts any certificate too. Only <a href="#ai-reach">addresses of what is watched or of this problem</a>; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
               <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies. Only <a href="#ai-reach">names that are already known</a>.</td></tr>
               <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>
               <tr><td><code>recent_changes</code></td><td><a href="#changes">What was changed</a>: NixOS generation switches and package history (up to 7 days).</td></tr>
@@ -3805,11 +3842,13 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             </tbody>
           </table></div>
           <ul>
-            <li><b>It says "(self-signed certificate)":</b> a device, such as a router, signed its certificate itself. On Debian, Ubuntu and NixOS you can install that certificate in the same way. The other systems only take certificates of authorities: they leave it out without a word, unless <code>openssl x509 -in FILE -noout -text</code> shows <code>CA:TRUE</code>.</li>
+            <li><b>It says "(self-signed certificate)":</b> a device, such as a router, signed its certificate itself. The short way for a website check is one line in its entry under <a href="#cfg-probes">probes</a>: <code>tls: ignore</code>. If you want its certificate checked, install it instead. On Debian, Ubuntu and NixOS you can install that certificate in the same way. The other systems only take certificates of authorities: they leave it out without a word, unless <code>openssl x509 -in FILE -noout -text</code> shows <code>CA:TRUE</code>.</li>
             <li><b>A website that everybody can open:</b> then its server probably does not send the whole chain. Browsers often hide this mistake. Configure the file with the full chain (<code>fullchain.pem</code> with certbot).</li>
             <li>With <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> in the environment of the service, only the certificates there count.</li>
             <li>Channels of the type <code>apprise</code> have a list of their own and do not use this one.</li>
           </ul>
+          <h4 id="page-text">"the page does not say ..." but you see the text in the browser</h4>
+          <p>monaitoring reads the source of the page and runs no JavaScript. Text that a script adds later is not there. Choose a word that is in the source (in the browser: "View page source"), or check a health address of the app. A text far down in a large page is not seen: only the first 256 KiB are read. If the check follows a redirect to a login page, it reads that page.</p>
           <h4 id="old-certificate">"renewed, but ... still uses the old one"</h4>
           <p>The certificate was renewed, but the server in the message did not load the new file. Reload or restart that server (for example <code>sudo systemctl reload nginx</code>). If it has its own copy of the certificate, copy the new file there first. monaitoring sees it within 5 minutes.</p>
           <h4 id="probe-blocked">A website check gets HTTP 403 or 429, but the page works in your browser</h4>

@@ -172,6 +172,17 @@ def _watched(url: str) -> Address | None:
     return Address(parts.scheme, _canonical(host), port, parts.path or "/", parts.query)
 
 
+def same_site(url: str, watched: Iterable[str]) -> bool:
+    """Whether `url` has the scheme, host and port of one of the `watched` addresses."""
+
+    def site(address: str) -> tuple[str, str, int] | None:
+        found = _watched(address)
+        return None if found is None else (found.scheme, found.host, found.port)
+
+    asked = site(url)
+    return asked is not None and any(site(other) == asked for other in watched)
+
+
 def _key(host: str) -> str:
     return _LOOPBACK[0] if host in _LOOPBACK else host
 

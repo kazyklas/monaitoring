@@ -41,7 +41,15 @@ from .host import (
     recent_changes,
 )
 from .models import utcnow
-from .reach import Given, Machine, Problem, Refused, http_address, name_key
+from .reach import (
+    Given,
+    Machine,
+    Problem,
+    Refused,
+    http_address,
+    name_key,
+    same_site,
+)
 from .usage import UsageReader, value_line
 
 if TYPE_CHECKING:
@@ -347,6 +355,8 @@ class ToolBox:
         containers: Engines | None,
         probe_urls: Callable[[], list[str]],
         http: httpx.AsyncClient,
+        unverified: httpx.AsyncClient | None = None,  # for the websites with `tls: ignore`
+        unverified_urls: Callable[[], list[str]] = list,  # their URLs
         vitals: VitalsReader,
         redact: Callable[[], Callable[[str], str]],
         public_resolvers: list[str],
@@ -377,6 +387,8 @@ class ToolBox:
         self.containers = containers
         self.probe_urls = probe_urls
         self.http = http
+        self.unverified = unverified or http
+        self.unverified_urls = unverified_urls
         self.vitals = vitals
         self.redact = redact
         self.public_resolvers = public_resolvers
@@ -551,11 +563,12 @@ class ToolBox:
             )
         except Refused as exc:
             raise ToolError(str(exc)) from None
+        client = self.unverified if same_site(url, self.unverified_urls()) else self.http
         started = time.perf_counter()
         try:
             # No redirects: a redirect could leave the allowlist.
             resp = await fetch(
-                self.http, "GET", url, deadline_s=10, max_bytes=HTTP_BODY_BYTES, truncate=True
+                client, "GET", url, deadline_s=10, max_bytes=HTTP_BODY_BYTES, truncate=True
             )
         except httpx.HTTPError as exc:
             ms = (time.perf_counter() - started) * 1000

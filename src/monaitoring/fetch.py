@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import httpx
 
@@ -45,6 +45,7 @@ async def fetch(
     headers: Mapping[str, str] | None = None,
     params: Mapping[str, str] | None = None,
     json: object = None,
+    enough: Callable[[httpx.Response, bytes], bool] | None = None,
 ) -> httpx.Response:
     """One request, finished within `deadline_s` seconds, redirects included.
 
@@ -52,6 +53,10 @@ async def fetch(
     `ResponseTooLarge`, or is cut off with `truncate`. With `truncate`, a body that is still
     coming at the deadline is returned as far as it got: the status is already known.
     `max_bytes=0` with `truncate` does not read the body at all.
+
+    `enough` is asked once the headers are there (with `b""`) and after each piece of the
+    body (with that piece). When it says True, nothing more is read: for a caller that knows
+    what it looks for, so that a stream that never ends does not take until the deadline.
 
     A redirect gets the cookies that were set earlier in this call, by the usual rules for
     domain, path and `Secure`. They are forgotten when the call ends.
@@ -80,8 +85,8 @@ async def fetch(
                         continue
                     answered = response
                     peer = peer_of(response)  # now: the connection is still open
-                    if max_bytes:
-                        await _read(response, body, max_bytes, truncate)
+                    if max_bytes and not (enough and enough(response, b"")):
+                        await _read(response, body, max_bytes, truncate, enough)
                     return _finished(response, body, peer=peer)
                 finally:
                     await response.aclose()
@@ -105,7 +110,13 @@ def _keep_cookies(cookies: httpx.Cookies, response: httpx.Response) -> None:
             cookies.jar.clear(c.domain, c.path, c.name)
 
 
-async def _read(response: httpx.Response, body: bytearray, max_bytes: int, truncate: bool) -> None:
+async def _read(
+    response: httpx.Response,
+    body: bytearray,
+    max_bytes: int,
+    truncate: bool,
+    enough: Callable[[httpx.Response, bytes], bool] | None,
+) -> None:
     encoding = response.headers.get("content-encoding", "").strip().lower()
     unpack = None
     if encoding in ("gzip", "x-gzip", "deflate"):  # sent although we asked for no packing
@@ -121,11 +132,14 @@ async def _read(response: httpx.Response, body: bytearray, max_bytes: int, trunc
                 chunk = unpack.decompress(chunk, max_bytes - len(body) + 1)
             except zlib.error:
                 raise httpx.DecodingError("broken compression", request=response.request) from None
+        before = len(body)
         body += chunk
-        if len(body) > max_bytes:
+        over = len(body) > max_bytes
+        if over:
             if not truncate:
                 raise ResponseTooLarge(f"answer larger than {max_bytes // 1024 // 1024} MiB")
             del body[max_bytes:]
+        if (enough and enough(response, bytes(body[before:]))) or over:
             return
         if unpack is not None and unpack.eof:
             return  # anything after the end would only pile up in `unused_data`

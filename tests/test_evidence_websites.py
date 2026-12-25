@@ -93,6 +93,7 @@ async def collect(
     details: dict[str, Any] | None = None,
     listeners: Callable[[], Any] | None = None,
     client: Containers | None = None,
+    unverified: httpx.AsyncClient | None = None,
 ) -> dict[str, str]:
     cfg = parse_config({"probes": [{"name": "wiki", "url": url}], **(config or {})})
     store = Store(":memory:")
@@ -121,6 +122,7 @@ async def collect(
         topology=topology,
         http=http,
         listeners=listeners,
+        unverified=unverified,
     )
     return await collector.collect(event.incident, utcnow())
 

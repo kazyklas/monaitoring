@@ -59,6 +59,13 @@
 #    url: http://127.0.0.1:8096/health
 #    #link: https://jellyfin.example.com/   # the dashboard's "open" link; shown, never probed
 #    #container: jellyfin   # or unit: jellyfin; one incident with it, if not found by itself
+#    #expect_text: Welcome        # the page must hold this text (first 256 KiB, capitals count)
+#    #reject_text: database error # the page must not hold this text
+#    #timeout_s: 30               # more patience for this one website
+#    #failures_to_open: 5         # failed checks in a row before an incident opens
+#  - name: router
+#    url: https://192.0.2.1/
+#    tls: ignore                  # accept its own certificate; its date is not checked then
 #detectors:
 #  dns:
 #    names: [example.com]   # names this host must be able to resolve

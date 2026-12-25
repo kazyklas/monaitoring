@@ -704,6 +704,17 @@ class _Check:
                 "they are made; make it longer, or shorten `probe_days`.",
             )
 
+    def probes(self) -> None:
+        for i, probe in enumerate(self.config.probes):
+            if probe.tls == "ignore" and probe.url.scheme == "http":
+                self.add(
+                    "warning",
+                    ("probes", i, "tls"),
+                    "`tls: ignore` is only about certificates, and an http:// address has none; "
+                    "write the https:// address, or remove the line if the page does not lead "
+                    "to https.",
+                )
+
     def links(self) -> None:
         """The addresses of the dashboard for the links in messages."""
         server = self.config.server
@@ -841,6 +852,7 @@ def check_references(
         check.reading,
         check.topics,
         check.links,
+        check.probes,
         check.crash_rules,
         check.windows,
     ]  # these need no file

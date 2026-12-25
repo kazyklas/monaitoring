@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from monaitoring.config import (
     Config,
     ConfigError,
+    ProbeConfig,
     load_config,
     load_server_address,
     parse_config,
@@ -751,3 +752,21 @@ def test_history_defaults_bounds_and_typos(caplog: pytest.LogCaptureFixture) -> 
             Config.model_validate({"history": {"days": days}})
     parse_config({"history": {"dayz": 5}})
     assert "history.dayz" in caplog.text
+
+
+def test_the_keys_of_one_website_check() -> None:
+    plain = ProbeConfig.model_validate({"name": "a", "url": "https://a.test/"})
+    assert (plain.expect_text, plain.reject_text, plain.tls) == (None, None, "verify")
+    assert (plain.timeout_s, plain.failures_to_open) == (None, None)
+    for wrong in (
+        {"expect_text": ""},
+        {"reject_text": "x" * 201},
+        {"tls": "self-signed"},
+        {"timeout_s": 61},
+        {"failures_to_open": 1001},
+    ):
+        with pytest.raises(ConfigError):
+            parse_config({"probes": [{"name": "a", "url": "https://a.test/", **wrong}]})
+    config = parse_config({"probes": [{"name": "a", "url": "http://a.test/", "tls": "ignore"}]})
+    [problem] = [p for p in check_references(config, files=False) if p.level == "warning"]
+    assert problem.key == "probes[0].tls"

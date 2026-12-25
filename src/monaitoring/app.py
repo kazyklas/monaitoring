@@ -58,6 +58,7 @@ from .detectors import (
     HOST_IGNORED,
     NOT_IN_CONFIG,
     ROUTE_GONE,
+    TLS_IGNORED,
     Detector,
     run_periodic,
 )
@@ -308,6 +309,7 @@ class Monitor:
         missing_config: Path | None = None,
         send_client: httpx.AsyncClient | None = None,
         ai_client: httpx.AsyncClient | None = None,
+        unverified_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.config = config
         self.missing_config = missing_config  # the image runs with the defaults
@@ -316,6 +318,7 @@ class Monitor:
         # Their own pools in the app (`clients.py`); one client does it all in most tests.
         self.send_client = send_client or client
         self.ai_client = ai_client or client
+        self.unverified_client = unverified_client or client  # for `tls: ignore`
         self.units = units
         self.auth = Auth(config.auth, config.server.state_dir, config.server.port)
         # Always counted (it is cheap); exposed on /metrics only when metrics.enabled.
@@ -478,6 +481,7 @@ class Monitor:
             redactor=self.redaction,
             topology=self.topology,
             http=client,
+            unverified=self.unverified_client,
             listeners=self.refresh_listeners,
             jobs=self.jobs,
             history=self.history,
@@ -491,6 +495,8 @@ class Monitor:
             containers=self.containers,
             probe_urls=lambda: [str(p.url) for p in self.all_probes()],
             http=client,
+            unverified=self.unverified_client,
+            unverified_urls=lambda: [str(p.url) for p in self.all_probes() if p.tls == "ignore"],
             vitals=self.vitals_reader,  # one reader, so that it knows the swap traffic
             usage=self.usage,
             disks=self.disk_walker,
@@ -781,15 +787,13 @@ class Monitor:
                 redact=self.redact,
                 outside=outside,
                 certificate=self._certificate,
+                unverified=self.unverified_client,
             )
             self.detectors.append(self.probe_detector)
         if det.tls.enabled and (self.config.probes or self.discovery.enabled):
             self.tls = TlsDetector(
                 det.tls,
-                lambda: (
-                    [str(p.url) for p in self.all_probes()]
-                    + [f"https://{h}/" for h in self.discovery.hosts]
-                ),
+                lambda: [url for url, _ in self._website_severities()],
                 severities=self._website_severities,
             )
             self.detectors.append(self.tls)
@@ -1132,7 +1136,12 @@ class Monitor:
                 why = None  # the `OnFailure=` hook still reports: these expire
             else:
                 why = NOT_IN_CONFIG if empty.get(source) else CHECK_OFF
-            if why == NOT_IN_CONFIG and source in ("probe:", "tls:") and self.discovery.enabled:
+            ignored = source == "tls:" and key.removeprefix("tls:") in {
+                f"{host}:{port}" for host, port in self._ignored_certificates()
+            }
+            if why and ignored:
+                why = TLS_IGNORED  # no route of a proxy brings it back
+            elif why == NOT_IN_CONFIG and source in ("probe:", "tls:") and self.discovery.enabled:
                 report = self.store.last_details(incident_id, source[:-1], subject)
                 if not proxies_ok:
                     why = None
@@ -1279,15 +1288,22 @@ class Monitor:
         return self.redaction()(text)
 
     def _website_severities(self) -> list[tuple[str, Severity]]:
-        """(url, severity) of every website. A route of a proxy without a check of its own
-        has the severity of the discovery settings."""
-        found = [(str(p.url), p.severity) for p in self.all_probes()]
-        checked = https_targets(url for url, _ in found)
+        """(url, severity) of every website whose certificate is checked. A route of a proxy
+        without a check of its own has the severity of the discovery settings."""
+        found = [(str(p.url), p.severity) for p in self.all_probes() if p.tls == "verify"]
+        # The route of a website with `tls: ignore` is left out too.
+        checked = https_targets(url for url, _ in found) | self._ignored_certificates()
         for host in self.discovery.hosts:
             url = f"https://{host}/"
             if not https_targets([url]) <= checked:
                 found.append((url, self.discovery.host_severity.get(host, Severity.MAJOR)))
         return found
+
+    def _ignored_certificates(self) -> set[tuple[str, int]]:
+        """(host, port) that only websites with `tls: ignore` lead to."""
+        probes = self.all_probes()
+        ignored = https_targets(str(p.url) for p in probes if p.tls == "ignore")
+        return ignored - https_targets(str(p.url) for p in probes if p.tls == "verify")
 
     async def _certificate(self, host: str, port: int) -> tuple[str, bool] | None:
         """For a website check that failed on the certificate of `host`: (cause marker,
@@ -1467,7 +1483,7 @@ class Monitor:
 
         for d in self.detectors:
             # A probe may take as long as its `timeout_s` says, which has no upper bound.
-            slow = d.timeout_s if isinstance(d, HttpProbeDetector) else 0
+            slow = d.longest_s if isinstance(d, HttpProbeDetector) else 0
             self.selfwatch.watch(d.name, interval_s=d.interval_s, slow_s=slow)
             limit = check_limit(d.interval_s, slow)
             loop(
@@ -2414,7 +2430,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # A client that was handed in does all three jobs, and stays the caller's to close.
-        clients = Clients(http_client, http_client, http_client) if http_client else app_clients()
+        clients = (
+            Clients(http_client, http_client, http_client, http_client)
+            if http_client
+            else app_clients()
+        )
         db = store or Store(config.server.state_dir / "monaitoring.db")
         source = units
         if source is None and start_background and config.detectors.systemd.enabled:
@@ -2428,6 +2448,7 @@ def create_app(
             missing_config=missing_config,
             send_client=clients.send,
             ai_client=clients.ai,
+            unverified_client=clients.unverified,
         )
         app.state.monitor = monitor
         app.state.references = references or References(config)

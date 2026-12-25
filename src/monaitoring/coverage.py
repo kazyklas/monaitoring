@@ -375,8 +375,8 @@ def _certificates(m: Monitor) -> dict[str, Any]:
     if m.tls is None or not m.tls.targets():
         return _is(
             "unset",
-            reason="No website with https is checked.",
-            fix="Add an https address under probes.",
+            reason="No certificate of a website with https is checked.",
+            fix="Add an https address under probes. One with `tls: ignore` does not count.",
         )
     if _failed(m, "tls"):
         return _broken()
@@ -988,7 +988,9 @@ def _suggested(m: Monitor) -> list[str]:
     for name, proxy in (("caddy", cfg.discovery.caddy), ("traefik", cfg.discovery.traefik)):
         if probes_on and name in proxies and not proxy.enabled:
             found.append(f"discovery-{name}")
-    https = any(urlsplit(str(p.url)).scheme == "https" for p in m.all_probes())
+    https = any(
+        urlsplit(str(p.url)).scheme == "https" and p.tls == "verify" for p in m.all_probes()
+    )
     if probes_on and https and not cfg.detectors.tls.enabled:
         found.append("certificates")
     return found
