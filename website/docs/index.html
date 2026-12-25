@@ -115,6 +115,7 @@
           <li><a href="#settle">After a boot or rebuild</a></li>
           <li><a href="#silence">Silencing known problems</a></li>
           <li><a href="#ai">AI diagnosis</a></li>
+          <li><a href="#ai-language">In your language</a></li>
           <li><a href="#ai-behind">Behind a website</a></li>
           <li><a href="#ai-size">How much the model gets</a></li>
           <li><a href="#tools">Read-only tools</a></li>
@@ -1357,6 +1358,8 @@ links:
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><code>diagnosis.notify_wait_s</code></td><td><code>90</code></td><td>Hold the "opened" push this long for the diagnosis, then send it without. 0 to <code>1d</code>.</td></tr>
+              <tr><td><code>diagnosis.language</code></td><td><code>English</code></td><td>The language of the sentences that the AI writes: its name, such as <code>Czech</code> or <code>Portuguese (Brazil)</code>. Letters, spaces, hyphens and brackets, at most 40 characters. See <a href="#ai-language">In your language</a>.</td></tr>
+              <tr><td><code>diagnosis.level</code></td><td><code>expert</code></td><td>Whom the AI writes for: <code>expert</code> knows Linux, <code>simple</code> does not.</td></tr>
               <tr><td><code>diagnosis.http_check</code></td><td><code>probes</code></td><td>What the model may open with <code>http_check</code>: <code>probes</code> (watched websites and the ports of the problem), <code>loopback</code> (those and every address on loopback) or <code>off</code> (no such tool). See <a href="#ai-reach">What the AI may open and look up</a>.</td></tr>
             </tbody>
           </table></div>
@@ -1379,6 +1382,8 @@ links:
 diagnosis:
   notify_wait_s: 90    # hold the "opened" push this long for the diagnosis (0 to 1d)
   http_check: probes   # or loopback (every local port too), or off
+  language: English    # the language of the AI's sentences, e.g. Czech
+  level: expert        # or simple: for people who do not know Linux well
 
 site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with every incident (the first 4 KiB)</pre></div>
 
@@ -2197,6 +2202,29 @@ ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin
             <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="#nixos-repo">linked NixOS repository</a>, either tier may open a pull request for you to review.</li>
           </ul>
 
+          <h3 id="ai-language">In your language, in simple words</h3>
+          <p>The AI writes in English, for people who know Linux. Two lines in the config change that. They take effect after a restart.</p>
+<div class="code"><pre data-lang="yaml">diagnosis:
+  language: Czech   # default: English
+  level: simple     # or expert, the default</pre></div>
+          <p>The message with the defaults, three lines of it:</p>
+<div class="code"><pre data-lang="text">Bank sync fails because DNS lookups fail
+Cause: The router returns malformed EDNS0 replies
+Fix: Use a public resolver instead of the router</pre></div>
+          <p>The same with <code>language: Czech</code> and <code>level: simple</code>:</p>
+<div class="code"><pre data-lang="text">Teď je potřeba něco udělat: nestahují se údaje z banky.
+Cause: Router posílá chybné odpovědi, takže počítač nenajde adresu banky.
+Fix: Nastavte v počítači jiný server, který překládá jména na adresy (DNS).</pre></div>
+          <ul>
+            <li><b>What is translated.</b> Only the sentences that the AI writes: what broke, the cause, the related change, the steps of the fix, and the answers to your follow-up questions. The dashboard and the rest of a message stay English, such as <code>Cause:</code> and the severity.</li>
+            <li><b>What is never translated.</b> Quoted log lines, commands (also those to verify the fix), file paths and names of services. The check of the quotes needs the exact text.</li>
+            <li><b><code>level: simple</code></b> asks for short sentences and explained abbreviations. The summary begins with whether you must do something now. Each step says what its command does, and warns before a command that can delete data or stop something else. This is what the AI is asked to do. monaitoring does not check it, so read a command before you run it.</li>
+            <li><b>Which AI.</b> Every question gets the two settings: the first AI, the second one, <a href="#ai-many">the question about many problems</a> and the follow-up questions. A pull request to a <a href="#nixos-repo">NixOS repository</a> stays English. <a href="#eval"><code>monaitoring eval</code></a> always asks in English.</li>
+            <li><b>Try it first.</b> Small models write other languages worse than English. Ask one question on the page of a problem and read the answer.</li>
+            <li><b>Cost.</b> Most other languages need more tokens than English. In our test with three made-up problems, question and answer together took up to 1.9 times as many in Czech and up to 2.3 times as many in Japanese. If answers are <a href="#ai-size">cut off</a>, raise <code>max_tokens</code> or give the model a larger context.</li>
+            <li><b>Old answers</b> stay as they were written.</li>
+          </ul>
+
           <h3 id="ai-many">One question about many problems</h3>
           <p>When a disk, the network or the power fails, many things break in the same minute. They often have one cause. So monaitoring asks about them together.</p>
           <ul>
@@ -2579,6 +2607,7 @@ services.monaitoring = {
 monaitoring eval /etc/monaitoring/config.yaml           # how good is the model?</pre></div>
           <p>
             It asks in the same way as a real first diagnosis: the same instructions, the same form of evidence, the same check of the quoted lines.
+            One difference: it asks in English, also when <a href="#ai-language"><code>diagnosis.language</code></a> is set, because it looks for English words in the answers. So it says nothing about how good the model is in your language.
             The <a href="#tools">read-only tools</a> are off, because they would look at your computer and not at the made-up one.
             So a tier with tools (tier 2, and every <code>claude-code</code> model) can do better in real life.
             It asks the first provider of <code>models.default</code>, or of <code>models.escalation</code> with <code>--escalation</code>. <a href="#fallbacks">Fallbacks</a> are not asked.
@@ -2711,7 +2740,7 @@ Wrong answers:
               <tr><td>Pushover</td><td><code>pushover</code></td><td>Messages API, priority from the incident.</td></tr>
               <tr><td>Matrix</td><td><code>matrix</code></td><td>Client-server API, <code>m.notice</code> in one room.</td></tr>
               <tr><td>Email</td><td><code>email</code></td><td>SMTP with STARTTLS or TLS, one thread per incident.</td></tr>
-              <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link.</td></tr>
+              <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link. A text over 4,096 bytes is cut, else ntfy would send it as a file.</td></tr>
               <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
               <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>, or <a href="#install-extras">for the systemd service</a>).</td></tr>
               <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident: <code>event</code>, <code>title</code>, <code>body</code>, <code>priority</code>, <code>incident</code>, <code>url</code> (<a href="#message-links">the link to the dashboard</a>; <code>null</code> when there is no address) and <code>pull_request_url</code> (the AI's pull request; <code>null</code> when there is none). For a <a href="#disk-missing">missing disk</a>, <code>incident.more</code> says what to do and what needs the disk.</td></tr>

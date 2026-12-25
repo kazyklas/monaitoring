@@ -619,3 +619,16 @@ def test_ctrl_c_prints_what_is_there(model: Model, tmp_path: Path) -> None:
     data = json.loads(out)
     assert not data["complete"] and len(data["answers"]) == 1
     assert "Traceback" not in err
+
+
+def test_eval_asks_in_english_whatever_the_language(
+    model: Model, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The rating looks for English words, so another language would fail every case."""
+    path = model.config(tmp_path)
+    asked = {"diagnosis": {"language": "Czech", "level": "simple"}}
+    path.write_text(json.dumps(json.loads(path.read_text()) | asked))
+    code, _, err = run(capsys, str(path), "--case", "disk-full")
+    assert code == 0 and "asks in English" in err
+    [system] = [r["messages"][0]["content"] for r in model.requests[1:]]
+    assert "Czech" not in system and "The reader is not an expert" in system

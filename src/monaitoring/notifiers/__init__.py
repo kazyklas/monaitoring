@@ -46,8 +46,10 @@ from .base import (
     Notifier,
     NotifierError,
     click_url,
+    cut_body,
     parse_retry_after,
     pull_request_of,
+    truncate_bytes,
 )
 from .channel import MAX_BACKOFF_S, ChannelState, send_within
 from .chat import (
@@ -100,6 +102,7 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
+NTFY_MESSAGE_BYTES = 4096  # a longer one becomes an attached file, or is refused
 NTFY_PRIORITY = {"urgent": 5, "default": 3, "low": 2}
 GOTIFY_PRIORITY = {"urgent": 8, "default": 5, "low": 2}
 BASELINE_LISTED = 20  # units named in the start-up summary; the rest are counted
@@ -310,7 +313,12 @@ class NtfyNotifier:
         body: dict[str, Any] = {
             "topic": topic,
             "title": message.title,
-            "message": message.body,
+            "message": cut_body(
+                message.body,
+                NTFY_MESSAGE_BYTES,
+                truncate_bytes,
+                size=lambda text: len(text.encode()),
+            ),
             "priority": NTFY_PRIORITY.get(message.priority, 3),
             "tags": [_TAGS.get(message.kind, "rotating_light")],
         }

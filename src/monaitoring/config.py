@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import stat
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -1186,11 +1187,29 @@ class ModelsConfig(_Section):
 
 
 class DiagnosisConfig(_Section):
+    # The language of the sentences that the AI writes. The name becomes part of the question.
+    language: str = "English"
+    # Whom the AI writes for: "expert" knows Linux, "simple" does not.
+    level: Literal["expert", "simple"] = "expert"
     # Hold the "opened" push this long for the diagnosis, then send it plain. At most a day.
     notify_wait_s: float = Field(default=90, ge=0, le=_DAY)
     # What the model may open with http_check: watched websites and the ports of the problem
     # ("probes"), those and every address on loopback ("loopback"), or nothing ("off").
     http_check: Literal["probes", "loopback", "off"] = "probes"
+
+    @field_validator("language")
+    @classmethod
+    def _only_a_name(cls, value: str) -> str:
+        value = value.strip()
+        # Letters of any script with their marks (Hindi needs them); no line break.
+        kinds = [unicodedata.category(c)[0] for c in value]
+        plain = all(k in "LM" or c in " -()（）" for c, k in zip(value, kinds, strict=True))
+        if len(value) > 40 or "L" not in kinds or not plain:
+            raise ValueError(
+                "write the name of a language, for example Czech: letters, spaces, hyphens "
+                "and brackets, at most 40 characters"
+            )
+        return value
 
     @field_validator("http_check", mode="before")
     @classmethod

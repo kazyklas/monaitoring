@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from monaitoring import together
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import (
     Config,
@@ -25,10 +26,17 @@ from monaitoring.config import (
     ServerConfig,
     parse_config,
 )
-from monaitoring.diagnosis import Diagnoser, DiagnosisResult, extract_json, quote_check
+from monaitoring.diagnosis import (
+    CHAT_PROMPT,
+    SYSTEM_PROMPT,
+    Diagnoser,
+    DiagnosisResult,
+    extract_json,
+    quote_check,
+)
 from monaitoring.engine import EventKind
 from monaitoring.evidence import bundle_text, fold_repeats, newest
-from monaitoring.models import IncidentState, Severity, Signal, SignalStatus
+from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
 from monaitoring.providers import Completion, OpenAIProvider, ProviderError
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
@@ -236,7 +244,12 @@ class Hits:
 
 
 def config(
-    tmp_path: Path, *, wait: float = 5, escalation: bool = False, secrets: tuple[Path, ...] = ()
+    tmp_path: Path,
+    *,
+    wait: float = 5,
+    escalation: bool = False,
+    secrets: tuple[Path, ...] = (),
+    **diagnosis: Any,
 ) -> Config:
     return Config(
         server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
@@ -247,7 +260,7 @@ def config(
             if escalation
             else None,
         ),
-        diagnosis=DiagnosisConfig(notify_wait_s=wait),
+        diagnosis=DiagnosisConfig(notify_wait_s=wait, **diagnosis),
         redact=RedactConfig(files=list(secrets)),
     )
 
@@ -662,3 +675,78 @@ async def test_a_full_disk_at_release_leaves_the_alert_waiting(
         await m.emit(Signal(source="probe", subject="finance", status=SignalStatus.OK))
         await m.outbox.deliver_pending(due_later())
         assert [b["event"] for b in hits.bodies] == ["opened"]
+
+
+# -- the language and the level of the reader --------------------------------------------
+
+
+async def systems_of_all_questions(tmp_path: Path, hits: Hits, **diagnosis: Any) -> list[str]:
+    """The system prompts of the first AI, the second, a common question and a follow-up."""
+    async with start(tmp_path, hits, escalation=True, **diagnosis) as app:
+        m = mon(app)
+        tier1 = FakeProvider("openai", [json.dumps(GOOD)])
+        tier2 = FakeProvider("anthropic", [json.dumps(GOOD)])
+        m.diagnoser.tiers.update({1: tier1, 2: tier2})
+        incident = m.store.create_incident(
+            fingerprint="f",
+            title="finance is down",
+            severity=Severity.MAJOR,
+            opened_at=utcnow(),
+            key="finance",
+            subject="finance",
+            message="Name or service not known",
+            cause_marker=None,
+            user_state=None,
+        )
+        for tier in (1, 2):
+            await m.diagnoser.diagnose(incident, {"signals": "x"}, tier, utcnow())
+        await m.diagnoser.ask_group([], [(1, "one"), (2, "two")], {}, utcnow())
+        await m.diagnoser.answer(incident, "why?")  # by the tier that diagnosed last
+        return [tier1.calls[0][0], tier2.calls[0][0], tier1.calls[1][0], tier2.calls[1][0]]
+
+
+async def test_the_default_language_and_level_change_no_question(
+    tmp_path: Path, hits: Hits
+) -> None:
+    assert await systems_of_all_questions(tmp_path, hits) == [
+        SYSTEM_PROMPT,
+        SYSTEM_PROMPT,
+        SYSTEM_PROMPT + together.PROMPT_ADDENDUM,
+        CHAT_PROMPT,
+    ]
+
+
+async def test_every_question_names_the_language_and_the_level(tmp_path: Path, hits: Hits) -> None:
+    *diagnoses, chat = await systems_of_all_questions(
+        tmp_path, hits, language="Czech", level="simple"
+    )
+    for system in [*diagnoses, chat]:
+        assert "Czech" in system and "The reader is not an expert" in system
+        assert "Never translate" in system
+    for system in diagnoses:
+        assert 'Leave "verify" as it is' in system
+    assert '"summary"' not in chat.removeprefix(CHAT_PROMPT)  # a follow-up is plain text
+
+
+async def test_an_answer_in_japanese_is_stored_shown_and_sent(tmp_path: Path, hits: Hits) -> None:
+    japanese = GOOD | {
+        "summary": "銀行の同期が失敗しています🔥",
+        "probable_cause": "ルーターの故障",
+    }
+    async with start(tmp_path, hits, language="日本語") as app:
+        m = mon(app)
+        tier1 = FakeProvider("openai", [json.dumps(japanese), "はい"])
+        m.diagnoser.tiers[1] = tier1
+        await m.emit(failing())
+        await settle(m)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            shown = (await client.get("/api/incidents/1")).json()["diagnoses"][0]
+        assert shown["result"]["summary"] == japanese["summary"]
+        # The quote is in the language of the log: it is found, so nothing is taken off.
+        assert shown["quote_check"]["missing"] == [] and shown["result"]["confidence"] == 0.85
+        assert japanese["summary"] in hits.bodies[0]["body"]
+        incident = m.store.get_incident(1)
+        await m.diagnoser.answer(incident, "why?")
+        # The earlier answer goes back as letters, not as six characters of escape each.
+        assert japanese["summary"] in tier1.calls[-1][1][0]["content"]

@@ -900,3 +900,68 @@ async def test_unreadable_url_file_is_reported_without_a_path(tmp_path: Path) ->
     await box.deliver_pending(T0)
     [row] = store.notifications_for(1)
     assert row.state == "pending" and row.last_error == "url_file could not be read"
+
+
+async def test_the_longest_answer_in_japanese_fits_the_limits_of_every_service() -> None:
+    """Three or four bytes for each letter: no request over the limit of its service, and
+    no letter cut in half."""
+    link = "https://git.example/me/nixos/pulls/1"
+    long = "障害の説明🔥" * 500
+    diagnosis = {
+        "summary": long[:500],
+        "probable_cause": long[:2000],
+        "suggested_fix": [long[:500]] * 8,
+        "confidence": 0.5,
+        "pull_request": link,
+    }
+    configs: dict[str, dict[str, Any]] = {
+        "ntfy": {"url": "https://ntfy.test/t"},
+        "gotify": {"url": "https://gotify.test/", "token": "t"},
+        "webhook": {"url": "https://hook.test/x"},
+        "slack": {"url": "https://slack.test/x"},
+        "discord": {"url": "https://discord.test/api/webhooks/1/abc"},
+        "teams": {"url": "https://teams.test/x"},
+        "telegram": {"token": BOT, "chat_id": "42"},
+        "pushover": {"token": "t", "user_key": "u"},
+        "matrix": {"url": "https://matrix.test", "token": "t", "room_id": "!r:matrix.test"},
+        "pagerduty": {"token": PD_KEY},
+        "incidentio": {"url": "https://incidentio.test/x", "token": "t"},
+        "jsm": {"token": "k"},
+        "splunk_oncall": {"url": "https://splunk.test/x"},
+    }
+    fake = Recorder(httpx.Response(200))
+    for kind, settings in configs.items():
+        store = Store(":memory:")
+        box = outbox(store, [ncfg(kind, **settings)], fake)
+        told = Event(EventKind.OPENED, opened(store).incident, True, diagnosis=diagnosis)
+        box.enqueue(told, T0)
+        assert await box.deliver_pending(T0) == 1, kind
+        request = fake.requests.pop()
+        if kind == "pushover":
+            sent = form(request)
+            assert len(sent["message"]) <= 1024 and len(sent["title"]) <= 250
+            text = sent["message"]
+        else:
+            body = json.loads(request.content.decode())  # raises on half a letter
+            text = json.dumps(body, ensure_ascii=False)
+        assert "障害の説明🔥" in text and "\ufffd" not in text, kind
+        if kind == "ntfy":  # more is turned into an attached file, or refused
+            assert len(body["message"].encode()) <= 4096 and len(request.content) <= 8192
+            assert body["message"].endswith(link)
+        elif kind == "slack":
+            assert len(body["blocks"][1]["text"]["text"]) <= 3000 and len(body["text"]) <= 3000
+        elif kind == "discord":
+            assert len(body["embeds"][0]["description"]) <= 4096
+        elif kind == "telegram":
+            assert len(body["text"]) <= 4096
+        elif kind == "teams":
+            assert len(request.content) <= 28 * 1024
+        elif kind == "matrix":
+            assert len(request.content) <= 65536
+    email = EmailNotifier(
+        "email",
+        ncfg("email", smtp_host="smtp.test", from_address="mon@smtp.test", to=["a@smtp.test"]),
+    )
+    title, words, priority = render(told)
+    mail = email.build(Message("opened", title, words, priority, 1, {}))
+    assert words in mail.get_content()
