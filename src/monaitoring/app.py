@@ -2752,6 +2752,12 @@ def build_app(
             checked=_checked(monitor),
         )
 
+    @app.get("/api/open")
+    async def get_open(monitor: MonitorDep) -> dashboard.OpenCount:
+        return dashboard.OpenCount(
+            host=monitor.host_name(), open_count=dashboard.open_count(monitor.store)
+        )
+
     @app.get("/api/host/history")
     async def host_history(
         monitor: MonitorDep,

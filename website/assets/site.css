@@ -19,6 +19,7 @@
   --text-2: #8592ad;
   --accent: #38d1f0;
   --accent-2: #6d7cff;
+  --on-accent: #070b16;
   --accent-soft: rgb(56 209 240 / 0.14);
   --accent-glow: rgb(56 209 240 / 0.35);
   --track: rgb(148 163 184 / 0.14);
@@ -53,6 +54,7 @@
   --text-2: #5b6782;
   --accent: #0b6b83;
   --accent-2: #4f46e5;
+  --on-accent: #ffffff;
   --accent-soft: rgb(11 107 131 / 0.1);
   --accent-glow: rgb(11 107 131 / 0.22);
   --track: rgb(15 23 42 / 0.08);
@@ -368,7 +370,7 @@ pre {
 }
 .btn-primary {
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff;
+  color: var(--on-accent);
   border-color: transparent;
   box-shadow: var(--glow);
 }

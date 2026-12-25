@@ -280,6 +280,12 @@ export interface Overview {
   support?: string;
 }
 
+/** For the browser tab: the whole overview costs the server much more. */
+export interface OpenCount {
+  host: string;
+  open_count: number;
+}
+
 export interface EvidenceItem {
   source: string;
   quote: string;

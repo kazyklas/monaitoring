@@ -7,7 +7,7 @@ import { LoginPage } from "@/components/login";
 import { SettleBanner } from "@/components/settle";
 import { useConnection, useLiveQuery } from "@/lib/live";
 import { useSession } from "@/lib/session";
-import type { Overview, SessionInfo } from "@/lib/types";
+import type { OpenCount, SessionInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
@@ -52,7 +52,7 @@ function LivePill({ live }: { live: boolean }) {
 /** How many incidents are open, in the title and the icon of the browser tab: it is seen
  * while the tab is in the background. Gone with the pages, so a login page names nothing. */
 function useTabMark() {
-  const { data } = useLiveQuery<Overview>("/api/overview", ["incident"]);
+  const { data } = useLiveQuery<OpenCount>("/api/open", ["incident"]);
   const count = data?.open_count ?? 0;
   const host = data?.host;
   useEffect(() => {

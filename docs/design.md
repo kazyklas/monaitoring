@@ -428,6 +428,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | --- | --- |
 | `GET /api/session`, `POST`, `DELETE` | Whether reading needs a login; log in and out |
 | `GET /api/overview` | Banner, service grid, open incidents, vitals |
+| `GET /api/open` | The number of open incidents and the name of the host, for the browser tab |
 | `GET /api/host/history?key=&hours=&until=&points=` | The history of the host's values: at most 300 points a key, average and highest |
 | `GET /api/services`, `GET /api/services/{name}` | The tiles; one thing with a page, with health and history |
 | `GET /api/incidents?state=&service=&since=&severity=&before=&limit=` | Incident list; `before` (an id) and `limit` (at most 200) page through older ones |

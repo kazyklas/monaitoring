@@ -28,7 +28,7 @@ test("the browser tab says how many incidents are open, on every page", async ()
   icon.rel = "icon";
   icon.href = "data:image/svg+xml,%3Ccircle fill='%23338ced'/%3E";
   document.head.append(icon);
-  fakeApi((path) => (path === "/api/overview" ? { body: { ...overview, open_count: 2 } } : undefined));
+  fakeApi((path) => (path === "/api/open" ? { body: { host: "myhost", open_count: 2 } } : undefined));
   const page = open("/digest");
   await waitFor(() => expect(document.title).toBe("(2) monaitoring · myhost"));
   expect(icon.href).toContain("%23e11d48");

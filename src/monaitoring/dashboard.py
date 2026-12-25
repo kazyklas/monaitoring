@@ -245,6 +245,14 @@ class Overview(BaseModel):
     support: str = ""  # when the security updates of this system end, from 60 days before
 
 
+class OpenCount(BaseModel):
+    """What the browser tab shows. Every page asks for it, so it has to be cheap: the whole
+    overview is not."""
+
+    host: str
+    open_count: int  # as in `Overview`
+
+
 class ServiceDetail(BaseModel):
     service: ServiceSummary
     daily: list[UptimeBucket]  # 30 days
@@ -450,6 +458,15 @@ def services(
     return out
 
 
+def open_count(store: Store) -> int:
+    """How many incidents are open, without those of severity `info`."""
+    return sum(
+        number
+        for (state, severity), number in store.active_incident_counts().items()
+        if state in ACTIVE and severity != Severity.INFO
+    )
+
+
 def overview(
     store: Store,
     now: datetime,
@@ -485,7 +502,7 @@ def overview(
         host=host or socket.gethostname(),
         version=__version__,
         status="incidents" if rows else "ok",
-        open_count=len(rows),
+        open_count=open_count(store),  # `rows` ends at 100
         headline=headline,
         incidents=rows,
         services=services(store, now, probes, dns_names, links, checked=checked),

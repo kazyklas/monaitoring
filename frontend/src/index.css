@@ -28,6 +28,7 @@
   --text-2: #8592ad;
   --accent: #38d1f0;
   --accent-2: #6d7cff;
+  --on-accent: #070b16; /* text on a button that has both accents as its ground */
   --accent-soft: rgb(56 209 240 / 0.14);
   --accent-glow: rgb(56 209 240 / 0.35);
   --track: rgb(148 163 184 / 0.14);
@@ -63,6 +64,7 @@
     --text-2: #5b6782;
     --accent: var(--light-accent);
     --accent-2: #4f46e5;
+    --on-accent: #ffffff;
     --accent-soft: rgb(11 107 131 / 0.1);
     --accent-glow: rgb(11 107 131 / 0.22);
     --track: rgb(15 23 42 / 0.08);
@@ -89,6 +91,7 @@
   --text-2: #5b6782;
   --accent: var(--light-accent);
   --accent-2: #4f46e5;
+  --on-accent: #ffffff;
   --accent-soft: rgb(11 107 131 / 0.1);
   --accent-glow: rgb(11 107 131 / 0.22);
   --track: rgb(15 23 42 / 0.08);
@@ -112,6 +115,7 @@
   --color-accent: var(--accent);
   --color-accent-2: var(--accent-2);
   --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
   --color-track: var(--track);
   --color-ok: var(--ok);
   --color-warn: var(--warn);

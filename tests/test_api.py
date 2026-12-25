@@ -987,6 +987,14 @@ async def test_incident_list_is_filtered_and_paged_by_the_server(app: FastAPI) -
         assert await ids("?limit=1") == [5, 2]
         for wrong in ("severity=high", "limit=0", "limit=201", "before=0", "before=" + "9" * 30):
             assert (await c.get(f"/api/incidents?{wrong}")).status_code == 422, wrong
+        # The number in the browser tab: all open ones, not only those that the overview lists.
+        for i in range(100):
+            await m.emit(
+                Signal(source="app:finance", subject=f"more{i}", status=SignalStatus.FAILING)
+            )
+        overview = (await c.get("/api/overview")).json()
+        assert (overview["open_count"], len(overview["incidents"])) == (104, 100)
+        assert (await c.get("/api/open")).json() == {"host": overview["host"], "open_count": 104}
 
 
 async def test_the_overview_says_where_the_memory_alarm_is(app: FastAPI) -> None:

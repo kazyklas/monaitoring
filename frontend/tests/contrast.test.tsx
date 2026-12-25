@@ -62,5 +62,9 @@ test.each([
       if (ratio < 4.5) pale.push(`${name} on ${ground}: ${ratio.toFixed(2)}`);
     }
   }
+  for (const ground of ["--accent", "--accent-2"]) {
+    const ratio = contrast(colour(vars, "--on-accent"), colour(vars, ground));
+    if (ratio < 4.5) pale.push(`a button on ${ground}: ${ratio.toFixed(2)}`);
+  }
   expect(pale).toEqual([]);
 });
