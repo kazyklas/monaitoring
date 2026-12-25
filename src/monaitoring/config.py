@@ -53,8 +53,28 @@ RESERVED_KEYS: set[str] = set()
 _HOUR, _DAY, _WEEK, _MONTH = 3600, 86400, 7 * 86400, 30 * 86400
 MAX_RETENTION_DAYS = 3650
 
+INTERNET_PORT = 443  # of an address in detectors.network.internet_addresses without one
+
 Token = Annotated[str, StringConstraints(min_length=16, max_length=256)]
 LinkName = Annotated[str, StringConstraints(min_length=1, max_length=256)]
+
+
+def split_address(entry: str) -> tuple[str, int]:
+    """`1.2.3.4`, `1.2.3.4:53`, `2001:db8::1` or `[2001:db8::1]:53`. Raises ValueError for
+    anything else: names are not allowed, a look must not depend on looking one up."""
+    host, port = entry.strip(), INTERNET_PORT
+    if host.startswith("["):
+        host, sep, rest = host[1:].partition("]")
+        if not sep or (rest and not rest.startswith(":")):
+            raise ValueError(f"not an address: {entry!r}")
+        if rest:
+            port = int(rest[1:])
+    elif host.count(":") == 1:
+        host, _, number = host.partition(":")
+        port = int(number)
+    if "%" in host or not 0 < port < 65536:
+        raise ValueError(f"not an address: {entry!r}")
+    return str(ipaddress.ip_address(host)), port
 
 
 class _Section(BaseModel):
@@ -514,12 +534,24 @@ class TlsDetector(_Section):
 
 
 class NetworkDetector(_Section):
-    """Default route, and optionally that VPN interfaces are up."""
+    """Internet, default route, cable, and optionally that VPN interfaces are up."""
 
     enabled: bool = True
     interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # Interfaces that must exist and be up, e.g. tailscale0, wg0.
     vpn_interfaces: Annotated[list[str], Words] = Field(default_factory=list)
+    # Connect to an address outside at each check, to tell "no internet" from a broken
+    # server. false: never contact anybody outside.
+    internet: bool = True
+    # Instead of 1.1.1.1 and 9.9.9.9: addresses or address:port, no names.
+    internet_addresses: Annotated[list[str], Words] = Field(default_factory=list, max_length=8)
+
+    @field_validator("internet_addresses")
+    @classmethod
+    def _addresses(cls, entries: list[str]) -> list[str]:
+        for entry in entries:
+            split_address(entry)
+        return entries
 
 
 class JournalDetector(_Section):

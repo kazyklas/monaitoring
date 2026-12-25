@@ -102,6 +102,7 @@
           <li><a href="#disks">Disks</a></li>
           <li><a href="#temperatures">Temperatures and fans</a></li>
           <li><a href="#graphics-card">Graphics cards</a></li>
+          <li><a href="#internet">When the internet is gone</a></li>
           <li><a href="#raid">RAID and file systems</a></li>
           <li><a href="#crashes">Crashes</a></li>
           <li><a href="#engines">Docker and Podman</a></li>
@@ -1162,6 +1163,10 @@ links:
               <tr><td><code>interval_s</code></td><td><code>6h</code></td><td>Time between checks. <code>1m</code> to <code>30d</code>. Keep it shorter than <code>warn_days</code>.</td></tr>
               <tr><td><code>warn_days</code></td><td><code>14</code></td><td>Days before expiry that open an incident. 1 to 3650.</td></tr>
               <tr><td colspan="3"><b>detectors.network</b></td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the internet connection, the cable, the default route and the VPN interfaces.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between checks while all is fine. While the connection fails it is 15 s. <code>1s</code> to <code>7d</code>.</td></tr>
+              <tr><td><code>internet</code></td><td><code>true</code></td><td>Connect outside to tell "no internet" from a broken server (see <a href="#internet">above</a>). <code>false</code>: never contact anybody outside.</td></tr>
+              <tr><td><code>internet_addresses</code></td><td><code>[]</code></td><td>Instead of <code>1.1.1.1</code> and <code>9.9.9.9</code>: addresses or <code>address:port</code> (port 443 without one; <code>[2001:db8::1]:443</code> for IPv6), no names, at most 8.</td></tr>
               <tr><td><code>vpn_interfaces</code></td><td><code>[]</code></td><td>Interfaces that must exist and be up, e.g. <code>tailscale0</code>, <code>wg0</code>.</td></tr>
             </tbody>
           </table></div>
@@ -1435,7 +1440,9 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
-              <tr><td><code>network</code></td><td>no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count), or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
+              <tr><td><code>network</code>: internet</td><td>nothing outside answered at 3 looks in a row, for 45 s or more (critical). One incident, with the first broken step (see <a href="#internet">When the internet is gone</a>)</td><td>2 good looks in a row</td></tr>
+              <tr><td><code>network</code>: cable</td><td>the cable of the interface with the default route is slower than before (3 checks in a row), its link was lost 3 times in an hour (sleep does not count), or it had 100 damaged packets or more in an hour and more than 1 in 10,000 (minor)</td><td>the speed is back; an hour without a new one; an hour below that. <b>Resolve</b> makes the new speed the normal one</td></tr>
+              <tr><td><code>network</code></td><td>a <code>vpn_interfaces</code> entry is down; no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count) while the internet is not watched</td><td>back</td></tr>
             </tbody>
           </table></div>
           <h3 id="mounts-timers">Mounts, sockets and timers</h3>
@@ -1680,6 +1687,30 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             </tbody>
           </table></div>
           <p><b>After an update from an older version:</b> log errors send nothing for 24 hours. Sources have the new names, so open log incidents under old names close after 15 minutes without errors. <code>ignore_units</code> still matches the old unit names, and a mute of <code>journal:user@1000.service</code> still covers everything that user runs. A mute of <code>journal:docker.service</code>, <code>journal:podman.service</code> or <code>journal:containerd.service</code> still covers every <code>name (container)</code> source. A mute of a made-up unit name no longer covers the sources that now have other names: mute those instead.</p>
+
+          <h3 id="internet">What happens when the internet is gone?</h3>
+          <p>You get <b>one</b> message that says where it is broken. You do not get one for each website. It is critical and reads like <code>internet: no connection. The router (192.168.1.1) does not answer.</code></p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Message</th><th>What it means</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td><b>The network cable of enp5s0 is not connected.</b> (with Wi-Fi: <b>The Wi-Fi connection of wlan0 is lost.</b>)</td><td>This computer has no link.</td><td>Check the cable and its plugs, or the access point.</td></tr>
+              <tr><td><b>The router (192.168.1.1) does not answer.</b></td><td>The link is there, but the router says nothing.</td><td>Check its power. Switch it off and on.</td></tr>
+              <tr><td><b>The router answers, but nothing outside does.</b></td><td>Your home network works. The way out does not.</td><td>Look at the lamps of the router or modem. If other devices have no internet either, it is your provider.</td></tr>
+              <tr><td>Names cannot be resolved (from the <code>dns</code> check: <code>example.org: name does not resolve anywhere</code>)</td><td>The internet works, but names do not.</td><td>Check the DNS server your computer uses.</td></tr>
+            </tbody>
+          </table></div>
+          <p>Rarer ones: the interface is switched off or gone, there is no default route, or nothing outside answers on a link without a router (PPP, a mobile stick, a VPN).</p>
+          <ul>
+            <li><b>How it looks.</b> Once a minute it opens a TCP connection to port 443 of <code>1.1.1.1</code> or <code>9.9.9.9</code> (in turn; the other one when the first fails; the IPv6 ones on a computer with only IPv6) and closes it at once. A refusal counts as an answer too. Each try waits at most 5 s. When it fails, it looks every 15 s, and reads the link, the routes and the neighbour table of the router. No <code>ping</code> and no extra right.</li>
+            <li><b>Short breaks are silent.</b> It reports after 3 failed looks in a row and at least 45 s. A router that gets a new address does not bother you.</li>
+            <li><b>Website checks and DNS names</b> that fail because the internet is gone join this incident and send nothing of their own. This is only for what is outside: a public address, or a name that leads to one or does not resolve. A check of your own service (<code>127.0.0.1</code>, <code>192.168.…</code>) still tells you itself, with one exception: when the cable or the Wi-Fi of this computer is the problem, everything it reaches over that link (a NAS, a printer) belongs to it too. A website waits at most 2 minutes while monaitoring is not sure.</li>
+            <li><b>When it is over</b> you get one message: <code>No internet from 02:10 to 02:34 (24 min). 6 checks were affected.</code> A channel that needs the internet gets only this one. A channel at home gets both. An on-call tool that could not be reached is not paged afterwards. A website that still fails when the internet is back gets its own incident and message.</li>
+            <li><b>No AI is asked about it</b> by itself: the message says what is wrong. The button on the incident page still works.</li>
+            <li><b>A network without internet stays quiet.</b> This is watched only after it has worked once. <a href="#watching">What is watched</a> says until then: no connection to the internet since monaitoring was installed; not watched. A missing default route is reported as before.</li>
+            <li><b>A laptop that you carry around</b> is often without internet, and nothing is wrong. Set <code>internet: false</code> there.</li>
+            <li><b>Two connections.</b> With a cable and Wi-Fi, or a phone as a backup, nothing is wrong as long as one way out works.</li>
+          </ul>
+          <p><b>What leaves the computer.</b> One TCP connection a minute to <code>1.1.1.1</code> (Cloudflare) or <code>9.9.9.9</code> (Quad9); more often only while something fails. Nothing is sent over it. Those companies see your public address and the time. To use other addresses: <code>network: { internet_addresses: ["192.0.2.10:443"] }</code> (addresses, not names). To contact nobody: <code>network: { internet: false }</code>.</p>
 
           <h3 id="raid">RAID and file systems</h3>
           <p>If one drive of a RAID (several drives that hold the same data) fails, everything keeps working and nobody notices, until the next one fails and the data is gone. monaitoring looks every 60 s at what Linux says about this. It only reads small files in <code>/sys</code> and <code>/proc</code>: no root, no <code>mdadm</code>, <code>zpool</code> or <code>btrfs</code>, and in a container no extra mount. A container that does not see the disks of the computer (without <code>/host</code>) names a file system by its device, such as <code>sdb1</code>.</p>
@@ -2800,6 +2831,7 @@ scrape_configs:
               <tr><td><code>monaitoring_notifier_failing</code></td><td>gauge</td><td><code>notifier</code></td><td>1 while the notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), else 0.</td></tr>
               <tr><td><code>monaitoring_check_failing</code></td><td>gauge</td><td><code>check</code> (<code>containers</code>, <code>network</code>, <code>sweep</code>, ...: fixed names)</td><td>1 while this check or loop of monaitoring has <a href="#self-checks">stopped working</a>, else 0.</td></tr>
               <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since the last success or passed test of that notifier; only notifiers in the config count. &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
+              <tr><td><code>monaitoring_network_internet_up</code></td><td>gauge</td><td></td><td>1 if something <a href="#internet">outside</a> answers, 0 while nothing does. Absent while unknown, switched off, or while it has never answered.</td></tr>
               <tr><td><code>monaitoring_drive_temperature_celsius</code></td><td>gauge</td><td><code>drive</code> (its name)</td><td>Temperature of a <a href="#drives">drive</a>. Unknown values are left out; a drive that is gone loses its series. At most 64 drives.</td></tr>
               <tr><td><code>monaitoring_drive_wear_ratio</code></td><td>gauge</td><td><code>drive</code></td><td>Share of the planned life of an SSD that is used up, 0 to 1 and sometimes more.</td></tr>
               <tr><td><code>monaitoring_drive_bad_sectors</code></td><td>gauge</td><td><code>drive</code></td><td>Bad sectors of a SATA drive. The number can fall.</td></tr>
@@ -2952,7 +2984,7 @@ scrape_configs:
             computer is not looked at. With two container engines it counts the containers of each, and says when one socket may not be used. The card <b>What is watched</b> under <b>Settings</b> lists every area: services (with the number of timers, and of drives and shares),
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, RAID and file systems,
             the health of drives, temperatures, crashes and hardware errors, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
-            exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
+            exactly is watched, and for everything else why, and what to do. For the network it names the interface in use. What needs you comes first. For disks it also
             says when the settings of the service hide one, when a container sees only its own disks, and which network
             and removable drives are left out.
           </p>
@@ -3266,6 +3298,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>No secrets in program arguments.</b> Other users of the machine can read the arguments of running programs, so the <code>claude</code> CLI gets the temporary key of its <a href="#claude-code">tools</a> in a private file.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token and job token are distinct. Apps can only report under their own name and up to their own severity, and a job token only about its job.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
+            <li><b>What leaves the computer.</b> What you set up (checks, messages, a hosted model), and one TCP connection a minute to <code>1.1.1.1</code> or <code>9.9.9.9</code> with nothing sent over it, to know whether the internet works. <code>detectors.network.internet: false</code> switches it off (<a href="#internet">details</a>).</li>
             <li><b>The graphics card.</b> The service has its own small <code>/dev</code> (<code>PrivateDevices=yes</code>). For an NVIDIA card it also gets <code>/dev/nvidiactl</code>, <code>/dev/nvidia-caps</code> and <code>/dev/nvidia0</code> to <code>/dev/nvidia7</code> (<code>BindPaths</code>), and may open devices of the NVIDIA driver (<code>DeviceAllow=char-nvidia* rw</code>). These files are needed for <code>nvidia-smi</code> to answer. On a computer without such a card the lines do nothing.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
             <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. <code>http_check</code> opens only what is watched or belongs to the problem, and <code>dns_check</code> looks up only names that are already known, so that text from a stranger cannot make the model send your data somewhere (<a href="#ai-reach">the rules</a>). The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
@@ -3302,6 +3335,10 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>Found a vulnerability? Please report it privately through <a href="https://github.com/kazyklas/monaitoring/security/advisories/new">GitHub security advisories</a> rather than a public issue. A report is seen only by you, the maintainer and people the maintainer adds. One person looks after monaitoring in their free time, so there is no fixed answer time. <a href="https://github.com/kazyklas/monaitoring/blob/main/SECURITY.md">SECURITY.md</a> says what to write, and what to do if nobody answers.</p>
 
           <h2 id="troubleshooting">Troubleshooting</h2>
+          <h4 id="router-silent">What does "the router does not answer" mean?</h4>
+          <p>The cable or Wi-Fi is fine, but the router did not say who it is. Check that it has power, then switch it off and on. If it happens again and again, the router may be broken. The other messages are in <a href="#internet">this table</a>.</p>
+          <h4 id="internet-wrong">It says there is no internet, but there is</h4>
+          <p>Something blocks the connection to <code>1.1.1.1</code> and <code>9.9.9.9</code> on port 443, such as a firewall. Name other addresses in <code>detectors.network.internet_addresses</code>, or switch it off with <code>internet: false</code>.</p>
           <h4 id="no-container-after-boot">My container did not come back after a reboot</h4>
           <p>Start it, and give it a restart policy, so that the engine starts it at the next boot.</p>
           <ul>

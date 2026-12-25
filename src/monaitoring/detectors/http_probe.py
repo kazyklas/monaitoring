@@ -3,19 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import time
-from collections.abc import Callable
+import urllib.request
+from collections.abc import Awaitable, Callable
 from typing import Final
+from urllib.parse import urlsplit
 
 import httpx
 
 from ..clients import MAX_PROBES_AT_ONCE
 from ..config import ProbeConfig
-from ..fetch import DeadlineExceeded, fetch
-from ..models import Signal, SignalStatus, utcnow
+from ..connection import Outside, is_public
+from ..fetch import PEER, DeadlineExceeded, fetch
+from ..models import OUTAGE_MARKER, Signal, SignalStatus, utcnow
 from ..store import Store
 from ..trust import refusal
+from .dns import SystemResolver
+from .network import held_interval, with_internet
 
 log = logging.getLogger(__name__)
 
@@ -41,12 +47,24 @@ class HttpProbeDetector:
         timeout_s: float = 10,
         observe: Callable[[str, float, bool], None] | None = None,
         redact: Callable[[str], str] = str,
+        outside: Outside | None = None,
+        names: Callable[[str], Awaitable[str | None]] | None = None,
     ) -> None:
         self.redact = redact
         self.probes = probes
         self.client = client
         self.store = store
         self.interval_s = interval_s
+        self._configured_s = interval_s
+        self.outside = outside
+        self.names = names or SystemResolver(timeout_s=3)
+        self._peers: dict[str, str] = {}  # url -> who sent its last good answer
+        # URLs of the own network that failed while the link was broken, until they answer
+        self._cut_off: set[str] = set()
+        # probe -> how often the connection had come back when it last failed
+        self._failed_in: dict[str, int] = {}
+        # Behind a proxy the address that answers is the proxy's, not the website's.
+        self._proxied = bool({"http", "https"} & urllib.request.getproxies().keys())
         self.failures_to_open = failures_to_open
         self.timeout_s = timeout_s  # for the whole check of one URL, redirects included
         self._slots = asyncio.Semaphore(MAX_PROBES_AT_ONCE)
@@ -58,6 +76,11 @@ class HttpProbeDetector:
     async def check(self) -> list[Signal]:
         # Concurrent, so a few hung probes cannot push detection past the 2 minute goal.
         probes = list(self.probes)
+        if self.outside is not None:
+            self.outside.keep("probe:", {f"probe:{p.name}" for p in probes})
+            urls = {str(p.url) for p in probes}
+            self._peers = {u: a for u, a in self._peers.items() if u in urls}
+            self._cut_off &= urls
         results = await asyncio.gather(
             *(self._check_in_turn(p) for p in probes), return_exceptions=True
         )
@@ -69,7 +92,30 @@ class HttpProbeDetector:
                 log.error("probe %s: result lost", probe.name, exc_info=group)
             else:
                 raise group
-        return signals
+        if self.outside is None:
+            return signals
+        self.interval_s = held_interval(self._configured_s, self.outside, "probe:")
+        return with_internet(self.outside.connection, signals)
+
+    async def _needs_the_internet(self, outside: Outside, url: str) -> bool:
+        """Whether a URL can fail because the internet is gone. It leads out of the own
+        network: a public address in it, or the last good answer came from one, or its name
+        resolves to one or not at all. Or the broken link is also the way to it."""
+        host = (urlsplit(url).hostname or "").partition("%")[0]
+        try:
+            found = [str(ipaddress.ip_address(host))]
+        except ValueError:
+            if peer := self._peers.get(url):
+                found = [peer]
+            elif await self.names(host) is not None:
+                return True
+            else:
+                found = getattr(self.names, "found", {}).get(host, [])
+        if any(is_public(a) for a in found):
+            return True
+        if found and await outside.connection.cuts_off(found[0]):
+            self._cut_off.add(url)
+        return url in self._cut_off
 
     async def _check_in_turn(self, probe: ProbeConfig) -> list[Signal]:
         async with self._slots:
@@ -77,6 +123,7 @@ class HttpProbeDetector:
 
     async def _check_one(self, probe: ProbeConfig) -> list[Signal]:
         url = str(probe.url)
+        began = 0.0 if self.outside is None else self.outside.connection.clock()
         started = time.perf_counter()
         status: int | None = None
         error: str | None = None
@@ -100,6 +147,9 @@ class HttpProbeDetector:
             )
             if not ok:
                 error = f"HTTP {status}"
+            elif self.outside is not None and not self._proxied:
+                if peer := resp.extensions.get(PEER):
+                    self._peers[url] = peer
         except DeadlineExceeded as exc:
             ok = False
             error = str(exc)
@@ -128,6 +178,10 @@ class HttpProbeDetector:
 
         if ok:
             self._streak[probe.name] = 0
+            if self.outside is not None:
+                self.outside.forget(f"probe:{probe.name}")
+                self._failed_in.pop(probe.name, None)
+                self._cut_off.discard(url)
             # Always report ok; the engine ignores it unless something was failing.
             return [
                 Signal(
@@ -140,11 +194,31 @@ class HttpProbeDetector:
                 )
             ]
 
+        outside = self.outside
+        came_back = 0 if outside is None else outside.connection.recoveries
+        if outside is not None:
+            before = self._failed_in.get(probe.name, came_back)
+            self._failed_in[probe.name] = came_back
+            if before != came_back and await self._needs_the_internet(outside, url):
+                # The connection was away since: what failed then does not count now.
+                self._streak[probe.name] = 0
         streak = self._streak.get(probe.name, 0) + 1
         self._streak[probe.name] = streak
         if streak < self.failures_to_open:
             return []
         lowered = (error or "").lower()
+        marker = "dns" if any(h in lowered for h in _DNS_HINTS) else None
+        if outside is not None and outside.connection.memory.worked:
+            if await self._needs_the_internet(outside, url):
+                verdict = await outside.judge(f"probe:{probe.name}", began)
+                if verdict == "report" and outside.connection.recoveries != came_back:
+                    verdict = "old"  # it came back while we asked
+                if verdict == "old":
+                    self._streak[probe.name] = 0
+                if verdict in ("old", "hold"):
+                    return []
+                if verdict == "outage":
+                    marker = OUTAGE_MARKER
         return [
             Signal(
                 source="probe",
@@ -153,7 +227,7 @@ class HttpProbeDetector:
                 message=error or "probe failed",
                 severity=probe.severity,
                 ts=now,
-                cause_marker="dns" if any(h in lowered for h in _DNS_HINTS) else None,
+                cause_marker=marker,
                 details={"url": url, "status_code": status, "latency_ms": round(latency, 1)},
             )
         ]

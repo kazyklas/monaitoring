@@ -52,6 +52,10 @@ CHECKS_MARKER = "monaitoring:checks"
 # Units of systemd that can fail and are no services.
 OTHER_UNITS = (".mount", ".automount", ".swap", ".socket", ".timer", ".path")
 
+# The connection to outside. What fails because of it joins its incident by the marker.
+INTERNET_KEY = "network:internet"
+OUTAGE_MARKER = "network"
+
 
 class Signal(BaseModel):
     """One observation from a detector. `status=ok` clears a previously failing subject."""
@@ -245,6 +249,11 @@ def earlier_note(logged: datetime, now: datetime) -> str:
 
 def has_earlier_note(message: str) -> bool:
     return _EARLIER.search(message) is not None
+
+
+def is_outage(incident: Incident) -> bool:
+    """Whether an incident is about the connection to the internet: it began with it."""
+    return incident.fingerprint.startswith("network|internet|")
 
 
 def waits_for_summary(incident: Incident) -> bool:

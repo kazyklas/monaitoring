@@ -47,6 +47,7 @@ from .config import (
     ProbeConfig,
     ServerConfig,
 )
+from .connection import Connection, Memory, Outside
 from .containers import Engines, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
 from .detectors import Detector, run_periodic
@@ -61,6 +62,7 @@ from .detectors.http_probe import HttpProbeDetector
 from .detectors.jobs import JobsDetector
 from .detectors.journal import JournalDetector
 from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
+from .detectors.network import META_NAME as CONNECTION_META
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
@@ -111,6 +113,7 @@ from .metrics import Metrics
 from .models import (
     CHECKS_MARKER,
     FOREVER,
+    INTERNET_KEY,
     OTHER_UNITS,
     FanInfo,
     HostEvent,
@@ -122,6 +125,7 @@ from .models import (
     Signal,
     SignalStatus,
     UserState,
+    is_outage,
     utcnow,
 )
 from .nixos_repo import NixosRepo
@@ -303,6 +307,8 @@ class Monitor:
         # Quiet about files it cannot read: the check of the config says that at the start.
         self.redaction = RedactorCache.from_config(config, told_at_start=True)
         self.outbox.redact = self.redact
+        self.outbox.gate = self.still_down
+        self.outbox.offline = self.offline
         self.outbox.public_url = self.public_url
         # `told`: whom the start already warned that the database cannot be written.
         self.storage = StorageAlarm(
@@ -650,8 +656,43 @@ class Monitor:
         state = await self.gpu_reader.read(wait_s=0)
         return await gpu_processes(self.containers) if state.state == "ok" else []
 
+    def offline(self) -> bool:
+        """Whether nothing outside answers just now."""
+        return self.connection is not None and self.connection.state in ("doubt", "down")
+
+    async def still_down(self, incident_id: int) -> str:
+        """News of an internet outage that could not be sent during it. Once it is over it
+        must not wake anyone, and "no connection" is no longer true: the message about the
+        end says all of it."""
+        connection = self.connection
+        try:
+            incident = self.store.get_incident(incident_id)
+        except KeyError:
+            return "send"
+        if connection is None or not is_outage(incident):
+            return "send"
+        if INTERNET_KEY not in self.store.failing_keys(incident_id):
+            return "drop"
+        await connection.current(max_age_s=1)
+        return "send" if connection.answered is False else "wait"
+
+    def _connection(self) -> Outside | None:
+        """The one look outside, shared by the checks that need its answer."""
+        cfg = self.config.detectors.network
+        self.connection: Connection | None = None
+        self.connection_memory = Memory()
+        if not cfg.enabled:
+            return None
+        with _storage_may_fail("read what is known about the connection"):
+            self.connection_memory = Memory.load(self.store.meta(CONNECTION_META))
+        if not cfg.internet:
+            return None
+        self.connection = Connection(self.connection_memory, cfg.internet_addresses)
+        return Outside(self.connection)
+
     def _build_detectors(self) -> None:
         det = self.config.detectors
+        outside = self._connection()
         if det.probes.enabled and (self.config.probes or self.discovery.enabled):
             self.probe_detector = HttpProbeDetector(
                 self.all_probes(),
@@ -662,6 +703,7 @@ class Monitor:
                 timeout_s=det.probes.timeout_s,
                 observe=self.metrics.probe_result,
                 redact=self.redact,
+                outside=outside,
             )
             self.detectors.append(self.probe_detector)
         if det.tls.enabled and (self.config.probes or self.discovery.enabled):
@@ -674,7 +716,7 @@ class Monitor:
             )
             self.detectors.append(self.tls)
         if det.dns.enabled and det.dns.names:
-            self.detectors.append(DnsDetector(det.dns))
+            self.detectors.append(DnsDetector(det.dns, outside=outside))
         if det.resources.enabled:
             self.detectors.append(
                 ResourcesDetector(
@@ -770,7 +812,15 @@ class Monitor:
                 PressureDetector(det.pressure, self.store, containers=self.containers)
             )
         if det.network.enabled:
-            self.detectors.append(NetworkDetector(det.network))
+            self.detectors.append(
+                NetworkDetector(
+                    det.network,
+                    connection=self.connection,
+                    store=self.store,
+                    close=self._close_quietly,
+                    memory=self.connection_memory,
+                )
+            )
         if det.journal.enabled and self.journal.available:
             self.detectors.append(
                 JournalDetector(
@@ -1280,9 +1330,12 @@ class Monitor:
             self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
             return
         # No model is asked by itself about `info`; the button on the page still works.
+        # Nor about "no internet": the message says what is wrong, and a model that is
+        # outside cannot be reached.
         starts = (
             event.kind in (EventKind.OPENED, EventKind.REOPENED)
             and event.incident.severity is not Severity.INFO
+            and not is_outage(event.incident)
         )
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
@@ -1319,7 +1372,8 @@ class Monitor:
             except KeyError:
                 continue
             self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
-            if self.diagnoser.enabled and self.store.latest_diagnosis(incident_id) is None:
+            asks = self.diagnoser.enabled and not is_outage(incident)
+            if asks and self.store.latest_diagnosis(incident_id) is None:
                 self.start_investigation(incident_id)
 
     def _count_event(self, event: Event) -> None:

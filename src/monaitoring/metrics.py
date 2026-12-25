@@ -383,6 +383,14 @@ class StateCollector(Collector):
                 incidents.add_metric([state, sev], counts.get((state, sev), 0))
         yield incidents
 
+        connection = getattr(m, "connection", None)
+        if connection is not None and connection.state not in ("unknown", "unwatched"):
+            yield GaugeMetricFamily(
+                "monaitoring_network_internet_up",
+                "1 if something outside answers, 0 while nothing does.",
+                value=1 if connection.answered else 0,
+            )
+
         pending, failed = store.notification_counts()
         yield GaugeMetricFamily(
             "monaitoring_notifications_pending",

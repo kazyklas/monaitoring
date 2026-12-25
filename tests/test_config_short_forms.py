@@ -100,6 +100,7 @@ ITEMS: dict[str, Any] = {
     "disks": "/srv",
     "disks_ignore": "/mnt/scratch*",
     "vpn_interfaces": "wg0",
+    "internet_addresses": "192.0.2.1",
     "patterns": "disk, full",
     "sockets": "/run/a.sock",
     "ignore": "a*",

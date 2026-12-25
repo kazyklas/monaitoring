@@ -22,6 +22,7 @@ from collections.abc import Mapping
 import httpx
 
 INCOMPLETE = "incomplete"  # set in `Response.extensions` when a truncated body ran out of time
+PEER = "peer"  # set in `Response.extensions`: the address that answered, when it can be told
 
 
 class DeadlineExceeded(httpx.TimeoutException):
@@ -63,6 +64,7 @@ async def fetch(
         method, url, headers=sent, params=params, json=json, timeout=deadline_s
     )
     answered: httpx.Response | None = None  # the final reply, once its headers are here
+    peer: str | None = None  # who sent it
     body = bytearray()
     cookies = httpx.Cookies()  # of this call only
     try:
@@ -77,9 +79,10 @@ async def fetch(
                         cookies.set_cookie_header(request)  # leaves a caller's own alone
                         continue
                     answered = response
+                    peer = _peer(response)  # now: the connection is still open
                     if max_bytes:
                         await _read(response, body, max_bytes, truncate)
-                    return _finished(response, body)
+                    return _finished(response, body, peer=peer)
                 finally:
                     await response.aclose()
             raise httpx.TooManyRedirects("exceeded maximum allowed redirects", request=request)
@@ -87,7 +90,7 @@ async def fetch(
         if not deadline.expired():
             raise
         if truncate and max_bytes and answered is not None:
-            return _finished(answered, body, incomplete=True)
+            return _finished(answered, body, incomplete=True, peer=peer)
         raise DeadlineExceeded(
             f"no complete answer within {deadline_s:g} s", request=request
         ) from None
@@ -128,8 +131,23 @@ async def _read(response: httpx.Response, body: bytearray, max_bytes: int, trunc
             return  # anything after the end would only pile up in `unused_data`
 
 
+def _peer(response: httpx.Response) -> str | None:
+    stream = response.extensions.get("network_stream")
+    if stream is None:
+        return None
+    try:
+        address = stream.get_extra_info("server_addr")
+    except OSError:
+        return None
+    return str(address[0]) if address else None
+
+
 def _finished(
-    response: httpx.Response, body: bytearray, *, incomplete: bool = False
+    response: httpx.Response,
+    body: bytearray,
+    *,
+    incomplete: bool = False,
+    peer: str | None = None,
 ) -> httpx.Response:
     """A plain, already-read response, so `.json()`, `.text` and `raise_for_status()` work."""
     headers = [
@@ -143,5 +161,5 @@ def _finished(
         headers=headers,
         content=bytes(body),
         request=response.request,
-        extensions={INCOMPLETE: True} if incomplete else {},
+        extensions=({INCOMPLETE: True} if incomplete else {}) | ({PEER: peer} if peer else {}),
     )

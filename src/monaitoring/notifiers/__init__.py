@@ -13,7 +13,7 @@ import asyncio
 import importlib
 import logging
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..config import NotifierConfig, NotifyRules
-from ..engine import Event, EventKind
+from ..engine import Event, EventKind, outage_line
 from ..models import CHECKS_MARKER, Incident, Severity, UserState, one_line, utcnow
 from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
@@ -181,6 +181,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
             )
             return summary, body, "default"
         case EventKind.RECOVERED:
+            if event.outage:
+                return "Internet is back", event.outage, "low"
             since = inc.recovered_at - inc.down_since if inc.recovered_at else None
             mins = max(1, round(since.total_seconds() / 60)) if since else 1
             return f"Recovered: {title}", f"Recovered after {mins} min", "low"
@@ -576,6 +578,11 @@ class Outbox:
         # in the form that was accepted), and the incidents it listed.
         self._listed: dict[str, tuple[OutboxRow, list[int]]] = {}
         self._closing = False  # monaitoring is stopping: begin no message
+        # Set by the monitor. Whether the news that something is down is still worth
+        # sending: "send", "wait" (not sure yet) or "drop" (it is over).
+        self.gate: Callable[[int], Awaitable[str]] | None = None
+        # Set by the monitor: nothing outside answers just now, and that is told already.
+        self.offline: Callable[[], bool] = lambda: False
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -871,6 +878,8 @@ class Outbox:
         works some minutes before the other one is tried again."""
         if state.since is None or not state.failing(now):
             return
+        if self.offline():
+            return  # the internet is gone: the next failed try decides again
         others = [
             name
             for name, notifier in self.notifiers.items()
@@ -982,6 +991,15 @@ class Outbox:
                         if current is None:
                             continue
                         row = current
+                    about = row.incident_id if row.kind in TRIGGER_KINDS else None
+                    if about is not None and self.gate is not None:
+                        verdict = await self.gate(about)
+                        if verdict == "drop":
+                            self.store.drop_notification(row.id)
+                            continue
+                        if verdict == "wait":
+                            blocked = True
+                            continue
                     started = clock()
                     # A message that was itself refused twice goes short the third time: a
                     # firewall in front of the service may refuse words in it. Then full
@@ -1200,7 +1218,12 @@ class Outbox:
             incident = self.store.get_incident(incident_id, now)
             if incident.user_state is not UserState.RECOVERED or incident.muted:
                 continue
-            event = Event(EventKind.RECOVERED, incident, notify=True)
+            event = Event(
+                EventKind.RECOVERED,
+                incident,
+                notify=True,
+                outage=outage_line(self.store, incident, now),
+            )
             title, body, priority = render(event, self.redact)
             out.append(
                 {
