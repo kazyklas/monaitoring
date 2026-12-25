@@ -164,10 +164,11 @@ self: {
     machine.succeed("mdadm /dev/md0 --add /dev/loop1")
     incident("RAID md0", over)
 
-    # RAID5: one drive, then one too many. The kernel fails it, but answers "busy".
+    # RAID5: one drive, then one too many. mdadm refuses that, so the kernel is asked; it
+    # fails the drive and answers "busy".
     machine.succeed("mdadm /dev/md1 --fail /dev/loop4")
     incident("RAID md1", active, "runs with 2 of 3 drives: /mnt-five has no protection now")
-    machine.execute("mdadm /dev/md1 --fail /dev/loop5")
+    machine.execute("echo faulty > /sys/block/md1/md/dev-loop5/state")
     incident("RAID md1", active, "does not work (only 1 drive of 3 left): /mnt-five")
 
     machine.succeed("zpool offline tank loop9")
