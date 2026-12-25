@@ -7,6 +7,11 @@ what lets an incident clear after a restart of monaitoring itself.
 A check that raises or takes too long counts as failed (see selfwatch.py): a detector that
 cannot look because its source is missing returns nothing instead.
 
+A detector with `together = True` has all signals of a check taken before any message is
+written, for signals that belong to one incident.
+
+A detector may have a `pause(seconds)` method, which replaces the sleep between two checks.
+
 A detector may have a `handed_over()` method. It is called after the engine has taken all
 signals of a check, so a detector can then save how far it got.
 
@@ -58,7 +63,11 @@ class Detector(Protocol):
 
 
 async def run_periodic(
-    detector: Detector, emit: Emit, observe: Observe | None = None, limit_s: float | None = None
+    detector: Detector,
+    emit: Emit,
+    observe: Observe | None = None,
+    limit_s: float | None = None,
+    emit_together: Callable[[list[Signal]], Awaitable[None]] | None = None,
 ) -> None:
     """Run a detector forever. A crashing check is logged and retried, never fatal.
 
@@ -98,8 +107,11 @@ async def run_periodic(
         if observe is not None:
             observe(detector.name, time.monotonic() - started, error is None, error)
         try:
-            for signal in signals:
-                await emit(signal)
+            if emit_together is not None and getattr(detector, "together", False):
+                await emit_together(signals)
+            else:
+                for signal in signals:
+                    await emit(signal)
             handed_over = getattr(detector, "handed_over", None)
             if error is None and handed_over is not None:
                 handed_over()
@@ -107,4 +119,5 @@ async def run_periodic(
             raise
         except Exception:
             log.exception("detector %s: a result could not be handled", detector.name)
-        await asyncio.sleep(max(1.0, detector.interval_s - (time.monotonic() - started)))
+        pause = getattr(detector, "pause", asyncio.sleep)
+        await pause(max(1.0, detector.interval_s - (time.monotonic() - started)))

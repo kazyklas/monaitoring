@@ -17,7 +17,7 @@ from ..clients import MAX_PROBES_AT_ONCE
 from ..config import ProbeConfig
 from ..connection import Outside, is_public
 from ..fetch import PEER, DeadlineExceeded, fetch
-from ..models import OUTAGE_MARKER, Signal, SignalStatus, utcnow
+from ..models import OUTAGE_MARKER, Severity, Signal, SignalStatus, utcnow
 from ..store import Store
 from ..trust import refusal
 from . import NOT_IN_CONFIG
@@ -32,6 +32,17 @@ _DNS_HINTS: Final = (
     "nodename nor servname",
     "no address associated",
 )
+
+
+def _asked(exc: Exception, url: str) -> tuple[str, int]:
+    """(host, port) of the request that failed: after a redirect it is not that of `url`."""
+    parts = urlsplit(url)
+    if isinstance(exc, httpx.RequestError):
+        try:
+            parts = urlsplit(str(exc.request.url))
+        except RuntimeError:  # no request was attached
+            pass
+    return parts.hostname or "", parts.port or 443
 
 
 class HttpProbeDetector:
@@ -51,7 +62,10 @@ class HttpProbeDetector:
         redact: Callable[[str], str] = str,
         outside: Outside | None = None,
         names: Callable[[str], Awaitable[str | None]] | None = None,
+        certificate: Callable[[str, int], Awaitable[tuple[str, bool] | None]] | None = None,
     ) -> None:
+        # (host, port) -> (cause marker, expired), as the certificate check sees it
+        self.certificate = certificate
         self.redact = redact
         self.probes = probes
         self.client = client
@@ -133,6 +147,7 @@ class HttpProbeDetector:
         started = time.perf_counter()
         status: int | None = None
         error: str | None = None
+        refused: tuple[str, int] | None = None  # whose certificate made it fail
         try:
             # The status decides, so the body is not read: a stream that never ends is up.
             resp = await fetch(
@@ -162,9 +177,11 @@ class HttpProbeDetector:
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             ok = False
             detail = str(exc)
-            error = refusal(exc) or (
-                f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-            )
+            error = refusal(exc)
+            if error is not None:
+                refused = _asked(exc, url)
+            else:
+                error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
         except Exception as exc:
             # A bug or an odd reply: fail this probe only, and do not let it look like an
             # answer of the site. Logged once until the check works again, not every round.
@@ -225,13 +242,21 @@ class HttpProbeDetector:
                     return []
                 if verdict == "outage":
                     marker = OUTAGE_MARKER
+        severity = probe.severity
+        if marker is None and refused is not None and self.certificate is not None:
+            # Twelve websites behind one expired certificate are one problem.
+            if found := await self.certificate(*refused):
+                marker, expired = found
+                # What the owner set below `major` is not important, and stays so.
+                if expired and severity.rank >= Severity.MAJOR.rank:
+                    severity = Severity.CRITICAL  # as the certificate check says
         return [
             Signal(
                 source="probe",
                 subject=probe.name,
                 status=SignalStatus.FAILING,
                 message=error or "probe failed",
-                severity=probe.severity,
+                severity=severity,
                 ts=now,
                 cause_marker=marker,
                 details={"url": url, "status_code": status, "latency_ms": round(latency, 1)},

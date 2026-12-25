@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import re
 import socket
 import sqlite3
@@ -186,6 +187,7 @@ ADDRESSES_S = 60  # this machine's addresses are read again after this long
 LISTENERS_EVERY_S = 300  # which service listens on which port
 EVIDENCE_AT_ONCE = 4  # so many incidents have their evidence collected at the same time
 SELFCHECK_INTERVAL_S = 15
+CERTIFICATE_LOOK_S = 60  # between two looks that a failing website asks for
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
 # For a message that is on its way at the stop. Part of STOP_WAIT_S, not on top of it: the
 # whole stop must stay below the 10 s after which `docker stop` kills.
@@ -434,6 +436,8 @@ class Monitor:
         self.upkeep: UpkeepDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
+        self._certificate_look = asyncio.Lock()
+        self._certificate_looked = -math.inf  # monotonic: the last look for a website check
         self._build_detectors()
         unit_props = units if hasattr(units, "unit_properties") else None
         self.nixos: NixosRepo | None = (
@@ -760,6 +764,7 @@ class Monitor:
                 observe=self.metrics.probe_result,
                 redact=self.redact,
                 outside=outside,
+                certificate=self._certificate,
             )
             self.detectors.append(self.probe_detector)
         if det.tls.enabled and (self.config.probes or self.discovery.enabled):
@@ -769,6 +774,7 @@ class Monitor:
                     [str(p.url) for p in self.all_probes()]
                     + [f"https://{h}/" for h in self.discovery.hosts]
                 ),
+                severities=self._website_severities,
             )
             self.detectors.append(self.tls)
         if det.dns.enabled and det.dns.names:
@@ -1256,8 +1262,45 @@ class Monitor:
     def redact(self, text: str) -> str:
         return self.redaction()(text)
 
+    def _website_severities(self) -> list[tuple[str, Severity]]:
+        """(url, severity) of every website. A route of a proxy without a check of its own
+        has the severity of the discovery settings."""
+        found = [(str(p.url), p.severity) for p in self.all_probes()]
+        checked = https_targets(url for url, _ in found)
+        for host in self.discovery.hosts:
+            url = f"https://{host}/"
+            if not https_targets([url]) <= checked:
+                found.append((url, self.discovery.host_severity.get(host, Severity.MAJOR)))
+        return found
+
+    async def _certificate(self, host: str, port: int) -> tuple[str, bool] | None:
+        """For a website check that failed on the certificate of `host`: (cause marker,
+        expired). When the certificate check has not reported that yet, it looks now and
+        is heard first, so that the first message names every site."""
+        tls = self.tls
+        if tls is None or (found := await tls.certificate(host, port)) is None:
+            return None
+        target = f"{host}:{port}"
+        async with self._certificate_look:  # twelve websites fail in the same second
+            if (
+                tls.reported.get(target) != found
+                and (host, port) in tls.targets(host)
+                and time.monotonic() - self._certificate_looked >= CERTIFICATE_LOOK_S
+            ):
+                self._certificate_looked = time.monotonic()
+                try:
+                    await self.emit_together(await tls.check())
+                except Exception:  # the website's own result must not be lost with it
+                    log.exception("the certificate check for %s failed", target)
+        return found
+
     async def emit(self, signal: Signal) -> None:
         await self._emit([signal])
+
+    async def emit_together(self, signals: list[Signal]) -> None:
+        """Signals that are about one another: each message is written from the incident
+        with all of them in it."""
+        await self._emit(signals, before_dispatch=lambda: None)
 
     async def _emit(
         self, signals: list[Signal], before_dispatch: Callable[[], None] | None = None
@@ -1293,7 +1336,13 @@ class Monitor:
         details = redact.data(signal.details)
         if signal.status is SignalStatus.FAILING and signal.key in self._configured:
             details = details | {CONFIGURED: True}
-        signal = signal.model_copy(update={"message": redact(signal.message), "details": details})
+        signal = signal.model_copy(
+            update={
+                "message": redact(signal.message),
+                "title": redact(signal.title),
+                "details": details,
+            }
+        )
         events = self.engine.process(signal)
         self.metrics.signals.labels(signal.source, signal.status.value).inc()
         if signal.status is SignalStatus.FAILING or events:
@@ -1403,7 +1452,14 @@ class Monitor:
             limit = check_limit(d.interval_s, slow)
             loop(
                 d.name,
-                functools.partial(run_periodic, d, self.emit, self.metrics.detector_run, limit),
+                functools.partial(
+                    run_periodic,
+                    d,
+                    self.emit,
+                    self.metrics.detector_run,
+                    limit,
+                    emit_together=self.emit_together,
+                ),
             )
         for channel in ("", *self.outbox.notifiers):
             self.selfwatch.watch("outbox", part=channel)
