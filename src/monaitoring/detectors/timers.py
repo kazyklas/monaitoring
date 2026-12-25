@@ -23,6 +23,7 @@ from typing import Any, Protocol
 from ..config import SystemdDetector as SystemdSettings
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..store import Store
+from . import IN_IGNORE_UNITS
 from .systemd import SystemdError, SystemdUnavailable, UnitInfo, is_ignored
 from .unitwords import command_name
 
@@ -144,6 +145,7 @@ def _counts_from_a_run_that_never_was(props: Mapping[str, object]) -> bool:
 
 class TimersDetector:
     name = "systemd-timers"
+    sources = (f"{SOURCE}:",)
     interval_s: float = INTERVAL_S
 
     def __init__(
@@ -165,6 +167,10 @@ class TimersDetector:
         # timer -> (when it was started, the longest time between two runs since then)
         self._distances: dict[str, tuple[int, float]] = {}
         self.broken: set[str] = set()  # reported by the last check
+
+    def not_watched(self, key: str) -> str | None:
+        ignored = is_ignored(key.partition(":")[2], self.cfg.ignore_units)
+        return IN_IGNORE_UNITS if ignored else None
 
     async def check(self) -> list[Signal]:
         now = self._clock()

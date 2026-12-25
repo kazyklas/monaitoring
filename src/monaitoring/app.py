@@ -50,7 +50,15 @@ from .config import (
 from .connection import Connection, Memory, Outside
 from .containers import Engines, check_container_api, own_addresses
 from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
-from .detectors import Detector, run_periodic
+from .detectors import (
+    APP_GONE,
+    CHECK_OFF,
+    HOST_IGNORED,
+    NOT_IN_CONFIG,
+    ROUTE_GONE,
+    Detector,
+    run_periodic,
+)
 from .detectors.containers import ContainerDetector
 from .detectors.crashes import SOURCE as CRASHES_SOURCE
 from .detectors.crashes import TTL_S as CRASHES_TTL_S
@@ -80,7 +88,7 @@ from .detectors.systemd import (
 )
 from .detectors.timers import SOURCE as TIMER_SOURCE
 from .detectors.timers import TimersDetector
-from .detectors.tls import TlsDetector
+from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
 from .diagnosis import Diagnoser
 from .discovery import AddressSource, Discovery, dashboard_address
@@ -185,6 +193,34 @@ OUTBOX_TASK = "outbox"
 # like "journal" or "systemd", whose incidents expire (engine.ttl).
 CHECK_SUBJECT = "check "
 CHECKS_TITLE = "monaitoring cannot run several of its checks"
+# Every check there is, also those that do not run: what they report closes when nothing
+# looks after it any more (`Monitor.close_unwatched`). The test of it fails for one not here.
+DETECTOR_CLASSES: tuple[type, ...] = (
+    HttpProbeDetector,
+    TlsDetector,
+    DnsDetector,
+    ResourcesDetector,
+    GpuDetector,
+    StorageDetector,
+    DrivesDetector,
+    SensorsDetector,
+    CrashesDetector,
+    PressureDetector,
+    NetworkDetector,
+    JournalDetector,
+    JournalWatchDetector,
+    ContainerDetector,
+    SystemdWatchDetector,
+    UnitRecoveryDetector,
+    UnitScanDetector,
+    TimersDetector,
+    JobsDetector,
+)
+CONFIGURED = "configured"  # in the details of a report
+ROUTE_KEPT_S = 24 * 3600  # a website that a proxy no longer lists is kept this long
+# And the route must have been missing this long while monaitoring ran: right after a sleep
+# or a boot the last report is old although the containers are only not there yet.
+ROUTE_MISSING_S = 600
 
 
 def _same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -468,6 +504,14 @@ class Monitor:
         self.claude_problem = ""  # what a claude-code provider was missing at the start
         # The last heartbeat: (why it did not go out, what to do), both empty when it did.
         self.heartbeat_last: tuple[str, str] | None = None
+        # key -> since when (monotonic) its failing website has no route
+        self._route_missing: dict[str, float] = {}
+        # Websites and certificates from the config. Their reports say so (`CONFIGURED`): one
+        # that you remove closes at the next start, one that a proxy listed waits for its route.
+        self._configured = {f"probe:{p.name}" for p in config.probes} | {
+            f"tls:{host}:{port}" for host, port in https_targets(str(p.url) for p in config.probes)
+        }
+        self._clock = time.monotonic
         self._running: set[int] = set()  # incidents with an investigation in progress
         # A hundred problems at once must not start a hundred readers of the system log.
         self._collecting = asyncio.Semaphore(EVIDENCE_AT_ONCE)
@@ -618,6 +662,7 @@ class Monitor:
             await asyncio.sleep(self.config.discovery.interval_s)
             try:
                 await self.refresh_discovery()
+                self.close_unwatched()
                 self.metrics.loop_done("discovery")
             except Exception:
                 log.exception("discovery failed")
@@ -782,8 +827,6 @@ class Monitor:
                 close=self._close_quietly,
             )
             self.detectors.append(self.drives)
-        else:  # nothing looks at the drives any more: their incidents end without a word
-            self.engine.ttl["drive:"] = FALLBACK_SYSTEMD_TTL_S
         if det.sensors.enabled:
             self.sensors = SensorsDetector(
                 det.sensors,
@@ -794,11 +837,8 @@ class Monitor:
             )
             self.detectors.append(self.sensors)
             self.vitals_reader.temperatures = self.sensor_views
-        else:  # the same for temperatures
-            self.engine.ttl["heat:"] = FALLBACK_SYSTEMD_TTL_S
-        # Also when switched off: what is open still closes.
-        self.engine.ttl[f"{CRASHES_SOURCE}:"] = CRASHES_TTL_S
         if det.crashes.enabled:
+            self.engine.ttl[f"{CRASHES_SOURCE}:"] = CRASHES_TTL_S
             self.detectors.append(
                 CrashesDetector(
                     det.crashes,
@@ -881,13 +921,12 @@ class Monitor:
                     self._close_quietly,
                 )
                 self.detectors.append(self.timers)
-        elif det.systemd.enabled:  # only without background tasks (tests)
-            # Without D-Bus we cannot see a unit come back, so let reports expire.
-            log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
+        else:
+            # Nothing sees a unit come back, and the `OnFailure=` hook still reports: let
+            # the reports expire. Without D-Bus this happens only without tasks (tests).
+            if det.systemd.enabled:
+                log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
-
-        if self.timers is None:  # nothing looks at the timers: their incidents end quietly
-            self.engine.ttl[f"{TIMER_SOURCE}:"] = FALLBACK_SYSTEMD_TTL_S
 
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
@@ -985,16 +1024,91 @@ class Monitor:
         message (an on-call page is resolved)."""
         names = {row.name for row in self.store.jobs()}
         for incident_id, key, subject in self.store.active_failing_keys(f"{JOB_SOURCE}:"):
-            if subject in names:
-                continue
-            events = self.engine.close_without_recovery(
-                incident_id, key, subject, "this job is not watched any more", utcnow()
+            if subject not in names:
+                note = "this job is not watched any more"
+                self._close_gone(incident_id, key, subject, note)
+
+    def _close_gone(self, incident_id: int, key: str, subject: str, note: str) -> None:
+        """`_close_quietly` for something that is gone for good: an alert that still waits
+        for its diagnosis would say "down" about it, so it is not sent."""
+        events = self.engine.close_without_recovery(incident_id, key, subject, note, utcnow())
+        if self.store.get_incident(incident_id).state is IncidentState.RESOLVED:
+            self.outbox.drop_held(incident_id)
+        for event in events:
+            self.dispatch(event)
+        self.bus.publish("incident", {"id": incident_id})
+
+    # -- what is not watched any more ----------------------------------------------------
+
+    def close_unwatched(self) -> None:
+        """Close the open problems of what nothing looks after any more: it left the config,
+        its check is switched off, or its proxy route is gone. Without "Recovered". Called at
+        the start and after each look at the proxies: nothing else changes while we run."""
+        if self.missing_config is not None:
+            return  # a folder that is not mounted must not wipe the open problems
+        with _storage_may_fail("close the problems of what is not watched any more"):
+            for incident_id, key, subject, why in self._unwatched():
+                log.info("#%d: %s is %s", incident_id, key, why)
+                self._close_gone(incident_id, key, subject, why)
+
+    def _unwatched(self) -> list[tuple[int, str, str, str]]:
+        """(incident, key, subject, why) of every open problem that nobody looks after."""
+        det = self.config.detectors
+        known = {s for cls in DETECTOR_CLASSES for s in getattr(cls, "sources", ())}
+        # Checks that are on but have nothing to look at do not run.
+        empty = {"probe:": det.probes.enabled, "tls:": det.tls.enabled, "dns:": det.dns.enabled}
+        apps = {a.name for a in self.config.apps}
+        kept_long = {
+            (incident_id, key)
+            for incident_id, key, _ in self.store.stale_failing(
+                ["probe:", "tls:"], utcnow() - timedelta(seconds=ROUTE_KEPT_S)
             )
-            if self.store.get_incident(incident_id).state is IncidentState.RESOLVED:
-                self.outbox.drop_held(incident_id)  # it would still say "down"
-            for event in events:
-                self.dispatch(event)
-            self.bus.publish("incident", {"id": incident_id})
+        }
+        proxies_ok = self.discovery.looked and not self.discovery.errors
+        missing: dict[str, float] = {}
+        found: list[tuple[int, str, str, str]] = []
+        for incident_id, key, subject in self.store.active_failing_keys(""):
+            if key.startswith("app:"):
+                if key.split(":", 2)[1] not in apps:
+                    found.append((incident_id, key, subject, APP_GONE))
+                continue
+            source = next((s for s in known if key.startswith(s)), None)
+            if source is None:
+                continue  # "job:" and "monaitoring:" have rules of their own
+            running = [d for d in self.detectors if source in getattr(d, "sources", ())]
+            if running:
+                reasons = [
+                    ask(key) if (ask := getattr(d, "not_watched", None)) else None for d in running
+                ]
+                why = reasons[0] if all(reasons) else None
+            elif source == "systemd:":
+                why = None  # the `OnFailure=` hook still reports: these expire
+            else:
+                why = NOT_IN_CONFIG if empty.get(source) else CHECK_OFF
+            if why == NOT_IN_CONFIG and source in ("probe:", "tls:") and self.discovery.enabled:
+                report = self.store.last_details(incident_id, source[:-1], subject)
+                if not proxies_ok:
+                    why = None
+                elif self._ignored_host(source, subject, str(report.get("url") or "")):
+                    why = HOST_IGNORED
+                elif not report.get(CONFIGURED):
+                    now = self._clock()
+                    since = missing[key] = self._route_missing.get(key, now)
+                    gone = (incident_id, key) in kept_long and now - since >= ROUTE_MISSING_S
+                    why = ROUTE_GONE if gone else None
+            if why:
+                found.append((incident_id, key, subject, why))
+        self._route_missing = missing
+        return found
+
+    def _ignored_host(self, source: str, subject: str, url: str) -> bool:
+        """Whether this website or certificate is one that `ignore` of a proxy leaves out."""
+        if source == "tls:":
+            return self.discovery.ignores_host(subject.rpartition(":")[0])
+        if "." in subject and self.discovery.ignores_host(subject):
+            return True
+        # A short name ("jellyfin") does not say the host: the address it was checked at does.
+        return bool(url) and self.discovery.ignores(subject, url)
 
     def jobs_still_broken(self, incident_id: int) -> list[str]:
         """Jobs of an incident that the next look would report again."""
@@ -1151,9 +1265,10 @@ class Monitor:
         # Cleaned here, once, before anything is stored, shown or sent. `source` and
         # `subject` stay as they are: they are the identity of the problem.
         redact = self.redaction()
-        signal = signal.model_copy(
-            update={"message": redact(signal.message), "details": redact.data(signal.details)}
-        )
+        details = redact.data(signal.details)
+        if signal.status is SignalStatus.FAILING and signal.key in self._configured:
+            details = details | {CONFIGURED: True}
+        signal = signal.model_copy(update={"message": redact(signal.message), "details": details})
         events = self.engine.process(signal)
         self.metrics.signals.labels(signal.source, signal.status.value).inc()
         if signal.status is SignalStatus.FAILING or events:
@@ -1978,6 +2093,10 @@ def create_app(
                 await asyncio.wait_for(monitor.refresh_discovery(), 15)
             except Exception as exc:
                 log.warning("discovery at start failed: %s", type(exc).__name__)
+            try:  # before the checks, which would not look at them
+                monitor.close_unwatched()
+            except Exception:  # also a bug here must not keep monaitoring from starting
+                log.exception("could not close the problems of what is not watched any more")
             tasks = monitor.background()
             tasks.append(asyncio.create_task(monitor.auth.repair()))
             tasks.append(asyncio.create_task(scrub_history(db, monitor.redaction)))

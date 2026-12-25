@@ -450,6 +450,9 @@ class Discovery:
         self.hosts: list[str] = []  # public host names, for the TLS expiry check
         self.links: dict[str, list[ServiceLink]] = {}  # upstream host:port -> public URLs
         self.errors: dict[str, str] = {}
+        self.looked = False  # the proxies were read, or tried, at least once
+        # (probe name, upstream host:port) of the routes that `ignore` left out
+        self._ignored: set[tuple[str, str]] = set()
         # Of each proxy that could be read, as it was the last time: Caddy's config, and the
         # routes of Traefik that can give the address of the dashboard.
         self._caddy: Any = None
@@ -503,6 +506,16 @@ class Discovery:
         resp.raise_for_status()
         return resp.json()
 
+    def ignores_host(self, host: str) -> bool:
+        """Whether `ignore` of a proxy that is read matches this host name."""
+        return any(
+            proxy.enabled and _ignored(host, proxy) for proxy in (self.cfg.caddy, self.cfg.traefik)
+        )
+
+    def ignores(self, name: str, url: str) -> bool:
+        """Whether the probe `name` of `url` is one that `ignore` leaves out."""
+        return (name, _netloc(url)) in self._ignored
+
     def links_for(self, probe_url: str) -> list[ServiceLink]:
         """Public URLs of the routes whose upstream this probe checks."""
         return list(self.links.get(_netloc(probe_url), []))
@@ -525,7 +538,14 @@ class Discovery:
         found: list[ProbeConfig] = []
         hosts: list[str] = []
         links: dict[str, list[ServiceLink]] = {}
+        ignored: set[tuple[str, str]] = set()
         ok = True
+
+        def add_ignored(pairs: list[Route], cfg: ProxyDiscovery) -> None:
+            for route in pairs:
+                if _ignored(route.host, cfg):
+                    netloc = _netloc(route.upstream)
+                    ignored.update({(route.host, netloc), (_name(route.host), netloc)})
 
         def add_links(more: dict[str, list[ServiceLink]]) -> None:
             for key, urls in more.items():
@@ -543,6 +563,7 @@ class Discovery:
                 found += to_probes(pairs, self.cfg.caddy, taken)
                 hosts += _public_hosts(pairs, self.cfg.caddy)
                 add_links(route_links(pairs, self.cfg.caddy, "caddy"))
+                add_ignored(pairs, self.cfg.caddy)
                 self.errors.pop("caddy", None)
             except (httpx.HTTPError, ValueError) as exc:
                 ok = False
@@ -561,6 +582,7 @@ class Discovery:
                 found += to_probes(pairs, self.cfg.traefik, taken | {p.name for p in found})
                 hosts += _public_hosts(pairs, self.cfg.traefik)
                 add_links(route_links(pairs, self.cfg.traefik, "traefik"))
+                add_ignored(pairs, self.cfg.traefik)
                 self.errors.pop("traefik", None)
             except (httpx.HTTPError, ValueError) as exc:
                 ok = False
@@ -571,6 +593,8 @@ class Discovery:
             self.probes = found
             self.hosts = sorted(set(hosts))
             self.links = links
+            self._ignored = ignored
+        self.looked = True
         return self.probes
 
 

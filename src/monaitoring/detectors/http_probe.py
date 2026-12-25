@@ -20,6 +20,7 @@ from ..fetch import PEER, DeadlineExceeded, fetch
 from ..models import OUTAGE_MARKER, Signal, SignalStatus, utcnow
 from ..store import Store
 from ..trust import refusal
+from . import NOT_IN_CONFIG
 from .dns import SystemResolver
 from .network import held_interval, with_internet
 
@@ -35,6 +36,7 @@ _DNS_HINTS: Final = (
 
 class HttpProbeDetector:
     name = "http-probe"
+    sources = ("probe:",)
 
     def __init__(
         self,
@@ -72,6 +74,10 @@ class HttpProbeDetector:
         self._crashed: set[str] = set()  # probes whose crash is already in the log
         self.observe = observe  # (probe name, seconds, ok), for the metrics
         self.last_ok: dict[str, bool] = {}  # result of each probe's latest check
+
+    def not_watched(self, key: str) -> str | None:
+        name = key.removeprefix("probe:")
+        return None if any(p.name == name for p in self.probes) else NOT_IN_CONFIG
 
     async def check(self) -> list[Signal]:
         # Concurrent, so a few hung probes cannot push detection past the 2 minute goal.

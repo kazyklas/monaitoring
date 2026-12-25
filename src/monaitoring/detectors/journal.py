@@ -176,6 +176,7 @@ def _push_newest(heap: list[datetime], value: datetime, size: int) -> None:
 
 class JournalDetector:
     name = "journal"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,

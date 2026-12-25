@@ -22,6 +22,7 @@ import dns.resolver
 from ..config import DnsDetector as DnsSettings
 from ..connection import Outside, is_public
 from ..models import OUTAGE_MARKER, Severity, Signal, SignalStatus, utcnow
+from . import NOT_IN_CONFIG
 from .network import held_interval, with_internet
 
 Resolve = Callable[[str], Awaitable[str | None]]
@@ -115,6 +116,7 @@ async def _ask(server: str, port: int, name: str) -> str | None:
 
 class DnsDetector:
     name = "dns"
+    sources = ("dns:",)
 
     def __init__(
         self,
@@ -137,6 +139,9 @@ class DnsDetector:
         self.public = public or make_resolver(cfg.public_resolvers)
         self._streak: dict[str, int] = {}
         self.checked = False  # a check has run to its end
+
+    def not_watched(self, key: str) -> str | None:
+        return None if key.removeprefix("dns:") in self.cfg.names else NOT_IN_CONFIG
 
     async def check(self) -> list[Signal]:
         results = await asyncio.gather(*(self._check_name(n) for n in self.cfg.names))

@@ -1116,6 +1116,16 @@ class Store:
             for r in rows
         ]
 
+    def last_details(self, incident_id: int, source: str, subject: str) -> dict[str, Any]:
+        """The details of the newest signal about one thing in an incident."""
+        rows = self._all(
+            "SELECT details FROM signals WHERE incident_id=? AND source=? AND subject=?"
+            " ORDER BY id DESC LIMIT 1",
+            (incident_id, source, subject),
+        )
+        found = json.loads(rows[0]["details"]) if rows else {}
+        return found if isinstance(found, dict) else {}
+
     # -- mutes ---------------------------------------------------------------------------
 
     def set_mute(self, key: str, until: datetime, by: str | None = None) -> None:

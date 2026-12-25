@@ -191,6 +191,7 @@ def events(drive: Drive, record: Record, wear_limit: int) -> list[Finding]:
 
 class DrivesDetector:
     name = "drives"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,

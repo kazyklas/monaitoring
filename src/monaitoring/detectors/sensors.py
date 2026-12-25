@@ -91,6 +91,7 @@ class Check:
 
 class SensorsDetector:
     name = "sensors"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,

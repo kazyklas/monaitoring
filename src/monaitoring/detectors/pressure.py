@@ -46,6 +46,7 @@ class _Subject:
 
 class PressureDetector:
     name = "pressure"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,

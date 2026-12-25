@@ -10,6 +10,7 @@ from ..models import Signal, utcnow
 
 class JobsDetector:
     name = "jobs"
+    sources: tuple[str, ...] = ()  # "job:" is closed by the check itself
     interval_s = INTERVAL_S
 
     def __init__(self, jobs: Jobs, forget_gone: Callable[[], None]) -> None:

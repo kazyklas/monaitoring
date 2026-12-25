@@ -35,6 +35,7 @@ from ..host import START_WITH_ROOT, in_image, without_root
 from ..models import OTHER_UNITS, Severity, Signal, SignalStatus, utcnow
 from ..mounts import MISSING_MARKER, NOT_BELOW, mount_unit
 from ..store import Store, is_storage_error
+from . import IN_IGNORE_UNITS
 from .unitwords import Words, clean_what, describe_all
 
 log = logging.getLogger(__name__)
@@ -123,6 +124,10 @@ def is_ignored(unit: str, patterns: list[str]) -> bool:
     if unit in _NOT_REPAIRABLE or (unit.endswith(".mount") and unit.startswith(_SYSTEM_MOUNTS)):
         return True
     return any(fnmatch.fnmatchcase(unit, p) for p in (*BUILTIN_IGNORED, *patterns))
+
+
+def _why_ignored(key: str, patterns: list[str]) -> str | None:
+    return IN_IGNORE_UNITS if is_ignored(key.partition(":")[2], patterns) else None
 
 
 def unit_signal(
@@ -491,11 +496,16 @@ class UnitRecoveryDetector:
     """Clears incidents for units that the OnFailure hook reported and that are healthy again."""
 
     name = "systemd-recovery"
+    sources = ("systemd:",)
 
     def __init__(self, source: UnitSource, store: Store, cfg: SystemdSettings) -> None:
         self.source = source
         self.store = store
+        self.cfg = cfg
         self.interval_s = cfg.interval_s
+
+    def not_watched(self, key: str) -> str | None:
+        return _why_ignored(key, self.cfg.ignore_units)
 
     async def check(self) -> list[Signal]:
         signals: list[Signal] = []
@@ -529,6 +539,7 @@ class UnitScanDetector:
 
     name = "systemd-scan"
     RESTART_SOURCE = "systemd-restart"
+    sources = ("systemd:", f"{RESTART_SOURCE}:")
 
     def __init__(
         self,
@@ -587,6 +598,9 @@ class UnitScanDetector:
         if new:
             self._restarted[unit] = new
             self._store_restarts(now)
+
+    def not_watched(self, key: str) -> str | None:
+        return _why_ignored(key, self.cfg.ignore_units)
 
     def _ignored(self, unit: str) -> bool:
         return is_ignored(unit, self.cfg.ignore_units)
@@ -775,6 +789,7 @@ class SystemdWatchDetector:
     """
 
     name = "systemd-watch"
+    sources: tuple[str, ...] = ()  # "monaitoring:systemd" expires by its own rule
     SOURCE = "monaitoring"
     interval_s: float = 30
 

@@ -109,6 +109,7 @@ def _when(text: str, now: datetime) -> datetime:
 
 class StorageDetector:
     name = "storage"
+    sources = (f"{SOURCE}:",)
 
     def __init__(
         self,
