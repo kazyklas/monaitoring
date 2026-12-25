@@ -79,6 +79,12 @@ def test_an_inline_ntfy_address_without_a_topic_is_an_error_but_loads(
 
 FILE_KEYS = {
     "notify[0].url_file": "notify:\n  - type: webhook\n    url_file: {p}\n",
+    "notify[0].secret_file": (
+        "notify:\n  - type: webhook\n    url: {hook}\n    secret_file: {p}\n"
+    ),
+    "notify[0].headers_file": (
+        "notify:\n  - type: webhook\n    url: {hook}\n    headers_file: {p}\n"
+    ),
     "notify[0].token_file": "notify:\n  - type: ntfy\n    url: {hook}\n    token_file: {p}\n",
     "notify[0].user_key_file": (
         "notify:\n  - type: pushover\n    token: {t}\n    user_key_file: {p}\n"

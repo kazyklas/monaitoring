@@ -55,6 +55,13 @@ from .models import Severity
 from .mounts import AUTO
 from .providers import SEED_MAX_BYTES, SYSTEMD_CREDENTIALS
 from .redact import MAX_FILE_BYTES
+from .webhook_auth import (
+    MAKE_KEY,
+    MIN_KEY_BYTES,
+    parse_headers,
+    signing_key,
+    usable_value,
+)
 
 log = logging.getLogger(__name__)
 
@@ -79,13 +86,49 @@ GONE = (
     "this file cannot be read any more, so the next start will fail; check that it is there and "
     "that monaitoring may read it."
 )
+BAD_TOKEN = (
+    "this is not a token that can be sent: it is empty or has characters other than plain "
+    "ASCII; put the token of your receiver there."
+)
+BAD_LINES_SHOWN = 5  # of a `headers_file`; the rest shows up when these are right
 MAX_CONFIG_BYTES = 16 * 1024 * 1024  # a larger one has certainly changed
 
-_NOTIFIER_KEYS_UNUSED = {
-    "url_file": {"apprise", "email", "pushover"},
-    "token_file": {"apprise", "email", "webhook", "slack", "discord", "teams", "splunk_oncall"},
+# Which keys of a `notify` entry each type uses, besides those of every type. A key that is
+# written and not listed is warned about, so that nobody thinks it does something.
+_EVERY_TYPE = {"type", "name", "min_severity", "base_url", "timeout_s"}
+_TOKEN = {"token", "token_file"}
+_ADDRESS = {"url", "url_file"}
+_ON_CALL = {*_ADDRESS, "source"}
+NOTIFIER_KEYS: dict[str, set[str]] = {
+    kind: _EVERY_TYPE | keys
+    for kind, keys in {
+        "ntfy": {*_ADDRESS, *_TOKEN},
+        "gotify": {*_ADDRESS, *_TOKEN},
+        "webhook": {*_ADDRESS, *_TOKEN, "secret_file", "headers_file"},
+        "apprise": {"urls"},
+        "pagerduty": {*_ON_CALL, *_TOKEN},
+        "incidentio": {*_ON_CALL, *_TOKEN},
+        "jsm": {*_ON_CALL, *_TOKEN},
+        "splunk_oncall": _ON_CALL,
+        "slack": {*_ADDRESS, "source"},
+        "discord": {*_ADDRESS, "source"},
+        "teams": {*_ADDRESS, "source"},
+        "telegram": {*_ADDRESS, *_TOKEN, "chat_id", "thread_id"},
+        "pushover": {*_TOKEN, "user_key", "user_key_file", "device"},
+        "matrix": {*_ADDRESS, *_TOKEN, "room_id"},
+        "email": {
+            "source",
+            "smtp_host",
+            "smtp_port",
+            "smtp_security",
+            "username",
+            "password",
+            "password_file",
+            "from_address",
+            "to",
+        },
+    }.items()
 }
-_NOTIFIER_KEYS_ONLY = {"user_key_file": "pushover", "password_file": "email"}
 
 
 @dataclass(frozen=True)
@@ -396,22 +439,60 @@ class _Check:
 
     def notifier(self, i: int, entry: NotifierConfig) -> None:
         for field in type(entry).model_fields:
-            if not field.endswith("_file"):
+            if not field.endswith("_file") or field not in NOTIFIER_KEYS[entry.type]:
                 continue
+            loc = ("notify", i, field)
             path: Path | None = getattr(entry, field)
             if path is None:
                 continue
-            loc = ("notify", i, field)
-            only = _NOTIFIER_KEYS_ONLY.get(field)
-            if entry.type in _NOTIFIER_KEYS_UNUSED.get(field, ()) or only not in (None, entry.type):
-                self.add(
-                    "warning", loc, f"a `{entry.type}` channel does not use this; remove the line."
-                )
+            if field == "headers_file":
+                self.headers_file(loc, path, entry)
                 continue
             value = self.text_file(loc, path)
             if value is not None and field == "url_file":
                 if self.address(loc, path, value, ntfy=entry.type == "ntfy"):
                     self.weak_address(loc, path, value, entry.type)
+            if value is not None and entry.type == "webhook":
+                if field == "secret_file" and signing_key(value) is None:
+                    self.add(
+                        "error",
+                        loc,
+                        "this file does not hold a signing key (base64 of at least "
+                        f"{MIN_KEY_BYTES} bytes); make one with `{MAKE_KEY}`.",
+                        path,
+                    )
+                elif field == "token_file" and not usable_value(value):
+                    self.add("error", loc, BAD_TOKEN, path)
+        inline = entry.token if entry.token_file is None else None
+        if entry.type == "webhook" and inline is not None and not usable_value(inline):
+            self.add("error", ("notify", i, "token"), BAD_TOKEN)
+
+    def headers_file(self, loc: tuple[str | int, ...], path: Path, entry: NotifierConfig) -> None:
+        if self.file(loc, path) is None:
+            return
+        text = entry.headers_text()
+        if text is None:
+            self.add(
+                "error",
+                loc,
+                f"this must be a text file of at most {MAX_SECRET_BYTES // 1024} KiB; correct "
+                "the path.",
+                path,
+            )
+            return
+        if not text.strip():  # the channel takes this for a file that is being written
+            self.add("error", loc, "this file is empty; write its content into it.", path)
+            return
+        with_token = entry.token is not None or entry.token_file is not None
+        _, bad = parse_headers(text, with_token=with_token)
+        for number, why in bad[:BAD_LINES_SHOWN]:
+            self.add(
+                "error",
+                loc,
+                f"line {number} of this file cannot be used: {why}. Nothing is sent until it "
+                "is corrected.",
+                path,
+            )
 
     def weak_address(
         self, loc: tuple[str | int, ...], path: Path, value: str, channel: str
@@ -426,6 +507,18 @@ class _Check:
             )
         elif short_topic(channel, value):
             self.add("warning", loc, f"{SHORT_TOPIC}.", path)
+
+    def unused_keys(self) -> None:
+        """A key that is written and that the type does not use (`NOTIFIER_KEYS`)."""
+        for i, entry in enumerate(self.config.notify):
+            used = NOTIFIER_KEYS[entry.type]
+            for field in type(entry).model_fields:
+                if field in entry.model_fields_set and field not in used:
+                    self.add(
+                        "warning",
+                        ("notify", i, field),
+                        f"a `{entry.type}` channel does not use this; remove the line.",
+                    )
 
     def topics(self) -> None:
         """An ntfy address without a topic, written in the config itself. An error here and
@@ -840,6 +933,7 @@ def check_references(
         check.hints,
         check.reading,
         check.topics,
+        check.unused_keys,
         check.links,
         check.crash_rules,
         check.windows,

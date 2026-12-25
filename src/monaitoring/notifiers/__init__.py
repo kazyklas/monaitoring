@@ -11,15 +11,19 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import logging
+import secrets
 import sqlite3
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import httpx
 
+from .. import __version__
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
 from ..models import CHECKS_MARKER, Incident, Severity, UserState, is_outage, one_line, utcnow
@@ -35,6 +39,7 @@ from ..store import (
     reminded_ids,
 )
 from ..trust import refusal
+from ..webhook_auth import parse_headers, signature, signing_key, usable_value
 from .base import (
     ADDRESS_STATUSES,
     FIX_PREFIX,
@@ -123,6 +128,18 @@ DOWN_EVENTS = frozenset(
         EventKind.BASELINE,
     }
 )
+# The kinds of `enqueue_message`, about no incident.
+MessageKind = Literal["digest"]
+# What a `webhook` channel can get as `event`; the docs have a table of them. Not UPDATED
+# (nobody is told) and not EXPIRED (only on-call tools).
+WEBHOOK_EVENTS = frozenset(
+    {k.value for k in EventKind if k not in (EventKind.UPDATED, EventKind.EXPIRED)}
+    | set(get_args(MessageKind))
+    | {"test", CHANNEL_WARNING, OPEN_PROBLEMS, REMINDER}
+)
+# The content of a webhook message. Later versions of monaitoring only add fields.
+WEBHOOK_VERSION = 1
+SENDER_ID = "webhook_sender_id"  # in the table `meta`
 
 
 def render(event: Event, redact: Callable[[str], str] = str) -> tuple[str, str, str]:
@@ -429,6 +446,7 @@ class WebhookNotifier:
 
     async def send(self, message: Message) -> None:
         payload = {
+            "version": WEBHOOK_VERSION,
             "event": message.kind,
             "title": message.title,
             "body": message.body,
@@ -437,8 +455,70 @@ class WebhookNotifier:
             "url": click_url(self.cfg.base_url, message),
             "pull_request_url": pull_request_of(message.payload.get("diagnosis")),
         }
-        resp = await self.client.post(_endpoint(self.cfg), json=payload, timeout=self.cfg.timeout_s)
+        # Made once: the signature is about exactly these bytes.
+        body = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode()
+        headers = self._headers(message, body)
+        resp = await self.client.post(
+            _endpoint(self.cfg),
+            content=body,
+            headers=headers,
+            # A user name in the address would else replace the `Authorization` set here.
+            auth=httpx.Auth() if "authorization" in headers else httpx.USE_CLIENT_DEFAULT,
+            timeout=self.cfg.timeout_s,
+        )
         resp.raise_for_status()
+
+    def _headers(self, message: Message, body: bytes) -> httpx.Headers:
+        """Raises a refusal when something that the config asks for cannot be sent: a
+        message without its token or signature must not go out."""
+        cfg = self.cfg
+        # By name in small letters, so that the file can replace `User-Agent`.
+        headers = {
+            "content-type": ("Content-Type", "application/json"),
+            "user-agent": ("User-Agent", f"monaitoring/{__version__}"),
+        }
+        has_token = cfg.token is not None or cfg.token_file is not None
+        if cfg.headers_file is not None:
+            text = cfg.headers_text()
+            found, bad = parse_headers(text or "", with_token=has_token)
+            if not (text or "").strip() or bad:  # empty: it is being written
+                raise _not_sent("headers_file cannot be read, is empty or has a bad line")
+            headers |= {name.lower(): (name, value) for name, value in found}
+        if has_token:
+            token = cfg.secret_token()
+            if not usable_value(token):
+                raise _not_sent("the token cannot be read or cannot be used")
+            headers["authorization"] = ("Authorization", f"Bearer {token}")
+        if cfg.secret_file is not None:
+            key = signing_key(cfg.signing_text() or "")
+            if key is None:
+                raise _not_sent("secret_file cannot be read or holds no signing key")
+            stamp = int(time.time())  # of this try
+            message_id = _message_id(message)
+            headers |= {
+                name: (name, value)
+                for name, value in (
+                    ("webhook-id", message_id),
+                    ("webhook-timestamp", str(stamp)),
+                    ("webhook-signature", signature(key, message_id, stamp, body)),
+                )
+            }
+        # Made in one go: adding thousands one by one would hold up the event loop.
+        return httpx.Headers(list(headers.values()))
+
+
+def _not_sent(why: str) -> NotifierError:
+    return NotifierError(f"not sent: {why}; `monaitoring check-config` says more", refused=True)
+
+
+def _message_id(message: Message) -> str:
+    """The same at every try of one message, so that the receiver can drop a second copy."""
+    if message.outbox_id and message.sender_id:
+        return f"msg_{message.sender_id}_{message.outbox_id}"
+    # A test, and "cannot write the database", which has no row and repeats on purpose.
+    return f"msg_{secrets.token_hex(16)}"
 
 
 def silence_http_request_logs() -> None:
@@ -583,6 +663,9 @@ class Outbox:
         # else when to try again. Without this a full disk repeats a push every few seconds.
         self._unsaved: dict[int, datetime | None] = {}
         self._channels: dict[str, ChannelState] = {}
+        # Kept in memory until the database has it: a full disk must not stop an alert.
+        self._sender_id = secrets.token_hex(12)
+        self._sender_id_saved = False
         self._refused: dict[int, int] = {}  # how often each waiting row was refused
         # By notifier: the list of open problems as it was last tried (after it got through:
         # in the form that was accepted), and the incidents it listed.
@@ -921,7 +1004,7 @@ class Outbox:
     def enqueue_message(
         self,
         *,
-        kind: str,
+        kind: MessageKind,
         title: str,
         body: str,
         priority: str,
@@ -1254,7 +1337,9 @@ class Outbox:
     async def _send(self, notifier: Notifier, row: OutboxRow, short: bool) -> Message:
         """One try for one row. `short` sends the short form from the start. Returns the
         message in the form that got through."""
-        message = replace(_message(row), public_url=self.public_url())
+        message = replace(
+            _message(row), public_url=self.public_url(), sender_id=self._installation()
+        )
         if short:
             message = _short(message)
         try:
@@ -1311,6 +1396,20 @@ class Outbox:
             error,
         )
         return plain
+
+    def _installation(self) -> str:
+        """The random text of this database, made at the first message."""
+        if not self._sender_id_saved:
+            try:
+                if stored := self.store.meta(SENDER_ID):
+                    self._sender_id = stored
+                else:
+                    self.store.set_meta(SENDER_ID, self._sender_id)
+                self._sender_id_saved = True
+            except sqlite3.DatabaseError as exc:
+                if not is_storage_error(exc):
+                    raise
+        return self._sender_id
 
     def _note_accepted(self, row: OutboxRow, message: Message) -> None:
         """Keep the list as the service took it, which may be a shorter form, so that the

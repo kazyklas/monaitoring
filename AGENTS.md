@@ -582,6 +582,7 @@ why anything that looks relevant was skipped. The PR template
       URL/token never appears in logs, errors or the API.
       The link to the dashboard comes from `click_url(self.cfg.base_url, message)`; add the
       type to `CHANNELS` in `tests/test_public_url.py`.
+- [ ] The keys the type uses, and each new key, in `NOTIFIER_KEYS` (`references.py`).
 - [ ] Tests in `tests/test_notifier_integrations.py` (or `tests/test_notifiers.py` for the
       outbox): payload shape, trigger/resolve keys, error classification, no secret in errors.
 - [ ] Docs `#notifiers` (table and example), `#cfg-notify` and troubleshooting; the
