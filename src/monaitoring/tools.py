@@ -596,7 +596,8 @@ class ToolBox:
         if name not in known:
             raise ToolError(f"{name!r} is not a container on this host")
         lines = self._int(args, "lines", 100, 1, 300)
-        info = describe_container(await self.containers.inspect(name))
+        details = await self.containers.inspect(name)
+        info = describe_container(details, await self.containers.ended(name, details))
         logs = newest(await self.containers.logs(name, lines * 2), lines)
         return info + "\n\n" + "\n".join(logs)
 

@@ -503,7 +503,7 @@ sudo nixos-rebuild switch</pre></div>
               <p>In the folder <code>monaitoring/packaging/container</code>. With Docker:</p>
 <div class="code"><pre id="container-docker-update" data-lang="sh">git pull
 sudo docker compose pull
-sudo docker compose up -d</pre></div>
+sudo docker compose up -d --force-recreate</pre></div>
               <p>With Podman:</p>
 <div class="code"><pre id="container-podman-update" data-lang="sh">git pull
 sudo podman compose pull

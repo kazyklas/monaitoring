@@ -1195,7 +1195,8 @@ class Collector:
                 lines = pick(await web.budget.run(read))
                 if lines:
                     state = await web.budget.run(functools.partial(client.inspect, name))
-                    lines = [describe_container(state), "", *lines]
+                    ended = await web.budget.run(functools.partial(client.ended, name, state))
+                    lines = [describe_container(state, ended), "", *lines]
             except (httpx.HTTPError, ValueError) as exc:
                 lines = [f"(could not be read: {type(exc).__name__})"]
             except TimeoutError:
@@ -1208,7 +1209,8 @@ class Collector:
         async def read() -> str:
             client = self.containers
             assert client is not None
-            info = describe_container(await client.inspect(name))
+            details = await client.inspect(name)
+            info = describe_container(details, await client.ended(name, details))
             logs = newest(await client.logs(name, CONTAINER_LOG_LINES * 3), CONTAINER_LOG_LINES)
             return f"## {name}\n{info}\n\n" + "\n".join(logs)
 
