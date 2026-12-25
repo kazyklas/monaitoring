@@ -355,6 +355,11 @@ def _unpack(source: IO[bytes], into: Path) -> list[str]:
     return found
 
 
+# What is remembered in `meta` about the hardware. On another computer all of it would be
+# missed ("the drive is gone"); on the same one it is learned again.
+HARDWARE = ("disks_seen", "disks_read_only", "drives", "gpu_cards", "storage")
+
+
 def _check_database(path: Path) -> None:
     try:
         with contextlib.closing(_connect(path)) as db:
@@ -371,6 +376,8 @@ def _check_database(path: Path) -> None:
             if version < 1 or ours is None:
                 raise _BadFile("the database in it is not one of monaitoring")
             db.execute("PRAGMA journal_mode=DELETE")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+                db.executemany("DELETE FROM meta WHERE name=?", [(name,) for name in HARDWARE])
     except sqlite3.DatabaseError:
         raise _BadFile("the database in it is damaged") from None
 

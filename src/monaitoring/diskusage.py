@@ -420,6 +420,11 @@ class DiskWalker:
         self._done: dict[str, tuple[float, list[str]]] = {}  # path -> (when, the answer)
         self._walks: dict[str, tuple[Walk, asyncio.Future[None]]] = {}  # that run or hang
 
+    def _missing(self) -> list[str]:
+        if not isinstance(self.disks, DiskList):
+            return []
+        return [m.name for m in self.disks.current().missing]
+
     def _watched(self) -> dict[str, str]:
         """The name of each watched disk, and where it is looked at."""
         if not isinstance(self.disks, DiskList):
@@ -429,14 +434,19 @@ class DiskWalker:
 
     @property
     def paths(self) -> list[str]:
-        return list(self._watched())
+        return [*self._watched(), *self._missing()]
 
     def root_of(self, name: str) -> str:
         """Where the walk about one of `paths` starts."""
+        if name in self._missing():
+            return name
         return self.root(self._watched()[name])
 
     async def describe(self, name: str) -> list[str]:
         """The answer about one of `paths`, within about ten seconds."""
+        if name in self._missing():
+            # The folder there is empty, or a part of another disk.
+            return [f"{name} is not mounted: there is nothing to look at."]
         path = self._watched().get(name)
         if path is None:
             raise ValueError(name)

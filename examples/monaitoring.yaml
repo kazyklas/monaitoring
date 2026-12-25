@@ -76,7 +76,8 @@
 ##       disks: auto watches every local disk; [auto, "/mnt/nas"] a network drive too;
 ##       ["/", "/srv"] only these. disks_ignore: ["/mnt/scratch*"] leaves disks out. A disk is
 ##       full when it is over disk_percent in use and has less than disk_free_gb (GiB) free.
-##       One that becomes read-only, unreadable or silent for 60 s is reported too.
+##       One that becomes read-only, unreadable or silent for 60 s is reported too, and one
+##       that should be mounted (/etc/fstab, or there for 24 h) and is not.
 #  #storage:   { interval_s: 1m }
 ##       RAID (md), ZFS and Btrfs that lost a drive, and errors of file systems.
 #  #pressure:  { memory_percent: 10, io_percent: 40, cpu_percent: 60, swap: true }

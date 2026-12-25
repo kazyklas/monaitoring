@@ -610,7 +610,9 @@ sudo systemctl restart monaitoring</pre></div>
           <p>
             A restore puts the saved history and keys back. monaitoring must be stopped for it. What was there before is
             kept beside it, with <code>.before-restore</code> at the end of the name. A second restore replaces that copy.
-            Messages that were still waiting when you made the backup may be sent again.
+            Messages that were still waiting when you made the backup may be sent again. What monaitoring knew about the
+            hardware (disks, drives, graphics cards, RAID) is not restored: it learns it again, so a new computer does not
+            miss the drives of the old one.
           </p>
           <ol>
             <li>

@@ -402,12 +402,16 @@ def _disks(m: Monitor) -> dict[str, Any]:
         which, said = f"Disk {_names([first.path], 'disk')}", first.reason.rstrip(".")
         if not _WITH_NAMES.get():
             which = "A disk"
-            said = "does not answer" if first.kind == "no-answer" else "cannot be read"
+            said = {"no-answer": "does not answer", "missing": "is not mounted"}.get(
+                first.kind, "cannot be read"
+            )
         return _is(
             "no_access" if "Permission denied" in first.reason else "failing",
             _names([p.path for p in problems], "disk"),
             reason=f"{which} {said}.",
-            fix="Check that the disk is mounted and that monaitoring may read it.",
+            fix="Mount it again. If you took it out on purpose, press Resolve on its incident."
+            if first.kind == "missing"
+            else "Check that the disk is mounted and that monaitoring may read it.",
         )
     if not last.disks:
         return _is("starting")

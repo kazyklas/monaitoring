@@ -21,8 +21,10 @@ import pytest
 import yaml
 
 from monaitoring import __version__, backup, cli, storage_alarm
+from monaitoring.app import READ_ONLY_DISKS, SEEN_DISKS
 from monaitoring.cli import main
 from monaitoring.config import Config
+from monaitoring.detectors import drives, gpu, storage
 from monaitoring.redact import Redactor
 from monaitoring.store import MIGRATIONS, Store
 
@@ -593,6 +595,27 @@ def test_restore_puts_the_backup_back_and_keeps_what_was_there(
     assert mode == stat.S_IMODE(other.stat().st_mode) & 0o660 | 0o600
     assert not list(other.glob("restore.*"))
     assert "before-restore" in capsys.readouterr().out
+
+
+def test_restore_forgets_the_hardware(tmp_path: Path) -> None:
+    """On another computer every drive of the old one would be missed."""
+    assert set(backup.HARDWARE) == {
+        SEEN_DISKS,
+        READ_ONLY_DISKS,
+        drives.META,
+        gpu.META,
+        storage.META,
+    }
+    state = make_state(tmp_path / "state")
+    with closing(Store(state / "monaitoring.db")) as store:
+        for name in backup.HARDWARE:
+            store.set_meta(name, "{}")
+    assert cli_run("backup", state, tmp_path / "b.tar.gz") == 0
+    other = make_state(tmp_path / "other", mark="new")
+    assert cli_run("restore", other, tmp_path / "b.tar.gz") == 0
+    with closing(sqlite3.connect(other / "monaitoring.db")) as db:
+        names = {name for (name,) in db.execute("SELECT name FROM meta")}
+    assert not names & set(backup.HARDWARE) and mark_of(other) == {"old"}
 
 
 def test_restore_from_standard_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -123,6 +123,7 @@ UNIT_PROPERTIES: dict[str, tuple[str, ...]] = {
         "BindsTo",
         "RequiredBy",
         "WantedBy",
+        "BoundBy",
     ),
     "org.freedesktop.systemd1.Service": (
         "Result",

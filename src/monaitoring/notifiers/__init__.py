@@ -119,6 +119,9 @@ DOWN_EVENTS = frozenset(
 def render(event: Event) -> tuple[str, str, str]:
     """(title, body, priority) of a message."""
     title, body, priority = _render(event)
+    told = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED)
+    if event.more and event.kind in told:
+        body = f"{body}\n{event.more}"
     if event.note and event.kind in (EventKind.OPENED, EventKind.REOPENED):
         body = f"{body}\n{event.note}"
     return title, body, priority
@@ -221,7 +224,8 @@ def _diagnosis_body(event: Event, affected: str) -> str:
 
 
 def _payload(event: Event) -> dict[str, Any]:
-    return event.incident.model_dump(mode="json") | {"diagnosis": event.diagnosis}
+    more = {"more": event.more} if event.more else {}
+    return event.incident.model_dump(mode="json") | {"diagnosis": event.diagnosis} | more
 
 
 def render_open_problems(
@@ -702,7 +706,12 @@ class Outbox:
         incident = self.store.get_incident(incident_id)
         for row in held:
             event = Event(
-                EventKind(row.kind), incident, notify=True, diagnosis=diagnosis, note=note
+                EventKind(row.kind),
+                incident,
+                notify=True,
+                diagnosis=diagnosis,
+                note=note,
+                more=row.more,
             )
             title, body, priority = render(event)
             self.store.rewrite_notification(
