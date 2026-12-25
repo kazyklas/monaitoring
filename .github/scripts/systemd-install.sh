@@ -175,6 +175,121 @@ check_files() {
 
 run uv
 run monaitoring
+
+# The guided setup (#64), as the user types it: a terminal, sudo, an answer to every question.
+# The message channel is a small server in here. Afterwards all of it is removed again.
+cat >"$work/init.py" <<'PY'
+import http.server, json, os, pty, re, subprocess, sys, threading, urllib.request
+
+got = []
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    do_GET = answer
+
+    def do_POST(self):
+        got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.answer()
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Server)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+answers = [  # what the question says, and the answers one after the other
+    ["Question 1 of 4", ""],
+    ["your own ntfy server", "http://127.0.0.1:8099"],
+    ["Press Enter when", ""],
+    ["Did it arrive", ""],
+    ["address to check", "127.0.0.1:8099", ""],
+    ["Question 3 of 4", None],  # the last number: no AI
+    ["Question 4 of 4", "n"],
+    ["what you want to change", ""],
+    ["Do this", "y"],
+]
+
+
+def session(command):
+    child, terminal = pty.fork()
+    if child == 0:
+        os.execvp(command[0], command)
+    text, mark = "", 0
+    while True:
+        try:
+            chunk = os.read(terminal, 65536).decode("utf-8", "replace").replace("\r\n", "\n")
+        except OSError:  # the other side is closed
+            break
+        if not chunk:
+            break
+        sys.stdout.write(chunk)
+        sys.stdout.flush()
+        text += chunk
+        question = text[mark:]
+        if not question.endswith("\n> "):
+            continue
+        for said, *typed in answers:
+            if said in question:
+                line = typed[0]
+                if len(typed) > 1:
+                    answers[[a[0] for a in answers].index(said)].pop(1)
+                break
+        else:
+            sys.exit(f"no answer for: {question}")
+        if line is None:
+            line = re.findall(r"^ +(\d+)  ", question, re.M)[-1]
+        mark = len(text)
+        os.write(terminal, line.encode() + b"\n")
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), text
+
+
+command = ["sudo", "/usr/local/bin/monaitoring", "init"]
+code, text = session(command)
+if code != 0 or "monaitoring runs." not in text or len(got) != 1:
+    sys.exit(f"init ended with {code}, messages: {len(got)}")
+# The service itself can read the secret file and send with it.
+key = subprocess.run(
+    ["sudo", "cat", "/var/lib/monaitoring/admin-token"], stdout=subprocess.PIPE, check=True
+).stdout.decode()
+urllib.request.urlopen(
+    urllib.request.Request(
+        "http://127.0.0.1:9130/api/notify/test",
+        b"",
+        {"Authorization": f"Bearer {key.strip()}"},
+        method="POST",
+    ),
+    timeout=30,
+).read()
+if len(got) != 2 or got[0]["topic"] != got[1]["topic"]:
+    sys.exit(f"the test message of the service did not arrive: {len(got)}")
+if got[0]["topic"] in subprocess.run(
+    ["sudo", "cat", "/etc/monaitoring/config.yaml"], stdout=subprocess.PIPE, check=True
+).stdout.decode():
+    sys.exit("the secret name is in the config")
+code, text = session(command)
+if code != 1 or "There is a config already" not in text:
+    sys.exit(f"a second init ended with {code}")
+PY
+chmod a+r "$work/init.py"
+"${podman[@]}" cp "$work/init.py" "$name:/tmp/steps/init.py"
+step="init, the guided setup"
+echo "=== $image: init"
+timeout 300 "${podman[@]}" exec "$name" su - tester -c "python3 -I /tmp/steps/init.py"
+step="the service after init"
+healthy
+check_files
+rights /etc/monaitoring/ntfy-url "640 root:monaitoring"
+check_process
+run remove
+run remove-data
+inside test -x /usr/local/bin/monaitoring
+
 run service
 step="the service after install-service"
 healthy

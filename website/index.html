@@ -455,7 +455,7 @@ sudo docker compose up -d
             </div>
 
             <div class="tabpanel" role="tabpanel" id="p-pip" aria-labelledby="t-pip" hidden>
-              <p>Install system-wide, then let <code>install-service</code> create the user, the settings file and the hardened unit. Install <code>git</code> too if you link your NixOS repository.</p>
+              <p>Install system-wide, then answer four questions: <code>monaitoring init</code> creates the user, the settings and the hardened unit, and sends a test message. Install <code>git</code> too if you link your NixOS repository.</p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh |
@@ -465,13 +465,14 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python 
 sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
   UV_TOOL_BIN_DIR=/usr/local/bin \
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-# the user, the settings file and the service; it shows the list and asks first
-sudo /usr/local/bin/monaitoring install-service</pre>
+# four questions, a test message, then the service; it asks before it writes
+sudo /usr/local/bin/monaitoring init</pre>
               </div>
-              <p>Then fill in the settings and send a test message:</p>
+              <p>To write the settings yourself instead, run <code>install-service</code>, then fill in the file and send a test message:</p>
               <div class="code">
                 <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">sudoedit /etc/monaitoring/config.yaml      # alerts, checks, AI (all optional)
+<pre data-lang="sh">sudo /usr/local/bin/monaitoring install-service
+sudoedit /etc/monaitoring/config.yaml      # alerts, checks, AI (all optional)
 sudo systemctl restart monaitoring
 sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre>
               </div>

@@ -245,7 +245,7 @@ def closed_at(host: Host, path: str, need: int, who: Account | None) -> str | No
         current = os.path.join(current, parts.pop(0))
 
 
-def check_program(host: Host) -> None:
+def check_program(host: Host, *, again: str = "install-service") -> None:
     """The service's user must be able to run the program that the unit will name."""
     program = host.program
     if program.endswith(".py"):
@@ -271,7 +271,7 @@ def check_program(host: Host) -> None:
             continue
         raise InstallError(
             f"{why}. Install monaitoring to /opt/monaitoring with these commands, then run "
-            f"install-service again:\n{INSTALL_COMMANDS}"
+            f"{again} again:\n{INSTALL_COMMANDS}"
         )
 
 
@@ -466,6 +466,15 @@ def _put(
         Path(temporary).unlink(missing_ok=True)
 
 
+def put_own_file(host: Host, path: str, content: bytes, mode: int, gid: int) -> None:
+    """A secret file of `init`: new, or in place of one that holds the same (from a run that
+    was stopped), so that its rights are right. Never in place of another one."""
+    target = host.at(path)
+    if os.path.lexists(target) and _read(target) != content:
+        raise InstallError(f"there is another file at {path} now; run init again")
+    _put(host, path, content, mode, gid)
+
+
 def _remove(host: Host, path: str) -> None:
     host.at(path).unlink(missing_ok=True)
 
@@ -554,8 +563,15 @@ def _plan_mask(host: Host, plan: Plan, path: str) -> bool:
     return False
 
 
-def plan_install(host: Host, *, with_hook: bool) -> Plan:
-    """What is left to do. Reads only."""
+def plan_install(
+    host: Host,
+    *,
+    with_hook: bool,
+    config: bytes | None = None,
+    files: Sequence[tuple[str, bytes]] = (),
+) -> Plan:
+    """What is left to do. Reads only. `config` (from `init`) is written in place of the
+    example, after `files`, its secret files; both 0640 and of the service's group."""
     plan = Plan()
     who = host.account()
     _plan_file(host, plan, SYSUSERS, packaged("systemd/monaitoring.sysusers.conf"))
@@ -565,7 +581,9 @@ def plan_install(host: Host, *, with_hook: bool) -> Plan:
             _call(host, "systemd-sysusers", SYSUSERS),
         )
 
-    if not os.path.lexists(host.at(CONFIG)):
+    if config is not None:
+        _plan_config(host, plan, config, files)
+    elif not os.path.lexists(host.at(CONFIG)):
 
         def write_config() -> None:
             made = host.account()
@@ -596,11 +614,28 @@ def plan_install(host: Host, *, with_hook: bool) -> Plan:
             dropin = packaged("systemd/service.d/10-monaitoring.conf")
             _plan_file(host, plan, DROPIN, dropin, hook=True)
 
-    _plan_start(host, plan)
+    _plan_start(host, plan, new_config=config is not None)
     return plan
 
 
-def _plan_start(host: Host, plan: Plan) -> None:
+def _plan_config(host: Host, plan: Plan, config: bytes, files: Sequence[tuple[str, bytes]]) -> None:
+    def write() -> None:
+        made = host.account()
+        if made is None:
+            raise InstallError(f"there is still no user {SERVICE_USER}")
+        path = host.at(CONFIG)
+        example = os.path.lexists(path) and _read(path) == packaged("monaitoring.yaml")
+        if os.path.lexists(path) and not example:
+            raise InstallError(f"there is a config at {CONFIG} now; it was not changed")
+        for name, content in files:
+            put_own_file(host, name, content, 0o640, made.gid)
+        _put(host, CONFIG, config, 0o640, made.gid, new_only=not example)
+
+    # `units`: the service has to be restarted, also by a later run when this one is stopped.
+    plan.add(f"write {CONFIG}" + (" and its secrets" if files else ""), write, units=True)
+
+
+def _plan_start(host: Host, plan: Plan, *, new_config: bool = False) -> None:
     changed = any(s.units for s in plan.steps) or os.path.lexists(host.at(MARKER))
     masked = _is_null_link(host.at(UNIT))  # it cannot be started
     if changed:
@@ -624,7 +659,9 @@ def _plan_start(host: Host, plan: Plan) -> None:
     else:
         verb = "restart"
         answer = host.health(base_url(host))
-        if changed:
+        if new_config:
+            why = "your new config"
+        elif changed:
             why = "the unit files changed"
         elif answer and answer["version"] != __version__:
             running = Redactor()(str(answer["version"]))[:40]
@@ -759,6 +796,15 @@ def wait_until_it_answers(host: Host) -> str | None:
     return f"monaitoring did not answer at {base} within {WAIT_S:.0f} s"
 
 
+def not_answering(host: Host, problem: str) -> str:
+    return (
+        f"monaitoring: {problem}. The last lines of its log:\n{_log_tail(host)}\n"
+        f"Everything is left in place. Correct what the log says (the config is "
+        f"{CONFIG}), then run `sudo systemctl restart monaitoring` and `sudo {host.program} "
+        "install-service` again."
+    )
+
+
 def _log_tail(host: Host) -> str:
     try:
         result = host.run(["journalctl", "-u", "monaitoring", "-n", "20", "--no-pager"], 20)
@@ -812,13 +858,7 @@ def command(host: Host, *, with_hook: bool, dry_run: bool, yes: bool, uninstall:
             return 0
         sys.stdout.flush()
         if problem := wait_until_it_answers(host):
-            print(
-                f"monaitoring: {problem}. The last lines of its log:\n{_log_tail(host)}\n"
-                f"Everything is left in place. Correct what the log says (the config is "
-                f"{CONFIG}), then run `sudo systemctl restart monaitoring` and this command "
-                "again.",
-                file=sys.stderr,
-            )
+            print(not_answering(host, problem), file=sys.stderr)
             return 1
     except InstallError as exc:
         print(f"monaitoring: {exc}", file=sys.stderr)
@@ -840,4 +880,9 @@ def command(host: Host, *, with_hook: bool, dry_run: bool, yes: bool, uninstall:
         f"Config: {CONFIG}; after a change: sudo systemctl restart monaitoring\n"
         f"Check it at any time: sudo {host.program} doctor"
     )
+    example = os.path.lexists(host.at(CONFIG)) and _through_links(host.at(CONFIG)) == packaged(
+        "monaitoring.yaml"
+    )
+    if example:
+        print(f"Or let it ask you the questions: sudo {host.program} init")
     return 0

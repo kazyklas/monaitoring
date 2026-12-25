@@ -80,13 +80,14 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python 
 sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
   UV_TOOL_BIN_DIR=/usr/local/bin \
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-# The user, the settings file and the service. It shows the list and asks first.
-sudo /usr/local/bin/monaitoring install-service
+# Four questions, a test message, then the user, settings and service. It asks before it writes.
+sudo /usr/local/bin/monaitoring init
 ```
 
-Then open <http://127.0.0.1:9130>. To get alerts, fill in `/etc/monaitoring/config.yaml`, restart
-with `sudo systemctl restart monaitoring`, and send a test message with
-`sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml`.
+Then open <http://127.0.0.1:9130>. In a checkout, before the first release:
+`uv run monaitoring init --config config.yaml`
+([get started](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#get-started)).
+To write the config yourself, use `monaitoring install-service` instead of `init`.
 
 Something not working? `monaitoring doctor` says what is wrong and what to do
 ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#doctor)).
@@ -113,6 +114,7 @@ Every key has a default. The annotated example is
 
 | Topic | Where |
 | --- | --- |
+| Get started in 5 minutes with `monaitoring init` | [#get-started](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#get-started) |
 | Guides: first alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
 | Install (NixOS, container, systemd, source) | [#install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install) |
 | Configuration reference | [#configuration](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#configuration) |
