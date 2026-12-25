@@ -52,6 +52,7 @@ from .dashboard import IncidentDetail, IncidentRow, Overview, ServiceDetail, Ser
 from .detectors import Detector, run_periodic
 from .detectors.containers import ContainerDetector
 from .detectors.dns import DnsDetector
+from .detectors.drives import DrivesDetector, DriveView
 from .detectors.gpu import GpuDetector
 from .detectors.http_probe import HttpProbeDetector
 from .detectors.jobs import JobsDetector
@@ -74,6 +75,7 @@ from .diagnosis import Diagnoser
 from .discovery import AddressSource, Discovery, dashboard_address
 from .disks import DiskList, DiskReader
 from .diskusage import DiskWalker
+from .drives import UDisks
 from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .evidence import Collector
@@ -360,6 +362,7 @@ class Monitor:
         self.detectors: list[Detector] = []
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
+        self.drives: DrivesDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
         self._build_detectors()
@@ -378,6 +381,7 @@ class Monitor:
             disks=self.disk_walker,
             gpu=self._graphics_users,
             storage=self.storage_reader,
+            drives=self.drive_lines,
             journal=self.journal,
             units=unit_props,  # type: ignore[arg-type]
             vitals=self.vitals_reader,
@@ -400,6 +404,7 @@ class Monitor:
             vitals=self.vitals_reader,  # one reader, so that it knows the swap traffic
             usage=self.usage,
             disks=self.disk_walker,
+            drives=self.drive_lines,
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
             nixos=self.nixos,
@@ -586,6 +591,13 @@ class Monitor:
             except Exception:
                 log.exception("discovery failed")
 
+    def drive_views(self) -> list[DriveView]:
+        return [] if self.drives is None else self.drives.views
+
+    def drive_lines(self) -> list[str]:
+        """For the evidence and the tools."""
+        return [] if self.drives is None else self.drives.lines()
+
     async def _graphics_users(self) -> list[str]:
         """For the evidence. Only while the card answers: when its driver hangs, every question
         would leave one more process behind, and a card that sleeps is not woken."""
@@ -666,6 +678,17 @@ class Monitor:
                     position=self.log_position,
                 )
             )
+        if det.drives.enabled:
+            self.drives = DrivesDetector(
+                det.drives,
+                UDisks(redact=self.redact),
+                self.store,
+                ttl_keys=self.engine.ttl_keys,
+                close=self._close_quietly,
+            )
+            self.detectors.append(self.drives)
+        else:  # nothing looks at the drives any more: their incidents end without a word
+            self.engine.ttl["drive:"] = FALLBACK_SYSTEMD_TTL_S
         if det.pressure.enabled:
             self.detectors.append(
                 PressureDetector(det.pressure, self.store, containers=self.containers)
@@ -2046,6 +2069,11 @@ def build_app(
             if lines is not None:
                 logs = [monitor.collector.redactor()(ln) for ln in lines]
         return dashboard.service_detail(monitor.store, now, match, logs)
+
+    @app.get("/api/drives")
+    async def list_drives(monitor: MonitorDep) -> list[DriveView]:
+        """The drives that report their health. Empty when there is none."""
+        return monitor.drive_views()
 
     @app.get("/api/images")
     async def list_images(monitor: MonitorDep) -> ImagesReport:

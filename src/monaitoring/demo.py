@@ -35,6 +35,7 @@ from .config import Config, ServerConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
+from .detectors.drives import DriveView
 from .detectors.tls import CertStatus
 from .diagnosis import DiagnosisResult, quote_check
 from .discovery import AddressSource, Discovery
@@ -741,6 +742,7 @@ class DemoMonitor(Monitor):
         self.unit_scan = None
         self.unit_reports = None
         self.nixos = None
+        self.drives = None
         self.probe_detector = None
         self._running = set()
         self._tasks = set()
@@ -764,6 +766,45 @@ class DemoMonitor(Monitor):
     def pressure_available(self) -> bool:
         return True
 
+    def drive_views(self) -> list[DriveView]:
+        tb = 10**12
+        return [
+            DriveView(
+                name="Samsung SSD 990 PRO 2TB (…7K2F)",
+                health="good",
+                device="nvme0n1",
+                temperature_c=41,
+                wear_percent=7,
+                age_years=1.4,
+                size_bytes=2 * tb,
+                media_errors=0,
+                folders=["/"],
+            ),
+            DriveView(
+                name="WDC WD40EFRX-68N32N0 (…A1B2)",
+                health="good",
+                device="sda",
+                temperature_c=34,
+                age_years=3.2,
+                size_bytes=4 * tb,
+                bad_sectors=0,
+                folders=["/srv/backup"],
+            ),
+            DriveView(
+                name="CT2000MX500SSD1 (…C9D4)",
+                health="worn",
+                note="about 93% of the planned life of the drive is used up",
+                device="sdb",
+                temperature_c=38,
+                wear_percent=93,
+                wear_about=True,
+                age_years=4.7,
+                size_bytes=2 * tb,
+                bad_sectors=0,
+                folders=["/srv/photos"],
+            ),
+        ]
+
     def hints(self) -> list[str]:
         return []  # everything is set up
 
@@ -779,6 +820,7 @@ class DemoMonitor(Monitor):
             "network": "the default route",
             "disks": "/, /srv/backup, /srv/photos",
             "storage": "1 RAID array, errors of 2 file systems",
+            "drives": "3 drives",
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
             "gpu": f"temperature of {GPU}",

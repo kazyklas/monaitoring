@@ -25,7 +25,7 @@ from dbus_fast import Message, Variant
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, method
 
-from monaitoring import containers, digest
+from monaitoring import containers, digest, drives
 from monaitoring import host as host_module
 from monaitoring.app import Monitor, create_app
 from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
@@ -1613,6 +1613,7 @@ async def test_monitor_starts_with_a_silent_bus(
         server.bind(f"{tmp}/bus")
         server.listen()
         monkeypatch.setenv("DBUS_SYSTEM_BUS_ADDRESS", f"unix:path={tmp}/bus")
+        monkeypatch.setattr(drives, "BUS_ADDRESS", None)  # the silent bus for the drives too
         config = Config(server=ServerConfig(state_dir=tmp_path))
         config.detectors.probes.enabled = config.detectors.network.enabled = False
         config.detectors.resources.enabled = config.detectors.journal.enabled = False
@@ -1627,7 +1628,7 @@ async def test_monitor_starts_with_a_silent_bus(
                 return [d.name for d in app.state.monitor.detectors]
 
         names = await asyncio.wait_for(start_and_stop(), CALL_TIMEOUT_S - 1)
-        assert names == ["systemd-watch", "systemd-recovery", "systemd-scan", "jobs"]
+        assert names == ["drives", "systemd-watch", "systemd-recovery", "systemd-scan", "jobs"]
 
 
 async def test_a_systemd_host_with_a_broken_bus_at_start_is_not_quiet(

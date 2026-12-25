@@ -444,6 +444,16 @@ class StorageDetector(_Section):
     interval_s: float = Field(default=60, ge=5, le=_WEEK)
 
 
+class DrivesDetector(_Section):
+    """What drives say about their own health, asked from UDisks2."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=600, ge=10, le=_DAY)
+    wear_percent: int = Field(default=90, ge=50, le=100)
+    # Names as on the dashboard, as shell patterns, for drives that are not wanted.
+    ignore: list[str] = Field(default_factory=list)
+
+
 class PressureDetector(_Section):
     """Swap and pressure (PSI): the share of time in which programs had to wait."""
 
@@ -531,6 +541,7 @@ class DetectorsConfig(_Section):
     systemd: SystemdDetector = Field(default_factory=SystemdDetector)
     resources: ResourcesDetector = Field(default_factory=ResourcesDetector)
     storage: StorageDetector = Field(default_factory=StorageDetector)
+    drives: DrivesDetector = Field(default_factory=DrivesDetector)
     pressure: PressureDetector = Field(default_factory=PressureDetector)
     tls: TlsDetector = Field(default_factory=TlsDetector)
     network: NetworkDetector = Field(default_factory=NetworkDetector)
