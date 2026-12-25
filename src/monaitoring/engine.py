@@ -81,6 +81,8 @@ TELLING = {
     "probe": 1,
     "journal": 0,
 }
+# The same for hardware: what a drive says about itself, then its array and the disk on it.
+OF_A_DRIVE = {"drive": 2, "storage": 1, "disk": 1}
 # Sources that report what happened and seldom or never "ok": when the service is healthy
 # again they must not keep its incident open, and they never open it again by themselves.
 FOLLOWERS = ("journal", "oom")
@@ -205,7 +207,9 @@ class Engine:
             incident = self.store.find_active_by_marker(
                 signal.cause_marker, since, info=None if info else False
             )
-            if incident is not None and self._another_disk(incident, signal):
+            if incident is not None and (
+                self._another_disk(incident, signal) or self._another_drive(incident, signal)
+            ):
                 incident = None
         quiet = self._quiet(signal.severity, now)
         recovered = None
@@ -468,6 +472,24 @@ class Engine:
         young = signal.ts - incident.opened_at < timedelta(seconds=self.rules.cause_window_s)
         return signal.cause_marker == FULL_MARKER or not young
 
+    def _another_drive(self, incident: Incident, signal: Signal) -> bool:
+        """A drive and a disk are one problem only when the disk is on that drive. And each
+        drive is a problem of its own."""
+        if signal.source not in ("drive", "disk"):
+            return False
+        failing = self.store.failing_keys(incident.id)
+        drives = any(key.startswith("drive:") for key in failing)
+        if signal.source == "drive":
+            disks = {key.removeprefix("disk:") for key in failing if key.startswith("disk:")}
+            return drives or bool(disks) and not disks & set(signal.details.get("folders", ()))
+        if not drives:
+            return False
+        return not any(
+            signal.subject in record.details.get("folders", ())
+            for record in self.store.signals_for(incident.id)
+            if record.source == "drive"
+        )
+
     def _join(self, incident: Incident, signal: Signal, resumed: bool = False) -> list[Event]:
         # Asked before this subject is added: is it the first of its source here?
         headline = signal.headline and not any(
@@ -525,11 +547,18 @@ class Engine:
     def _retitle(self, incident: Incident, signal: Signal, headline: bool = False) -> Incident:
         """Rename the incident for a `headline` signal that has just joined, or when the thing
         that opened it now has another problem (`retitle`). A changed number ("91% full", then
-        92%) is the same problem."""
-        if not headline and not (
-            signal.retitle and self.store.subjects_of(incident.id)[0][0] == signal.key
-        ):
+        92%) is the same problem. A drive, its array and its disk report at every check: the
+        one that says most keeps the title while it fails."""
+        subjects = self.store.subjects_of(incident.id)
+        if not headline and not (signal.retitle and subjects[0][0] == signal.key):
             return incident
+        mine = OF_A_DRIVE.get(signal.source, 0)
+        for key, subject, failing in subjects:
+            named = incident.title.startswith(f"{incident_title(subject, '')}: ")
+            if named and failing and key != signal.key:
+                other = OF_A_DRIVE.get(_source(key, subject), 0)
+                if other > mine or (other == mine > 0 and not headline):
+                    return incident
         return self._set_title(incident, signal)
 
     def _tells_most(self, incident_id: int, signal: Signal) -> bool:

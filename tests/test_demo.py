@@ -160,6 +160,8 @@ async def test_every_route_and_page_answers() -> None:
             url = f"/api/services/{quote(summary['key'], safe='')}"
             await call("GET", "/api/services/{name:path}", url)
         await call("GET", "/api/services")
+        drives = (await call("GET", "/api/drives")).json()
+        assert [d["health"] for d in drives] == ["good", "good", "worn"]
         health = (await call("GET", "/api/health")).json()
         assert health["status"] == "ok"
         coverage = (await call("GET", "/api/coverage")).json()

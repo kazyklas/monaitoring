@@ -10,7 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from monaitoring import gpu, listeners, settle, volumes
+from monaitoring import drives, gpu, listeners, settle, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -57,6 +57,12 @@ def _no_real_volumes(
 def _no_real_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
     """A probe on 127.0.0.1 must not be matched with whatever listens on this machine."""
     monkeypatch.setattr(listeners, "read_listeners", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_drives(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drives of the machine that runs the tests are not theirs to see."""
+    monkeypatch.setattr(drives, "BUS_ADDRESS", "unix:path=/nonexistent/bus")
 
 
 @dataclass

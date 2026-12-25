@@ -97,6 +97,7 @@
         <h5>Concepts</h5>
         <ul>
           <li><a href="#detectors">Detectors</a></li>
+          <li><a href="#drives">Drives</a></li>
           <li><a href="#images">Container images</a></li>
           <li><a href="#jobs">Jobs and backups</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
@@ -240,7 +241,7 @@ Did it arrive? [Y/n]</pre>
             SQLite file, and serves an API and a dashboard on one port (<code>9130</code> by default).
           </p>
           <ul>
-            <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
+            <li><b>Detect.</b> Detectors watch systemd units, the journal, HTTP probes, DNS, containers, disks and the health of drives, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
             <li><b>Collect.</b> Every new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted.</li>
             <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
             <li><b>Notify.</b> One push per incident to chat, phone or email (Slack, Teams, Discord, Telegram, Matrix, Pushover, email, ntfy, Gotify, Apprise, webhooks), or one alert in PagerDuty, incident.io, Jira Service Management or Splunk On-Call that resolves itself, with the diagnosis in it, retried for up to 24 hours.</li>
@@ -262,6 +263,7 @@ Did it arrive? [Y/n]</pre>
             <li><b>Python 3.12+</b> for the package, or Docker or Podman for the container (run as root, on <code>amd64</code> or <code>arm64</code>), or NixOS for the module. Tested with 3.12 to 3.15. For the <a href="#install-systemd">systemd service</a> you do not have to install Python: <code>uv</code> brings its own (3.14, about 100 MB). Your system's Python is not used, so an upgrade of the distribution cannot break the service.</li>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
+            <li>Optional: <b>udisks2</b>, to hear when a drive is about to die (<a href="#drives">Drives</a>). Many systems have it already. On NixOS: <code>services.udisks2.enable = true;</code>. NVMe drives need UDisks 2.10 or newer.</li>
             <li><b>git</b> only for the <a href="#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
             <li>Node 22 only if you build the dashboard yourself (from source).</li>
           </ul>
@@ -440,6 +442,7 @@ services.monaitoring = {
 
           <p>To check the installation: <code>sudo /run/current-system/sw/bin/monaitoring <a href="#doctor">doctor</a></code>.</p>
 
+          <p>For <a href="#drives">drive health</a>, set <code>services.udisks2.enable = true;</code> in your configuration.</p>
           <h3 id="install-container">Container</h3>
           <p>Want to be asked instead of editing a file? After the start, <code>sudo docker exec -it monaitoring monaitoring init</code> prints a finished <code>config.yaml</code> to copy (<a href="#get-started">how it works</a>).</p>
           <p>
@@ -578,6 +581,7 @@ sudo docker compose restart monaitoring</pre>
       - /mnt/photos:/mnt/photos:ro</pre></div>
           <p>Both are found by themselves; nothing needs to be written into the config. Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
           <p>In a container a disk is mounted read-only on purpose. monaitoring therefore says that a disk became read-only only when the system says so (<code>emergency_ro</code>), or when it could be written before. If you switch a disk to read-only yourself, for example a disk for backups, that looks the same from inside a container: <b>mute</b> that disk.</p>
+          <p><b>Drive health:</b> <code>udisks2</code> must be installed on the computer, not in the container. The container asks it over the system bus, which <code>compose.yaml</code> already mounts. See <a href="#drives">Drives</a>.</p>
           <h4 id="container-more">More</h4>
           <ul>
             <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up and restore</a>, <a href="/docs/guides/#remove">remove</a>: see the guides.</li>
@@ -695,6 +699,7 @@ sudo systemctl restart monaitoring</pre>
             the driver. If the card is not shown, see <a href="#no-graphics-card">troubleshooting</a>.
           </p>
 
+          <p>To hear when a drive is about to die, also install <code>udisks2</code> from your distribution (<a href="#drives">Drives</a>). The service needs no extra right for it.</p>
           <h4 id="install-files">What <code>install-service</code> writes</h4>
           <p>
             It and <a href="#get-started"><code>init</code></a>, which does these same steps after its questions, are the only commands of monaitoring that change your system outside of the data folder. You run it by
@@ -1114,6 +1119,11 @@ links:
               <tr><td colspan="3"><b>detectors.storage</b> (see <a href="#raid">RAID and file systems</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch RAID, ZFS, Btrfs and errors of file systems.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between checks. <code>5s</code> to <code>7d</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.drives</b> (see <a href="#drives">Drives</a>)</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Ask UDisks2 about the health of the drives.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>10m</code></td><td>Time between readings. <code>10s</code> to <code>1d</code>. The drives themselves are read by UDisks2, about every ten minutes.</td></tr>
+              <tr><td><code>wear_percent</code></td><td><code>90</code></td><td>Share of the planned life of an SSD that is used up before monaitoring says so. 50 to 100.</td></tr>
+              <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Drives that are not wanted: names as on the dashboard, with <code>*</code>, such as <code>["WDC*"]</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.pressure</b> (see <a href="#pressure">What is pressure?</a>)</td></tr>
               <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between checks (5s to 5m).</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>10</code></td><td>Memory pressure that is a problem. All <code>_percent</code> values of this section are above 0 and at most 100.</td></tr>
@@ -1137,6 +1147,7 @@ links:
   journal:    { errors_to_open: 10, window_s: 5m, ignore_units: ["noisy.service"] }
   resources:  { disks_ignore: ["/mnt/scratch*"], disk_percent: 90, gpu_temp_c: 85 }
   storage:    { interval_s: 1m }
+  drives:     { wear_percent: 90, ignore: ["Kingston*"] }
   pressure:   { memory_percent: 20, swap: true }
   network:    { vpn_interfaces: [tailscale0] }
   containers: { sockets: ["/run/podman/podman.sock"], ignore: ["*-backup"] }
@@ -1393,12 +1404,52 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>resources</code></td><td>a <a href="#disks">disk</a> is full or was switched to read-only, or does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), memory over 95 %, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again, can be written again, or is not watched any more (OOM: after 30 min)</td></tr>
               <tr><td><code>gpu</code></td><td>an NVIDIA graphics card is over 85 °C, or a card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error (see <a href="#graphics-card">Graphics cards</a>)</td><td>the card answers and is cool again; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
               <tr><td><code>storage</code></td><td>a RAID array, ZFS pool or Btrfs file system lost a drive or does not work, or a file system counts or logs new errors (see <a href="#raid">RAID and file systems</a>)</td><td>the array or pool is whole again; errors of a file system after 24 h without new ones</td></tr>
+              <tr><td><code>drives</code></td><td>a drive says that it is failing, has new bad sectors, is too hot or is worn (see <a href="#drives">Drives</a>)</td><td>the drive says it is fine again; what only happened once (bad sectors, wear) after 7 days</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left, or is rejected</td><td>renewed</td></tr>
               <tr><td><code>network</code></td><td>no default route (IPv4 or IPv6; an <code>unreachable</code> route does not count), or a <code>vpn_interfaces</code> entry is down</td><td>back</td></tr>
             </tbody>
           </table></div>
+          <h3 id="drives">Drives</h3>
+          <p>
+            Hard drives and SSDs count their own errors and wear. monaitoring asks <code>udisks2</code> for these
+            numbers every ten minutes and warns you before a drive dies. UDisks2 is the only source: no
+            <code>smartctl</code>, no extra rights, no root helper. It reads the drives itself, and wakes a sleeping one only once, when it starts.
+            monaitoring only reads. It never starts a self-test or changes a setting. The first question can make
+            systemd start <code>udisks2</code>, if it is installed and not masked.
+          </p>
+          <p>
+            Watched are SATA drives with SMART switched on and NVMe drives. Not watched: optical drives, card readers,
+            memory sticks, virtual disks, and most drives in USB cases, which say nothing about their health
+            (<a href="#watching">What is watched</a> names them). Also not seen: cable errors, drives behind a
+            hardware RAID controller, SAS drives, and self-tests you did not run. A drive is named by its model and
+            the last four characters of its serial number, for example <code>WDC WD40EFRX-68N32N0 (…A1B2)</code>.
+            The whole number is never stored or sent. A name like <code>sda</code> can change at every start, so it
+            is only a detail. A drive without a serial number is named after that device.
+          </p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Problem</th><th>Severity</th><th>How it is said</th></tr></thead>
+            <tbody>
+              <tr><td>The drive says that it is failing, is out of spare blocks, has made itself read-only, or its last self-test failed</td><td>critical</td><td>as long as the drive says so</td></tr>
+              <tr><td>A health value of the drive is below its limit, or an NVMe drive has no more spare blocks than its own limit</td><td>major</td><td>as long as the drive says so</td></tr>
+              <tr><td>An NVMe drive is too hot (in two readings in a row), or its protection against a power cut does not work</td><td>major</td><td>as long as the drive says so</td></tr>
+              <tr><td>New bad sectors (SATA) or new media errors (NVMe) since the last reading</td><td>major</td><td>once; the incident closes by itself after 7 days, without "Recovered"</td></tr>
+              <tr><td>Wear at <code>wear_percent</code> (90 %) or more</td><td>minor</td><td>once for each drive, and once more at 100 %</td></tr>
+              <tr><td>Bad sectors or media errors already there at the first reading</td><td>minor</td><td>once</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Nobody ever says that a bad sector was repaired, so an old number is never an alarm again. One drive has
+            one incident, and its title is about the worst problem. The message says which folders are on the drive
+            and what to do. A failing drive and a disk on it that became read-only are one incident; when the disk
+            was first, a second message ("Worse") says that the drive is failing. If you resolve a
+            problem that the drive still reports, it comes back at the next reading; mute it to stay quiet. A drive
+            that is gone, or that is in <code>ignore</code>, closes its incident without a message (a gone one after
+            a day). If the last reading of a drive is older than two days (it is asleep), monaitoring keeps what it
+            knows and says nothing new. Wear of a SATA SSD is worked out from one of its values, so it says "about";
+            a hard disk has no wear.
+          </p>
           <h3 id="disks">Disks</h3>
           <p>
             With <code>disks: auto</code> (the default) every disk of the computer is watched. The list is read again every
@@ -2541,6 +2592,9 @@ scrape_configs:
               <tr><td><code>monaitoring_notifier_failing</code></td><td>gauge</td><td><code>notifier</code></td><td>1 while the notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), else 0.</td></tr>
               <tr><td><code>monaitoring_check_failing</code></td><td>gauge</td><td><code>check</code> (<code>containers</code>, <code>network</code>, <code>sweep</code>, ...: fixed names)</td><td>1 while this check or loop of monaitoring has <a href="#self-checks">stopped working</a>, else 0.</td></tr>
               <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since the last success or passed test of that notifier; only notifiers in the config count. &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
+              <tr><td><code>monaitoring_drive_temperature_celsius</code></td><td>gauge</td><td><code>drive</code> (its name)</td><td>Temperature of a <a href="#drives">drive</a>. Unknown values are left out; a drive that is gone loses its series. At most 64 drives.</td></tr>
+              <tr><td><code>monaitoring_drive_wear_ratio</code></td><td>gauge</td><td><code>drive</code></td><td>Share of the planned life of an SSD that is used up, 0 to 1 and sometimes more.</td></tr>
+              <tr><td><code>monaitoring_drive_bad_sectors</code></td><td>gauge</td><td><code>drive</code></td><td>Bad sectors of a SATA drive. The number can fall.</td></tr>
               <tr><td><code>monaitoring_job_state</code></td><td>gauge</td><td><code>name</code></td><td>One per <a href="#jobs">job</a>: 0 ran well, 1 waiting for its first run, 2 running, 3 late, 4 runs longer than allowed, 5 the last run failed.</td></tr>
               <tr><td><code>monaitoring_job_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>name</code></td><td>Unix time of the last good run; absent until there was one.</td></tr>
               <tr><td><code>monaitoring_job_last_duration_seconds</code></td><td>gauge</td><td><code>name</code></td><td>How long the last run with a known start took.</td></tr>
@@ -2631,6 +2685,11 @@ scrape_configs:
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
           </p>
           <p>
+            The <b>Drives</b> card (only when there is a drive that reports its health) says for each drive whether it is
+            good, worn, needs a look, failing, asleep or unknown, with its temperature, wear, time powered on, size and
+            folders. See <a href="#drives">Drives</a>.
+          </p>
+          <p>
             The <b>Host</b> card lists the <a href="#disks">disks</a>: those with a problem first, then the fullest first. More
             than 6 are folded behind <b>Show all</b>. A disk with a problem is marked "problem" and says what is wrong. The
             gauge at the top shows the first disk of this list.
@@ -2672,7 +2731,7 @@ scrape_configs:
             A check switches itself off when its source is missing, so a dashboard can look all green while part of the
             computer is not looked at. The card <b>What is watched</b> under <b>Settings</b> lists every area: services,
             the system log, containers, container images, websites, certificates, DNS, the network, VPN, disks, RAID and file systems,
-            memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
+            the health of drives, memory, pressure and swap, the graphics card, backups and other <a href="#jobs">jobs</a>, and who is told (AI explanations, messages, heartbeat). It says what
             exactly is watched, and for everything else why, and what to do. What needs you comes first. For disks it also
             says when the settings of the service hide one, when a container sees only its own disks, and which network
             and removable drives are left out.
@@ -2749,6 +2808,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/host-events</code></td><td>read</td><td>Recorded boots and NixOS rebuilds of the last 30 days, newest first: <code>[{id, kind, ts, detail}]</code>.</td></tr>
               <tr><td><code>DELETE /api/mutes/{key}</code></td><td>admin</td><td>Clear a mute.</td></tr>
               <tr><td><code>GET /api/settings</code></td><td>read</td><td>Effective settings, secrets removed. Without a login, also while reading is open: <code>limited</code> is <code>true</code>, addresses, paths and error texts read <code>log in to see this</code>, and <code>ai</code> (what the AI used) is <code>null</code>. <code>problems</code> lists what the config check found (<code>key</code>, <code>text</code>, <code>level</code>), without any value of the config. It also says when the config file was <a href="#check">changed after the start</a>. The hints about a missing <code>notify</code>, <code>models.default</code> and <code>heartbeat</code> are not in it: <code>GET /api/coverage</code> says them. <code>links</code> is the address in messages (<code>url</code>), where it comes from (<code>source</code>: <code>config</code>, <code>caddy</code>, <code>traefik</code> or <code>null</code>) and the notifiers with a <code>base_url</code> of their own (<code>own</code>).</td></tr>
+              <tr><td><code>GET /api/drives</code></td><td>read</td><td>The <a href="#drives">drives</a> that report their health: <code>name</code>, <code>health</code> (<code>good</code>, <code>worn</code>, <code>warning</code>, <code>failing</code>, <code>asleep</code>, <code>unknown</code>), <code>note</code>, <code>device</code>, <code>temperature_c</code>, <code>wear_percent</code>, <code>wear_about</code>, <code>age_years</code> (time powered on), <code>size_bytes</code>, <code>bad_sectors</code>, <code>media_errors</code> and <code>folders</code>. Unknown numbers are <code>null</code>. An empty list without such a drive.</td></tr>
               <tr><td><code>GET /api/jobs</code></td><td>read</td><td>The <a href="#jobs">jobs</a>: <code>name</code>, <code>source</code> (<code>config</code> or <code>wrapper</code>), <code>state</code> (<code>ok</code>, <code>waiting</code>, <code>running</code>, <code>late</code>, <code>overrun</code>, <code>failed</code>), the numbers, the times of the last good and last failed run, <code>next_due</code> and the last 30 runs.</td></tr>
               <tr><td><code>DELETE /api/jobs/{name}</code></td><td>admin</td><td>Forget a job of <code>monaitoring job</code>. Its open problem ends without a message. 409 for a job of the config.</td></tr>
               <tr><td><code>GET</code>/<code>HEAD</code>/<code>POST /ping/TOKEN[/start|/fail|/log|/0-255]</code></td><td>job token</td><td>A job reports (<a href="#jobs-ping">addresses</a>). No login is needed.</td></tr>
@@ -3147,6 +3207,13 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="#settle">quiet time</a>. If you remove a path from the list, restart monaitoring: its incident closes by itself.</p>
           <p>An empty mount point that exists but has nothing mounted on it shows the disk below it. monaitoring cannot tell that apart.</p>
           <p>With some FUSE file systems, a hung drive can hold on to a program that asked it something. monaitoring still shuts down within seconds, but its process may stay in the process list, and <code>systemctl stop</code> may take long, until the drive answers, the FUSE program ends, or you run <code>umount -f</code> on the drive as root.</p>
+          <h4 id="drive-failing">My drive is failing, what now?</h4>
+          <ol>
+            <li><b>Save the data.</b> Copy what you need to another drive now, the most important files first. A failing drive can stop at any moment, so do not wait for a full backup to finish before you copy the important things.</li>
+            <li><b>Order a new drive.</b> Same size or larger. The name in the message (model and end of the serial number) is also on the label of the drive, so you can find the right one.</li>
+            <li><b>Replace it.</b> Switch off, swap the drive, and put your data back. monaitoring closes the incident a day after the old drive is gone, or press <b>Resolve</b>.</li>
+          </ol>
+          <p><b>"Worn"</b> is not "failing". An SSD can be written only so often. When 90 % of that is used up, the drive still works, but it is time to plan a new one. <b>"Needs a look"</b> means something is wrong that is not yet the end, for example heat (give the drive more air) or new bad sectors (check your backup).</p>
           <h4 id="no-graphics-card">The graphics card is not shown</h4>
           <ol>
             <li>Open <b>Settings</b> and look at <b>Graphics card</b> in the card <a href="#watching">What is watched</a>. It says what is wrong. The log has the same, in one line at the start.</li>

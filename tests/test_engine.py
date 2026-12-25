@@ -198,6 +198,29 @@ def test_worse_with_the_same_severity_is_told_once(engine: Engine) -> None:
     assert pushes(engine.process(said(120, "does not work"))) == []
 
 
+def test_the_title_stays_with_the_array_that_got_worse(engine: Engine, store: Store) -> None:
+    """The array that opened the incident reports at every check. While the other one does not
+    work at all, that must not hide it."""
+
+    def array(t: float, name: str, message: str, worse: bool = False, ok: bool = False) -> None:
+        status = OK if ok else FAIL
+        signal = sig(name, status, source="storage", t=t, message=message, marker="drive-lost")
+        engine.process(signal.model_copy(update={"retitle": True, "worse": worse}))
+
+    def title() -> str:
+        [incident] = store.list_incidents()
+        return incident.title
+
+    array(0, "RAID md0", "no protection now")
+    array(1, "RAID md1", "no protection now")
+    array(60, "RAID md1", "does not work", worse=True)
+    array(61, "RAID md0", "no protection now")
+    assert title() == "RAID md1: does not work"
+    array(120, "RAID md1", "", ok=True)
+    array(121, "RAID md0", "no protection now")
+    assert title() == "RAID md0: no protection now"
+
+
 # -- correlation --------------------------------------------------------------------------
 
 

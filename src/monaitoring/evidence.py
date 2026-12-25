@@ -124,6 +124,7 @@ PARTS = (
     "containers",
     "network",
     "resources",
+    "drives",
     "recent_changes",
     "history",
 )
@@ -346,9 +347,11 @@ class Collector:
         gpu: Callable[[], Awaitable[list[str]]] | None = None,
         jobs: Jobs | None = None,
         storage: StorageReader | None = None,
+        drives: Callable[[], list[str]] | None = None,
     ) -> None:
         self.jobs = jobs
         self.storage = storage
+        self.drives = drives
         self.usage = usage
         self.disks = disks
         self.gpu = gpu
@@ -430,6 +433,7 @@ class Collector:
             "containers": lambda: self._containers(containers, start, now, web),
             "network": self._async(lambda: f"{default_route()}\n{resolvers()}"),
             "resources": lambda: self._resources(signals, own),
+            "drives": self._async(lambda: self._drives(incident, subjects)),
             "recent_changes": lambda: self._recent_changes(now),
             "history": self._async(lambda: self._history(incident)),
         }
@@ -891,6 +895,16 @@ class Collector:
             out.append("\n".join(lines))
         return "\n\n".join(out)
 
+    def _drives(self, incident: Incident, subjects: list[tuple[str, str, Any]]) -> str:
+        """For an incident about a drive, a disk, a RAID or a file system, or about the
+        kernel's "I/O error"."""
+        about = {key.split(":", 1)[0] for key, _, _ in subjects}
+        marker = incident.cause_marker or ""
+        about_drives = bool(about & {"drive", "disk", "storage"})
+        if self.drives is None or not (about_drives or marker.startswith(("disk-", "drive-"))):
+            return ""
+        return "\n".join(self.drives())
+
     async def _resources(self, signals: list[SignalRecord], own: set[str]) -> str:
         """The totals, then who uses them. What the incident is about comes early: what is
         trimmed for a small model goes from the end."""
@@ -1147,7 +1161,7 @@ _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
 # An incident about memory, swap, pressure or a disk: who uses them is worth more than the
 # log of the computer.
 _SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
-    (("signals", "storage", "unit_state", "job"), 0.15),
+    (("signals", "storage", "unit_state", "job", "drives"), 0.15),
     (("resources",), 0.35),
     (("unit_logs",), 0.25),
     (("containers",), 0.10),

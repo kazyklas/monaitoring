@@ -43,6 +43,7 @@ CANNOT = {
     "resources": "check disks and memory",
     "gpu": "watch the graphics card",
     "storage": "check RAID and file systems",
+    "drives": "check the health of the drives",
     "pressure": "check swap and system pressure",
     "network": "check the network",
     "journal": "check the system log for errors",

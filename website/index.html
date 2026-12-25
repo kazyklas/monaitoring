@@ -108,7 +108,7 @@
           <p>Watches what your host already runs</p>
           <div class="strip-items">
             <span class="pill">systemd units</span><span class="pill">journald</span><span class="pill">HTTP probes</span>
-            <span class="pill">DNS</span><span class="pill">Podman &amp; Docker</span><span class="pill">Disks &amp; memory</span><span class="pill">Swap &amp; pressure</span>
+            <span class="pill">DNS</span><span class="pill">Podman &amp; Docker</span><span class="pill">Disks &amp; memory</span><span class="pill">Drive health</span><span class="pill">Swap &amp; pressure</span>
             <span class="pill">GPU temperature</span><span class="pill">OOM kills</span><span class="pill">TLS certificates</span>
             <span class="pill">VPN interfaces</span><span class="pill">Caddy &amp; Traefik routes</span><span class="pill">Your own apps</span>
           </div>
@@ -131,8 +131,8 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#search" /></svg></span>
               <h3>Detects failures out of the box</h3>
               <p>
-                Ten detectors switch on by themselves: failed and crash-looping units, journal error bursts (only new errors send a message; container logs are judged by their own level, so health checks stay quiet), probes,
-                DNS, containers and the container engine itself, every disk (full, out of file entries, switched to read-only, or not answering), RAID, ZFS and Btrfs that lost a drive and errors of file systems, memory, swap and system pressure, NVIDIA graphics cards (heat, or a card that stops working), OOM kills, certificates and the network.
+                Eleven detectors switch on by themselves: failed and crash-looping units, journal error bursts (only new errors send a message; container logs are judged by their own level, so health checks stay quiet), probes,
+                DNS, containers and the container engine itself, every disk (full, out of file entries, switched to read-only, or not answering), RAID, ZFS and Btrfs that lost a drive, errors of file systems, drives that are about to die, memory, swap and system pressure, NVIDIA graphics cards (heat, or a card that stops working), OOM kills, certificates and the network.
               </p>
             </article>
             <article class="card glass">

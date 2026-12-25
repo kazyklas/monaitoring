@@ -98,6 +98,23 @@ export interface Disk {
   problem: string | null;
 }
 
+export interface Drive {
+  name: string;
+  health: "good" | "worn" | "warning" | "failing" | "asleep" | "unknown";
+  /** What is wrong, in a few words. */
+  note: string;
+  /** "sda": can be another one after a restart. */
+  device: string;
+  temperature_c: number | null;
+  wear_percent: number | null;
+  wear_about: boolean;
+  age_years: number | null;
+  size_bytes: number;
+  bad_sectors: number | null;
+  media_errors: number | null;
+  folders: string[];
+}
+
 export interface Gpu {
   /** The model; with the PCI address when two cards are of one model. */
   name: string;

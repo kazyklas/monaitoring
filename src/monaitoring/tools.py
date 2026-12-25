@@ -146,7 +146,7 @@ SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "resource_snapshot",
-        "Current CPU, load, memory, disk and GPU usage.",
+        "Current CPU, load, memory, disk and GPU usage, and the health of the drives.",
         _schema({}),
     ),
     ToolSpec(
@@ -356,9 +356,11 @@ class ToolBox:
         known_names: Callable[[], Iterable[str]] = tuple,  # besides the probes' hosts
         usage: UsageReader | None = None,
         disks: DiskWalker | None = None,
+        drives: Callable[[], list[str]] | None = None,
     ) -> None:
         self.usage = usage
         self.disks = disks
+        self.drives = drives
         self.nixos = nixos
         self.http_mode = http_mode
         self.server = server or ServerConfig()
@@ -602,7 +604,8 @@ class ToolBox:
         return found.text(hours, 200)
 
     async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:
-        return format_vitals(await self.vitals.read())
+        lines = [format_vitals(await self.vitals.read())]
+        return "\n".join(lines + (self.drives() if self.drives else []))
 
     async def _t_top_usage(self, args: dict[str, Any]) -> str:
         by = str(args.get("by") or "memory")

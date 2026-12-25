@@ -447,6 +447,47 @@ def _disks(m: Monitor) -> dict[str, Any]:
     return _is("watching", detail)
 
 
+def _drives(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.drives.enabled:
+        return _off("detectors.drives.enabled")
+    if _failed(m, "drives"):
+        return _broken()
+    found = _detector(m, "drives")
+    if found is None or found.reading is None:
+        return _is("starting")
+    reading = found.reading
+    on_host = " on the computer" if in_image() else ""
+    if reading.state == "no bus":
+        fix = "Mount the D-Bus socket as compose.yaml does." if in_image() else ""
+        return _is("missing", reason="There is no system D-Bus to ask udisks2 on.", fix=fix)
+    if reading.state == "missing":
+        fix = f"Install the package udisks2{on_host} (NixOS: services.udisks2.enable = true;)."
+        return _is("missing", reason="udisks2 is not there to ask.", fix=fix)
+    if reading.state == "denied":
+        fix = "Let the user of monaitoring use udisks2 on the system D-Bus."
+        return _is("no_access", reason="monaitoring may not ask udisks2.", fix=fix)
+    if reading.state != "ok":
+        fix = f"Check that udisks2 runs{on_host}: systemctl status udisks2."
+        return _is("failing", reason="udisks2 does not answer.", fix=fix)
+    watched = [v.name for v in found.views]
+    detail = _count(len(watched), "drive") if watched else ""
+    reasons, fix = [], ""
+    if reading.silent:
+        says = "says" if len(reading.silent) == 1 else "say"
+        names = _names(list(reading.silent), "drive")
+        reasons.append(f"{names} {says} nothing about health.")
+    if reading.nvme_unread:
+        reasons.append(f"{reading.nvme_unread}.")
+        if "2.10" in reading.nvme_unread:
+            fix = "Update the system to get a newer udisks2."
+    if not watched:
+        if reading.drives:
+            reasons.insert(0, "The config ignores every drive that reports its health.")
+        reasons = reasons or ["No drive here reports its health."]
+        return _is("missing", reason=" ".join(reasons), fix=fix)
+    return _is("watching", detail, " ".join(reasons), fix)
+
+
 def _memory(m: Monitor) -> dict[str, Any]:
     early, found = _resources(m)
     if early is not None:
@@ -683,6 +724,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "vpn": ("VPN", "#cfg-detectors", False, _vpn),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
+    "drives": ("Drive health", "#drives", False, _drives),
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
@@ -700,6 +742,7 @@ DETECTOR_AREAS = {
     "resources": ("disks", "memory", "gpu"),
     "storage": ("storage",),
     "pressure": ("pressure",),
+    "drives": ("drives",),
     "tls": ("certificates",),
     "network": ("network", "vpn"),
     "journal": ("log",),

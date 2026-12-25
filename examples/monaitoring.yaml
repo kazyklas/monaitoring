@@ -71,6 +71,7 @@
 ##       An incident about new errors is over after quiet_s (15m) without a burst of them.
 ##       Containers' stderr arrives at priority err: level (default) counts only lines whose own
 ##       level is error or worse; count: every line; ignore: none (patterns still match).
+#  #drives:    { wear_percent: 90, ignore: [] }  # health of drives, asked from udisks2
 #  #resources: { disks: auto, disk_percent: 90, disk_free_gb: 100, gpu_temp_c: 85 }
 ##       disks: auto watches every local disk; [auto, "/mnt/nas"] a network drive too;
 ##       ["/", "/srv"] only these. disks_ignore: ["/mnt/scratch*"] leaves disks out. A disk is

@@ -65,6 +65,7 @@ EVENT_KINDS = (
     "expired",
 )
 DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
+MAX_DRIVE_SERIES = 64
 TOKEN_KINDS = ("input", "cache_write", "cache_read", "output")
 
 DETECTOR_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
@@ -398,6 +399,33 @@ class StateCollector(Collector):
             yield job_state
             yield success
             yield duration
+
+        if drives := m.drive_views()[:MAX_DRIVE_SERIES]:
+            temperature = GaugeMetricFamily(
+                "monaitoring_drive_temperature_celsius",
+                "Temperature of a drive, as the drive reports it.",
+                labels=["drive"],
+            )
+            wear = GaugeMetricFamily(
+                "monaitoring_drive_wear_ratio",
+                "Share of the planned life of an SSD that is used up; can be above 1.",
+                labels=["drive"],
+            )
+            bad = GaugeMetricFamily(
+                "monaitoring_drive_bad_sectors",
+                "Bad sectors of a drive (pending and moved ones). Can fall.",
+                labels=["drive"],
+            )
+            for drive in drives:
+                if drive.temperature_c is not None:
+                    temperature.add_metric([drive.name], drive.temperature_c)
+                if drive.wear_percent is not None:
+                    wear.add_metric([drive.name], drive.wear_percent / 100)
+                if drive.bad_sectors is not None:
+                    bad.add_metric([drive.name], drive.bad_sectors)
+            yield temperature
+            yield wear
+            yield bad
 
         if m.probe_detector is not None:
             up = GaugeMetricFamily(

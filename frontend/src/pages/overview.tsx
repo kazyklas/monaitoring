@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { byUrgency, Disks } from "@/components/disks";
+import { DrivesCard } from "@/components/drives";
 import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
 import { WatchingLine } from "@/components/coverage";
@@ -84,6 +85,9 @@ export function OverviewPage() {
               )}
             </CardContent>
           </Card>
+          <Part>
+            <DrivesCard />
+          </Part>
           <Part>
             <JobsCard />
           </Part>
