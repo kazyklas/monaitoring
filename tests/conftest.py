@@ -41,6 +41,7 @@ def _no_real_graphics_card(
     monkeypatch.setattr(gpu, "SYS_PCI", empty)
     monkeypatch.setattr(gpu, "SYS_MODULE", empty / "nvidia")
     monkeypatch.setattr(gpu, "NIXOS_SMI", empty / "nvidia-smi")
+    monkeypatch.setattr(gpu, "UDEV", empty)
 
 
 @pytest.fixture(autouse=True)

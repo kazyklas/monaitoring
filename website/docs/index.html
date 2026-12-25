@@ -98,6 +98,9 @@
         <ul>
           <li><a href="#detectors">Detectors</a></li>
           <li><a href="#drives">Drives</a></li>
+          <li><a href="#disks">Disks</a></li>
+          <li><a href="#graphics-card">Graphics cards</a></li>
+          <li><a href="#raid">RAID and file systems</a></li>
           <li><a href="#images">Container images</a></li>
           <li><a href="#jobs">Jobs and backups</a></li>
           <li><a href="#alerts">How alerts behave</a></li>
@@ -587,6 +590,7 @@ sudo docker compose restart monaitoring</pre>
           <ul>
             <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up and restore</a>, <a href="/docs/guides/#remove">remove</a>: see the guides.</li>
             <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, to see rebuilds.</li>
+            <li>AMD or Intel graphics card: nothing to do, the files in <code>/sys</code> are enough. A name from the card itself or just <code>AMD graphics card</code> is shown, because the container has no database of names.</li>
             <li>NVIDIA graphics card: remove the <code>#</code> of the block for your engine in <code>compose.yaml</code>, then run <code>sudo docker compose up -d</code> (Podman: <code>sudo podman compose up -d</code>). The block gives the container the card for <code>nvidia-smi</code> only, not for computing. Docker needs the <a href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html">NVIDIA Container Toolkit</a>. Podman needs it too, to write its list of devices (<code>nvidia-ctk cdi generate</code>).</li>
             <li>Health check: the image runs <a href="#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. It fails while monaitoring is <code>degraded</code>, also when <a href="#self-checks">one of its checks stopped working</a>. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
             <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or copy the report unit and the drop-in from <a href="https://github.com/kazyklas/monaitoring/tree/main/src/monaitoring/data/systemd"><code>src/monaitoring/data/systemd</code></a>. Without it a failed service is found within 30 s.</li>
@@ -695,7 +699,7 @@ sudo systemctl restart monaitoring</pre>
           </p>
 
           <p>
-            <b>An NVIDIA graphics card</b> needs no extra step. The service may use the device files of the card
+            <b>An AMD or Intel graphics card</b> needs no step at all. <b>An NVIDIA graphics card</b> needs none either. The service may use the device files of the card
             (<code>/dev/nvidia*</code>) and nothing else in <code>/dev</code>; it runs <code>nvidia-smi</code> of
             the driver. If the card is not shown, see <a href="#no-graphics-card">troubleshooting</a>.
           </p>
@@ -1115,7 +1119,9 @@ links:
               <tr><td><code>disk_percent</code></td><td><code>90</code></td><td>Share of a disk in use that is too much, for space and for file entries (inodes). Above 0, at most 100.</td></tr>
               <tr><td><code>disk_free_gb</code></td><td><code>100</code></td><td>A disk over <code>disk_percent</code> is only full when also less than this many GiB are free: 90 % of a 4 TB disk still leaves 400 GB. <code>0</code>: the share alone decides. 0 to 1000000.</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>95</code></td><td>Memory use that opens an incident. Above 0, at most 100.</td></tr>
-              <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>Temperature of an NVIDIA <a href="#graphics-card">graphics card</a> that opens an incident (needs <code>nvidia-smi</code>). Above 0, at most 200.</td></tr>
+              <tr><td><code>gpu_temp_c</code></td><td><code>85</code></td><td>Temperature of a <a href="#graphics-card">graphics card</a> that opens an incident: NVIDIA cards (needs <code>nvidia-smi</code>), separate AMD cards and Intel Arc cards. When the card names a lower limit of its own, that one counts. Chips in processors never alert. Above 0, at most 200.</td></tr>
+              <tr><td><code>gpu_slowdown</code></td><td><code>true</code></td><td>Report an NVIDIA <a href="#graphics-card-alerts">graphics card</a> that slows itself down for 5 minutes, because it or its memory is too hot or its power supply is too weak.</td></tr>
+              <tr><td><code>gpu_memory_percent</code></td><td><code>null</code> (off)</td><td>Memory use of a graphics card that opens a minor incident after 5 minutes above it. Off because a local AI server fills the memory on purpose. 50 to 100.</td></tr>
               <tr><td><code>oom</code></td><td><code>true</code></td><td>Report OOM kills: by the kernel, <code>systemd-oomd</code> and <code>earlyoom</code>. A kernel kill says which <a href="#ai-usage">service or container</a> the program belonged to.</td></tr>
               <tr><td colspan="3"><b>detectors.storage</b> (see <a href="#raid">RAID and file systems</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch RAID, ZFS, Btrfs and errors of file systems.</td></tr>
@@ -1403,7 +1409,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>containers</code></td><td>a container seen running exits with an error, is OOM-killed, is unhealthy, or restarts 3 times in 10 min</td><td>it runs again, or is removed</td></tr>
               <tr><td><code>containers</code>: the engine</td><td>Docker or Podman answered before and now fails 3 checks in a row (critical, source <code>container-engine</code>)</td><td>it answers again</td></tr>
               <tr><td><code>resources</code></td><td>a <a href="#disks">disk</a> is full or was switched to read-only, or does not answer for 60 s or cannot be read (see <a href="#disks-no-answer">A disk does not answer</a>), or a disk that should be there is <a href="#disk-missing">not mounted</a> 3 checks in a row, memory over 95 %, or an OOM kill (by the kernel, <code>systemd-oomd</code> or <code>earlyoom</code>). The incident names the program or unit that was killed, when the journal says which. <code>journal</code> then leaves the lines about that kill out, both for patterns and for counting errors. It does not leave them out if <code>detectors.resources.enabled</code> or <code>detectors.resources.oom</code> is <code>false</code></td><td>back under the threshold; the disk answers again, can be written again, is mounted again, or is not watched or expected any more (OOM: after 30 min)</td></tr>
-              <tr><td><code>gpu</code></td><td>an NVIDIA graphics card is over 85 °C, or a card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error (see <a href="#graphics-card">Graphics cards</a>)</td><td>the card answers and is cool again; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
+              <tr><td><code>gpu</code></td><td>a <a href="#graphics-card">graphics card</a> is over 85 °C or its own lower limit, slows itself down for 5 minutes, or its fan stands still over 80 °C; with <code>gpu_memory_percent</code>, its memory is nearly full; an NVIDIA card that worked before gives no answer 3 checks in a row, or is missing from the answer, or is no longer in the computer after it was started again, or its driver logs an error</td><td>a reading says that it is over; after a driver message 30 min; a card that was taken out after 24 hours</td></tr>
               <tr><td><code>storage</code></td><td>a RAID array, ZFS pool or Btrfs file system lost a drive or does not work, or a file system counts or logs new errors (see <a href="#raid">RAID and file systems</a>)</td><td>the array or pool is whole again; errors of a file system after 24 h without new ones</td></tr>
               <tr><td><code>drives</code></td><td>a drive says that it is failing, has new bad sectors, is too hot or is worn (see <a href="#drives">Drives</a>)</td><td>the drive says it is fine again; what only happened once (bad sectors, wear) after 7 days</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
@@ -1504,9 +1510,46 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>add it to <code>disks_ignore</code> and restart monaitoring,</li>
             <li>or press <b>Resolve</b> on the incident. This means "I took it out on purpose": the disk is forgotten until it is mounted again.</li>
           </ul>
+          <h3 id="graphics-card">Graphics cards</h3>
+          <p>
+            For NVIDIA, AMD and Intel Arc cards, monaitoring shows how hot, how busy and how full each card is, how much
+            power it draws and how fast its fan turns. What a card does not say is left out. It asks at most once every
+            30 s.
+          </p>
+          <ul>
+            <li><b>NVIDIA:</b> with <code>nvidia-smi</code>, the tool of the driver. An older driver does not know some values (memory temperature, power, fan, why the card slows down, memory errors); then these are left out.</li>
+            <li><b>AMD and Intel:</b> from small files in <code>/sys</code>. No program and no extra right is needed. The load of an Intel card is not known.</li>
+            <li><b>Chips in processors:</b> an AMD chip is shown, with its own memory and the ordinary memory it uses added up. An Intel chip is not shown: without root it says nothing useful.</li>
+            <li><b>Asleep:</b> a card that the kernel switched off to save power, as laptops do, is not woken for a reading. The dashboard says that it is asleep.</li>
+            <li><b>Virtual machines:</b> a card that you gave to a virtual machine (driver <code>vfio-pci</code>) belongs to that machine. It is not shown and is no alert.</li>
+            <li><b>Names:</b> a card is named by its model. When two cards have the same name, each also gets its address, for example <code>NVIDIA GeForce RTX 3090 (01:00.0)</code>. The name of an AMD or Intel card comes from the database of <code>udev</code>. Where that is missing, as in a container, the card is asked, or it is just called <code>AMD graphics card</code>.</li>
+          </ul>
+          <h4 id="graphics-card-alerts">When it sends a message</h4>
+          <p>A card has one incident at a time, and the worst problem names it. <a href="#slow-graphics-card">What to do</a> is in the troubleshooting list.</p>
+          <ul>
+            <li><b>Too hot:</b> over <code>gpu_temp_c</code> (85 °C). When the card itself names a lower limit, that one counts. Major. A chip in a processor never alerts: up to 95 °C is normal there.</li>
+            <li><b>The fan stands still</b> while the card is over 80 °C, at two readings in a row (NVIDIA and AMD). Major. A card that says nothing about a fan never alerts.</li>
+            <li><b>It slows itself down</b> (NVIDIA only) at every reading for 5 minutes. Minor. Either the card or its memory is too hot, or its power supply is too weak or a power cable is loose. The memory can be too hot while the temperature that you see is normal. Reaching the normal power limit is no problem. If your card always runs like this and you accept it, set <code>gpu_slowdown: false</code>.</li>
+            <li><b>Its memory is nearly full</b> for 5 minutes, only if you set <code>gpu_memory_percent</code>. Minor. It is off because a local AI server fills the memory on purpose.</li>
+          </ul>
+          <p>
+            Each ends when a reading says that it is over. A value that cannot be read changes nothing. After a restart of
+            monaitoring an open alert stays open, and the 5 minutes start again for a new one. Memory errors (ECC) have no
+            alert of their own: the driver logs an error for each, which is reported already, and the AI gets their number.
+          </p>
+          <h4 id="graphics-card-lost">An NVIDIA card that stops working</h4>
+          <p>monaitoring remembers each NVIDIA card that answered. A card that never answered is never reported as broken. When a card that did answer stops, the alert comes after 3 checks in a row (about 3 minutes with the default <code>60s</code>) and says what to do: restart after a driver update, check the power cable of a card that fell off the bus, and so on. When the whole driver fails, all cards are one alert.</p>
+          <p>The driver also writes errors with a number (<code>NVRM: Xid</code>) to the kernel log. monaitoring reads them and names the program if the line names one. The numbers 48, 62, 63, 64, 74, 79, 94, 95, 119 and 120 are major, all others minor; 13, 31, 43 and 45 are usually a fault of the program that used the card. <a href="https://docs.nvidia.com/deploy/xid-errors/">NVIDIA's list</a> says what each number means. <code>journal</code> leaves these lines out, so there is no second alert.</p>
+          <p>
+            AMD and Intel cards are not remembered: one that is gone is just not shown any more, and an open alert of it is
+            closed without a message after 3 readings.
+          </p>
+          <p>
+            The keys are in <a href="#cfg-detectors"><code>detectors.resources</code></a>. Its <code>enabled: false</code>
+            switches off all of these alerts, together with those about disks and memory.
+          </p>
           <h3 id="other-checks">Good to know about the other checks</h3>
           <ul>
-            <li id="graphics-card"><b>Graphics cards.</b> NVIDIA only. monaitoring asks <code>nvidia-smi</code>, at most once every 30 s. It remembers each card that answered. A card that never answered is never reported as broken. When a card that did answer stops, the alert comes after 3 checks in a row (about 3 minutes with the default <code>60s</code>) and says what to do: restart after a driver update, check the power cable of a card that fell off the bus, and so on. When the whole driver fails, all cards are one alert. Two things are no alert. A card that the kernel switched off to save power, as laptops do, is not woken for a check; monaitoring looks at it again when a program uses it. And a card that you gave to a virtual machine (driver <code>vfio-pci</code>) belongs to that machine. A card is named by its model; when two cards have the same model, each also gets its address, for example <code>NVIDIA GeForce RTX 3090 (01:00.0)</code>. The driver also writes errors with a number (<code>NVRM: Xid</code>) to the kernel log. monaitoring reads them and names the program if the line names one. The numbers 48, 62, 63, 64, 74, 79, 94, 95, 119 and 120 are major, all others minor; 13, 31, 43 and 45 are usually a fault of the program that used the card. <a href="https://docs.nvidia.com/deploy/xid-errors/">NVIDIA's list</a> says what each number means. There is no section in the config for this: <code>detectors.resources.enabled</code> switches it off and <code>detectors.resources.gpu_temp_c</code> sets the limit. <code>journal</code> leaves these lines out, so there is no second alert.</li>
             <li><b>A slow log.</b> A read of the system log that fails (no answer in 15 s, or an error) is done again with the next check, so no line is skipped. When a long stretch is too slow to read at once, it is read in smaller pieces. monaitoring goes back at most 1 hour (or two check intervals, if that is longer). Older lines, or a piece that cannot be read while newer lines can, are left out, and the service log says so.</li>
             <li id="read-after-stop"><b>After a stop.</b> monaitoring remembers how far it read, so what is logged while it is stopped (for example during an update) is read when it starts again, at most 1 hour back. A line that was read before is not reported again. The alert says when the line was written, in the local time of the server, for example <code>kernel: logged 'I/O error' at 03:12, before monaitoring started again</code>. After a normal reboot the lines of the shutdown are not read: programs lose their connections then, and those errors would send a false alarm after nearly every reboot. This is so when monaitoring was stopped properly before the computer started anew; it then reads as at a first start, one check interval back and not before the boot. After a crash or a power cut it reads on where it was, because those lines matter most. The first start of a version that can do this has nothing saved yet and reads one check interval back.</li>
             <li>Journal patterns about DNS and memory carry the same cause marker as the DNS detector and OOM kills, so "finance can't resolve its bank" and "DNS is broken" become one incident.</li>
@@ -2624,6 +2667,11 @@ scrape_configs:
               <tr><td><code>monaitoring_drive_temperature_celsius</code></td><td>gauge</td><td><code>drive</code> (its name)</td><td>Temperature of a <a href="#drives">drive</a>. Unknown values are left out; a drive that is gone loses its series. At most 64 drives.</td></tr>
               <tr><td><code>monaitoring_drive_wear_ratio</code></td><td>gauge</td><td><code>drive</code></td><td>Share of the planned life of an SSD that is used up, 0 to 1 and sometimes more.</td></tr>
               <tr><td><code>monaitoring_drive_bad_sectors</code></td><td>gauge</td><td><code>drive</code></td><td>Bad sectors of a SATA drive. The number can fall.</td></tr>
+              <tr><td><code>monaitoring_gpu_temperature_celsius</code></td><td>gauge</td><td><code>gpu</code> (its name; two equal cards have their address in it)</td><td>Temperature of a <a href="#graphics-card">graphics card</a>. Unknown values are left out; a card that is gone or asleep has no series. At most 16 cards.</td></tr>
+              <tr><td><code>monaitoring_gpu_utilization_ratio</code></td><td>gauge</td><td><code>gpu</code></td><td>Share of the time the card was busy, 0 to 1.</td></tr>
+              <tr><td><code>monaitoring_gpu_memory_used_bytes</code></td><td>gauge</td><td><code>gpu</code></td><td>Memory of the card in use.</td></tr>
+              <tr><td><code>monaitoring_gpu_memory_total_bytes</code></td><td>gauge</td><td><code>gpu</code></td><td>Memory of the card.</td></tr>
+              <tr><td><code>monaitoring_gpu_power_watts</code></td><td>gauge</td><td><code>gpu</code></td><td>Power the card draws.</td></tr>
               <tr><td><code>monaitoring_job_state</code></td><td>gauge</td><td><code>name</code></td><td>One per <a href="#jobs">job</a>: 0 ran well, 1 waiting for its first run, 2 running, 3 late, 4 runs longer than allowed, 5 the last run failed.</td></tr>
               <tr><td><code>monaitoring_job_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>name</code></td><td>Unix time of the last good run; absent until there was one.</td></tr>
               <tr><td><code>monaitoring_job_last_duration_seconds</code></td><td>gauge</td><td><code>name</code></td><td>How long the last run with a known start took.</td></tr>
@@ -2714,6 +2762,11 @@ scrape_configs:
             field. Everything updates live over Server-Sent Events (<code>GET /api/stream</code>).
           </p>
           <p>
+            The <b>Graphics</b> card (only when there is a graphics card) shows for each card its name, temperature,
+            load, memory, power and fan, and says when it slows itself down or is asleep. What a card does not say is left
+            out. More than 4 cards are folded behind <b>Show all</b>. See <a href="#graphics-card">Graphics cards</a>.
+          </p>
+          <p>
             The <b>Drives</b> card (only when there is a drive that reports its health) says for each drive whether it is
             good, worn, needs a look, failing, asleep or unknown, with its temperature, wear, time powered on, size and
             folders. See <a href="#drives">Drives</a>.
@@ -2780,9 +2833,10 @@ scrape_configs:
           </table></div>
           <p>
             The Overview has one line, such as <b>Watching 9 of 11 areas</b>, and says how many need your help (<b>Not
-            working</b> or <b>No access</b>). <b>Switched off</b> and <b>Not here</b> are not counted. The graphics card
-            means an NVIDIA card. The card <b>What is watched</b> tells apart: it is watched; there is a card but no
-            <code>nvidia-smi</code>; <code>nvidia-smi</code> fails, with the reason and what to do; there is no card.
+            working</b> or <b>No access</b>). <b>Switched off</b> and <b>Not here</b> are not counted. <b>Graphics card</b>
+            means NVIDIA, AMD and Intel Arc cards. The card <b>What is watched</b> tells apart: it is watched; there is an
+            NVIDIA card but no <code>nvidia-smi</code>; <code>nvidia-smi</code> fails, with the reason and what to do; an
+            AMD or Intel card does not answer; there is no card.
           </p>
           <p>
             The card also suggests at most three things that are easy to add: containers publish ports but no website is
@@ -2821,7 +2875,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/session</code></td><td>open</td><td>Whether you are logged in: <code>{"read": "open"|"login", "signed_in": bool, "actor": str|null, "exposed": bool}</code>. <code>exposed</code> is <code>true</code> when the network can read the dashboard and <code>auth.read</code> is not set.</td></tr>
               <tr><td><code>POST /api/session</code></td><td>admin token in the body</td><td>Log in: <code>{"token": "..."}</code> answers <code>204</code> with the cookie (<code>HttpOnly</code>, <code>SameSite=Lax</code>, 30 days, <code>Secure</code> over HTTPS), else <code>401</code>. <code>DELETE</code> forgets the cookie.</td></tr>
               <tr><td><code>GET /api/health</code></td><td>open; less without a login</td><td>With <code>auth.read: login</code> and no login: only <code>status</code> and <code>version</code>. Else: <code>ok</code> (200) or <code>degraded</code> (503) when a notifier is not working, notifications were dropped, nothing can be saved, or a <a href="#self-checks">check of monaitoring</a> stopped working; then <code>reason</code> says why, <code>failing</code> lists the notifiers (<code>notifier</code>, <code>error</code>, <code>since</code>, <code>waiting</code>) and <code>checks</code> the broken checks (<code>check</code>, <code>title</code>, <code>error</code>, <code>since</code>). Given-up notifications count only for notifiers in the config, until one of them delivers again or passes a test.</td></tr>
-              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. Each entry of <code>vitals.disks</code> has <code>path</code>, <code>total_bytes</code>, <code>used_bytes</code>, <code>free_bytes</code>, <code>percent</code>, <code>inodes_percent</code> (or <code>null</code>), <code>read_only</code>, <code>failed</code> (it became read-only and could be written before), <code>state</code> (monaitoring keeps its data here) and <code>problem</code> (what is wrong, in words, or <code>null</code>). <code>vitals.disk_problems</code> lists the watched disks without numbers, each with <code>path</code>, <code>reason</code> and <code>kind</code>: <code>waiting</code> (no answer yet), <code>no-answer</code>, <code>error</code> or <code>missing</code> (should be mounted and is not). The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
+              <tr><td><code>GET /api/overview</code></td><td>read</td><td>Banner, counts and vitals for the dashboard. Each entry of <code>vitals.disks</code> has <code>path</code>, <code>total_bytes</code>, <code>used_bytes</code>, <code>free_bytes</code>, <code>percent</code>, <code>inodes_percent</code> (or <code>null</code>), <code>read_only</code>, <code>failed</code> (it became read-only and could be written before), <code>state</code> (monaitoring keeps its data here) and <code>problem</code> (what is wrong, in words, or <code>null</code>). <code>vitals.disk_problems</code> lists the watched disks without numbers, each with <code>path</code>, <code>reason</code> and <code>kind</code>: <code>waiting</code> (no answer yet), <code>no-answer</code>, <code>error</code> or <code>missing</code> (should be mounted and is not). Each entry of <code>vitals.gpus</code> has <code>name</code>, <code>maker</code> (<code>nvidia</code>, <code>amd</code> or <code>intel</code>), <code>temperature_c</code>, <code>memory_temperature_c</code>, <code>temperature_limit_c</code>, <code>utilization_percent</code>, <code>memory_used_mb</code>, <code>memory_total_mb</code>, <code>power_w</code>, <code>power_limit_w</code>, <code>fan_percent</code>, <code>fan_rpm</code>, <code>slowed_heat</code>, <code>slowed_power</code>, <code>ecc_errors</code>, <code>integrated</code>, <code>asleep</code>, <code>model</code>, <code>index</code>, <code>uuid</code> and <code>bus</code>. A value that is not known is <code>null</code>. The banner, counts and incidents leave out severity <code>info</code>; <code>quiet_log_sources</code> counts the log sources with such an incident, and <code>log_learning_until</code> says when the <a href="#log-errors">learning time</a> ends.</td></tr>
               <tr><td><code>GET /api/usage</code></td><td>read</td><td>What each service and container uses: <code>memory</code> and <code>cache</code>, <code>swap</code>, <code>limit</code> and <code>peak</code> in bytes, <code>cpu</code> in processors, <code>read_bps</code> and <code>write_bps</code> in bytes per second, <code>processes</code>, <code>oom_kills</code> (<code>null</code> = not known). Also <code>at</code>, <code>processors</code> and, when the list is empty, <code>reason</code>. At most the 30 biggest of memory, processor, disk traffic and swap each. One reading is shared and kept for 10 s; it takes about 1 s.</td></tr>
               <tr><td><code>GET /api/incidents</code></td><td>read</td><td>Incident list: the newest 200 of severity <code>info</code> and the newest 200 others.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>read</td><td>One incident with diagnosis, evidence, tool calls and timeline.</td></tr>
@@ -3251,7 +3305,14 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             <li><b>Replace it.</b> Switch off, swap the drive, and put your data back. monaitoring closes the incident a day after the old drive is gone, or press <b>Resolve</b>.</li>
           </ol>
           <p><b>"Worn"</b> is not "failing". An SSD can be written only so often. When 90 % of that is used up, the drive still works, but it is time to plan a new one. <b>"Needs a look"</b> means something is wrong that is not yet the end, for example heat (give the drive more air) or new bad sectors (check your backup).</p>
+          <h4 id="slow-graphics-card">The graphics card slows itself down</h4>
+          <ol>
+            <li><b>Too hot:</b> clean out the dust, check that all fans of the card and the case turn, and give the card room to get air. A case that stands in a closed cupboard gets hot. If the shown temperature is normal, the memory of the card is too hot: the same steps help. A card that always runs like this is not broken; <code>gpu_slowdown: false</code> in <a href="#cfg-detectors"><code>detectors.resources</code></a> switches the message off.</li>
+            <li><b>Power supply too weak or a cable loose:</b> switch the computer off and check that every power plug of the card sits firmly. If it does, the power supply may be too small for this card.</li>
+            <li><b>Fan stands still:</b> look whether a cable or dust blocks it. If it still does not turn under load, have the fan or the card replaced.</li>
+          </ol>
           <h4 id="no-graphics-card">The graphics card is not shown</h4>
+          <p>AMD and Intel cards need only a driver (<code>amdgpu</code>, <code>radeon</code>, <code>i915</code> or <code>xe</code>). Intel chips in processors are not shown. The steps below are for NVIDIA.</p>
           <ol>
             <li>Open <b>Settings</b> and look at <b>Graphics card</b> in the card <a href="#watching">What is watched</a>. It says what is wrong. The log has the same, in one line at the start.</li>
             <li>Run <code>nvidia-smi</code> in a terminal. If it fails there too, the driver is the problem: restart the computer, or install the driver again.</li>

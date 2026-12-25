@@ -23,8 +23,9 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel
 
+from . import gpu_sysfs
 from .aiuse import next_day
-from .gpu import words
+from .gpu import GpuState, words
 from .host import in_image
 from .mounts import NETWORK_DRIVE, REMOVABLE_DRIVE
 from .store import is_storage_error
@@ -528,13 +529,42 @@ def _gpu(m: Monitor) -> dict[str, Any]:
             reason = "A graphics card does not answer."
         names = _names(list(found.problems), "graphics card")
         return _is("failing", names, reason=reason, fix=_sentence(do))
-    if state.state == "asleep":
+    nvidia = _nvidia(state)
+    others = state.others
+    # What is wrong with NVIDIA's is said, unless there is no card of theirs to use.
+    no_nvidia = state.state == "none" or (
+        state.state in ("ok", "failed") and state.present == () and not state.cards
+    )
+    if nvidia is not None and not (no_nvidia and (others or state.unknown)):
+        return nvidia
+    if state.unknown:
+        makers = " and ".join(gpu_sysfs.NAMES[m] for m in sorted(state.unknown))
+        reason = f"The {makers} graphics card does not answer."
+        return _is("failing", reason=reason, fix="Restart the computer.")
+    asleep = [g for g in (*state.cards, *others) if g.asleep]
+    if others and len(asleep) == len(state.every):
         return _is("watching", "asleep to save power; it is not woken for a check")
-    if state.lent and state.state == "none":
+    hot = [g.name for g in state.every if g.temperature_c is not None and g.heat_alert]
+    if hot:
+        return _is("watching", f"temperature of {_names(hot, 'graphics card')}")
+    if others:  # a chip in a processor, or a card without a temperature
+        return _is("watching", _names([g.name for g in state.every], "graphics card"))
+    return _is("missing", reason="The graphics card reports no temperature.")
+
+
+def _nvidia(state: GpuState) -> dict[str, Any] | None:
+    """What is to be said when the NVIDIA cards are not watched. None: they are."""
+    if state.state == "asleep":
+        if state.others:
+            return None
+        return _is("watching", "asleep to save power; it is not woken for a check")
+    lent = state.lent or (state.others_lent and not state.others)
+    if lent and state.state == "none":
         return _is("missing", reason="A virtual machine has the graphics card.")
     # A computer without a card can have `nvidia-smi`, which then fails: that is not a fault.
     if state.state == "none" or (state.state == "failed" and state.present == ()):
-        return _is("missing", reason="No NVIDIA graphics card was found.")
+        reason = "No NVIDIA, AMD or Intel Arc graphics card was found."
+        return _is("missing", reason=reason)
     if state.state == "no program":
         fix = "Install the NVIDIA driver with its tool nvidia-smi."
         if in_image():
@@ -548,9 +578,7 @@ def _gpu(m: Monitor) -> dict[str, Any]:
         return _is("failing", reason=reason, fix=_sentence(do))
     if not state.cards:
         return _is("missing", reason="nvidia-smi lists no graphics card.")
-    if not (hot := [g.name for g in state.cards if g.temperature_c is not None]):
-        return _is("missing", reason="The graphics card reports no temperature.")
-    return _is("watching", f"temperature of {_names(hot, 'graphics card')}")
+    return None
 
 
 def _storage(m: Monitor) -> dict[str, Any]:

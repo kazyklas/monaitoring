@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import os
+import shutil
 import sys
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -15,16 +18,26 @@ from typing import Any
 
 import pytest
 
-from monaitoring import coverage, gpu
+from monaitoring import coverage, gpu, gpu_sysfs
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import parse_config
 from monaitoring.detectors.gpu import GpuDetector
 from monaitoring.detectors.journal import JournalDetector
 from monaitoring.engine import Engine, Event, EventKind
+from monaitoring.evidence import _format_gpu
 from monaitoring.gpu import GpuReader, find_smi, parse
 from monaitoring.host import VitalsReader
-from monaitoring.models import Incident, IncidentState, Severity, Signal, SignalStatus, utcnow
+from monaitoring.models import (
+    GpuInfo,
+    Incident,
+    IncidentState,
+    Severity,
+    Signal,
+    SignalStatus,
+    utcnow,
+)
+from monaitoring.onethread import OneThread
 from monaitoring.store import Store
 
 MODEL = "NVIDIA GeForce RTX 3090"
@@ -40,6 +53,16 @@ with open(here / "starts", "a") as f:
 said = json.loads((here / "answer.json").read_text())
 if said.get("hang"):
     time.sleep(600)
+query = next(a for a in sys.argv if a.startswith("--query-gpu=")).partition("=")[2].split(",")
+with open(here / "queries", "a") as f:
+    f.write(",".join(query) + "\\n")
+for field in said["unknown"]:
+    if field in query:
+        print(f'Field "{{field}}" is not a valid field to query.')
+        sys.exit(2)
+if not said["code"]:  # the fields after the first eight, as the real one adds them
+    more = "".join(", " + said["extra"].get(field, "[N/A]") for field in query[8:])
+    said["out"] = "".join(line + more + "\\n" for line in said["out"].splitlines())
 sys.stdout.write(said["out"])
 sys.exit(said["code"])
 """
@@ -76,9 +99,21 @@ class Machine:
     def uninstall(self) -> None:
         (self.bin / "nvidia-smi").unlink()
 
-    def say(self, out: str = "", code: int = 0, *, hang: bool = False) -> None:
+    def say(
+        self,
+        out: str = "",
+        code: int = 0,
+        *,
+        hang: bool = False,
+        extra: dict[str, str] | None = None,
+        unknown: tuple[str, ...] = (),
+    ) -> None:
         answer = {"out": out, "code": code, "hang": hang}
+        answer |= {"extra": extra or {}, "unknown": unknown}
         (self.bin / "answer.json").write_text(json.dumps(answer))
+
+    def queries(self) -> list[str]:
+        return (self.bin / "queries").read_text().splitlines()
 
     def starts(self) -> int:
         path = self.bin / "starts"
@@ -111,6 +146,7 @@ class Machine:
             "dev": self.dev,
             "good_for_s": 0,
             "timeout_s": 60,
+            "udev": self.sys.parent / "udev",
         }
         return GpuReader(**(options | kw))
 
@@ -132,13 +168,21 @@ class Journal:
 class Watch:
     """The detector and the engine, as `Monitor` wires them."""
 
-    def __init__(self, machine: Machine, store: Store, *, boot: str = "boot-1", **kw: Any):
+    def __init__(
+        self,
+        machine: Machine,
+        store: Store,
+        *,
+        boot: str = "boot-1",
+        settings: ResourcesSettings | None = None,
+        **kw: Any,
+    ):
         self.machine = machine
         self.store = store
         self.engine = Engine(store, parse_config({}).notify_rules)
         self.journal = kw.pop("journal", None) or Journal()
         self.detector = GpuDetector(
-            ResourcesSettings(),
+            settings or ResourcesSettings(),
             machine.reader(**kw),
             store,
             ttl_keys=self.engine.ttl_keys,
@@ -775,7 +819,8 @@ async def test_coverage_tells_the_cases_apart(machine: Machine, store: Store) ->
     assert got["state"] == "missing" and "nvidia-smi was not found" in got["reason"]
     machine.unplug(1)
     await watch.check()
-    assert coverage_of(watch)["reason"] == "No NVIDIA graphics card was found."
+    reason = coverage_of(watch)["reason"]
+    assert reason == "No NVIDIA, AMD or Intel Arc graphics card was found."
 
 
 async def test_the_dashboard_and_the_detector_use_one_name(machine: Machine, store: Store) -> None:
@@ -798,3 +843,605 @@ def test_the_unit_gives_the_card_and_nothing_else() -> None:
     assert "PrivateDevices=yes" in unit and "DeviceAllow=char-nvidia* rw" in unit
     report = (root / "src/monaitoring/data/systemd/monaitoring-report@.service").read_text()
     assert "/dev/nvidia" not in report
+
+
+# -- more values of NVIDIA cards -------------------------------------------------------------
+
+BITS = "clocks_event_reasons.active"
+VALUES = {
+    "temperature.memory": "70",
+    "power.draw": "210.40",
+    "power.limit": "300.00",
+    "fan.speed": "38",
+    BITS: "0x0000000000000004",
+    "ecc.errors.uncorrected.volatile.total": "3",
+}
+
+
+async def test_the_new_values_of_a_card(machine: Machine) -> None:
+    machine.say(row(0), extra=VALUES)
+    [card] = (await machine.reader().read()).cards
+    assert (card.memory_temperature_c, card.power_w, card.power_limit_w) == (70, 210.4, 300)
+    assert (card.fan_percent, card.ecc_errors) == (38, 3)
+    assert (card.slowed_heat, card.slowed_power, card.maker) == (False, False, "nvidia")
+    assert (card.name, card.utilization_percent) == (MODEL, 5)
+
+
+async def test_a_name_with_commas_before_all_the_fields(machine: Machine) -> None:
+    machine.say(row(0, model="Card, Max, Q"), extra=VALUES)
+    [card] = (await machine.reader().read()).cards
+    assert (card.model, card.temperature_c, card.ecc_errors) == ("Card, Max, Q", 45, 3)
+
+
+@pytest.mark.parametrize("value", ["N/A", "[N/A]", "[Not Supported]", "[Unknown Error]"])
+async def test_a_card_that_cannot_say(machine: Machine, value: str) -> None:
+    machine.say(row(0), extra=dict.fromkeys(VALUES, value))
+    [card] = (await machine.reader().read()).cards
+    got = card.model_dump()
+    for name in ("memory_temperature_c", "power_w", "power_limit_w", "fan_percent"):
+        assert got[name] is None
+    assert got["slowed_heat"] is got["slowed_power"] is got["ecc_errors"] is None
+    assert card.temperature_c == 45
+
+
+@pytest.mark.parametrize(
+    ("bits", "heat", "power"),
+    [
+        ("0x0000000000000000", False, False),
+        ("0x0000000000000001", False, False),  # idle
+        ("0x0000000000000004", False, False),  # its power limit, normal under load
+        ("0x0000000000000400", False, False),  # nobody has described this one
+        ("0x0000000000000020", True, False),
+        ("0x0000000000000040", True, False),
+        ("0x0000000000000080", False, True),
+        ("0x00000000000004e4", True, True),
+    ],
+)
+async def test_why_the_card_slows_down(
+    machine: Machine, bits: str, heat: bool, power: bool
+) -> None:
+    machine.say(row(0), extra={BITS: bits})
+    [card] = (await machine.reader().read()).cards
+    assert (card.slowed_heat, card.slowed_power) == (heat, power)
+
+
+async def test_an_older_driver_has_the_older_name(machine: Machine) -> None:
+    machine.say(row(0), extra={"clocks_throttle_reasons.active": "0x20"}, unknown=(BITS,))
+    reader = machine.reader()
+    state = await reader.read()
+    assert state.state == "ok" and state.cards[0].slowed_heat is True
+    assert machine.starts() == 2  # in the same reading
+    await reader.read()
+    assert machine.starts() == 3  # remembered
+    assert "clocks_throttle_reasons.active" in machine.queries()[-1]
+
+
+async def test_a_driver_that_knows_neither_name(machine: Machine) -> None:
+    machine.say(row(0), extra=VALUES, unknown=(BITS, "clocks_throttle_reasons.active"))
+    reader = machine.reader()
+    [card] = (await reader.read()).cards
+    assert (card.temperature_c, card.memory_total_mb, card.fan_percent) == (45, 24576, None)
+    assert machine.starts() == 3
+    await reader.read()
+    assert machine.starts() == 4 and "fan.speed" not in machine.queries()[-1]
+
+
+async def test_another_error_is_not_an_unknown_field(machine: Machine) -> None:
+    machine.say("something else", 2)
+    state = await machine.reader().read()
+    assert state.state == "failed" and machine.starts() == 1
+
+
+# -- the alerts ------------------------------------------------------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def every_minute(watch: Watch, clock: Clock, times: int) -> None:
+    for _ in range(times):
+        clock.now += 60
+        await watch.check()
+
+
+def slow(bits: str, temp: int = 70) -> dict[str, Any]:
+    return {"out": row(0, temp), "extra": {BITS: bits}}
+
+
+async def test_slowing_down_for_5_minutes(machine: Machine, store: Store) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    machine.say(**slow("0x40"))
+    await every_minute(watch, clock, 5)
+    assert not watch.incidents()  # 4 minutes
+    machine.say(**slow("0x4"))
+    await every_minute(watch, clock, 1)
+    machine.say(**slow("0x40"))
+    await every_minute(watch, clock, 5)
+    assert not watch.incidents()  # started again
+    await every_minute(watch, clock, 1)
+    [incident] = watch.open()
+    assert incident.severity is Severity.MINOR
+    assert "slows itself down because the card or its memory is too hot" in incident.title
+    await every_minute(watch, clock, 3)
+    assert len(watch.told()) == 1
+    machine.say(**slow("0x4"))
+    await every_minute(watch, clock, 1)
+    assert not watch.open()
+
+
+async def test_the_power_supply(machine: Machine, store: Store) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    machine.say(**slow("0x80"))
+    await every_minute(watch, clock, 6)
+    [incident] = watch.open()
+    assert incident.severity is Severity.MINOR and "power cable" in incident.title
+
+
+async def test_no_message_about_slowing_down_when_it_is_switched_off(
+    machine: Machine, store: Store
+) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock, settings=ResourcesSettings(gpu_slowdown=False))
+    machine.say(**slow("0xe0"))
+    await every_minute(watch, clock, 10)
+    assert not watch.incidents()
+    machine.say(**slow("0xe0", 92))
+    await every_minute(watch, clock, 1)
+    assert "92 °C" in watch.open()[0].title  # the heat is still reported
+
+
+async def test_one_reading_and_a_long_time_are_not_5_minutes(
+    machine: Machine, store: Store
+) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    machine.say(**slow("0x40"))
+    await watch.check()
+    clock.now += 8 * 3600
+    await watch.check()
+    assert not watch.incidents()
+
+
+async def test_hot_and_slowed_is_one_message(machine: Machine, store: Store) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    machine.say(**slow("0x60", 92))
+    await watch.check()
+    [incident] = watch.open()
+    assert "92 °C" in incident.title and "slows itself down" in incident.title
+    for temp in (93, 95, 91, 94, 96, 97, 90):
+        machine.say(**slow("0x60", temp))
+        await every_minute(watch, clock, 1)
+    assert len(watch.told()) == 1 and len(watch.incidents()) == 1
+
+
+async def test_a_restart_does_not_end_the_slow_card(machine: Machine, store: Store) -> None:
+    clock = Clock()
+    watch = Watch(machine, store, clock=clock)
+    machine.say(**slow("0x40"))
+    await every_minute(watch, clock, 6)
+    again = Watch(machine, store, clock=Clock())
+    await again.check(3)
+    assert len(again.open()) == 1 and not again.told()
+    machine.say(**slow("0x0"))
+    again.detector.reader.good_for_s = 0
+    await again.check()
+    assert not again.open()
+
+
+async def test_the_fan_stands_still(machine: Machine, store: Store) -> None:
+    watch = Watch(machine, store)
+    machine.say(row(0, 81), extra={"fan.speed": "0"})
+    await watch.check()
+    assert not watch.incidents()  # two readings in a row
+    await watch.check()
+    [incident] = watch.open()
+    assert incident.severity is Severity.MAJOR and "fan stands still" in incident.title
+    machine.say(row(0, 82), extra={"fan.speed": "[N/A]"})
+    await watch.check()
+    assert len(watch.open()) == 1  # not known is not over
+    machine.say(row(0, 82), extra={"fan.speed": "60"})
+    await watch.check()
+    assert not watch.open()
+
+
+@pytest.mark.parametrize(("temp", "fan"), [(60, "0"), (84, "[N/A]")])
+async def test_a_fan_that_is_fine(machine: Machine, store: Store, temp: int, fan: str) -> None:
+    watch = Watch(machine, store)
+    machine.say(row(0, temp), extra={"fan.speed": fan})
+    await watch.check(4)
+    assert not watch.incidents()
+
+
+async def test_full_memory_only_when_asked_for(machine: Machine, store: Store) -> None:
+    clock = Clock()
+    full = f"0, GPU-00000000, 00000000:01:00.0, {MODEL}, 50, 23500, 24576, 5\n"
+    machine.say(full)
+    watch = Watch(machine, store, clock=clock)
+    await every_minute(watch, clock, 10)
+    assert not watch.incidents()
+    asked = Watch(machine, store, clock=clock, settings=ResourcesSettings(gpu_memory_percent=90))
+    await every_minute(asked, clock, 5)
+    assert not asked.incidents()
+    await every_minute(asked, clock, 1)
+    [incident] = asked.open()
+    assert incident.severity is Severity.MINOR and "memory" in incident.title
+    machine.say(row(0))
+    await every_minute(asked, clock, 1)
+    assert not asked.open()
+
+
+# -- AMD and Intel, from /sys ----------------------------------------------------------------
+
+
+class Card:
+    """A card in the made-up /sys."""
+
+    def __init__(
+        self, machine: Machine, bus: int, vendor: str, driver: str, status: str = "active"
+    ) -> None:
+        self.folder = machine.sys / f"0000:{bus:02x}:00.0"
+        self.folder.mkdir()
+        self.put("vendor", vendor)
+        self.put("class", "0x030000")
+        (self.folder / "driver").symlink_to(f"../../../bus/pci/drivers/{driver}")
+        self.put("power/runtime_status", status)
+
+    def put(self, name: str, value: object) -> None:
+        path = self.folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{value}\n")
+
+    def sensors(self, name: str, **files: object) -> None:
+        self.put("hwmon/hwmon3/name", name)
+        for file, value in files.items():
+            self.put(f"hwmon/hwmon3/{file}", value)
+
+
+MiB = 2**20
+AMD_NAME = "AMD Radeon RX 7900 XT/7900 XTX"
+
+
+def amd(machine: Machine, bus: int = 3, temp: int = 60, **more: object) -> Card:
+    card = Card(machine, bus, "0x1002", "amdgpu")
+    card.put("gpu_busy_percent", 37)
+    card.put("mem_info_vram_used", 1000 * MiB)
+    card.put("mem_info_vram_total", 24000 * MiB)
+    values: dict[str, object] = {
+        "temp1_label": "edge",
+        "temp1_input": temp * 1000,
+        "temp1_crit": 100000,
+        "temp3_label": "mem",
+        "temp3_input": 70000,
+        "power1_average": 210_000000,
+        "power1_cap": 300_000000,
+        "fan1_input": 1200,
+        "pwm1": 102,
+    }
+    card.sensors("amdgpu", **(values | more))
+    udev(machine, bus, "Navi 31 [Radeon RX 7900 XT/7900 XTX]")
+    return card
+
+
+def udev(machine: Machine, bus: int, model: str) -> None:
+    folder = machine.sys.parent / "udev"
+    folder.mkdir(exist_ok=True)
+    text = f"I:1\nE:ID_MODEL_FROM_DATABASE={model}\nE:OTHER=x\n"
+    (folder / f"+pci:0000:{bus:02x}:00.0").write_text(text)
+
+
+def only_others(machine: Machine) -> None:
+    """A computer without an NVIDIA card."""
+    machine.unplug(1)
+    machine.uninstall()
+
+
+async def test_a_separate_amd_card(machine: Machine) -> None:
+    only_others(machine)
+    amd(machine)
+    state = await machine.reader().read()
+    assert state.state == "none" and state.cards == ()
+    [card] = state.others
+    assert (card.name, card.maker, card.integrated) == (AMD_NAME, "amd", False)
+    assert (card.temperature_c, card.memory_temperature_c) == (60, 70)
+    assert (card.memory_used_mb, card.memory_total_mb) == (1000, 24000)
+    assert (card.utilization_percent, card.power_w, card.power_limit_w) == (37, 210, 300)
+    assert (card.fan_rpm, card.fan_percent, card.temperature_limit_c) == (1200, 40, 100)
+    assert card.bus == "0000:03:00.0" and card.asleep is False
+
+
+async def test_a_newer_chip_has_only_power_input(machine: Machine) -> None:
+    card = amd(machine, power1_input=55_000000)
+    (card.folder / "hwmon/hwmon3/power1_average").unlink()
+    [got] = (await machine.reader().read()).others
+    assert got.power_w == 55
+
+
+async def test_a_chip_in_a_processor(machine: Machine, store: Store) -> None:
+    only_others(machine)
+    card = Card(machine, 4, "0x1002", "amdgpu")
+    card.put("mem_info_vram_used", 100 * MiB)
+    card.put("mem_info_vram_total", 512 * MiB)
+    card.put("mem_info_gtt_used", 400 * MiB)
+    card.put("mem_info_gtt_total", 16000 * MiB)
+    card.sensors("amdgpu", temp1_label="edge", temp1_input=95000, in1_label="vddnb")
+    udev(machine, 4, "Phoenix1 [Radeon 780M]")
+    watch = Watch(machine, store)
+    await watch.check(3)
+    [got] = (await watch.detector.reader.read()).others
+    assert (got.name, got.integrated) == ("AMD Radeon 780M", True)
+    assert (got.memory_used_mb, got.memory_total_mb) == (500, 16512)
+    assert not watch.incidents()  # 95 °C is what a processor may have
+
+
+@pytest.mark.parametrize("driver", ["i915", "xe"])
+async def test_an_arc_card(machine: Machine, driver: str) -> None:
+    only_others(machine)
+    card = Card(machine, 3, "0x8086", driver)
+    if driver == "xe":
+        card.sensors(
+            driver,
+            temp2_label="pkg",
+            temp2_input=55000,
+            temp3_label="vram",
+            temp3_input=60000,
+            fan1_input=900,
+            power1_max=190_000000,
+            energy1_input=1_000000,
+        )
+    else:
+        card.sensors(driver, temp1_input=55000, energy1_input=1_000000)
+    udev(machine, 3, "DG2 [Arc A770]")
+    clock = Clock()
+    reader = machine.reader(clock=clock)
+    [got] = (await reader.read()).others
+    assert (got.name, got.maker, got.temperature_c) == ("Intel Arc A770", "intel", 55)
+    assert got.power_w is None and got.utilization_percent is None
+    card.put("hwmon/hwmon3/energy1_input", 1_000000 + 600_000000)
+    clock.now += 30
+    [got] = (await reader.read()).others
+    assert got.power_w == 20
+    if driver == "xe":
+        assert (got.memory_temperature_c, got.fan_rpm, got.power_limit_w) == (60, 900, 190)
+
+
+async def test_an_intel_chip_in_a_processor_is_not_shown(machine: Machine) -> None:
+    only_others(machine)
+    Card(machine, 2, "0x8086", "i915")
+    Card(machine, 3, "0x8086", "i915", status="suspended")
+    assert (await machine.reader().read()).others == ()
+
+
+async def test_a_sleeping_amd_card_is_not_read(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    only_others(machine)
+    card = amd(machine)
+    card.put("power/runtime_status", "suspended")
+    read: list[str] = []
+    real = gpu_sysfs._text
+
+    def noted(path: Path, limit: int = 4096) -> str | None:
+        if path.is_relative_to(card.folder):
+            read.append(str(path.relative_to(card.folder)))
+        return real(path, limit)
+
+    monkeypatch.setattr(gpu_sysfs, "_text", noted)
+    [got] = (await machine.reader().read()).others
+    assert (got.name, got.asleep, got.temperature_c) == (AMD_NAME, True, None)
+    assert read == ["power/runtime_status"]
+
+
+async def test_names_without_udev_and_two_equal_cards(machine: Machine) -> None:
+    only_others(machine)
+    first = Card(machine, 3, "0x1002", "amdgpu")
+    first.put("product_name", "Radeon Pro " + "x" * 200)
+    Card(machine, 4, "0x1002", "amdgpu")
+    Card(machine, 5, "0x1002", "amdgpu")
+    names = [c.name for c in (await machine.reader().read()).others]
+    assert names[0].startswith("AMD Radeon Pro") and len(names[0]) <= 80
+    assert names[1:] == ["AMD graphics card (04:00.0)", "AMD graphics card (05:00.0)"]
+
+
+async def test_values_that_cannot_be_read(machine: Machine) -> None:
+    card = amd(machine)
+    (card.folder / "gpu_busy_percent").unlink()
+    (card.folder / "gpu_busy_percent").mkdir()  # reading it is an error, as in a reset
+    card.put("hwmon/hwmon3/temp1_input", "")
+    [got] = (await machine.reader().read()).others
+    assert got.utilization_percent is None and got.temperature_c is None
+    assert got.memory_total_mb == 24000
+
+
+async def test_a_file_that_never_answers(machine: Machine) -> None:
+    card = amd(machine)
+    reader = machine.reader(sysfs_wait_s=2)
+    await reader.read()
+    stuck = card.folder / "gpu_busy_percent"
+    stuck.unlink()
+    os.mkfifo(stuck)
+    try:
+        for _ in range(3):
+            state = await reader.read()
+            assert state.cards[0].temperature_c == 45  # NVIDIA is not held back
+            [got] = state.others
+            assert (got.name, got.temperature_c) == (AMD_NAME, None)
+        threads = [t for t in threading.enumerate() if t.name.endswith("amd graphics cards")]
+        assert len(threads) == 1
+        watch = Watch(machine, Store(":memory:"))
+        watch.detector.reader = reader
+        await watch.check()
+        assert coverage_of(watch)["reason"] == "The AMD graphics card does not answer."
+    finally:
+        os.close(os.open(stuck, os.O_RDWR | os.O_NONBLOCK))  # lets the thread go
+    await reader.aclose()
+
+
+async def test_a_hot_amd_card_and_its_own_limit(machine: Machine, store: Store) -> None:
+    only_others(machine)
+    card = amd(machine, temp=80, temp1_crit=75000)
+    watch = Watch(machine, store)
+    await watch.check(3)
+    [incident] = watch.open()
+    assert incident.title == f"{AMD_NAME}: GPU at 80 °C, over its own limit of 75 °C"
+    assert len(watch.told()) == 1
+    card.put("hwmon/hwmon3/temp1_input", 70000)
+    await watch.check()
+    assert not watch.open()
+
+
+async def test_the_fan_of_an_amd_card(machine: Machine, store: Store) -> None:
+    only_others(machine)
+    card = amd(machine, temp=82, fan1_input=0)
+    watch = Watch(machine, store)
+    await watch.check(2)
+    [incident] = watch.open()
+    assert "fan stands still" in incident.title
+    card.put("hwmon/hwmon3/pwm1", 0)  # not asked to turn
+    await watch.check()
+    assert not watch.open()
+
+
+async def test_a_card_that_is_taken_out_while_it_is_hot(machine: Machine, store: Store) -> None:
+    only_others(machine)
+    card = amd(machine, temp=95)
+    watch = Watch(machine, store)
+    await watch.check()
+    shutil.rmtree(card.folder)
+    again = Watch(machine, store)  # also after a restart
+    await again.check(2)
+    again.sweep(20)
+    assert len(again.open()) == 1
+    await again.check()
+    again.sweep(20)
+    assert not again.open() and not again.told()
+
+
+async def test_a_hot_card_that_falls_asleep(machine: Machine, store: Store) -> None:
+    only_others(machine)
+    card = amd(machine, temp=95)
+    watch = Watch(machine, store)
+    await watch.check()
+    card.put("power/runtime_status", "suspended")
+    await watch.check()
+    assert not watch.open()
+
+
+async def test_coverage_names_all_makers(machine: Machine, store: Store) -> None:
+    amd(machine)
+    watch = Watch(machine, store)
+    await watch.check()
+    assert coverage_of(watch)["detail"] == f"temperature of {MODEL}, {AMD_NAME}"
+    only_others(machine)
+    watch = Watch(machine, Store(":memory:"))
+    await watch.check()
+    got = coverage_of(watch)
+    assert (got["state"], got["detail"]) == ("watching", f"temperature of {AMD_NAME}")
+
+
+async def test_coverage_without_a_pci_bus(machine: Machine, store: Store) -> None:
+    only_others(machine)
+    machine.sys.rmdir()  # as on a small ARM board and in some virtual machines
+    watch = Watch(machine, store)
+    await watch.check()
+    got = coverage_of(watch)
+    assert (got["state"], got["fix"]) == ("missing", "") and "was found" in got["reason"]
+
+
+async def test_coverage_when_nvidia_smi_lists_nothing(machine: Machine, store: Store) -> None:
+    amd(machine)
+    machine.unplug(1)
+    machine.say("")
+    watch = Watch(machine, store)
+    await watch.check()
+    assert coverage_of(watch)["detail"] == f"temperature of {AMD_NAME}"
+
+
+async def test_the_power_of_an_arc_card_after_a_read_that_waited(machine: Machine) -> None:
+    """The time counts when the energy is read, not when the thread was asked."""
+    only_others(machine)
+    card = Card(machine, 3, "0x8086", "xe")
+    card.sensors("xe", temp2_label="pkg", temp2_input=55000, energy1_input=0)
+    [found] = gpu_sysfs.find(machine.sys) or ()
+    _, energy = gpu_sysfs.read(machine.sys, machine.sys, [found], {}, lambda: 60.0)
+    assert energy == {"0000:03:00.0": (60.0, 0)}
+    card.put("hwmon/hwmon3/energy1_input", 3000_000000)
+    [got], _ = gpu_sysfs.read(machine.sys, machine.sys, [found], energy, lambda: 90.0)
+    assert got.power_w == 100
+
+
+async def test_a_thread_that_fails_after_the_wait_is_quiet(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    go = threading.Event()
+
+    def work() -> None:
+        go.wait(10)
+        raise OSError("too late")
+
+    thread: OneThread[None] = OneThread("late")
+    with pytest.raises(TimeoutError):
+        await thread.run(work, 0.05)
+    go.set()
+    for _ in range(100):
+        if thread._call is not None and thread._call.done():
+            break
+        await asyncio.sleep(0.01)
+    del thread
+    gc.collect()  # asyncio complains when it throws the answer away
+    await asyncio.sleep(0)
+    assert "never retrieved" not in caplog.text
+
+
+def test_what_the_ai_reads_about_a_card() -> None:
+    card = GpuInfo(
+        name="Card",
+        temperature_c=71.4,
+        memory_temperature_c=64,
+        memory_used_mb=1000,
+        memory_total_mb=24576,
+        utilization_percent=98,
+        power_w=48.31,
+        power_limit_w=170,
+        fan_percent=38,
+        slowed_heat=True,
+        ecc_errors=7,
+    )
+    assert _format_gpu(card) == (
+        "gpu Card: 71.4 C, memory 64 C, 1000/24576 MiB, 98% busy, 48.3 of 170 W, "
+        "fan asked to run at 38%, slows itself down: too hot, "
+        "7 memory errors it could not correct since it started"
+    )
+    stuck = GpuInfo(name="Card", fan_percent=38, fan_rpm=0)
+    assert _format_gpu(stuck) == "gpu Card: fan 0 rpm (asked to run at 38%)"
+    assert _format_gpu(GpuInfo(name="Card", fan_rpm=900)) == "gpu Card: fan 900 rpm"
+    assert _format_gpu(GpuInfo(name="Card")) == "gpu Card: no values"
+
+
+async def test_the_dashboard_gets_the_cards_of_all_makers(machine: Machine) -> None:
+    amd(machine)
+    vitals = VitalsReader(["/"], gpu=machine.reader())
+    got = await vitals.read()
+    assert [(g.maker, g.name) for g in got.gpus] == [("nvidia", MODEL), ("amd", AMD_NAME)]
+
+
+async def test_an_nvidia_problem_is_said_next_to_another_card(
+    machine: Machine, store: Store
+) -> None:
+    amd(machine)
+    machine.uninstall()
+    watch = Watch(machine, store)
+    await watch.check()
+    got = coverage_of(watch)
+    assert got["state"] == "missing" and "nvidia-smi was not found" in got["reason"]
+    machine.install()
+    machine.power(1, "active", driver="vfio-pci")
+    await watch.check()
+    assert coverage_of(watch)["detail"] == f"temperature of {AMD_NAME}"

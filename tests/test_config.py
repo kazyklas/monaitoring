@@ -726,3 +726,13 @@ def test_auth_read_and_frame_ancestors_defaults() -> None:
     assert parse_config({"auth": {"read": None}}).auth.read is None
     with pytest.raises(ConfigError):
         parse_config({"auth": {"read": "yes"}})
+
+
+def test_the_limit_of_the_graphics_memory_is_off_unless_set() -> None:
+    assert parse_config({}).detectors.resources.gpu_memory_percent is None
+    assert parse_config({}).detectors.resources.gpu_slowdown is True
+    config = parse_config({"detectors": {"resources": {"gpu_memory_percent": 90}}})
+    assert config.detectors.resources.gpu_memory_percent == 90
+    for wrong in (10, 101):
+        with pytest.raises(ConfigError):
+            parse_config({"detectors": {"resources": {"gpu_memory_percent": wrong}}})

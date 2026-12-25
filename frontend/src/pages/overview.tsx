@@ -7,6 +7,7 @@ import { DrivesCard } from "@/components/drives";
 import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
 import { WatchingLine } from "@/components/coverage";
+import { GraphicsCard } from "@/components/graphics";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
@@ -85,6 +86,9 @@ export function OverviewPage() {
               )}
             </CardContent>
           </Card>
+          <Part>
+            <GraphicsCard gpus={data.vitals?.gpus ?? []} />
+          </Part>
           <Part>
             <DrivesCard />
           </Part>
@@ -406,9 +410,6 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
                 <div className={cn("mt-0.5", p.kind !== "waiting" && "text-bad")}>{p.reason}</div>
               </div>
             ))}
-            <Part>
-              <Gpus gpus={vitals.gpus} />
-            </Part>
             <dl className="grid grid-cols-2 gap-2 text-xs">
               {vitals.uptime_s != null && (
                 <div className="rounded-xl border border-border bg-bg/30 px-3 py-2">
@@ -430,34 +431,6 @@ function HostPanel({ vitals, host }: { vitals: Vitals | null; host: string }) {
       </CardContent>
     </Card>
   );
-}
-
-function Gpus({ gpus }: { gpus: Vitals["gpus"] }) {
-  return gpus.map((g, i) => (
-    <div key={g.uuid ?? i} className="flex flex-col gap-4">
-      <Meter
-        label={`GPU temp${gpus.length > 1 ? ` ${i}` : ""}`}
-        value={g.temperature_c}
-        display={g.temperature_c != null ? `${g.temperature_c} °C` : "-"}
-        warn={75}
-        bad={85}
-        sub={g.name}
-      />
-      <Meter
-        label="VRAM"
-        value={
-          g.memory_used_mb != null && g.memory_total_mb
-            ? (100 * g.memory_used_mb) / g.memory_total_mb
-            : null
-        }
-        sub={
-          g.memory_used_mb != null
-            ? `${bytes(g.memory_used_mb * 2 ** 20)} of ${bytes((g.memory_total_mb ?? 0) * 2 ** 20)}`
-            : undefined
-        }
-      />
-    </div>
-  ));
 }
 
 function ImagesCard() {

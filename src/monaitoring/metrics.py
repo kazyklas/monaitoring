@@ -21,7 +21,7 @@ time, so they are exactly what the dashboard shows.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING
 
 from prometheus_client import (
@@ -39,7 +39,7 @@ from prometheus_client.process_collector import ProcessCollector
 from prometheus_client.registry import Collector
 
 from . import __version__
-from .models import utcnow
+from .models import GpuInfo, utcnow
 from .notifier_ids import notifier_names
 
 if TYPE_CHECKING:
@@ -66,6 +66,7 @@ EVENT_KINDS = (
 )
 DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
 MAX_DRIVE_SERIES = 64
+MAX_GPU_SERIES = 16
 TOKEN_KINDS = ("input", "cache_write", "cache_read", "output")
 
 DETECTOR_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
@@ -74,6 +75,37 @@ JOB_STATES = ("ok", "waiting", "running", "late", "overrun", "failed")
 PROBE_BUCKETS = (0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
 DIAGNOSIS_BUCKETS = (1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600)
 CONFIDENCE_BUCKETS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+
+
+def _graphics(cards: list[GpuInfo]) -> Iterator[Metric]:
+    """One label, the shown name: two equal cards have their address in it. The number of a
+    card can change at a restart."""
+    values: list[tuple[str, str, Callable[[GpuInfo], float | None]]] = [
+        ("temperature_celsius", "Temperature of a graphics card.", lambda g: g.temperature_c),
+        (
+            "utilization_ratio",
+            "Share of the time a graphics card was busy, 0 to 1.",
+            lambda g: None if g.utilization_percent is None else g.utilization_percent / 100,
+        ),
+        (
+            "memory_used_bytes",
+            "Memory of a graphics card that is in use.",
+            lambda g: None if g.memory_used_mb is None else g.memory_used_mb * 2**20,
+        ),
+        (
+            "memory_total_bytes",
+            "Memory of a graphics card.",
+            lambda g: None if g.memory_total_mb is None else g.memory_total_mb * 2**20,
+        ),
+        ("power_watts", "Power that a graphics card draws.", lambda g: g.power_w),
+    ]
+    for suffix, help_text, get in values:
+        family = GaugeMetricFamily(f"monaitoring_gpu_{suffix}", help_text, labels=["gpu"])
+        for card in cards:
+            if (value := get(card)) is not None:
+                family.add_metric([card.name], value)
+        if family.samples:
+            yield family
 
 
 class Metrics:
@@ -399,6 +431,9 @@ class StateCollector(Collector):
             yield job_state
             yield success
             yield duration
+
+        if m.vitals is not None and (cards := m.vitals.gpus[:MAX_GPU_SERIES]):
+            yield from _graphics(cards)
 
         if drives := m.drive_views()[:MAX_DRIVE_SERIES]:
             temperature = GaugeMetricFamily(

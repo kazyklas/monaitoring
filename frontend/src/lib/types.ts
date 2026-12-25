@@ -127,6 +127,25 @@ export interface Gpu {
   uuid: string | null;
   /** PCI address, "0000:01:00.0". */
   bus: string | null;
+  maker: "nvidia" | "amd" | "intel";
+  memory_temperature_c: number | null;
+  /** What the card itself calls too hot. */
+  temperature_limit_c: number | null;
+  power_w: number | null;
+  power_limit_w: number | null;
+  /** What the driver asks of the fan. */
+  fan_percent: number | null;
+  fan_rpm: number | null;
+  /** It slows itself down because it is too hot. */
+  slowed_heat: boolean | null;
+  /** ... because its power supply asks for it. */
+  slowed_power: boolean | null;
+  /** Memory errors that could not be corrected since the start. */
+  ecc_errors: number | null;
+  /** Built into the processor. */
+  integrated: boolean;
+  /** Switched off to save power, and not asked. */
+  asleep: boolean;
 }
 
 /** Percent of the time in which programs waited, averaged over 10, 60 and 300 s. */

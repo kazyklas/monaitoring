@@ -1,11 +1,13 @@
-"""The NVIDIA graphics cards: what `nvidia-smi` says, and why it says nothing.
+"""The graphics cards: what `nvidia-smi` says about NVIDIA cards, and `/sys` about others.
 
 One `GpuReader` serves the whole program. An answer is good for 30 s and there is never a
 second `nvidia-smi` while one runs: a driver that hangs leaves a process that cannot be
 killed, and starting more of them would only add to the pile. Whether a card is in the
 computer at all is read from /sys, which needs no driver.
 
-Everything here is about NVIDIA. Cards of other makers come with their own reader.
+AMD and Intel cards are read from /sys (`gpu_sysfs.py`), each maker in a thread of its own,
+next to `nvidia-smi`: what hangs for one maker takes nothing from the others. `GpuState.cards`
+and its state words are about NVIDIA; `GpuState.others` are the other cards.
 """
 
 from __future__ import annotations
@@ -21,13 +23,14 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
-
+from . import gpu_sysfs
 from .journaloutput import clean, kill
-from .models import one_line
+from .models import GpuInfo, one_line
+from .onethread import OneThread
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +40,37 @@ DEV = Path("/dev")
 # NixOS has it here, and this folder is not on the PATH of a service.
 NIXOS_SMI = Path("/run/current-system/sw/bin/nvidia-smi")
 NVIDIA_VENDOR = "0x10de"
+UDEV = gpu_sysfs.UDEV
 QUERY = "index,uuid,pci.bus_id,name,temperature.gpu,memory.used,memory.total,utilization.gpu"
+# More fields, after the basic ones. One name that the driver does not know makes the whole
+# call fail, so they are asked in turn: today's, those of older drivers, none.
+_BEFORE = ("temperature.memory", "power.draw", "power.limit", "fan.speed")
+_ECC = "ecc.errors.uncorrected.volatile.total"
+EXTRAS = (
+    (*_BEFORE, "clocks_event_reasons.active", _ECC),
+    (*_BEFORE, "clocks_throttle_reasons.active", _ECC),
+    (),
+)
+UNKNOWN_FIELD = "is not a valid field to query"
+# Bits of "why the clocks are low" that say that something is wrong. The others are normal
+# (idle, at its power limit) or new ones that nobody has described.
+SLOWED_HEAT = 0x20 | 0x40  # by the driver, by the card
+SLOWED_POWER = 0x80  # the power supply asked for it
+VALUES = (
+    "temperature_c",
+    "memory_used_mb",
+    "memory_total_mb",
+    "utilization_percent",
+    "memory_temperature_c",
+    "temperature_limit_c",
+    "power_w",
+    "power_limit_w",
+    "fan_percent",
+    "fan_rpm",
+    "slowed_heat",
+    "slowed_power",
+    "ecc_errors",
+)
 GOOD_FOR_S = 30.0
 TIMEOUT_S = 5.0
 KILL_WAIT_S = 2.0
@@ -50,18 +83,6 @@ _ADDRESS = re.compile(r"([0-9a-fA-F]{4,8}):([0-9a-fA-F]{2}):([0-9a-fA-F]{2})(?:\
 State = Literal["ok", "none", "no program", "failed", "hangs", "asleep"]
 
 
-class GpuInfo(BaseModel):
-    name: str  # what it is shown as; the model, with its address when two are alike
-    temperature_c: float | None
-    memory_used_mb: float | None
-    memory_total_mb: float | None
-    utilization_percent: float | None
-    model: str = ""
-    index: int | None = None
-    uuid: str | None = None
-    bus: str | None = None  # PCI address, "0000:01:00.0"
-
-
 @dataclass(frozen=True)
 class GpuState:
     state: State
@@ -72,6 +93,14 @@ class GpuState:
     lent: tuple[str, ...] = ()  # those of them that a virtual machine has
     blind: bool = False  # the driver is loaded, but /dev has no files of the card for us
     serial: int = 0  # one for each real reading
+    at: float = 0.0  # when, by the reader's clock
+    others: tuple[GpuInfo, ...] = ()  # AMD and Intel cards
+    unknown: frozenset[str] = frozenset()  # makers of those that could not be read this time
+    others_lent: tuple[str, ...] = ()  # addresses of those that a virtual machine has
+
+    @property
+    def every(self) -> tuple[GpuInfo, ...]:
+        return (*self.cards, *self.others)
 
 
 _XID = re.compile(r"NVRM: Xid \((?:PCI:)?([0-9a-fA-F:.]{5,20})\): (\d{1,4})\b")
@@ -151,32 +180,58 @@ def _num(text: str) -> float | None:
     return value if value == value and abs(value) != float("inf") else None
 
 
-def parse(text: str, redact: Callable[[str], str] = str) -> list[GpuInfo]:
+def _bits(text: str) -> int | None:
+    try:
+        return int(text, 16)
+    except ValueError:
+        return None
+
+
+def _extra_values(fields: tuple[str, ...], row: list[str]) -> dict[str, object]:
+    said = {name: value.strip() for name, value in zip(fields, row, strict=True)}
+    bits = next((_bits(v) for k, v in said.items() if k.startswith("clocks_")), None)
+    ecc = _num(said.get(_ECC, ""))
+    return {
+        "memory_temperature_c": _num(said.get("temperature.memory", "")),
+        "power_w": _num(said.get("power.draw", "")),
+        "power_limit_w": _num(said.get("power.limit", "")),
+        "fan_percent": _num(said.get("fan.speed", "")),
+        "slowed_heat": None if bits is None else bool(bits & SLOWED_HEAT),
+        "slowed_power": None if bits is None else bool(bits & SLOWED_POWER),
+        "ecc_errors": None if ecc is None else int(ecc),
+    }
+
+
+def parse(
+    text: str, redact: Callable[[str], str] = str, extra: tuple[str, ...] = ()
+) -> list[GpuInfo]:
     """The rows of `--format=csv,noheader,nounits`. `nvidia-smi` quotes nothing, so a name
-    may hold commas: it is what is between the first three fields and the last four."""
+    may hold commas: it is what is between the first three fields and those after it, the
+    four basic ones and `extra`."""
+    after = 4 + len(extra)
     cards = []
     lines = text.splitlines()
     for row in csv.reader(lines, quoting=csv.QUOTE_NONE):
-        if len(row) < 8 or not re.fullmatch(r"\s*[0-9]{1,4}\s*", row[0]):
+        if len(row) < 4 + after or not re.fullmatch(r"\s*[0-9]{1,4}\s*", row[0]):
             continue
-        model = one_line(redact(clean(",".join(row[3:-4]).strip())), NAME_CHARS)
+        model = one_line(redact(clean(",".join(row[3:-after]).strip())), NAME_CHARS)
         if not model:
             continue
         uuid = one_line(clean(row[1]), NAME_CHARS)  # strips too
-        temperature, used, total, load = (_num(v.strip()) for v in row[-4:])
-        cards.append(
-            GpuInfo(
-                name=model,
-                model=model,
-                index=int(row[0]),
-                uuid=None if uuid.startswith("[") or not uuid else uuid,
-                bus=address(row[2]),
-                temperature_c=temperature,
-                memory_used_mb=used,
-                memory_total_mb=total,
-                utilization_percent=load,
-            )
+        values = row[-after:]
+        temperature, used, total, load = (_num(v.strip()) for v in values[:4])
+        card = GpuInfo(
+            name=model,
+            model=model,
+            index=int(row[0]),
+            uuid=None if uuid.startswith("[") or not uuid else uuid,
+            bus=address(row[2]),
+            temperature_c=temperature,
+            memory_used_mb=used,
+            memory_total_mb=total,
+            utilization_percent=load,
         )
+        cards.append(card.model_copy(update=_extra_values(extra, values[4:])))
     return cards
 
 
@@ -192,7 +247,9 @@ class GpuReader:
         sys_pci: Path | None = None,
         sys_module: Path | None = None,
         dev: Path | None = None,
+        udev: Path | None = None,
         timeout_s: float = TIMEOUT_S,
+        sysfs_wait_s: float = TIMEOUT_S,
         kill_wait_s: float = KILL_WAIT_S,
         good_for_s: float = GOOD_FOR_S,
         clock: Callable[[], float] = time.monotonic,
@@ -201,7 +258,9 @@ class GpuReader:
         self.sys_pci = sys_pci or SYS_PCI
         self.sys_module = sys_module or SYS_MODULE
         self.dev = dev or DEV
+        self.udev = udev or UDEV
         self.timeout_s = timeout_s
+        self.sysfs_wait_s = sysfs_wait_s
         self.kill_wait_s = kill_wait_s
         self.good_for_s = good_for_s
         self.clock = clock
@@ -210,6 +269,12 @@ class GpuReader:
         self._stuck: asyncio.subprocess.Process | None = None
         self._serial = 0
         self._known: dict[str, str] = {}  # identity -> model of cards seen before
+        self._extra = 0  # which of EXTRAS this driver knows
+        self._threads: dict[str, OneThread[tuple[list[GpuInfo], dict[str, tuple[float, int]]]]]
+        self._threads = {m: OneThread(f"read {m} graphics cards") for m in ("amd", "intel")}
+        self._energy: dict[str, tuple[float, int]] = {}
+        self._models: dict[str, str] = {}  # address -> name of an AMD or Intel card
+        self._unread: set[str] = set()  # makers that were said to be unreadable
 
     def remember(self, cards: dict[str, str]) -> None:
         """The cards of earlier readings (identity -> model), so that the one left of two
@@ -220,17 +285,20 @@ class GpuReader:
         """The model while it is the only one of its kind, else with the address."""
         models = self._known | {ident: model}
         if self._last is not None:
-            models |= {identity(c): c.model for c in self._last[1].cards}
+            models |= {identity(c): c.model for c in self._last[1].every}
         if Counter([*models.values(), *others])[model] <= 1:
             return model
         return f"{model} ({short_address(bus) if bus else ident[-8:]})"
 
     def _named(self, state: GpuState) -> GpuState:
-        cards = tuple(
-            c.model_copy(update={"name": self.name_of(identity(c), c.model, c.bus)})
-            for c in state.cards
+        cards, others = (
+            tuple(
+                c.model_copy(update={"name": self.name_of(identity(c), c.model, c.bus)})
+                for c in group
+            )
+            for group in (state.cards, state.others)
         )
-        return replace(state, cards=cards)
+        return replace(state, cards=cards, others=others)
 
     async def read(self, wait_s: float | None = None) -> GpuState:
         """The newest answer. With `wait_s` a caller does not wait longer: it then gets the
@@ -246,11 +314,76 @@ class GpuReader:
         return self._named(await asyncio.shield(self._reading))
 
     async def _fresh(self) -> GpuState:
-        state = await self._query()
+        state, (others, unknown, lent) = await asyncio.gather(self._query(), self._others())
         self._serial += 1
-        state = replace(state, serial=self._serial)
-        self._last = self.clock(), state
+        now = self.clock()
+        state = replace(
+            state,
+            serial=self._serial,
+            at=now,
+            others=others,
+            unknown=unknown,
+            others_lent=lent,
+        )
+        self._last = now, state
         return state
+
+    async def _others(self) -> tuple[tuple[GpuInfo, ...], frozenset[str], tuple[str, ...]]:
+        """(AMD and Intel cards, makers that could not be read, addresses of lent ones)."""
+        found = gpu_sysfs.find(self.sys_pci)
+        if found is None:
+            return self._blank(None), frozenset(("amd", "intel")), ()
+        lent = tuple(f.bus for f in found if f.driver == gpu_sysfs.LENT)
+        groups: dict[str, list[gpu_sysfs.Found]] = {}
+        for f in found:
+            if f.driver != gpu_sysfs.LENT:
+                groups.setdefault(f.maker, []).append(f)
+        answers = await asyncio.gather(*(self._maker(m, c) for m, c in groups.items()))
+        cards = [c for got, _ in answers for c in got]
+        unknown = frozenset(m for m, (_, ok) in zip(groups, answers, strict=True) if not ok)
+        return tuple(sorted(cards, key=lambda c: c.bus or "")), unknown, lent
+
+    async def _maker(self, maker: str, found: list[gpu_sysfs.Found]) -> tuple[list[GpuInfo], bool]:
+        """(the cards of one maker, whether they could be read)."""
+        energy = dict(self._energy)
+        work = partial(gpu_sysfs.read, self.sys_pci, self.udev, found, energy, self.clock)
+        try:
+            cards, spent = await self._threads[maker].run(work, self.sysfs_wait_s)
+        except Exception as exc:  # one maker must not take the values of the others away
+            if maker not in self._unread:
+                self._unread.add(maker)
+                if isinstance(exc, TimeoutError):
+                    log.warning("the %s graphics card does not answer", maker)
+                else:  # a bug of ours, or no thread left
+                    log.exception("could not read the %s graphics cards", maker)
+            return list(self._blank({f.bus for f in found})), False
+        self._unread.discard(maker)
+        for f in found:
+            self._energy.pop(f.bus, None)
+        self._energy.update(spent)
+        return [self._tidy(c) for c in cards], True
+
+    def _tidy(self, card: GpuInfo) -> GpuInfo:
+        """The name cleaned and redacted like NVIDIA's. A card that sleeps may say less than
+        it did before, and keeps the name it had: its incidents are filed under it."""
+        assert card.bus is not None
+        model = one_line(self.redact(clean(card.model).strip()), NAME_CHARS)
+        if card.asleep:
+            model = self._models.get(card.bus) or model
+        elif model:
+            self._models[card.bus] = model
+        model = model or f"{gpu_sysfs.NAMES[card.maker]} graphics card"  # type: ignore[index]
+        return card.model_copy(update={"name": model, "model": model})
+
+    def _blank(self, buses: set[str] | None) -> tuple[GpuInfo, ...]:
+        """The AMD and Intel cards of the last answer (those at `buses`), without values."""
+        if self._last is None:
+            return ()
+        return tuple(
+            c.model_copy(update=dict.fromkeys(VALUES))
+            for c in self._last[1].others
+            if buses is None or c.bus in buses
+        )
 
     async def aclose(self) -> None:
         if self._reading is not None and not self._reading.done():
@@ -279,8 +412,8 @@ class GpuReader:
         """The cards of the last answer, without values that are old now."""
         if self._last is None:
             return ()
-        values = ("temperature_c", "memory_used_mb", "memory_total_mb", "utilization_percent")
-        return tuple(c.model_copy(update=dict.fromkeys(values)) for c in self._last[1].cards)
+        gone = dict.fromkeys(VALUES) | {"asleep": True}
+        return tuple(c.model_copy(update=gone) for c in self._last[1].cards)
 
     async def _query(self) -> GpuState:
         present = pci_cards(self.sys_pci)
@@ -300,11 +433,21 @@ class GpuReader:
             if self._stuck.returncode is None:
                 return GpuState("hangs", present=present)
             self._stuck = None
+        while True:
+            state = await self._run(exe, EXTRAS[self._extra], present)
+            # A driver that does not know one of the names: asked again at once, with less.
+            if state.code != 2 or UNKNOWN_FIELD not in state.line or not EXTRAS[self._extra]:
+                return state
+            self._extra += 1
+
+    async def _run(
+        self, exe: str, extra: tuple[str, ...], present: tuple[str, ...] | None
+    ) -> GpuState:
         blind = bool(present) and self._blind()
         try:
             proc = await asyncio.create_subprocess_exec(
                 exe,
-                f"--query-gpu={QUERY}",
+                f"--query-gpu={','.join((QUERY, *extra))}",
                 "--format=csv,noheader,nounits",
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
@@ -348,7 +491,7 @@ class GpuReader:
                 present=present,
                 blind=blind,
             )
-        return GpuState("ok", tuple(parse(text, self.redact)), present=present)
+        return GpuState("ok", tuple(parse(text, self.redact, extra)), present=present)
 
 
 def words(state: GpuState, *, image: bool) -> tuple[str, str]:

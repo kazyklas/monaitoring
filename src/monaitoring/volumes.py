@@ -12,15 +12,14 @@ journal detector leaves the same ones out. Both ask here, so they cannot disagre
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
-import threading
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import mounts
+from .onethread import OneThread
 
 SYS = Path("/sys")
 PROC = Path("/proc")
@@ -289,50 +288,16 @@ class Reader:
     def __init__(self, *, container: bool = False, wait_s: float = WAIT_S) -> None:
         self.container = container
         self.wait_s = wait_s
-        self._call: asyncio.Future[Found] | None = None
+        self._thread: OneThread[Found] = OneThread("read RAID and file systems")
 
     async def read(self) -> Found:
         """Raises `TimeoutError` when there is no answer in `wait_s`."""
-        call = self._call
-        if call is None or call.done():
-            loop = asyncio.get_running_loop()
-            call = self._call = loop.create_future()
-
-            def work(call: asyncio.Future[Found] = call) -> None:
-                found: Found | None = None
-                failure: BaseException | None = None
-                try:
-                    found = read(container=self.container)
-                except Exception as exc:  # handed to the loop
-                    failure = exc
-                with suppress(RuntimeError):  # the loop is closed: monaitoring has stopped
-                    loop.call_soon_threadsafe(_finish, call, found, failure)
-
-            thread = threading.Thread(target=work, name="read RAID and file systems", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:  # no thread left: try again with the next check
-                self._call = None
-                raise
-        done, _ = await asyncio.wait([call], timeout=self.wait_s)
-        if not done:
+        try:
+            return await self._thread.run(lambda: read(container=self.container), self.wait_s)
+        except TimeoutError:
             raise TimeoutError(
                 f"the state of RAID and file systems did not answer within {self.wait_s:.0f} s"
-            )
-        return call.result()
-
-
-def _finish(
-    call: asyncio.Future[Found], found: Found | None, failure: BaseException | None
-) -> None:
-    if call.done():
-        return
-    if failure is not None:
-        call.set_exception(failure)
-        call.exception()  # not "never retrieved" when nobody waits any more
-    else:
-        assert found is not None
-        call.set_result(found)
+            ) from None
 
 
 # -- the drives, for the evidence --------------------------------------------------------------
