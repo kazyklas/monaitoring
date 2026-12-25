@@ -87,6 +87,7 @@ Read the relevant section before changing behaviour.
 | `examples/monaitoring.yaml` | The annotated example config. Doubles as the dev config. Safe unchanged: nothing that sends or probes is active (`##` explains, `#` is a setting; removing that `#` keeps the YAML valid, which `tests/test_config.py` checks). |
 | `src/monaitoring/data/` | Files that the program installs: `systemd/` (hardened units, the `OnFailure=` drop-in, sysusers file; the masks are made by the code) and `monaitoring.yaml`, a link to `examples/monaitoring.yaml`, so that there is one copy. |
 | `src/monaitoring/service_install.py` | `monaitoring install-service`, the only code that writes outside of the data folder; run by a person as root, never by the service. Tests in `tests/test_service_install.py`. |
+| `src/monaitoring/setup_guide.py` | `monaitoring init`: the four questions, then the steps of `install-service` (or only files with `--config`; NixOS and the image only get text to copy). Every question's text is in class `T`; never imported by the service. Tests in `tests/test_setup_guide.py` run whole sessions in a pseudo terminal (`tests/init_session.py`). |
 | `src/monaitoring/doctor.py` | `monaitoring doctor`: looks at an installation and prints what is wrong. Only reads; never imported by the service. Without `--details` the output is pasted into public bug reports, so it may hold no name, path, address or config value: build texts from our own words, and add a word-marker test in `tests/test_doctor.py` for anything new. Coverage areas are read from `/api/coverage?names=0`, so a new detector needs nothing extra here (a name put into an area's text goes through `_names()`). |
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
@@ -421,8 +422,9 @@ Observed in the code; follow them.
   resources from other servers.
 - Everything is read-only towards the host. The model never gets a shell; tools are fixed
   operations with every argument checked in code. Never add anything that acts on the host.
-  One command writes to the system, `monaitoring install-service` (`service_install.py`):
-  a person runs it once, by hand, as root. The service never imports or calls it (a test
+  Two commands write to the system: `monaitoring install-service` (`service_install.py`) and
+  `monaitoring init` (`setup_guide.py`, which uses its steps). A person runs them by hand, as
+  root. The service never imports or calls them (a test
   checks this); keep it so.
   The `claude` CLI runs with `ISOLATION_FLAGS` (`providers.py`: no settings files, hooks,
   plugins, slash commands, CLAUDE.md or memory) in an empty working directory; keep them,
@@ -556,6 +558,8 @@ why anything that looks relevant was skipped. The PR template
 
 ### A new notifier
 
+- [ ] Does `monaitoring init` (`setup_guide.py`) offer it? Only if a beginner can set it up
+      with one or two values; else the docs link under "something else" is enough.
 - [ ] `NotifierConfig.type` literal in `config.py` (and the type's required fields in its
       validator; secrets as `*_file` keys); the class in `notifiers/oncall.py` (an on-call
       tool: `pages = True`, trigger/resolve by `incident_key()`), `notifiers/chat.py` or its

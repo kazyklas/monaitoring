@@ -61,6 +61,7 @@
         </ul>
         <h5>Getting started</h5>
         <ul>
+          <li><a href="#get-started">Get started in 5 minutes</a></li>
           <li><a href="#overview">Overview</a></li>
           <li><a href="#requirements">Requirements</a></li>
           <li><a href="#quickstart">Quick start</a></li>
@@ -148,12 +149,87 @@
             <a href="https://github.com/kazyklas/monaitoring#readme">README</a> is a short overview that links here.
           </p>
           <div class="kv">
+            <a class="glass" href="#get-started"><b>Get started →</b><span>One command asks four questions and sets it up.</span></a>
             <a class="glass" href="/docs/guides/"><b>Guides →</b><span>First alert, update, back up, remove: step by step.</span></a>
             <a class="glass" href="#quickstart"><b>Quick start →</b><span>Running in five minutes, with an example config.</span></a>
             <a class="glass" href="#install"><b>Install →</b><span>NixOS, container, systemd service or from source.</span></a>
             <a class="glass" href="#configuration"><b>Configuration →</b><span>Every key, its default, and what it does.</span></a>
             <a class="glass" href="#ai"><b>AI diagnosis →</b><span>Evidence, tiers, tools and providers.</span></a>
           </div>
+        </section>
+
+        <section>
+          <h2 id="get-started">Get started in 5 minutes</h2>
+          <p>
+            <code>monaitoring init</code> asks four questions, tries every answer at once and sets everything up. You do
+            not need to know YAML or systemd. Enter takes the answer in <code>[ ]</code>, and Ctrl+C stops at any time.
+            Nothing is written before you say yes at the end.
+          </p>
+          <p>
+            <b>Before the first tagged release there is no package yet</b>, so the two install commands below do not work.
+            Until then, use a copy of the source (needs <code>git</code>, <code>uv</code> and Node 22):
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell, until the first release</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+(cd frontend && npm ci && npm run build)        # the dashboard
+uv sync
+uv run monaitoring init --config config.yaml    # the four questions
+uv run monaitoring run --config config.yaml     # start it</pre>
+          </div>
+          <p>From the first tagged release, on a computer with systemd (first get <a href="#install-systemd">uv</a>):</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
+
+sudo /usr/local/bin/monaitoring init</pre>
+          </div>
+          <p>It asks:</p>
+          <ol>
+            <li><b>Where should problems be sent?</b> ntfy (a free phone app, no account), Telegram, Discord, Slack, email, or nowhere for now. It sends a test message at once and asks if it arrived.</li>
+            <li><b>What should be checked?</b> It offers the web pages that your containers and reverse proxy serve, and you can type more.</li>
+            <li><b>Which AI should explain problems?</b> A model server on this computer, OpenAI or Claude with a key, another address, or none. It never picks a paid one by itself.</li>
+            <li><b>May other devices in your home network open the dashboard?</b> No is the default. Yes always asks for the admin key.</li>
+          </ol>
+          <div class="code">
+            <div class="code-head"><span>a session, shortened</span></div>
+<pre>Found on this computer:
+  System:     Debian GNU/Linux 13
+  Services:   41 running, 0 failed
+  Docker:     3 running containers
+
+Question 1 of 4: where should problems be sent?
+  1  ntfy (a free app on your phone, no account needed)
+  2  Telegram
+  ...
+Your number [1]:
+>
+On your phone:
+  1. Install the app 'ntfy' (App Store, Google Play or F-Droid).
+  2. Open it and tap +.
+  3. Type exactly this name, then subscribe:
+       mon-k3v9x2m7q4t8
+Press Enter when you have done that:
+>
+Sending a test message...
+Did it arrive? [Y/n]</pre>
+          </div>
+          <p>
+            At the end you see a summary, what will be written, and one question: <code>Do this?</code> Then monaitoring
+            starts, and it tells you the address of the dashboard and how to read the admin key. Secrets (the ntfy
+            address, tokens, passwords, keys) go into files of their own next to the config, never into the config.
+          </p>
+          <p><b>It did not arrive?</b> Choose "type it again" or "another way", or see <a href="#troubleshooting">troubleshooting</a>.</p>
+          <p>
+            <b>On other systems</b> <code>init</code> writes nothing and prints what to copy: on <a href="#install-nixos">NixOS</a>
+            a block for <code>configuration.nix</code>, in <a href="#install-container">our container</a> the finished
+            <code>config.yaml</code>. With <code>--config PATH</code> it writes only that file and its secret files, on any
+            computer. It needs a terminal. It has no options for the answers: a script writes the config file itself
+            (<a href="#configuration">all keys</a>).
+          </p>
         </section>
 
         <section>
@@ -221,7 +297,7 @@ docker run --rm --no-healthcheck -p 127.0.0.1:9131:9131 ghcr.io/kazyklas/monaito
           </p>
 
           <h3>Run it on your computer</h3>
-          <p>The shortest path to a running instance, from a checkout. Packaged installs are in <a href="#install">Install</a>.</p>
+          <p>From a checkout, with the example config. <code><a href="#get-started">monaitoring init</a></code> writes a config by asking instead. Packaged installs are in <a href="#install">Install</a>.</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
@@ -238,26 +314,7 @@ uv run monaitoring run --config config.yaml</pre>
             there, so monaitoring uses <code>~/.local/state/monaitoring</code> and says so in its log. To choose
             another folder, add <code>--state-dir ./state</code>.
           </p>
-          <p>To switch things on, fill in the blocks. For example:</p>
-          <div class="code">
-            <div class="code-head"><span>config.yaml</span></div>
-<pre data-lang="yaml">notify:                       # 1. where should alerts go?
-  - type: ntfy
-    url: https://ntfy.sh/your-topic   # replace: monaitoring gen-token --topic makes one
-
-probes:                       # 2. what should be checked?
-  - name: jellyfin
-    url: http://127.0.0.1:8096/health
-detectors:
-  dns:
-    names: [example.com]      # names this host must be able to resolve
-
-models:                       # 3. which AI should explain problems?
-  default:
-    provider: openai          # any OpenAI-compatible server
-    url: http://127.0.0.1:11434/v1
-    model: qwen4</pre>
-          </div>
+          <p>To switch things on, fill in the three blocks at the top of the file (where alerts go, what to check, which AI).</p>
           <p>
             Anyone who knows an ntfy.sh topic can read it. <code>uv run monaitoring gen-token --topic</code> prints a random
             one; subscribe to it in the ntfy app. monaitoring refuses to start while an address still says
@@ -290,6 +347,7 @@ models:                       # 3. which AI should explain problems?
           </div>
 
           <h3 id="install-nixos">NixOS</h3>
+          <p>Want to be asked? <code>nix run github:kazyklas/monaitoring -- init</code> asks <a href="#get-started">four questions</a> and prints the block for <code>configuration.nix</code>; it writes nothing.</p>
           <div class="code">
             <div class="code-head"><span>flake.nix / configuration.nix</span></div>
 <pre data-lang="nix"># flake.nix
@@ -383,6 +441,7 @@ services.monaitoring = {
           <p>To check the installation: <code>sudo /run/current-system/sw/bin/monaitoring <a href="#doctor">doctor</a></code>.</p>
 
           <h3 id="install-container">Container</h3>
+          <p>Want to be asked instead of editing a file? After the start, <code>sudo docker exec -it monaitoring monaitoring init</code> prints a finished <code>config.yaml</code> to copy (<a href="#get-started">how it works</a>).</p>
           <p>
             <b>You need <code>sudo</code>.</b> Only a container that root started can read the log of the system.
             Without root (rootless Podman) monaitoring starts, but it cannot read the log: errors in the log and
@@ -587,7 +646,11 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitor
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring</pre>
           </div>
           <p>
-            <b>3. Set up the service.</b> This command looks at your system, shows what it will do, and asks once
+            <b>The short way, instead of steps 3 to 5:</b> <code>sudo /usr/local/bin/monaitoring init</code> sets the service up and
+            writes the settings for you (<a href="#get-started">how it works</a>). Then you are done.
+          </p>
+          <p>
+            <b>3. Set up the service without questions.</b> This command looks at your system, shows what it will do, and asks once
             (<code>Do this? [y/N]</code>). Then it does it, starts monaitoring and waits up to 60 s until it answers.
           </p>
           <div class="code">
@@ -634,7 +697,7 @@ sudo systemctl restart monaitoring</pre>
 
           <h4 id="install-files">What <code>install-service</code> writes</h4>
           <p>
-            It is the only command of monaitoring that changes your system outside of the data folder. You run it by
+            It and <a href="#get-started"><code>init</code></a>, which does these same steps after its questions, are the only commands of monaitoring that change your system outside of the data folder. You run it by
             hand, as root; the service never runs it. <code>--dry-run</code> only shows the list, <code>--yes</code> does
             not ask (needed where there is no terminal).
           </p>
@@ -2137,7 +2200,7 @@ Wrong answers:
     url_file: /etc/monaitoring/discord-webhook  # https://discord.com/api/webhooks/...
   - type: teams
     url_file: /etc/monaitoring/teams-workflow   # "Send webhook alerts to a channel" workflow
-  - type: telegram
+  - type: telegram                              # `monaitoring init` finds the chat number for you
     token_file: /etc/monaitoring/telegram-bot   # from @BotFather
     chat_id: -1001234567890                       # or "@channelname"
     # thread_id: 42                             # a forum topic
@@ -2870,6 +2933,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
               <tr><td><code>monaitoring job NAME [--every T] [--grace T] [--max-runtime T] [--severity S] [--url URL] [--config PATH] [--token-file PATH] -- COMMAND ...</code></td><td>Run the command and report how it went (<a href="#jobs">jobs and backups</a>). The exit code is that of the command (128 plus the signal, 127 not found, 126 cannot be run); SIGTERM, SIGINT and SIGHUP are passed on. It reads the hook token from <code>--token-file</code>, else from the config, else from <code>/var/lib/monaitoring/hook-token</code>. A wrong option is said on stderr and the command still runs. Only a missing <code>--</code> or command exits with 2.</td></tr>
               <tr><td><code>monaitoring report UNIT [--url URL] [--config PATH] [--token-file PATH]</code></td><td>Report a failed unit; used by <code>OnFailure=</code>. It passes on systemd's <code>MONITOR_SERVICE_RESULT</code>, <code>MONITOR_EXIT_CODE</code> and <code>MONITOR_EXIT_STATUS</code> when they are set. The URL comes from <code>--url</code>, <code>$MONAITORING_URL</code>, the config (as for <code>health</code>), or <code>http://127.0.0.1:9130</code>. When the report fails, it prints why: the answer of the server, or that nothing answers.</td></tr>
               <tr><td><code>monaitoring doctor [--config PATH] [--send-test] [--details] [--json]</code></td><td><a href="#doctor">Look at this installation</a>: how it is installed, the service, the dashboard, the config and what is watched. Without <code>--config</code>, the file that the service starts with, else <code>/etc/monaitoring/config.yaml</code>. Exit <code>0</code>: nothing failed (warnings are fine), <code>1</code>: at least one <code>FAIL</code>, <code>2</code>: a mistake in the command line, <code>130</code>: Ctrl+C.</td></tr>
+              <tr><td><code>monaitoring init [--config PATH]</code></td><td>Ask <a href="#get-started">four questions</a> and set monaitoring up. As root on a systemd computer it writes the settings and secret files and does the steps of <code>install-service</code>; with <code>--config</code> only that file and its secret files (rights 0600); on NixOS and in our container it only prints. It never changes a config that is there (the untouched example counts as none). Exit 0 done, 1 refused or said no, 2 no terminal, 130 Ctrl+C or Ctrl+D.</td></tr>
               <tr><td><code>monaitoring install-service [--with-hook] [--dry-run] [--yes] [--uninstall]</code></td><td>Set monaitoring up as a systemd service (<a href="#install-systemd">install</a>), update it, or remove it. Needs root (not with <code>--dry-run</code>). Shows the list of steps and asks once; <code>--yes</code> does not ask, and without a terminal it is required. A second run that finds nothing to do says "nothing to do". Exit 0 fine, 1 refused, failed or no answer within 60 s. Never run by the service.</td></tr>
               <tr><td><code>monaitoring backup FILE [--config PATH] [--state-dir PATH]</code></td><td>Save the database and the key files of the data folder (<code>admin-token</code>, <code>hook-token</code>, <code>proxy-secret</code>, <code>notifier-key</code>) into one <code>.tar.gz</code>, while monaitoring runs or not. The file gets the rights 0600 and an existing file is never overwritten. <code>-</code> writes it to standard output. The config file, key files you put elsewhere and a Claude login kept in the data folder are not in it. As root, it works as the owner of the database. See <a href="/docs/guides/#backup">Back up</a>.</td></tr>
               <tr><td><code>monaitoring restore FILE [--config PATH] [--state-dir PATH]</code></td><td>Put a backup back (<code>-</code> reads standard input). Stop monaitoring first, or it refuses. It checks the whole file before it changes anything, and refuses a database of a newer version. What was there is kept as <code>*.before-restore</code>. If it is interrupted, the data is the old one or the new one: the next start finishes a restore that had begun to replace files. See <a href="/docs/guides/#restore">Restore</a>.</td></tr>
@@ -2969,6 +3033,9 @@ also shows names and error texts: that is for your own eyes.</pre></div>
             <li>It only looks. It writes nothing and changes nothing; only <code>--send-test</code> sends something. It ends after 30 s at the latest, also when something hangs.</li>
             <li><b>Root.</b> Without <code>sudo</code> it does what it can and says what it skipped. With <code>sudo</code> it reads the config, the admin key and the state of the service, then becomes the user <code>monaitoring</code> and looks at the rest with its rights.</li>
             <li><b>The admin key</b> (needed with <a href="#login"><code>auth.read: login</code></a> and for <code>--send-test</code>) is sent only to this computer, and only to a program that can read the key file itself. Else any user could open a program on the port while monaitoring is down and get the key.</li>
+          </ul>
+          <ul>
+            <li><b><code>init</code> says "There is a config already".</b> It is for the first time only and never changes a config. Edit the file, or move it to <code>config.yaml.old</code> and run <code>init</code> again. If an earlier <code>init</code> was stopped after it wrote the config, finish with <code>sudo /usr/local/bin/monaitoring install-service</code>.</li>
           </ul>
           <h4 id="config-mistakes">monaitoring says something about a line of the config file</h4>
           <p>Open the file, go to that line, do what the message says and run <code>monaitoring check-config</code> again. After a mistake in how the file is written (YAML), only the first one is shown. A tab where spaces belong:</p>

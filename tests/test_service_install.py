@@ -199,7 +199,8 @@ def test_a_first_run_writes_every_file_with_its_rights(
     ]
     out = capsys.readouterr().out
     assert "write /etc/systemd/system/monaitoring.service" in out
-    last = out.rstrip().splitlines()[-5:]
+    *last, questions = out.rstrip().splitlines()[-6:]
+    assert questions == f"Or let it ask you the questions: sudo {PROGRAM} init"
     assert "http://127.0.0.1:9130" in last[0] and "#home-network" in last[0]
     assert "sudo cat /var/lib/monaitoring/admin-token" in last[1]
     assert f"sudo {PROGRAM} check-config --send-test /etc/monaitoring/config.yaml" in last[2]
@@ -736,11 +737,13 @@ def test_nothing_of_the_service_reaches_the_installer() -> None:
                 names.append(getattr(node, "module", None) or "")
                 if any("service_install" in n for n in names):
                     importers.append(path.name)
-    assert sorted(importers) == ["cli.py", "doctor.py"]  # doctor only reads with it
+    # doctor only reads with it; setup_guide is `init`, a command of a person too.
+    assert sorted(set(importers)) == ["cli.py", "doctor.py", "setup_guide.py"]
     # ... and there not at the top, so `run` does not load it either.
+    modules = "('service_install', 'doctor', 'setup_guide')"
     loads = (
         "import sys, monaitoring.cli, monaitoring.app, monaitoring.listener, monaitoring.demo;"
-        "sys.exit(any(f'monaitoring.{n}' in sys.modules for n in ('service_install', 'doctor')))"
+        "sys.exit(any(f'monaitoring.{n}' in sys.modules for n in " + modules + "))"
     )
     assert subprocess.run([sys.executable, "-c", loads], timeout=60).returncode == 0
 
@@ -852,3 +855,37 @@ def test_a_degraded_answer_without_a_reason_says_where_to_look(
 
     fake.install(health=health)
     assert "something is wrong: log in to the dashboard to see why" in capsys.readouterr().out
+
+
+def test_a_config_of_init_replaces_the_example_and_restarts(fake: FakeHost) -> None:
+    assert fake.install() == 0
+    host = fake.host()
+    secret_path = "/etc/monaitoring/ntfy-url"
+    plan = service_install.plan_install(
+        host, with_hook=False, config=b"notify: []\n", files=[(secret_path, b"x\n")]
+    )
+    fake.calls.clear()
+    service_install.apply(host, plan)
+    assert (fake.root / CONFIG).read_bytes() == b"notify: []\n"
+    assert stat.S_IMODE((fake.root / secret_path.lstrip("/")).stat().st_mode) == 0o640
+    assert "systemctl restart monaitoring.service" in fake.changes()
+    assert any("your new config" in step.text for step in plan.steps)
+
+
+def test_a_config_of_init_never_replaces_another_one(fake: FakeHost) -> None:
+    assert fake.install() == 0
+    (fake.root / CONFIG).write_text("notify: []  # mine\n")
+    plan = service_install.plan_install(fake.host(), with_hook=False, config=b"notify: []\n")
+    with pytest.raises(service_install.InstallError, match="it was not changed"):
+        service_install.apply(fake.host(), plan)
+    assert "mine" in (fake.root / CONFIG).read_text()
+
+
+def test_the_example_config_leads_to_init(
+    fake: FakeHost, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fake.install() == 0
+    assert f"sudo {PROGRAM} init" in capsys.readouterr().out
+    (fake.root / CONFIG).write_text("notify: []\n")
+    assert fake.install() == 0
+    assert f"{PROGRAM} init" not in capsys.readouterr().out

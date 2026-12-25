@@ -1,5 +1,5 @@
 """Command line: `monaitoring run|demo|check-config|eval|health|report|job|backup|restore|
-gen-token|install-service|doctor` and `--version`."""
+gen-token|init|install-service|doctor` and `--version`."""
 
 from __future__ import annotations
 
@@ -911,11 +911,15 @@ def _refusal(answer: urllib.error.HTTPError, token: str) -> str:
     return " ".join(text.split())[:MAX_REASON] or str(answer.reason)
 
 
+def new_topic() -> str:
+    """12 characters of a-z0-9 (62 bits). Anyone who knows an ntfy.sh topic can read it."""
+    alphabet = string.ascii_lowercase + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(12))
+
+
 def _gen_token(args: argparse.Namespace) -> int:
     if args.topic:
-        # 12 characters of a-z0-9 (62 bits). Anyone who knows an ntfy.sh topic can read it.
-        alphabet = string.ascii_lowercase + string.digits
-        print("https://ntfy.sh/mon-" + "".join(secrets.choice(alphabet) for _ in range(12)))
+        print(f"https://ntfy.sh/mon-{new_topic()}")
     else:
         print(secrets.token_urlsafe(32))
     return 0
@@ -962,6 +966,20 @@ def _add_backup_commands(sub: Any) -> None:
             "--state-dir", type=_folder, default=None, help="folder of the data (as for run)"
         )
         command.set_defaults(func=_backup_or_restore)
+
+
+def _init(args: argparse.Namespace) -> int:
+    from . import setup_guide  # lazy, and only here: the service must never load it
+
+    return setup_guide.command(config=args.config)
+
+
+def _add_init_command(sub: Any) -> None:
+    command = sub.add_parser("init", help="set monaitoring up by answering a few questions")
+    command.add_argument(
+        "--config", type=Path, default=None, help="write only this config and its secret files"
+    )
+    command.set_defaults(func=_init)
 
 
 def _install_service(args: argparse.Namespace) -> int:
@@ -1131,6 +1149,7 @@ def main(argv: list[str] | None = None) -> None:
 
     _add_job_command(sub)
     _add_backup_commands(sub)
+    _add_init_command(sub)
     _add_install_command(sub)
     _add_doctor_command(sub)
 

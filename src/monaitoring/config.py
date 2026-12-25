@@ -1515,6 +1515,12 @@ def _not_sections(data: Any, document: config_errors.Document | None) -> ConfigE
     return ConfigError(f"{where}: {text}", public=[text])
 
 
+def parse_config_text(text: str) -> Config:
+    """A config that is not in a file yet, loaded as `run` would load it."""
+    document = config_errors.load_document(Path("config.yaml"), Config, text)
+    return _parse(document.data, document)
+
+
 def load_server_address(path: Path) -> ServerAddress:
     """Read `server.listen` and `server.port` only, ignoring the rest of the file.
 
