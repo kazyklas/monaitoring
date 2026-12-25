@@ -59,7 +59,7 @@ function Runs({ runs }: { runs: JobRun[] }) {
             title={`${RUN_WORDS[r.result]}${r.ended_at ? `, ${clock(r.ended_at)}` : ""}`}
             className={cn(
               "w-1 rounded-sm",
-              r.result === "ok" && "h-3 bg-ok",
+              r.result === "ok" && "h-3 bg-ok-fill",
               r.result === "failed" && "h-4 border border-bad",
               r.result === "running" && "h-3 bg-accent",
               r.result === "lost" && "h-1.5 bg-fg-2",

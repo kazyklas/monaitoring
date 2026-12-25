@@ -22,9 +22,9 @@ function Tip({ children, x }: { children: ReactNode; x: number }) {
 function bucketStatus(b: UptimeBucket): { cls: string; word: string } {
   if (!b.checks) return { cls: "bg-none", word: "no data" };
   const up = b.ok / b.checks;
-  if (up >= 0.999) return { cls: "bg-ok", word: "up" };
-  if (up >= 0.9) return { cls: "bg-warn", word: "degraded" };
-  return { cls: "bg-bad", word: "down" };
+  if (up >= 0.999) return { cls: "bg-ok-fill", word: "up" };
+  if (up >= 0.9) return { cls: "bg-warn-fill", word: "degraded" };
+  return { cls: "bg-bad-fill", word: "down" };
 }
 
 /** One thin bar per bucket (hourly for 24 h, daily for 30 d), 2px apart. */
@@ -135,8 +135,8 @@ export function Meter({
   const fill = {
     none: "bg-none",
     ok: "bg-gradient-to-r from-accent-2 to-accent",
-    warn: "bg-warn",
-    bad: "bg-bad",
+    warn: "bg-warn-fill",
+    bad: "bg-bad-fill",
   }[level];
   return (
     <div className="min-w-0">
@@ -199,7 +199,7 @@ export function RadialGauge({
   const arc = c * 0.75; // 270° arc, open at the bottom
   const filled = arc * ((v ?? 0) / 100);
   const color =
-    level === "bad" ? "var(--bad)" : level === "warn" ? "var(--warn)" : `url(#${CSS.escape(gid)})`;
+    level === "bad" ? "var(--bad-fill, var(--bad))" : level === "warn" ? "var(--warn-fill, var(--warn))" : `url(#${CSS.escape(gid)})`;
   return (
     // On a phone the gauges share the row and shrink to 64 px; if that is not enough they wrap.
     <div className="flex max-w-28 min-w-0 grow basis-16 flex-col items-center gap-1 sm:max-w-none sm:grow-0 sm:basis-auto">

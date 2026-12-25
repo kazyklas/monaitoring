@@ -194,7 +194,7 @@ export function HistoryGraph({
           </svg>
           {shown.map((m, i) => {
             const at = { left: `${(x(m.at) / W) * 100}%` };
-            const bar = <span className="mx-auto block h-full w-px bg-warn" />;
+            const bar = <span className="mx-auto block h-full w-px bg-warn-fill" />;
             const place = "absolute inset-y-0 w-3 -translate-x-1/2";
             return m.to ? (
               <Link key={i} to={m.to} className={place} style={at} aria-label={m.label} title={m.label}>

@@ -41,7 +41,7 @@ function LivePill({ live }: { live: boolean }) {
       title={live ? "Live updates connected" : "Live updates disconnected; retrying"}
     >
       <span
-        className={cn("size-1.5 rounded-full", live ? "pulse-dot bg-ok text-ok" : "bg-muted")}
+        className={cn("size-1.5 rounded-full", live ? "pulse-dot bg-ok-fill text-ok" : "bg-muted")}
       />
       {live ? "Live" : "Reconnecting"}
     </span>

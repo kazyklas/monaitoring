@@ -3270,6 +3270,22 @@ scrape_configs:
   --bg: #0b0716;
 }</pre></div>
           <p>
+            The dashboard has a dark and a light theme. A variable in your <code>theme.css</code> counts for both. To
+            set it for one only, write it in <code>@media (prefers-color-scheme: light)</code> or <code>dark</code>.
+            The ones you may want: <code>--bg</code>, <code>--surface</code>, <code>--surface-2</code>,
+            <code>--surface-solid</code>, <code>--border</code>, <code>--text</code>, <code>--text-2</code>,
+            <code>--accent</code>, <code>--accent-2</code>, <code>--accent-soft</code>, <code>--ok</code>,
+            <code>--warn</code>, <code>--bad</code> and <code>--muted</code>. Large areas, such as the uptime bars, the
+            meters and the gauges, use <code>--ok-fill</code>, <code>--warn-fill</code> and <code>--bad-fill</code>.
+            Without them they use <code>--ok</code>, <code>--warn</code> and <code>--bad</code>.
+          </p>
+          <p>
+            Keep text easy to read: <code>--text</code>, <code>--text-2</code>, <code>--accent</code>,
+            <code>--ok</code>, <code>--warn</code>, <code>--bad</code> and <code>--muted</code> should have a contrast of
+            at least 4.5 to 1 on <code>--bg</code>, on a card and on <code>--surface-2</code>. A contrast checker in
+            your browser tells you the number. Large areas need 3 to 1.
+          </p>
+          <p>
             The dashboard loads nothing from other servers, so a theme with a font or a picture from the internet does
             not work. Put the file into the themes folder and name it as <code>/themes/name</code>, for example
             <code>url("/themes/inter.woff2")</code>. Served are files that end in <code>.css</code> (only

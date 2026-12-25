@@ -799,7 +799,7 @@ function Timeline({ data }: { data: IncidentDetail }) {
               <span
                 className={cn(
                   "absolute top-1 -left-[16.5px] size-2 rounded-full",
-                  { bad: "bg-bad", ok: "bg-ok", info: "bg-accent", fail: "bg-warn" }[it.tone],
+                  { bad: "bg-bad-fill", ok: "bg-ok-fill", info: "bg-accent", fail: "bg-warn-fill" }[it.tone],
                 )}
               />
               <span className="num text-fg-2" title={full(it.ts)}>
