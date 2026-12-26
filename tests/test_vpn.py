@@ -56,13 +56,16 @@ class Tailscaled:
     answer: Any = field(default_factory=status)
     head: str = "HTTP/1.0 200 OK"
     hang: bool = False
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    asked: asyncio.Event = field(default_factory=asyncio.Event)
     requests: list[str] = field(default_factory=list)
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with contextlib.suppress(ConnectionError):
             self.requests.append((await reader.readuntil(b"\r\n\r\n")).decode())
-            while self.hang:
-                await asyncio.sleep(0.05)
+            self.asked.set()
+            if self.hang:
+                await self.release.wait()
             body = self.answer if isinstance(self.answer, bytes) else json.dumps(self.answer)
             writer.write(f"{self.head}\r\n\r\n".encode())
             writer.write(body if isinstance(body, bytes) else body.encode())
@@ -77,7 +80,7 @@ async def tailscaled(tmp_path: Path) -> AsyncIterator[Tailscaled]:
     try:
         yield fake
     finally:
-        fake.hang = False
+        fake.release.set()
         server.close()
 
 
@@ -284,8 +287,7 @@ async def test_a_socket_that_never_answers_holds_up_no_stop(tmp_path: Path) -> N
         fake.hang = True
         watch = Watch(tmp_path, fake)
         check = asyncio.create_task(watch.detector.check())
-        while not fake.requests:
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(fake.asked.wait(), 5)
         check.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(check, 3)
