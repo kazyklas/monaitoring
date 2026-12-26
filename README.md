@@ -1,7 +1,7 @@
 # monaitoring
 
-AI monitoring for a single Linux host: it detects failures, explains them, and notifies you
-once per problem, with a few reminders for a serious one that nobody acknowledged.
+monaitoring watches one Linux computer. When something breaks, it tells you once, says why,
+and shows the log lines that prove it.
 
 ![The monaitoring dashboard with made-up data: three open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
 
@@ -9,44 +9,27 @@ once per problem, with a few reminders for a serious one that nobody acknowledge
 
 ## What it does
 
-- **Detects** failed and crash-looping systemd services, failed mounts, sockets and timers,
-  timers that no longer start their job, journal errors (only new ones send a
-  message), failing websites, ports and pings,
-  DNS, containers, every disk (full, read-only, hanging or missing), broken RAID and file system errors, drives about to die, a computer whose cooling fails, a power failure seen by the UPS (NUT or apcupsd), memory, swap and system pressure, graphics card heat and slowdowns, OOM kills, crashes of the computer and of programs, hardware errors, logins over SSH from a new network (if you switch it on),
-  expiring TLS certificates and network loss (when the internet is gone, one message says whether it
-  is the cable, the router or the provider), a wrong clock, a restart that is needed and the end
-  of security updates. It watches Docker and Podman side by side and tells
-  you when a container does not come back after a reboot. Plain code, no AI. Caddy and Traefik routes
-  become probes on their own.
-- **Watches jobs** such as backups: it tells you when one fails, hangs or does not run.
-- **Folds** signals into one incident per problem (a broken service's container, unit, log
-  and website check are one, and so is all that a dying drive does), with reopen, flapping
-  and shared-cause handling, so you get one push per problem (and a few reminders while a
-  serious one is not acknowledged). After a boot or a NixOS rebuild it stays quiet while the
-  host settles, then sends one summary of what is still broken. While you work on the machine,
-  one button or `monaitoring pause` does the same.
-- **Diagnoses** every incident with a model you choose (local OpenAI-compatible server,
-  Anthropic API, or a Claude subscription through Claude Code), from a redacted evidence
-  bundle. Every quoted log line is checked against the evidence. It can explain in your
-  language, and in simple words. `monaitoring eval` shows how often a model is right on 26
-  made-up problems. A paid model is asked at most 50 times a day unless you say otherwise, and
-  Settings shows what was used.
-- **Escalates** to a stronger model with read-only tools when the first answer is unsure.
-  The model never gets a shell and never acts on the host.
-- **Notifies** PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack,
-  Discord, Teams, Telegram, Pushover, Matrix, email, ntfy, Gotify, Apprise or a webhook,
-  through an outbox that retries for 24 h. With ntfy, Telegram, Slack, Discord and email you
-  can say "seen" or "mute 8 h" from the message, without a login.
-- **Shows** a live dashboard on port 9130: services, what uses the memory and the processor, how
-  memory, disks and temperatures went over the last days,
-  incidents with their diagnosis and evidence, container images, a follow-up chat, and a list
-  of what is watched and what is not. Without an AI the page of a problem still shows the end
-  of its log. A login for reading is optional (`auth.read: login`).
-- **Links** your NixOS configuration repository as context, and can open a pull request
-  with a proposed fix for you to review (opt-in).
-- **Exports** Prometheus / OpenTelemetry metrics on `/metrics` (opt-in).
-- **Backs up** its history and keys into one file with `monaitoring backup`, also while it
-  runs.
+- **Finds problems by itself**, with plain code and no AI: services and containers that fail,
+  full or dying disks, memory, heat, the internet connection, crashes, power failures and
+  [more](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/). You only add the websites that you want
+  to watch.
+- **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
+- **Sends one message per problem.** A broken service, its container and its website are one
+  problem, not three. After a boot it waits until the computer has settled.
+- **Explains the problem** with an AI that you choose: a local model, the API of Anthropic,
+  OpenAI and others, or your Claude subscription. It says what broke, why, and which commands
+  fix it. Every log line that it quotes is checked. Without an AI you still see the log and
+  the state of the computer.
+- **Never changes the computer.** The AI gets no shell. Passwords and keys that monaitoring
+  recognises are removed before the AI reads anything.
+- **Reaches you** through ntfy, Telegram, Slack, Discord, Teams, Matrix, Pushover, Gotify,
+  email, a webhook, Apprise, or an on-call tool: PagerDuty, incident.io, Jira Service
+  Management, Splunk On-Call.
+- **Shows everything on one page**: what runs, what is broken, what uses the memory, and what
+  is not watched.
+- **Does more when you switch it on**: newer versions of your container images, logins over
+  SSH from a new network, a pull request with a fix for your NixOS configuration, Prometheus
+  metrics.
 
 ## Quick start
 
@@ -122,35 +105,24 @@ Every key has a default. The annotated example is
 
 ## Documentation
 
-| Topic | Where |
+| Topic | Page |
 | --- | --- |
-| Get started in 5 minutes with `monaitoring init` | [#get-started](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#get-started) |
-| Guides: first alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
-| Install (NixOS, container, systemd, source) | [#install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install) |
-| Configuration reference | [#configuration](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#configuration) |
-| Detectors | [#detectors](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#detectors) |
-| How alerts behave | [#alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#alerts) |
-| AI diagnosis, tools and providers | [#ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#ai), [#providers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#providers), [#eval](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#eval) |
-| Claude subscription (`claude-code`) | [#claude-subscription](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#claude-subscription) |
-| Notifiers | [#notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#notifiers) |
-| NixOS repository and pull requests | [#nixos-repo](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#nixos-repo) |
-| Container images | [#images](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#images) |
-| Route discovery and service links | [#discovery](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#discovery) |
-| Digest and heartbeat | [#digest](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#digest) |
-| Prometheus / OpenTelemetry metrics | [#metrics](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#metrics) |
-| Dashboard, HTTP API, CLI | [#dashboard](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#dashboard), [#api](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#api), [#cli](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#cli) |
-| Reverse proxy | [#proxy](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#proxy) |
-| Security model | [#security](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#security) |
-| Troubleshooting | [#troubleshooting](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#troubleshooting) |
+| Get started with `monaitoring init` | [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/) |
+| First alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
+| Install (NixOS, container, systemd, source) | [install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/install/) |
+| What is watched | [checks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/), [disks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/disks/), [containers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/containers/), [jobs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/jobs/) |
+| Messages: when, where, how often | [alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/alerts/), [notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/notifiers/) |
+| AI: how it works, which model, what it costs | [ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai/), [models](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai-models/) |
+| Every setting | [config](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/config/) |
+| Security, reverse proxy, login | [security](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/security/), [proxy](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/proxy/) |
+| Something does not work | [troubleshooting](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/troubleshooting/) |
 
 The design and its reasoning are in the
 [design doc](https://github.com/kazyklas/monaitoring/blob/main/docs/design.md).
 
 ## Status
 
-All milestones of the design are implemented (alerts, AI diagnosis, dashboard, tier 2 with
-tools, release packaging), plus metrics, the Images page and native on-call and chat
-notifiers. No release is tagged yet.
+No release is tagged yet. Everything above works today from source and with the NixOS module.
 
 ## Security
 

@@ -564,11 +564,12 @@ why anything that looks relevant was skipped. The PR template
       details go. `uv run python scripts/check_docs.py` passes.
 - [ ] `README.md` only if its summary changed: the feature bullets (a new user-visible
       feature), the quick start, the minimal config, the docs link table (a new docs
-      section worth linking), or **Status** (a milestone or release state). Keep it short;
-      do not copy details from the docs into it.
+      section worth linking), or **Status** (the release state). It says what somebody
+      needs to decide whether to try it. One more detector or option is one more word in a
+      bullet, or nothing. `check_docs.py` limits its length.
 - [ ] `website/index.html` (landing page) still tells the truth: the feature cards, the
-      "how it works" steps, the install tabs and the example config. Add or edit a card
-      for a user-visible feature.
+      "how it works" steps, the install tabs and the example config. A card has at most
+      four short sentences: a new feature takes the place of a less important one.
 - [ ] The design doc, if the change alters a decision, the architecture, a requirement or
       a milestone, or departs from what the design says.
 - [ ] This file (`AGENTS.md`), if the change alters the layout, the commands, a convention
@@ -603,8 +604,8 @@ why anything that looks relevant was skipped. The PR template
 - [ ] An area in `coverage.py` (`AREAS`, `DETECTOR_AREAS`; a test checks this) that says when
       it is watched and why not, and a value for it in `demo.py`.
 - [ ] Tests in `tests/test_detectors.py` (opens, clears, source missing).
-- [ ] Docs `#detectors` table and `#cfg-detectors`; landing page "Detects failures out of
-      the box" card; example config line; the README **What it does** bullet if the list
+- [ ] Docs `#detectors` table and `#cfg-detectors`; landing page "Finds problems by
+      itself" card; example config line; the README **What it does** bullet if the list
       of sources there changes.
 - [ ] Host access it needs, in every install method: `src/monaitoring/data/systemd/*.service`
       (hardening, `SupplementaryGroups`), `nix/module.nix` (the shared `hardening` set,
@@ -630,8 +631,8 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Tests in `tests/test_notifier_integrations.py` (or `tests/test_notifiers.py` for the
       outbox): payload shape, trigger/resolve keys, error classification, no secret in errors.
 - [ ] Docs `#notifiers` (table and example), `#cfg-notify` and troubleshooting; the
-      notifier list in the README **What it does** bullets; landing page "Notifies where
-      you are" card and the `#integrations` list; the design doc **Notifications** table;
+      notifier list in the README **What it does** bullets; landing page "Reaches you
+      where you are" card and the `#integrations` list; the design doc **Notifications** table;
       example config.
 - [ ] A new Python dependency as an extra: `pyproject.toml` (then `uv lock`),
       `nix/package.nix` `optional-dependencies`, and the `Containerfile` `--extra` flags.
