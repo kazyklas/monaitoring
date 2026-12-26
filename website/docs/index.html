@@ -3962,6 +3962,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>monaitoring asked a paid model 50 times today and stops there, so that a bad night cannot cost more. It starts again at midnight UTC. To get this one explanation now, open the incident and press <b>Ask now</b>. To ask more often every day, set <code>models.default.daily_budget</code> and restart. See <a href="#ai-cost">What it costs</a>.</p>
           <h4 id="no-messages">No message arrives</h4>
           <p>Run <code>sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</code> (<a href="#check">checking the config</a>). It names the file that is missing or cannot be read, and shows for each channel what the service answered.</p>
+          <p>During a <a href="#pause">pause</a> and in the first minutes <a href="#settle">after a boot</a>, messages wait on purpose. <a href="#doctor"><code>monaitoring doctor</code></a> says so, and until when.</p>
           <h4 id="webhook-signature">My receiver says the signature is wrong</h4>
           <p>Check the signature on the body exactly as it arrived, before it is parsed: JSON that is read and written again has other bytes. Use the same key text as in <code>secret_file</code>. If the check of the time fails, set the clock of both computers. The <a href="#webhook">code to check it</a> is short.</p>
           <h4>The log says "the ntfy address has no topic"</h4>

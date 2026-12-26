@@ -78,6 +78,8 @@ export function IncidentsPage() {
   const all = data?.rows ?? [];
   const rows = all.filter((r) => (severity ? r.severity === severity : r.severity !== "info"));
   const hidden = severity ? 0 : all.length - rows.length;
+  // The buttons act only on what one can see: a tick stays when a filter hides its problem.
+  const picked = rows.filter((r) => selected.has(r.id) && r.state !== "resolved");
 
   function set(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -103,11 +105,10 @@ export function IncidentsPage() {
 
   async function bulk(action: "resolve" | "mute") {
     setUndo([]);
-    let ids = [...selected];
     // A muted one stays as it is: 24 h would cut a longer mute, and Undo would lift it.
-    const muted = action === "mute" ? all.filter((r) => r.muted && selected.has(r.id)).length : 0;
-    if (muted) ids = ids.filter((id) => !all.some((r) => r.id === id && r.muted));
-    const { done, failures } = await forEach(ids, (id) =>
+    const wanted = picked.filter((r) => action === "resolve" || !r.muted).map((r) => r.id);
+    const muted = picked.length - wanted.length;
+    const { done, failures } = await forEach(wanted, (id) =>
       action === "resolve"
         ? api.post(`/api/incidents/${id}/resolve`)
         : api.post(`/api/incidents/${id}/mute`, { hours: 24 }),
@@ -175,13 +176,13 @@ export function IncidentsPage() {
             </button>
           ))}
         </div>
-        {selected.size > 0 && (
+        {picked.length > 0 && (
           <div className="ml-auto flex gap-2">
             <Button size="sm" onClick={() => void bulk("resolve")}>
-              Resolve {selected.size}
+              Resolve {picked.length}
             </Button>
             <Button size="sm" onClick={() => void bulk("mute")}>
-              Mute {selected.size} for 24 h
+              Mute {picked.length} for 24 h
             </Button>
           </div>
         )}
@@ -220,7 +221,7 @@ export function IncidentsPage() {
                 type="checkbox"
                 className="mt-3 accent-[var(--accent)]"
                 aria-label={`Select incident ${inc.id}`}
-                checked={selected.has(inc.id)}
+                checked={picked.includes(inc)}
                 disabled={inc.state === "resolved"}
                 onChange={(e) => {
                   const next = new Set(selected);

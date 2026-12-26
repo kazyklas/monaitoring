@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -544,6 +544,25 @@ async def test_an_older_version_that_does_not_leave_names_out(system: System) ->
     assert one(report, "disks").level == "FAIL"
     assert one(report, "dns").level == "ok"
     assert "zq" not in doctor.text(report) + doctor.as_json(report)
+
+
+async def test_messages_that_are_held(system: System) -> None:
+    system.write(NOTIFY)
+    system.service()
+    async with served(system.config) as live:
+        store, now = live.monitor.store, live.monitor.now()
+        store.add_host_event("boot", now - timedelta(seconds=20), "host boot", "b")
+        after_a_boot = await system.alook()
+        live.monitor.settle.pause(now, 30, "zq new disk")
+        paused = await system.alook()
+    assert_shaped(paused)
+    held = one(after_a_boot, "held")
+    assert "because the computer started a short time ago" in held.text
+    held = one(paused, "held")
+    until = (now + timedelta(minutes=30)).astimezone()
+    assert held.text.startswith(f"held until {until:%H:%M}, because monaitoring is paused.")
+    assert held.fix.endswith("monaitoring resume") and paused.exit_code == 0
+    assert "zq" not in doctor.text(paused)
 
 
 async def test_the_network_can_open_it(system: System) -> None:

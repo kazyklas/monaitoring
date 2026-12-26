@@ -33,6 +33,22 @@ test("the server filters by severity, and older incidents are added below", asyn
   expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
 });
 
+test("the buttons leave alone what a filter hides", async () => {
+  fakeApi((path) => {
+    if (!path.startsWith("/api/incidents?")) return { body: {} };
+    return { body: path.includes("severity=minor") ? [incident(2, { severity: "minor" })] : [incident(1), incident(2, { severity: "minor" })] };
+  });
+  const fetched = vi.spyOn(globalThis, "fetch");
+  open("/incidents");
+  fireEvent.click(await screen.findByLabelText("Select incident 1"));
+  fireEvent.click(screen.getByLabelText("Select incident 2"));
+  fireEvent.change(screen.getByLabelText("Severity"), { target: { value: "minor" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Resolve 1" }));
+  expect(await screen.findByText(/^Resolved 1\./)).toBeTruthy();
+  const changed = fetched.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => String(path));
+  expect(changed).toEqual(["/api/incidents/2/resolve"]);
+});
+
 test("muting several can be undone, and leaves alone what was muted before", async () => {
   const rows = [incident(1), incident(2, { muted: true })];
   const asked = fakeApi((path) => ({ body: path.startsWith("/api/incidents?") ? rows : {} }));

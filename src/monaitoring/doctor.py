@@ -33,6 +33,7 @@ import traceback
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, get_args
 from urllib.parse import urlsplit
@@ -256,6 +257,7 @@ class _Look:
         self.answer: dict[str, Any] | None = None  # of /api/health
         self.settings: dict[str, Any] | None = None
         self.coverage: dict[str, Any] | None = None
+        self.held: dict[str, Any] | None = None  # of /api/settle: are messages held now?
         self.running_skip: Finding | None = None
         self.parts: dict[str, list[Finding]] = {
             name: [] for name in ("service", "dashboard", "config", "areas", "send")
@@ -345,6 +347,7 @@ class _Look:
             self.ask_service,
             self.check_health,
             self.check_config,
+            self.check_held,
             self.check_areas,
             self.check_send,
         )
@@ -789,20 +792,24 @@ class _Look:
             if body is None:
                 return
         self.settings, self.coverage = answers
+        # An older version that still runs may not know the question: then nothing is said.
+        self.held = self.read_route("/api/settle", login, needed=False)
 
-    def read_route(self, path: str, login: bool) -> dict[str, Any] | None:
+    def read_route(self, path: str, login: bool, needed: bool = True) -> dict[str, Any] | None:
         status, body = 0, None
         if login:
             status, body, why, fix = self.with_key("GET", path)
             if why:
-                self.skip_running(why, fix)
+                if needed:
+                    self.skip_running(why, fix)
                 return None
         else:
             with contextlib.suppress(OSError, _NotOurs):
                 status, body = self.request("GET", path)
         if status == 200 and isinstance(body, dict):
             return body
-        self.skip_running("the running service did not give an answer that can be read")
+        if needed:
+            self.skip_running("the running service did not give an answer that can be read")
         return None
 
     def skip_running(self, why: str, fix: str = "") -> None:
@@ -1028,6 +1035,28 @@ class _Look:
         return out
 
     # -- what is watched ----------------------------------------------------------------------
+
+    def check_held(self) -> None:
+        """A pause, or the quiet time after a boot: why no message comes just now."""
+        if self.held is None or self.held.get("active") is not True:
+            return
+        cause = self.held.get("cause")
+        kind = cause.get("kind") if isinstance(cause, dict) else None
+        try:
+            until = f"{datetime.fromisoformat(self.held['until']).astimezone():%H:%M}"
+        except (KeyError, TypeError, ValueError):
+            return
+        if kind == "pause":
+            why = "monaitoring is paused"
+            fix = f"To end the pause now, run: {self.sudo}{self.program} resume"
+        else:
+            why = "the computer started" if kind == "boot" else "the system was rebuilt"
+            why += " a short time ago"
+            fix = "Nothing to do. What still fails then comes in one message."
+        text = f"held until {until}, because {why}. Problems are recorded."
+        self.add(
+            "areas", "held", "warn", "messages", text, fix, "pause" if kind == "pause" else "settle"
+        )
 
     def check_areas(self) -> None:
         if self.coverage is None:
