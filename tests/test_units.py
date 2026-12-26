@@ -301,7 +301,7 @@ def units_setup() -> tuple[Store, Engine, FakeUnits]:
 
 
 async def test_1_failed_unit_recovers_when_it_is_active_again() -> None:
-    """Review #1: OnFailure only ever reported failure, so the incident never cleared."""
+    """OnFailure only ever reported failure, so the incident never cleared."""
     store, engine, units = units_setup()
     engine.process(Signal(source="systemd", subject="nginx.service", status=FAIL))
     det = UnitRecoveryDetector(units, store, SystemdSettings())
@@ -324,7 +324,7 @@ async def test_unknown_unit_state_does_not_clear_the_incident() -> None:
 
 
 async def test_16_crash_loop_is_detected_by_restart_count() -> None:
-    """Review #16: Restart=always units never reach `failed`, so OnFailure never fired."""
+    """Restart=always units never reach `failed`, so OnFailure never fired."""
     store, engine, units = units_setup()
     det = UnitScanDetector(units, store, SystemdSettings(restarts_to_open=3))
     units.services = [UnitInfo("app.service", "active", "running", 0)]
