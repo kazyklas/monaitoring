@@ -414,7 +414,7 @@ class Journal:
         lines: int = 2000,
         matches: tuple[str, ...] = (),
     ) -> list[dict[str, str]]:
-        """Journal entries as dicts (unit, user_unit, owner_uid, identifier, transport,
+        """Journal entries as dicts (unit, user_unit, owner_uid, uid, identifier, transport,
         container, message, realtime usec). `matches` are fixed field matches such as
         `_TRANSPORT=kernel`. `container` is
         set for lines a container log driver wrote (Podman's and Docker's journald drivers add
@@ -428,8 +428,8 @@ class Journal:
             "--output=json",
             "--reverse",
             "--all",  # or a field over 4096 bytes is null
-            "--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_SYSTEMD_OWNER_UID,SYSLOG_IDENTIFIER,"
-            "MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME,MESSAGE_ID",
+            "--output-fields=_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_SYSTEMD_OWNER_UID,_UID,"
+            "SYSLOG_IDENTIFIER,MESSAGE,PRIORITY,_TRANSPORT,CONTAINER_NAME,MESSAGE_ID",
             f"--since=@{int(since.timestamp())}",
             f"--lines={max(1, min(lines, 5000))}",
         ]
@@ -575,6 +575,7 @@ def _json_entries(raw_lines: list[bytes | LongLine]) -> tuple[list[dict[str, str
                 "unit": str(raw.get("_SYSTEMD_UNIT") or ""),
                 "user_unit": str(raw.get("_SYSTEMD_USER_UNIT") or ""),
                 "owner_uid": str(raw.get("_SYSTEMD_OWNER_UID") or ""),
+                "uid": str(raw.get("_UID") or ""),
                 "identifier": str(raw.get("SYSLOG_IDENTIFIER") or ""),
                 "transport": str(raw.get("_TRANSPORT") or ""),
                 "container": str(raw.get("CONTAINER_NAME") or ""),
