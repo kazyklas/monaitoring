@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Update, back up, move, remove · monaitoring</title>
+    <meta
+      name="description"
+      content="Update monaitoring, back it up, move it to another computer and remove it."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="care">Update, back up, move, remove</h1>
+          <p>This page is for looking after monaitoring: a new version, a copy of your history, another computer, or removing it. Follow only the lines for your <b>install method</b>. With the <code>.deb</code> or <code>.rpm</code> package, type <code>monaitoring</code> where a command says <code>/usr/local/bin/monaitoring</code>.</p>
+        </section>
+
+        <section>
+          <h2 id="update">Update</h2>
+          <p>
+            <b>Back up first, then update.</b> A new version may change the database, the file with the history.
+            An older version cannot open a newer one.
+          </p>
+          <h3 id="update-nixos">NixOS</h3>
+          <ol>
+            <li>
+              <p><a href="#backup-nixos">Back up</a>.</p>
+            </li>
+            <li>
+              <p>In the folder of your <code>flake.nix</code>:</p>
+<div class="code"><pre id="nixos-update" data-lang="sh">sudo nix flake update monaitoring
+sudo nixos-rebuild switch</pre></div>
+              <p><i>You should now see the rebuild end without an error, and the dashboard again.</i></p>
+            </li>
+          </ol>
+          <h3 id="update-container">Container</h3>
+          <ol>
+            <li>
+              <p><a href="#backup-container">Back up</a>.</p>
+            </li>
+            <li>
+              <p>In the folder <code>monaitoring/packaging/container</code>. With Docker:</p>
+<div class="code"><pre id="container-docker-update" data-lang="sh">git pull
+sudo docker compose pull
+sudo docker compose up -d --force-recreate</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-update" data-lang="sh">git pull
+sudo podman compose pull
+sudo podman compose up -d --force-recreate</pre></div>
+              <p><i>You should now see the container start, and the dashboard again.</i></p>
+            </li>
+          </ol>
+          <ul>
+            <li><b><code>git pull</code> says your changes would be overwritten:</b> you changed <code>compose.yaml</code>. Copy it aside and run <code>git checkout compose.yaml</code>. Pull, then add your lines again.</li>
+            <li><b>You built the image yourself:</b> build it again in place of the line with <code>pull</code>.</li>
+            <li><b>You have no file <code>.env</code> yet:</b> do <a href="/docs/container/#install-container">step 3 of the install</a> once first.</li>
+          </ul>
+          <h3 id="update-systemd">systemd service</h3>
+          <ol>
+            <li>
+              <p><a href="#backup-systemd">Back up</a>.</p>
+            </li>
+            <li>
+              <p>With the package: run your <a href="/docs/systemd/#package-update">install commands</a> again. With <code>uv</code>: run the commands of <a href="/docs/systemd/#systemd-update">Update</a>.</p>
+              <p><i>You should now see the new version with <code>monaitoring --version</code>.</i></p>
+            </li>
+          </ol>
+          <h3 id="go-back">Go back to the old version</h3>
+          <p>You need the backup from before the update.</p>
+          <ol>
+            <li>
+              <p>Install the old version again.</p>
+              <p>NixOS: <code>sudo nixos-rebuild switch --rollback</code>. Also put your old <code>flake.lock</code> back, or the next rebuild installs the new version again.</p>
+              <p>
+                Container: in <code>compose.yaml</code>, change <code>:latest</code> in the line <code>image:</code> to
+                the old version, for example <code>:0.2.0</code>. Then run <code>sudo docker compose up -d --force-recreate</code>.
+              </p>
+              <p>Package: install the old <a href="https://github.com/kazyklas/monaitoring/releases">release file</a> (<code>dnf downgrade</code> on Fedora).</p>
+              <p>systemd service with <code>uv</code>:</p>
+<div class="code"><pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
+sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
+  UV_TOOL_BIN_DIR=/usr/local/bin \
+  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring==0.2.0
+sudo systemctl restart monaitoring</pre></div>
+              <p>Extras are named as in <a href="/docs/systemd/#install-extras">Optional extras</a>. To update later, install again without <code>==0.2.0</code>.</p>
+              <p><i>You should now see the old version installed.</i></p>
+            </li>
+            <li>
+              <p><a href="#restore">Restore</a> the backup.</p>
+              <p><i>You should now see the dashboard with your history.</i></p>
+            </li>
+          </ol>
+        </section>
+
+        <section>
+          <h2 id="backup">Back up</h2>
+          <p>A backup is one file with the history, the mutes and the <b>keys</b>: the admin token and other keys of monaitoring. A Claude login that monaitoring keeps in its data folder is not in it. Keep the file as safe as a password.</p>
+          <ul>
+            <li>The settings file is not in it, so the steps copy it too.</li>
+            <li>Files with your own secrets, such as the topic file, are not in it.</li>
+            <li>Do not copy the database file by hand: a copy of a file in use can be broken.</li>
+            <li>Running these lines again replaces the older backup.</li>
+          </ul>
+          <h3 id="backup-nixos">NixOS</h3>
+          <ol>
+            <li>
+<div class="code"><pre id="nixos-backup" data-lang="sh">(umask 077; sudo monaitoring backup - > ~/monaitoring-backup.new) &&
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz</pre></div>
+              <p><i>You should now see "Saved the database".</i></p>
+            </li>
+            <li>
+              <p>Copy this file and your NixOS configuration, which holds the settings, to another disk.</p>
+            </li>
+          </ol>
+          <h3 id="backup-container">Container</h3>
+          <ol>
+            <li>
+              <p>In the folder <code>monaitoring/packaging/container</code>. With Docker:</p>
+<div class="code"><pre id="container-docker-backup" data-lang="sh">(umask 077; sudo docker exec monaitoring monaitoring backup - > ~/monaitoring-backup.new) &amp;&amp;
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz
+(umask 077; sudo cat config/config.yaml > ~/monaitoring-config.yaml)</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-backup" data-lang="sh">(umask 077; sudo podman exec monaitoring monaitoring backup - > ~/monaitoring-backup.new) &amp;&amp;
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz
+(umask 077; sudo cat config/config.yaml > ~/monaitoring-config.yaml)</pre></div>
+              <p><i>You should now see "Saved the database", and two new files in your home folder.</i></p>
+            </li>
+            <li>
+              <p>Copy both files to another disk or computer.</p>
+            </li>
+          </ol>
+          <h3 id="backup-systemd">systemd service</h3>
+          <ol>
+            <li>
+<div class="code"><pre id="systemd-backup" data-lang="sh">(umask 077; sudo /usr/local/bin/monaitoring backup --config /etc/monaitoring/config.yaml - > ~/monaitoring-backup.new) &amp;&amp;
+  mv ~/monaitoring-backup.new ~/monaitoring-backup.tar.gz
+(umask 077; sudo cat /etc/monaitoring/config.yaml > ~/monaitoring-config.yaml)</pre></div>
+              <p><i>You should now see "Saved the database", and two new files in your home folder.</i></p>
+            </li>
+            <li>
+              <p>Copy both files to another disk or computer.</p>
+            </li>
+          </ol>
+          <h3 id="restore">Restore</h3>
+          <p>A restore puts the saved history and keys back. monaitoring must be stopped for it.</p>
+          <ul>
+            <li>What was there before is kept, with <code>.before-restore</code> at the end of the name. A second restore replaces that copy.</li>
+            <li>Messages that were waiting when you made the backup may be sent again.</li>
+            <li>What monaitoring knew about disks, drives, graphics cards and RAID is not restored. It learns it again.</li>
+          </ul>
+          <ol>
+            <li>
+              <p>Run the lines for your method. NixOS:</p>
+<div class="code"><pre id="nixos-restore" data-lang="sh">sudo systemctl stop monaitoring
+sudo monaitoring restore ~/monaitoring-backup.tar.gz
+sudo systemctl start monaitoring</pre></div>
+              <p>Container with Docker, in the folder <code>monaitoring/packaging/container</code>:</p>
+<div class="code"><pre id="container-docker-restore" data-lang="sh">sudo docker compose stop monaitoring
+sudo docker compose run --rm -T monaitoring restore - &lt; ~/monaitoring-backup.tar.gz
+sudo docker compose up -d</pre></div>
+              <p>Container with Podman:</p>
+<div class="code"><pre id="container-podman-restore" data-lang="sh">sudo podman compose stop monaitoring
+sudo podman compose run --rm -T monaitoring restore - &lt; ~/monaitoring-backup.tar.gz
+sudo podman compose up -d</pre></div>
+              <p>systemd service:</p>
+<div class="code"><pre id="systemd-restore" data-lang="sh">sudo systemctl stop monaitoring
+sudo /usr/local/bin/monaitoring restore --config /etc/monaitoring/config.yaml ~/monaitoring-backup.tar.gz
+sudo systemctl start monaitoring</pre></div>
+              <p><i>You should now see "Restored the database".</i></p>
+            </li>
+            <li><p>Open the dashboard. You see the incidents of the time of the backup.</p></li>
+          </ol>
+        </section>
+
+        <section>
+          <h2 id="move">Move to another computer</h2>
+          <ol>
+            <li>
+              <p>On the old computer, <a href="#backup">back up</a>.</p>
+            </li>
+            <li>
+              <p>
+                Stop the old one, so that you do not get every message twice. NixOS and systemd service:
+                <code>sudo systemctl stop monaitoring</code> (on NixOS, also remove it from the configuration). Container:
+                <code>sudo docker compose down</code>.
+              </p>
+            </li>
+            <li>
+              <p>Copy the files to your home folder on the new computer, for example with a USB stick.</p>
+            </li>
+            <li>
+              <p><a href="/docs/install/#install">Install</a> monaitoring there, with the same install method if you can.</p>
+            </li>
+            <li>
+              <p>Put your settings in place. systemd service:</p>
+<div class="code"><pre data-lang="sh">sudo install -m 640 -g monaitoring ~/monaitoring-config.yaml /etc/monaitoring/config.yaml</pre></div>
+              <p>Container, in <code>monaitoring/packaging/container</code>:</p>
+<div class="code"><pre data-lang="sh">sudo install -m 644 ~/monaitoring-config.yaml config/config.yaml</pre></div>
+              <p>NixOS: use your configuration. In all cases, also make your own secret files again.</p>
+            </li>
+            <li>
+              <p><a href="#restore">Restore</a> the backup.</p>
+              <p>
+                <i>You should now see your history, and your old admin token works.</i> Problems of the old computer that
+                are still open do not exist here: press <b>Resolve</b>.
+              </p>
+            </li>
+          </ol>
+          <p>A Claude login that you made by hand in the data folder is not in the backup. <a href="/docs/claude/#claude-subscription">Log in again</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="remove">Remove</h2>
+          <p>If you may want the history again, <a href="#backup">back up</a> first.</p>
+          <h3 id="remove-nixos">NixOS</h3>
+          <ol>
+            <li>
+              <p>Delete the <code>monaitoring</code> lines from your NixOS configuration. Then run <code>sudo nixos-rebuild switch</code>.</p>
+              <p><i>You should now see the dashboard no longer answer.</i></p>
+            </li>
+            <li>
+              <p>To delete the history and the keys too:</p>
+<div class="code"><pre id="nixos-remove-data" data-lang="sh">sudo rm -rf /var/lib/monaitoring /etc/monaitoring</pre></div>
+            </li>
+          </ol>
+          <h3 id="remove-container">Container</h3>
+          <ol>
+            <li>
+              <p>In <code>monaitoring/packaging/container</code>. This stops and removes the containers. The data stays. With Docker:</p>
+<div class="code"><pre id="container-docker-remove" data-lang="sh">sudo docker compose down</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-remove" data-lang="sh">sudo podman compose down</pre></div>
+              <p><i>You should now see the dashboard no longer answer.</i></p>
+            </li>
+            <li>
+              <p>To delete the data and the user too. With Docker:</p>
+<div class="code"><pre id="container-docker-remove-data" data-lang="sh">sudo docker compose down -v
+sudo userdel monaitoring-container</pre></div>
+              <p>With Podman:</p>
+<div class="code"><pre id="container-podman-remove-data" data-lang="sh">sudo podman compose down -v
+sudo userdel monaitoring-container</pre></div>
+              <p>Then you may delete the image (<code>sudo docker image rm ghcr.io/kazyklas/monaitoring:latest</code>) and the folder <code>monaitoring</code>.</p>
+            </li>
+          </ol>
+          <h3 id="remove-systemd">systemd service</h3>
+          <ol>
+            <li>
+              <p>Run the commands to remove <a href="/docs/systemd/#package-remove">the package</a>, or those for <a href="/docs/systemd/#systemd-remove">an install with <code>uv</code></a>.</p>
+              <p><i>You should now see the dashboard no longer answer.</i></p>
+            </li>
+          </ol>
+        </section>
+
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/upkeep/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

@@ -129,7 +129,7 @@
           <h3 id="stopped-got-message">You stopped a container and got a message</h3>
           <p>monaitoring could not ask who stopped it, and the container ended with an error code other than 137. Check these, then press <b>Resolve</b>. More in <a href="/docs/containers/#stopped-containers">A container that you stop yourself</a>.</p>
           <ul>
-            <li><b>The log says "does not say who stopped a container":</b> your socket proxy refuses the question. With our compose file, take the current <code>socket-proxy.cfg</code> and run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose</code>).</li>
+            <li><b>The log says "does not say who stopped a container":</b> your <a href="/docs/words/#word-socket-proxy">socket proxy</a> refuses the question. With our compose file, take the current <code>socket-proxy.cfg</code> and run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose</code>).</li>
             <li><b>Your own <code>docker-socket-proxy</code></b> needs <code>EVENTS=1</code> for Docker. It cannot answer Podman's question.</li>
             <li><b>Podman older than 4.7</b> (Debian 12 has 4.3) cannot say. Set <code>--restart=always</code> or <code>unless-stopped</code>: a container that stays stopped is then taken as stopped by you.</li>
           </ul>

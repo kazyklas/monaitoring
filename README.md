@@ -106,13 +106,14 @@ Every key has a default. The annotated example is
 | Topic | Page |
 | --- | --- |
 | Get started with `monaitoring init` | [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/) |
-| First alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
+| First alert, fewer messages, which AI | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
+| Update, back up, move, remove | [upkeep](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/upkeep/) |
 | Install (package, container, NixOS, source) | [install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/install/) |
-| What is watched | [checks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/), [disks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/disks/), [containers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/containers/), [jobs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/jobs/) |
+| What is watched | [websites](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/websites/), [checks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/), [disks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/disks/), [containers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/containers/), [jobs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/jobs/) |
 | Messages: when, where, how often | [alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/alerts/), [notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/notifiers/) |
 | AI: how it works, which model, what it costs | [ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai/), [models](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai-models/) |
 | Every setting | [config](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/config/) |
-| Security, reverse proxy, login | [security](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/security/), [proxy](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/proxy/) |
+| Security, reverse proxy, login | [access](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/access/), [security](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/security/), [proxy](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/proxy/) |
 | Something does not work | [troubleshooting](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/troubleshooting/) |
 
 The design and its reasoning are in the

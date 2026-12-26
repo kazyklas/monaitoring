@@ -72,42 +72,40 @@
           <span class="eyebrow">Documentation</span>
           <h1>monaitoring docs</h1>
           <p class="lead">
-            Everything you need to install monaitoring on a Linux host, configure what it watches, connect a model for
-            diagnoses and get notified. These docs are the full reference and follow <code>main</code>; the
-            <a href="https://github.com/kazyklas/monaitoring#readme">README</a> is a short overview that links here.
+            monaitoring watches one Linux computer and tells you once when something breaks. This page shows how to
+            install it and where to find the rest.
           </p>
-          <div class="kv">
-            <a class="glass" href="#get-started"><b>Get started →</b><span>One command asks four questions and sets it up.</span></a>
-            <a class="glass" href="/docs/guides/"><b>Guides →</b><span>First alert, update, back up, remove: step by step.</span></a>
-            <a class="glass" href="#quickstart"><b>Quick start →</b><span>Running in five minutes, with an example config.</span></a>
-            <a class="glass" href="/docs/install/#install"><b>Install →</b><span>Package, container, NixOS or from source.</span></a>
-            <a class="glass" href="/docs/config/#configuration"><b>Configuration →</b><span>Every key, its default, and what it does.</span></a>
-            <a class="glass" href="/docs/ai/#ai"><b>AI diagnosis →</b><span>Evidence, tiers, tools and providers.</span></a>
-            <a class="glass" href="/docs/troubleshooting/"><b>Troubleshooting →</b><span>When something does not work.</span></a>
-            <a class="glass" href="#all-pages"><b>All pages →</b><span>Every page of the docs with one sentence.</span></a>
-          </div>
-        </section>
 
-        <section>
-          <h2 id="get-started">Get started in 5 minutes</h2>
+          <h2 id="requirements">What you need</h2>
+          <ul>
+            <li>Linux with <b>systemd</b>, the program that starts services on most systems. Without it, monaitoring cannot see failed services.</li>
+            <li>A phone app, chat or mail address for the messages. You can also add it later.</li>
+            <li>About 170 MB of disk space for the package. The <a href="/docs/dashboard/#history">history of values</a> takes about 6 MB for 40 values and 30 days.</li>
+            <li>You do not install Python. The package brings it, and so does <code>uv</code>, a tool that installs Python programs.</li>
+            <li>To learn why the computer crashed, the system log must survive a restart. Raspberry Pi OS keeps it in memory only: set <code>Storage=persistent</code> in <code>/etc/systemd/journald.conf</code> and restart <code>systemd-journald</code>.</li>
+            <li>Optional: an AI model that explains problems (<a href="/docs/ai-models/">models</a>).</li>
+            <li>Optional: <code>udisks2</code>, to hear when a <a href="/docs/disks/#drives">drive is about to die</a>.</li>
+          </ul>
+
+          <h2 id="get-started">Get started</h2>
           <p>
-            <code>monaitoring init</code> asks four questions, tries every answer at once and sets everything up. You do
-            not need to know YAML or systemd. Enter takes the answer in <code>[ ]</code>, and Ctrl+C stops at any time.
-            Nothing is written before you say yes at the end.
+            <b>There is no release yet, so there is no package yet.</b> Until the first one,
+            <a href="#quickstart">run monaitoring from the source</a>.
           </p>
-          <p>
-            <b>Before the first tagged release there is no package yet</b>, so the install commands below do not work.
-            Until then, use a copy of the source (needs <code>git</code>, <code>uv</code> and Node 22):
-          </p>
-          <div class="code">
-            <div class="code-head"><span>shell, until the first release</span></div>
-<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
-(cd frontend && npm ci && npm run build)        # the dashboard
-uv sync
-uv run monaitoring init --config config.yaml    # the four questions
-uv run monaitoring run --config config.yaml     # start it</pre>
+          <p>Pick your system:</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Your system</th><th>How to install</th></tr></thead>
+              <tbody>
+                <tr><td>Debian, Ubuntu, Raspberry Pi OS (64-bit)</td><td>The package: <a href="#package-deb">commands below</a></td></tr>
+                <tr><td>Fedora, RHEL 9 and its clones (64-bit)</td><td>The package: <a href="#package-rpm">commands below</a></td></tr>
+                <tr><td>NixOS</td><td><a href="/docs/nixos/#install-nixos">The NixOS module</a></td></tr>
+                <tr><td>Docker or Podman, as root</td><td><a href="/docs/container/#install-container">The container</a></td></tr>
+                <tr><td>Another system with systemd</td><td><a href="/docs/systemd/#install-with-uv">Install with <code>uv</code></a></td></tr>
+              </tbody>
+            </table>
           </div>
-          <p>From the first tagged release, on Debian, Ubuntu and Raspberry Pi OS (64-bit):</p>
+          <p id="package-deb">Debian, Ubuntu and Raspberry Pi OS:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">cd /tmp
@@ -115,7 +113,7 @@ wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/
 sudo apt install ./monaitoring.deb
 sudo monaitoring init</pre>
           </div>
-          <p>On Fedora, RHEL 9 and its clones:</p>
+          <p id="package-rpm">Fedora and RHEL:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">cd /tmp
@@ -123,116 +121,46 @@ curl -fLo monaitoring.rpm https://github.com/kazyklas/monaitoring/releases/lates
 sudo dnf install ./monaitoring.rpm
 sudo monaitoring init</pre>
           </div>
-          <p>On another system with systemd, <a href="/docs/systemd/#install-with-uv">install it with <code>uv</code></a>, then run <code>init</code>.</p>
-          <p>It asks:</p>
+
+          <h3>Four questions</h3>
+          <p>
+            <code>monaitoring init</code> asks them and sets everything up. You do not have to write the settings file.
+            Enter takes the answer in <code>[ ]</code>. Nothing is written before you say yes at the end.
+          </p>
           <ol>
-            <li><b>Where should problems be sent?</b> ntfy (a free phone app, no account), Telegram, Discord, Slack, email, or nowhere for now. It sends a test message at once and asks if it arrived.</li>
-            <li><b>What should be checked?</b> It offers the web pages that your containers and reverse proxy serve, and you can type more.</li>
-            <li><b>Which AI should explain problems?</b> A model server on this computer, OpenAI or Claude with a key, another address, or none. It never picks a paid one by itself.</li>
-            <li><b>May other devices in your home network open the dashboard?</b> No is the default. Yes always asks for the admin key.</li>
+            <li><b>Where should problems be sent?</b> ntfy (a free phone app, no account), Telegram, Discord, Slack, email or nowhere for now. A test message is sent at once.</li>
+            <li><b>Which websites and programs should be checked?</b> It offers what your containers and <a href="/docs/words/#word-reverse-proxy">reverse proxy</a> serve. You can type more addresses.</li>
+            <li><b>Which AI should explain problems?</b> A model on this computer, OpenAI or Claude with a key, another address, or none. It never picks a paid one by itself.</li>
+            <li><b>Should other devices in your network open the dashboard?</b> No is the default. With yes, each device must enter the admin key. monaitoring asks this only in a home network.</li>
           </ol>
-          <div class="code">
-            <div class="code-head"><span>a session, shortened</span></div>
-<pre>Found on this computer:
-  System:     Debian GNU/Linux 13
-  Services:   41 running, 0 failed
-  Docker:     3 running containers
+          <p>On NixOS and in the container, <code>init</code> writes nothing. It prints what to copy.</p>
 
-Question 1 of 4: where should problems be sent?
-  1  ntfy (a free app on your phone, no account needed)
-  2  Telegram
-  ...
-Your number [1]:
->
-On your phone:
-  1. Install the app 'ntfy' (App Store, Google Play or F-Droid).
-  2. Open it and tap +.
-  3. Type exactly this name, then subscribe:
-       mon-k3v9x2m7q4t8
-Press Enter when you have done that:
->
-Sending a test message...
-Did it arrive? [Y/n]</pre>
-          </div>
-          <p>
-            At the end you see a summary, what will be written, and one question: <code>Do this?</code> Then monaitoring
-            starts, and it tells you the address of the dashboard and how to read the admin key. Secrets (the ntfy
-            address, tokens, passwords, keys) go into files of their own next to the config, never into the config.
-          </p>
-          <p><b>It did not arrive?</b> Choose "type it again" or "another way", or see <a href="/docs/troubleshooting/#troubleshooting">troubleshooting</a>.</p>
-          <p>
-            <b>On other systems</b> <code>init</code> writes nothing and prints what to copy: on <a href="/docs/nixos/#install-nixos">NixOS</a>
-            a block for <code>configuration.nix</code>, in <a href="/docs/container/#install-container">our container</a> the finished
-            <code>config.yaml</code>. With <code>--config PATH</code> it writes only that file and its secret files, on any
-            computer. It needs a terminal. It has no options for the answers: a script writes the config file itself
-            (<a href="/docs/config/#configuration">all keys</a>).
-          </p>
-
-          <h2 id="overview">Overview</h2>
-          <p>
-            monaitoring is AI monitoring for Linux hosts. It detects failures, explains them, and notifies you
-            <b>once per problem</b> (and <a href="/docs/alerts/#reminders">a few reminders</a> for a serious one that nobody acknowledged). It runs as one Python service next to what it watches, keeps its state in one
-            SQLite file, and serves an API and a dashboard on one port (<code>9130</code> by default).
-          </p>
+          <h3>How you know that it works</h3>
           <ul>
-            <li><b>Detect.</b> Detectors watch systemd units, the journal, crashes of the computer and of programs, probes (websites, ports, pings), DNS, containers, disks and the health of drives, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
-            <li><b>Collect.</b> A new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted. This <a href="/docs/dashboard/#without-ai">needs no AI</a>.</li>
-            <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
-            <li><b>Notify.</b> One push per incident to chat, phone or email (Slack, Teams, Discord, Telegram, Matrix, Pushover, email, ntfy, Gotify, Apprise, webhooks), or one alert in PagerDuty, incident.io, Jira Service Management or Splunk On-Call that resolves itself, with the diagnosis in it, retried for up to 24 hours.</li>
-          </ul>
-          <p>
-            <b>Status:</b> every milestone of the design is implemented: alerts, AI diagnosis, the dashboard, tier 2 with
-            read-only tools, the <code>claude-code</code> provider, follow-up chat, all detectors, route discovery, Gotify and
-            Apprise, the digest, the heartbeat, the container image, the PyPI release workflow and the NixOS module. Since
-            then: Prometheus / OpenTelemetry metrics, the Images page, and native PagerDuty, incident.io, Jira Service
-            Management, Splunk On-Call, Slack, Discord, Teams, Telegram, Pushover, Matrix and email notifiers. No release
-            is tagged yet.
-          </p>
-
-          <h2 id="requirements">Requirements</h2>
-          <ul>
-            <li>Linux with <b>systemd</b> (the systemd, journal and OOM detectors use D-Bus and journald; the others work anywhere).</li>
-            <li><b>One of these:</b> 64-bit Debian, Ubuntu, Raspberry Pi OS, Fedora or RHEL 9 for the <a href="/docs/systemd/#install-package">package</a>; Docker or Podman for the container (run as root, on <code>amd64</code> or <code>arm64</code>); NixOS for the module; or another system with systemd, with <a href="/docs/systemd/#install-with-uv"><code>uv</code></a>.</li>
-            <li>You do not have to install Python. The package and <code>uv</code> bring their own (3.14), so an upgrade of the distribution cannot break the service. From source you need Python 3.12 or newer (tested with 3.12 to 3.15).</li>
-            <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
-            <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
-            <li>Optional: <b>udisks2</b>, to hear when a drive is about to die (<a href="/docs/disks/#drives">Drives</a>). Many systems have it already. On NixOS: <code>services.udisks2.enable = true;</code>. NVMe drives need UDisks 2.10 or newer.</li>
-            <li>To see why the computer crashed, the log must be kept over a restart. Run <code>journalctl --list-boots</code>: more than one line after a restart means it is kept. If not, set <code>Storage=persistent</code> in <code>/etc/systemd/journald.conf</code> (or a file in <code>journald.conf.d</code>) and restart <code>systemd-journald</code>. Raspberry Pi OS keeps the log only in memory.</li>
-            <li><b>git</b> only for the <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; else install it from your distribution.</li>
-            <li>Node 22 only if you build the dashboard yourself (from source).</li>
-            <li>Disk space: the <a href="/docs/dashboard/#history">history of the values</a> takes about 6 MB for 40 values and 30 days (10 MB when the names of your sensors are long). With 60 values and a year it is about 25 MB or more. Logs and incidents come on top.</li>
+            <li>The test message arrived. If it did not, choose "type it again" or "another way".</li>
+            <li>On the package and <code>uv</code> installs, <code>init</code> ends with <code>monaitoring runs.</code> It shows the address of the dashboard and how to read the admin key.</li>
+            <li>The dashboard is at <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a> on this computer.</li>
+            <li>Later, the command <a href="/docs/troubleshooting/#doctor"><code>doctor</code></a> says what is wrong.</li>
           </ul>
 
-          <h2 id="quickstart">Quick start</h2>
-          <h3 id="demo">Look at it first</h3>
-          <p>
-            The demo is the real dashboard with made-up data about a computer called <code>homeserver</code>. It needs no
-            config. It watches nothing, sends nothing, asks no AI, writes no file and connects to nobody. From a checkout:
-          </p>
+          <h3>What to do next</h3>
+          <ul>
+            <li><a href="/docs/guides/#first-alert">Make your first alert</a>, step by step.</li>
+            <li><a href="/docs/guides/#watcher">Hear when the computer is off</a>. Without this step, nothing tells you.</li>
+            <li><a href="/docs/access/#home-network">Open the dashboard from your phone</a>.</li>
+          </ul>
+
+          <h2 id="quickstart">Run it from the source</h2>
+          <p>You need <code>git</code>, <code>uv</code> and Node 22. These commands ask the four questions and start monaitoring:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
 (cd frontend && npm ci && npm run build)        # the dashboard
-uv run monaitoring demo                         # http://127.0.0.1:9131, Ctrl+C stops it</pre>
+uv sync
+uv run monaitoring init --config config.yaml    # the four questions
+uv run monaitoring run --config config.yaml     # start it</pre>
           </div>
-          <p>From the first tagged release, without a checkout:</p>
-          <div class="code">
-            <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">uvx monaitoring demo
-docker run --rm --no-healthcheck -p 127.0.0.1:9131:9131 ghcr.io/kazyklas/monaitoring demo --listen 0.0.0.0</pre>
-          </div>
-          <p>
-            The buttons (resolve, mute, ask, send test) work on the made-up data. They ask for the admin key, which in the
-            demo is the word <code>demo</code>: enter it under <b>Settings</b>. No model reads your questions; you get a
-            fixed answer. About 30 seconds after the start a new problem appears, 10 seconds later its explanation, and 2
-            minutes after that it is over. Start the demo again to see that once more. <code>--no-healthcheck</code> is
-            there because the image's health check asks a monitor on port 9130, and the demo is not one. To open the demo
-            from another computer in your network, write <code>-p 9131:9131</code>, or without a container
-            <code>monaitoring demo --listen 0.0.0.0</code>.
-          </p>
-
-          <h3>Run it on your computer</h3>
-          <p>From a checkout, with the example config. <code><a href="#get-started">monaitoring init</a></code> writes a config by asking instead. Packaged installs are in <a href="/docs/install/#install">Install</a>.</p>
+          <p>Or write the settings file yourself, from the example:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
@@ -243,31 +171,53 @@ $EDITOR config.yaml                             # optional now: the three blocks
 uv run monaitoring check-config --send-test config.yaml   # sends a real test message
 uv run monaitoring run --config config.yaml</pre>
           </div>
+          <ul>
+            <li>The example sends nothing, checks no website and asks no AI. Fill in the three blocks at the top: where alerts go, what to check, which AI.</li>
+            <li>Anyone who knows an ntfy.sh topic can read it. <code>uv run monaitoring gen-token --topic</code> makes a random one. monaitoring refuses to start while an address still says <code>your-topic</code>.</li>
+            <li>The data goes to <code>/var/lib/monaitoring</code>, or to <code>~/.local/state/monaitoring</code> when you may not write there. <code>--state-dir ./state</code> picks another folder.</li>
+          </ul>
           <p>
-            The copied file is safe as it is: monaitoring watches this host, but sends nothing to anyone, probes no web
-            page and asks no AI. A service keeps its data in <code>/var/lib/monaitoring</code>. A normal user cannot write
-            there, so monaitoring uses <code>~/.local/state/monaitoring</code> and says so in its log. To choose
-            another folder, add <code>--state-dir ./state</code>.
+            Open the dashboard and paste the admin key under <b>Settings</b>. The log says which file holds it. Then press
+            <b>Send test</b>.
           </p>
-          <p>To switch things on, fill in the three blocks at the top of the file (where alerts go, what to check, which AI).</p>
+
+          <h3 id="demo">Only look: the demo</h3>
           <p>
-            Anyone who knows an ntfy.sh topic can read it. <code>uv run monaitoring gen-token --topic</code> prints a random
-            one; subscribe to it in the ntfy app. monaitoring refuses to start while an address still says
-            <code>your-topic</code> or another placeholder.
+            The demo is the real dashboard with made-up data. It reads no settings, watches nothing, sends nothing and
+            connects to nobody. From the source:
           </p>
-          <p>
-            Open <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>. Then send a test message: paste the
-            admin token (<code>cat ~/.local/state/monaitoring/admin-token</code>; the log says where it is) under <b>Settings</b> and press <b>Send test</b>. With no
-            notifier it answers "No notifiers configured". <code>check-config --send-test</code> does the same
-            without the dashboard, see <a href="/docs/config/#check">checking the config</a>.
-          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+(cd frontend && npm ci && npm run build)        # the dashboard
+uv run monaitoring demo                         # http://127.0.0.1:9131, Ctrl+C stops it</pre>
+          </div>
+          <p>From the first release, without the source:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">uvx monaitoring demo
+docker run --rm --no-healthcheck -p 127.0.0.1:9131:9131 ghcr.io/kazyklas/monaitoring demo --listen 0.0.0.0</pre>
+          </div>
+          <ul>
+            <li>The buttons ask for the admin key. In the demo it is the word <code>demo</code>: enter it under <b>Settings</b>.</li>
+            <li>After about 30 seconds a new problem appears. Its explanation follows 10 seconds later, and 2 minutes after that it is over.</li>
+            <li>To open the demo from another computer, write <code>-p 9131:9131</code>, or <code>monaitoring demo --listen 0.0.0.0</code> without a container.</li>
+          </ul>
+
+          <h2 id="overview">How it works</h2>
+          <ol>
+            <li>Checks watch services, the log, websites, containers, disks, hardware and more (<a href="/docs/checks/">all checks</a>).</li>
+            <li>A problem becomes one <i>incident</i>, with its log lines. Passwords are taken out.</li>
+            <li>With an AI model, monaitoring adds what broke, the likely cause and a fix.</li>
+            <li>You get one message, and a few reminders for a serious problem that nobody marked as seen.</li>
+          </ol>
         </section>
 
         <section>
           <h2 id="all-pages">All pages</h2>
           <h3>Start</h3>
           <ul>
-            <li><a href="/docs/guides/">Guides</a>: Your first alert, updates, backups and removing, step by step.</li>
+            <li><a href="/docs/guides/">Guides</a>: Your first alert, what a message means, fewer messages and which AI.</li>
           </ul>
           <h3>Install</h3>
           <ul>
@@ -276,9 +226,11 @@ uv run monaitoring run --config config.yaml</pre>
             <li><a href="/docs/container/">Container</a>: Install with Docker or Podman.</li>
             <li><a href="/docs/systemd/">systemd service</a>: Install the package (<code>.deb</code>, <code>.rpm</code>), or use <code>uv</code>.</li>
             <li><a href="/docs/config/">Configuration file</a>: Every setting of the configuration file and its default.</li>
+            <li><a href="/docs/upkeep/">Update, back up, move, remove</a>: Look after monaitoring, step by step.</li>
           </ul>
           <h3>What is watched</h3>
           <ul>
+            <li><a href="/docs/websites/">Websites, ports and pings</a>: Watch a website, a port or a device that answers a ping.</li>
             <li><a href="/docs/checks/">Detectors and checks</a>: What monaitoring notices and when a problem is over.</li>
             <li><a href="/docs/disks/">Disks and drives</a>: Full disks, failing drives, RAID and mounts.</li>
             <li><a href="/docs/hardware/">Hardware</a>: Temperatures, graphics cards, crashes and the battery backup.</li>
@@ -301,6 +253,7 @@ uv run monaitoring run --config config.yaml</pre>
           <h3>Dashboard and API</h3>
           <ul>
             <li><a href="/docs/dashboard/">Dashboard</a>: The pages of the dashboard, themes and links to your services.</li>
+            <li><a href="/docs/access/">Who can open the dashboard</a>: Your home network, the login and wrong tokens.</li>
             <li><a href="/docs/proxy/">Behind a reverse proxy</a>: Put the dashboard behind Caddy, nginx or Traefik.</li>
             <li><a href="/docs/metrics/">Metrics</a>: Prometheus and OpenTelemetry metrics.</li>
             <li><a href="/docs/api/">HTTP API</a>: Every address of the API, also for events of your own apps.</li>
@@ -315,6 +268,7 @@ uv run monaitoring run --config config.yaml</pre>
             <li><a href="/docs/trouble-disks/">Disk and hardware problems</a>: RAID, drives, heat, graphics card and UPS.</li>
             <li><a href="/docs/trouble-ai/">AI problems</a>: No explanation, or the chat does not answer.</li>
             <li><a href="/docs/security/">Security model</a>: What monaitoring may read and what leaves your computer.</li>
+            <li><a href="/docs/words/">Words in these docs</a>: What the special words mean, in one or two sentences each.</li>
             <li><a href="/docs/contributing/">Contributing</a>: Report a problem or change the code.</li>
           </ul>
         </section>

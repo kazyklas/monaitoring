@@ -10,7 +10,7 @@ on:
       - src/monaitoring/cli.py
       - examples/monaitoring.yaml
       - website/docs/systemd/index.html
-      - website/docs/guides/index.html
+      - website/docs/upkeep/index.html
       - pyproject.toml
       - uv.lock
       - .github/workflows/install.yml

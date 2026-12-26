@@ -109,19 +109,17 @@ def test_every_command_is_listed(copy: Path) -> None:
     assert "the table has no `monaitoring gen-token`" in faults(copy)
 
 
-def test_the_length_of_a_page_may_only_get_smaller(
-    copy: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    add(copy, "docs/cli/index.html", f"<p>{'word. ' * 2000}</p>")
-    assert "words, at most 2000" in faults(copy)
-    monkeypatch.setitem(check_docs.LONG_PAGES, "/docs/cli/", 9000)
-    monkeypatch.setitem(check_docs.LONG_PARAGRAPHS, "/docs/cli/", 1)
-    assert "words now: write " in faults(copy)
+def test_a_page_a_paragraph_and_a_sentence_are_not_too_long(copy: Path) -> None:
+    add(copy, "docs/cli/index.html", f"<p>{'word. ' * 2000}</p><p>{'word ' * 41}</p>")
+    found = faults(copy)
+    assert "docs/cli/index.html:1: a page of " in found and "words, at most 2000" in found
+    assert "a paragraph of 2000 words, at most 60" in found
+    assert "a sentence of 41 words, at most 40" in found
 
 
 def test_the_readme_and_the_start_page_stay_short(copy: Path) -> None:
     (copy / "README.md").write_text("word " * 851)
-    add(copy, "index.html", f"<p>{'word ' * 81}</p>")
+    add(copy, "index.html", f"<p>{'word ' * 61}</p>")
     found = faults(copy)
     assert "README.md:1: 851 words, at most 850" in found
-    assert "website/index.html:" in found and "over 80 words" in found
+    assert "website/index.html:" in found and "a paragraph of 61 words" in found

@@ -80,7 +80,7 @@
             <tbody>
               <tr><td><code>probes</code></td><td>2 checks in a row fail: a website, a port (<code>tcp://</code>) or a ping (<code>ping://</code>).</td><td>the next success</td></tr>
               <tr><td><code>dns</code></td><td>a name in <code>detectors.dns.names</code> does not resolve, 2 times in a row. No names are set by default.</td><td>it resolves</td></tr>
-              <tr><td><code>systemd</code></td><td>a unit fails, such as a service or a <a href="/docs/disks/#mounts-timers">mount</a>. A service <a href="/docs/systemd/#self-restart">keeps restarting itself</a>. A <a href="/docs/disks/#timers">timer</a> stops starting its job (minor). systemd does not answer for 5 minutes (major).</td><td>the unit is healthy, the timer works, systemd answers</td></tr>
+              <tr><td><code>systemd</code></td><td>a <a href="/docs/words/#word-unit">unit</a> fails, such as a service or a <a href="/docs/disks/#mounts-timers">mount</a>. A service <a href="#self-restart">keeps restarting itself</a>. A <a href="/docs/disks/#timers">timer</a> stops starting its job (minor). systemd does not answer for 5 minutes (major).</td><td>the unit is healthy, the timer works, systemd answers</td></tr>
               <tr><td><code>journal</code></td><td>the <a href="#log-errors">system log</a> shows many new errors, or a line that matches a pattern.</td><td>the log is quiet again for 15 min</td></tr>
               <tr><td><code>journal</code> and <code>resources</code>: the system log</td><td>reading the log fails 3 times in a row (major).</td><td>3 good reads</td></tr>
               <tr><td><code>containers</code></td><td>a container that was running exits with an error, is killed for lack of memory, is unhealthy, or restarts 3 times in 10 min. Not one that <a href="/docs/containers/#stopped-containers">you stop yourself</a>. Also one that ran before a restart of the computer and is still not running 5 minutes after it.</td><td>it runs again, or is removed</td></tr>
@@ -103,6 +103,22 @@
             </tbody>
           </table></div>
 
+          <h3 id="self-restart">Services that restart themselves</h3>
+          <p>A service with <code>Restart=</code> is started again after a crash. When the <a href="/docs/systemd/#onfailure">report of failed services</a> tells monaitoring about a crash, it waits 2 seconds and looks at the service.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>The service</th><th>What you get</th></tr></thead>
+            <tbody>
+              <tr><td>runs again</td><td>No message. The restart is counted.</td></tr>
+              <tr><td>was restarted 3 times in 10 min</td><td>One incident, "restarting repeatedly", within 30 seconds.</td></tr>
+              <tr><td>was stopped by hand while it waited for its restart</td><td>No message.</td></tr>
+              <tr><td>failed</td><td>An incident at once.</td></tr>
+              <tr><td>is not back 60 seconds after the crash</td><td>An incident.</td></tr>
+              <tr><td>is not known to systemd any more, or systemd cannot be asked</td><td>An incident, also if you had stopped the service yourself.</td></tr>
+            </tbody>
+          </table></div>
+          <p>A report that monaitoring is still looking at is lost when monaitoring stops. A service that stays failed is found at the next start.</p>
+          <p>The service page shows the restarts of the last 24 hours, and the <a href="/docs/alerts/#digest">daily summary</a> names them.</p>
+
           <h3 id="other-checks">What happens at a start</h3>
           <p id="read-after-stop"><b>After a stop</b>, monaitoring reads the log that it missed, at most 1 hour back. A message about an old line says when it was written, for example <code>kernel: logged 'Name or service not known' at 03:12, before monaitoring started again</code>.</p>
           <p>After a normal reboot the lines of the shutdown are skipped. After a crash or a power cut they are read.</p>
@@ -112,7 +128,7 @@
           <p>Many programs log the same harmless errors all day. So a burst sends a message only when it is <b>new</b>: at least 10 errors within 5 minutes that monaitoring has not seen from this program before. It quotes one of them, without secrets.</p>
           <ul>
             <li><b>The same error</b> means the same first line, with numbers, ids, paths and quoted text taken out.</li>
-            <li><b>Other bursts</b> have the severity <code>info</code>. You see them on the dashboard and in the daily summary, but no channel gets them. Set <code>min_severity: info</code> on a notifier to get them.</li>
+            <li><b>Other bursts</b> have the <a href="/docs/words/#word-severity">severity</a> <code>info</code>. You see them on the dashboard and in the daily summary, but no channel gets them. Set <code>min_severity: info</code> on a notifier to get them.</li>
             <li><b>Learning.</b> In the first 24 hours no burst sends a message. The overview says when this ends.</li>
             <li><b>Patterns</b> send a message at once (major), also in the first 24 hours. They are the words in <code>detectors.journal.patterns</code>: by default <code>Name or service not known</code>, <code>Out of memory</code> and <code>I/O error</code>.</li>
             <li><b>Forgotten.</b> An error that was not part of a burst for 35 days is new again.</li>
@@ -233,7 +249,7 @@
             <li><b>Check the first 30 days yourself.</b> At the first start they are taken as known, so a stranger in them is known too. When the log goes back less than 7 days, nothing is told until 7 days are covered.</li>
             <li><b>After a stop</b> it reads at most 1 hour back. Older logins are not told.</li>
             <li><b>No "Recovered".</b> The problem closes after a day. A restart of the computer does not delay the message, a <a href="/docs/alerts/#pause">pause</a> does.</li>
-            <li><b>Stored:</b> the networks of each user and the full address in the problem. Everybody who can open the dashboard sees it (<a href="/docs/config/#login">login</a>). The AI gets only the network.</li>
+            <li><b>Stored:</b> the networks of each user and the full address in the problem. Everybody who can open the dashboard sees it (<a href="/docs/access/#login">login</a>). The AI gets only the network.</li>
             <li><b>It needs</b> the right to read the system log, like <a href="/docs/hardware/#crashes">crashes</a>.</li>
           </ul>
         </section>

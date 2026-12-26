@@ -32,7 +32,10 @@ services:
     security_opt: ["no-new-privileges:true", "label=disable", "apparmor=unconfined"]
     cap_drop: [ALL]
     volumes:
-      - ./config:/config:ro                      # config.yaml, site-notes.md, themes/
+      # config.yaml, site-notes.md, themes/. Without a config.yaml monaitoring runs with its
+      # defaults (it sends nothing) and the overview page says so; a mistake in the file is an
+      # error. If Docker made the folder, it belongs to root: put the file there with sudo.
+      - ./config:/config:ro
       - monaitoring-data:/data                   # state: one SQLite file
       - proxy:/run/proxy:ro                      # the socket proxy's socket file
       # The control groups of the computer, read-only: which service or container uses the
@@ -52,7 +55,8 @@ services:
         bind:
           create_host_path: false
       # The folder also survives a restart of D-Bus. Debian and Ubuntu answer only a user that
-      # they know: the setup in the docs creates it (monaitoring-container, 9130).
+      # they know: the setup in the docs creates it (monaitoring-container, 9130). Other systems
+      # do not need it, and it does no harm there.
       - /run/dbus:/run/dbus:ro
       # Recorded changes: the package logs are in /var/log above. On NixOS the profiles also let
       # the settle period notice rebuilds (boots are seen through /proc without a mount);

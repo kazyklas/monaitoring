@@ -3,7 +3,7 @@
 # blocks) as they are, then checks what a user expects from it: a failed unit, a crashed
 # container and a line in the log each open an incident, a container stopped by hand does not. After that the mistakes that used to
 # end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID, a user that
-# the host does not know. Then backup, restore, update and remove of the guides (#114). Only
+# the host does not know. Then backup, restore, update and remove of the upkeep page (#114). Only
 # the address of the repository is replaced by this checkout, and `compose pull` in the update
 # is left out: the image is only here, not in a registry.
 #
@@ -33,10 +33,10 @@ engine = sys.argv[4]
 names = ["get", f"{engine}-setup", f"{engine}-start", "health", f"{engine}-test"]
 if engine == "docker":
     names.append("docker-configure")
-guides = pathlib.Path(sys.argv[1]).parent.parent.joinpath("guides/index.html").read_text()
+upkeep = pathlib.Path(sys.argv[1]).parent.parent.joinpath("upkeep/index.html").read_text()
 names += [f"{engine}-{n}" for n in ("backup", "restore", "update", "remove", "remove-data")]
 for name in names:
-    found = re.search(rf'<pre id="container-{name}"[^>]*>(.*?)</pre>', docs + guides, re.DOTALL)
+    found = re.search(rf'<pre id="container-{name}"[^>]*>(.*?)</pre>', docs + upkeep, re.DOTALL)
     if not found:
         sys.exit(f'the docs have no <pre id="container-{name}"> block')
     text = html.unescape(found[1])

@@ -111,7 +111,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
             <tbody>
               <tr><td>"was made by a newer monaitoring"</td><td>You went back to an older version. Install the newer one again, or put back a copy of <code>monaitoring.db</code> from before the update.</td></tr>
               <tr><td>"comes from a pre-release version"</td><td>A development version made the database. Delete it, or the whole state directory. The history is then gone.</td></tr>
-              <tr><td>"is damaged"</td><td>Put back a <a href="/docs/guides/#backup">backup</a>, or move <code>monaitoring.db</code> away. Without it monaitoring starts empty: the history of incidents is gone.</td></tr>
+              <tr><td>"is damaged"</td><td>Put back a <a href="/docs/upkeep/#backup">backup</a>, or move <code>monaitoring.db</code> away. Without it monaitoring starts empty: the history of incidents is gone.</td></tr>
               <tr><td>"is a file, not a folder" or "is a link to something that is not there"</td><td>Move the file away or correct the link, or set <code>server.state_dir</code> to another folder.</td></tr>
               <tr><td>"it belongs to the user ..., and monaitoring runs as the user ...", "its rights do not allow to read and write it" or "cannot create ..."</td><td>Let the user of monaitoring read and write there, or choose another folder. Often one run with <code>sudo</code> left files of root: <code>sudo chown -R monaitoring: /var/lib/monaitoring</code>.</td></tr>
               <tr><td>"the file system is read-only"</td><td>A system often does this to a disk after errors. Check the system log.</td></tr>
@@ -165,7 +165,7 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
               <tr><td>"database or disk is full"</td><td>Free space on that disk.</td></tr>
               <tr><td>"readonly database"</td><td>Check the owner and rights of the state directory, and whether the disk was remounted read-only.</td></tr>
               <tr><td>"moved or deleted"</td><td>Put the file back, or restart to begin a new one.</td></tr>
-              <tr><td>"malformed" or "not a database"</td><td>Stop monaitoring and put back a <a href="/docs/guides/#backup">backup</a>, or repair or delete <code>monaitoring.db</code>. Deleting it loses the history. Start monaitoring again.</td></tr>
+              <tr><td>"malformed" or "not a database"</td><td>Stop monaitoring and put back a <a href="/docs/upkeep/#backup">backup</a>, or repair or delete <code>monaitoring.db</code>. Deleting it loses the history. Start monaitoring again.</td></tr>
             </tbody>
           </table></div>
 
@@ -180,14 +180,14 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>You used a name that monaitoring does not know, often the name of a reverse proxy. Add it to the config and restart: <code>server: {allowed_hosts: [monaitoring.example.org]}</code>. An IP address always works. Behind a proxy you may see only the proxy's error page. The log of monaitoring then names the refused name.</p>
 
           <h3 id="asks-login">The dashboard asks for a login</h3>
-          <p>Your config has <code>auth.read: login</code>. Type the admin token (<a href="/docs/config/#login">where it is</a>).</p>
+          <p>Your config has <code>auth.read: login</code>. Type the admin token (<a href="/docs/access/#login">where it is</a>).</p>
           <ul>
             <li><b>The token is wrong:</b> copy the whole line of the file.</li>
-            <li><b>The browser did not keep the login:</b> the dashboard is in a frame on another page (<a href="/docs/config/#frames">frames</a>), or cookies are off.</li>
+            <li><b>The browser did not keep the login:</b> the dashboard is in a frame on another page (<a href="/docs/access/#frames">frames</a>), or cookies are off.</li>
           </ul>
 
           <h3 id="too-many-tokens">"Too many wrong tokens" or HTTP 429</h3>
-          <p>Your address sent 10 wrong admin tokens within a minute. Wait a minute and try again. If it happens again, look in the log for "wrong admin token from". Usually an old token in a script or a widget is the cause. Behind a proxy, see <a href="/docs/config/#wrong-tokens">wrong tokens</a>.</p>
+          <p>Your address sent 10 wrong admin tokens within a minute. Wait a minute and try again. If it happens again, look in the log for "wrong admin token from". Usually an old token in a script or a widget is the cause. Behind a proxy, see <a href="/docs/access/#wrong-tokens">wrong tokens</a>.</p>
 
           <h3 id="actions-401">Actions return 401</h3>
           <p>Without a proxy login: paste the admin token (the file <code>admin-token</code> in the state directory) under <b>Settings</b>. With a <a href="/docs/proxy/#proxy">proxy login</a>, the message says what is wrong:</p>

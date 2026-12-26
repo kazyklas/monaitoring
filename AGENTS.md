@@ -103,7 +103,7 @@ Read the relevant section before changing behaviour.
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `scripts/screenshots.mjs` | Makes the pictures in `website/assets/` from the demo (see [Pictures](#pictures)). |
-| `website/` | Product website (`index.html`), the docs (`docs/<page>/index.html`, one page for each topic; `docs/index.html` is the start) and the guides (`docs/guides/index.html`). Header and footer are written out in every page; keep them in step. `assets/docs-nav.js` is the list on the left, `assets/docs-ids.js` the map of old `/docs/#...` addresses (written by the check). No build step. CI runs the `<pre id="install-...">` blocks of `docs/systemd/`, the `id="container-...">` blocks of `docs/container/`, and the `id="systemd-backup"`, `systemd-restore` and `container-<engine>-backup/restore/update/remove/remove-data` blocks of the guides (`.github/scripts/`). |
+| `website/` | Product website (`index.html`), the docs (`docs/<page>/index.html`, one page for each topic; `docs/index.html` is the start) and the guides (`docs/guides/index.html`). Header and footer are written out in every page; keep them in step. `assets/docs-nav.js` is the list on the left, `assets/docs-ids.js` the map of old `/docs/#...` addresses (written by the check). No build step. CI runs the `<pre id="install-...">` blocks of `docs/systemd/`, the `id="container-...">` blocks of `docs/container/`, and the `id="systemd-backup"`, `systemd-restore` and `container-<engine>-backup/restore/update/remove/remove-data` blocks of `docs/upkeep/` (`.github/scripts/`). |
 | `scripts/check_docs.py` | Checks the docs: links, ids, the list on the left, the map of old addresses, settings and defaults, YAML examples, API routes, commands, length. Runs in CI; tests in `tests/test_check_docs.py`. `tests/docs_pages.py` gives tests all pages as one text. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, Nix checks and build, proxy examples, compose and image start tests, `all-green`), `nixos.yml` (the NixOS VM test), `newest.yml` (tests with the newest packages), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). See [Workflows](#workflows). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
@@ -298,8 +298,8 @@ what it does, how to turn it on, what you will see. Why it was built that way be
   description, "Edit this page"), one line in `website/assets/docs-nav.js`, one line in the
   list on `docs/index.html`, then `check_docs.py --write`.
 - **Length:** a page has at most 2,000 words without tables and code, no sentence over 40
-  words and no paragraph or list item over 80. Pages that were longer have their numbers in
-  `check_docs.py`; the numbers may only get smaller.
+  words and no paragraph or list item over 60. The README has at most 850 words. When a page
+  gets too long, take something out or give a topic a page of its own.
 - A YAML example must load without a warning. One that is only a part of a file, or belongs
   to another program, gets `data-check="part"` on its `<pre>`.
 - **A table** needs a `<thead>` with short headings. On a phone, `site.js` shows a table that is

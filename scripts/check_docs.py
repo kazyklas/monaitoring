@@ -34,29 +34,12 @@ from monaitoring.short_forms import written_out
 
 SITE = "https://gray-glacier-0e522ec03.6.azurestaticapps.net"
 
-# How long a page may be: words without tables and code, sentences over 40 words, paragraphs and
-# list items over 80 words. The numbers below are the pages that were longer when the docs were
-# split. They may only get smaller: write the new number, or remove the line.
-MAX_WORDS = 2000
+# How long a page, a sentence, and a paragraph or list item may be, in words without tables and
+# code. There are no exceptions: take something out, or move a topic to a page of its own.
+PAGE_WORDS = 2000
+SENTENCE_WORDS = 40
+PARAGRAPH_WORDS = 60
 README_WORDS = 850  # all of README.md, with its commands: a summary, the details are in the docs
-LONG_PAGES: dict[str, int] = {
-    "/docs/config/": 3158,
-    "/docs/guides/": 2969,
-}
-LONG_SENTENCES: dict[str, int] = {
-    "/docs/config/": 1,
-    "/docs/container/": 2,
-    "/docs/": 2,
-    "/docs/systemd/": 1,
-}
-LONG_PARAGRAPHS: dict[str, int] = {
-    "/docs/config/": 6,
-    "/docs/container/": 3,
-    "/docs/guides/": 2,
-    "/docs/": 1,
-    "/docs/nixos/": 1,
-    "/docs/systemd/": 4,
-}
 
 # What a reader has to replace. The program refuses these on purpose, so they are filled in
 # before an example is loaded.
@@ -535,41 +518,18 @@ class Check:
         if (words := len(readme.read_text(encoding="utf-8").split())) > README_WORDS:
             self.fault(readme, 1, f"{words} words, at most {README_WORDS}: make it shorter")
         start = next(page for page in self.others if page.path.name == "index.html")
-        for url, page in [*self.pages.items(), ("/", start)]:
-            sentences = [
-                line
-                for text, line in page.paragraphs
-                for sentence in re.split(r"(?<=[.!?])\s+", text)
-                if len(sentence.split()) > 40
-            ]
-            paragraphs = [line for text, line in page.paragraphs if len(text.split()) > 80]
-            self.limit(page, url, "words", page.words, MAX_WORDS, LONG_PAGES, 1)
-            self.limit(
-                page, url, "sentences over 40 words", len(sentences), 0, LONG_SENTENCES,
-                sentences[-1] if sentences else 1,
-            )  # fmt: skip
-            self.limit(
-                page, url, "paragraphs over 80 words", len(paragraphs), 0, LONG_PARAGRAPHS,
-                paragraphs[-1] if paragraphs else 1,
-            )  # fmt: skip
+        for page in [*self.pages.values(), start]:
+            if page.words > PAGE_WORDS:
+                self.too_long(page, 1, "page", page.words, PAGE_WORDS)
+            for text, line in page.paragraphs:
+                if (words := len(text.split())) > PARAGRAPH_WORDS:
+                    self.too_long(page, line, "paragraph", words, PARAGRAPH_WORDS)
+                for sentence in re.split(r"(?<=[.!?])\s+", text):
+                    if (words := len(sentence.split())) > SENTENCE_WORDS:
+                        self.too_long(page, line, "sentence", words, SENTENCE_WORDS)
 
-    def limit(
-        self,
-        page: Page,
-        url: str,
-        what: str,
-        count: int,
-        allowed: int,
-        longer: dict[str, int],
-        line: int,
-    ) -> None:
-        old = longer.get(url)
-        if count > (allowed if old is None else old):
-            most = allowed if old is None else old
-            self.fault(page.path, line, f"{count} {what}, at most {most}: make it shorter")
-        elif old is not None and count < old:
-            new = f"remove {url!r}" if count <= allowed else f"write {count} for {url!r}"
-            self.fault(page.path, 1, f"only {count} {what} now: {new} in scripts/check_docs.py")
+    def too_long(self, page: Page, line: int, what: str, words: int, most: int) -> None:
+        self.fault(page.path, line, f"a {what} of {words} words, at most {most}: make it shorter")
 
 
 def _plain(value: Any) -> Any:

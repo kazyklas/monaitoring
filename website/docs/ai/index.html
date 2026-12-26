@@ -177,7 +177,7 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
           <p>A failed check only says that a page is broken. So monaitoring also collects about the program behind it:</p>
           <ul>
             <li>The state and log of the service or container that answers it. You can name it with <code>unit</code> or <code>container</code> in the <a href="/docs/config/#cfg-probes">config</a>; else monaitoring looks it up.</li>
-            <li>After a gateway error (502, 503 or 504), or when the connection through the proxy fails: the state and log of your reverse proxy.</li>
+            <li>After a gateway error (502, 503 or 504), or when the connection through the proxy fails: the state and log of your <a href="/docs/words/#word-reverse-proxy">reverse proxy</a>.</li>
             <li>After a wrong status or a wrong text: <b>the first 500 characters of the page</b>. <code>diagnosis.http_check: off</code> turns this off.</li>
             <li>For a certificate: who issued it, its names, and the log of the program that renews it.</li>
             <li>For a Compose service: the state of the other containers of its project.</li>

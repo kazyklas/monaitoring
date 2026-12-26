@@ -22,11 +22,11 @@ python3 -I - "$root/website/docs/systemd/index.html" "$work" "/tmp/$(basename "$
 import html, pathlib, re, sys
 
 docs, work, wheel = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2]), sys.argv[3]
-guides = pathlib.Path(sys.argv[1]).parent.parent.joinpath("guides/index.html").read_text()
+upkeep = pathlib.Path(sys.argv[1]).parent.parent.joinpath("upkeep/index.html").read_text()
 for block in ("uv", "monaitoring", "service", "test", "hook", "update", "remove",
               "remove-program", "remove-data", "backup", "restore", "deb", "rpm",
               "remove-deb", "purge-deb", "remove-rpm", "package-init"):
-    page, name = (guides, f"systemd-{block}") if block in ("backup", "restore") else (docs, f"install-{block}")
+    page, name = (upkeep, f"systemd-{block}") if block in ("backup", "restore") else (docs, f"install-{block}")
     found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.DOTALL)
     if not found:
         sys.exit(f'the docs have no <pre id="{name}"> block')
