@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Claude subscription · monaitoring</title>
+    <meta
+      name="description"
+      content="Use your Claude subscription for the AI diagnosis."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="claude-code">Claude subscription</h1>
+          <p>The provider <code>claude-code</code> lets the <a href="/docs/ai/">AI diagnosis</a> use your Claude subscription. monaitoring runs the Claude Code program on this computer. You need no API access, and an API key works too.</p>
+<div class="code"><pre data-lang="yaml">models:
+  escalation:
+    provider: claude-code
+    api_key_file: /etc/monaitoring/claude-token
+    # model: claude-opus-5-6            # default: the program's own default</pre></div>
+          <p>Get the token with <code>claude setup-token</code> on any computer with a browser. Put it in that file, readable only by monaitoring. It is valid for one year.</p>
+          <p><b>The AI only reads.</b> The program gets no built-in tools: no shell, no files and no web. It gets only monaitoring's <a href="/docs/ai/#tools">read-only tools</a>. Its settings, hooks, plugins, skills and <code>CLAUDE.md</code> files are ignored; only the login is used.</p>
+          <p>Every question counts against your subscription's own limits, and monaitoring has its <a href="/docs/ai-models/#ai-cost">daily limit</a> too.</p>
+        </section>
+
+        <section>
+          <h2 id="claude-subscription">Ways to log in</h2>
+          <p>monaitoring uses the first of these that is set:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Setting</th><th>What it is</th></tr></thead>
+            <tbody>
+              <tr><td><code>credentials_seed_file</code></td><td>Your own login file, copied into a folder of monaitoring's own.</td></tr>
+              <tr><td><code>config_dir</code></td><td>A Claude Code config folder with a login in it (made with <code>claude auth login</code>).</td></tr>
+              <tr><td><code>api_key_file</code> / <code>api_key_env</code></td><td>A <code>claude setup-token</code> token or an API key.</td></tr>
+              <tr><td>none</td><td>The login of the user that monaitoring runs as.</td></tr>
+            </tbody>
+          </table></div>
+          <p><b>A setup token is the safest choice.</b> It is never renewed, so nothing is written and your own login is not touched.</p>
+          <p><b>A login folder must be writable and owned by the user monaitoring runs as.</b> The program renews the login and saves it there. On a read-only folder, the first renewal logs out everybody who uses it. A <code>.credentials.json</code> that is a link or belongs to another user is refused.</p>
+          <p><b>Your own login, copied in.</b> monaitoring copies <code>credentials_seed_file</code> again when it holds a new login. It never writes to your file. The file must be a normal file of at most 64 KiB.</p>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p>The copy and your own login share one renewal key. When one side renews, the other one is logged out later. Then log in again on your computer with <code>claude auth login</code>; monaitoring copies the new login at its next run. If this happens too often, use a setup token.</p>
+          </div>
+          <p>Other ways: log in once into a folder that only monaitoring uses, or share your <code>~/.claude</code> when monaitoring runs as your user (pip, uv or rootless Podman with <code>keep-id</code>).</p>
+          <h3>If it does not work</h3>
+          <ul>
+            <li><b>Settings</b> shows for each <code>claude-code</code> provider the program and its version, the login, the last error and what to do. The log says the same at the start. The login itself is never shown.</li>
+            <li><code>Not logged in</code> or <code>OAuth session expired</code>: log in again, or make a new token.</li>
+            <li>More cases are in <a href="/docs/troubleshooting/">Troubleshooting</a>.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="claude-nixos">Your own subscription on NixOS</h2>
+<div class="code"><pre data-lang="nix">nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];
+services.monaitoring = {
+  claudeCredentialsFile = "/home/me/.claude/.credentials.json";
+  settings.models.escalation.provider = "claude-code";   # or models.default
+};</pre></div>
+          <p>Run <code>nixos-rebuild switch</code>. The module installs the program, and copies your login file at boot and when it changes. Your file stays private in your home, and the service does not run as you.</p>
+          <ul>
+            <li>With <code>configFile</code>, the module warns and names two keys to add to your file.</li>
+            <li>For a login of its own, set only <code>claudeConfigDir = "/var/lib/monaitoring/claude"</code> and log in once, with the command below. The folder cannot be under <code>/home</code>, <code>/root</code> or <code>/run/user</code>.</li>
+            <li>All options are on <a href="/docs/nixos/">the NixOS page</a>.</li>
+          </ul>
+<div class="code"><pre data-lang="sh">sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude \
+  "$(command -v claude)" auth login</pre></div>
+        </section>
+
+        <section>
+          <h2 id="claude-podman">Your own subscription with Podman</h2>
+          <p>Our image does not contain the <code>claude</code> program. <code>compose.yaml</code> has the lines, ready to uncomment:</p>
+          <ol>
+            <li>Mount your installed program read-only: <code>/home/me/.local/bin/claude:/usr/local/bin/claude:ro</code>. On NixOS also mount <code>/nix/store</code>.</li>
+            <li>Make a secret from your login: <code>sudo podman secret create --replace claude-credentials ~/.claude/.credentials.json</code>. Then uncomment the two <code>secrets</code> blocks.</li>
+            <li>In <code>config.yaml</code>, set <code>command: /usr/local/bin/claude</code> and <code>credentials_seed_file: /run/secrets/claude-credentials</code> on the provider.</li>
+          </ol>
+          <p>The secret does not follow your login. After you log in again, make it again and restart the container. With rootless Podman and <code>userns_mode: "keep-id:uid=9130,gid=9130"</code>, you can mount your login file read-only instead.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/claude/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

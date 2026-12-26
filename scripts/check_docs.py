@@ -40,8 +40,6 @@ SITE = "https://gray-glacier-0e522ec03.6.azurestaticapps.net"
 MAX_WORDS = 2000
 README_WORDS = 850  # all of README.md, with its commands: a summary, the details are in the docs
 LONG_PAGES: dict[str, int] = {
-    "/docs/ai/": 3130,
-    "/docs/ai-models/": 4312,
     "/docs/config/": 3158,
     "/docs/containers/": 2236,
     "/docs/dashboard/": 2741,
@@ -49,8 +47,6 @@ LONG_PAGES: dict[str, int] = {
     "/docs/troubleshooting/": 8880,
 }
 LONG_SENTENCES: dict[str, int] = {
-    "/docs/ai/": 4,
-    "/docs/ai-models/": 9,
     "/docs/api/": 1,
     "/docs/config/": 1,
     "/docs/container/": 2,
@@ -58,14 +54,11 @@ LONG_SENTENCES: dict[str, int] = {
     "/docs/dashboard/": 3,
     "/docs/": 2,
     "/docs/metrics/": 2,
-    "/docs/nixos-repo/": 3,
     "/docs/security/": 1,
     "/docs/systemd/": 1,
     "/docs/troubleshooting/": 6,
 }
 LONG_PARAGRAPHS: dict[str, int] = {
-    "/docs/ai/": 6,
-    "/docs/ai-models/": 13,
     "/docs/api/": 2,
     "/docs/config/": 6,
     "/docs/container/": 3,
@@ -75,7 +68,6 @@ LONG_PARAGRAPHS: dict[str, int] = {
     "/docs/": 1,
     "/docs/metrics/": 2,
     "/docs/nixos/": 1,
-    "/docs/nixos-repo/": 3,
     "/docs/proxy/": 2,
     "/docs/security/": 4,
     "/docs/systemd/": 4,

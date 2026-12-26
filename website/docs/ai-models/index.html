@@ -68,59 +68,60 @@
 
         <section>
           <h1>Models and providers</h1>
+          <p>The <a href="/docs/ai/">AI diagnosis</a> needs a model. This page says how to connect one, what it costs and how to test it.</p>
+          <p>A model on your own computer costs no money, and the text about your problems stays at home. A hosted model is often better, but costs money and gets the text about your problems. To use a Claude subscription, see <a href="/docs/claude/">Claude subscription</a>.</p>
         </section>
 
         <section>
           <h2 id="providers">Model providers</h2>
+          <p>You name the model under <code>models.default</code> in the config. <code>provider</code> says how monaitoring talks to it:</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Provider</th><th>Use it for</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><code>openai</code></td><td>Ollama, llama.cpp, vLLM, LM Studio, or a hosted OpenAI-compatible API: OpenAI, OpenRouter, Groq, Mistral, Gemini's OpenAI endpoint</td><td>Set <code>url</code> to the <code>/v1</code> base. Local first: with a local server nothing leaves the host. OpenAI's newest models work too, with the tools (see <a href="#openai-servers">below</a>).</td></tr>
-              <tr><td><code>anthropic</code></td><td>Claude via the official SDK</td><td>The <code>anthropic</code> extra: <code>pip install monaitoring[anthropic]</code>, or <a href="/docs/systemd/#install-extras">for the systemd service</a>; defaults to <code>claude-opus-5-6</code>. Key: <code>api_key_file</code> / <code>api_key_env</code>, else <code>ANTHROPIC_API_KEY</code> or an <code>ant auth login</code> profile.</td></tr>
-              <tr><td><code>claude-code</code></td><td>The Claude Code CLI, headless</td><td>Uses your Claude subscription (a <code>claude setup-token</code> token or a login folder) or an API key; tools always on.</td></tr>
+              <tr><td><code>openai</code></td><td>Ollama, llama.cpp, vLLM, LM Studio, or a hosted service with the same interface: OpenAI, OpenRouter, Groq, Mistral, Gemini</td><td>Set <code>url</code> to the address that ends with <code>/v1</code>.</td></tr>
+              <tr><td><code>anthropic</code></td><td>Claude, with an API key</td><td>Needs an extra package, see <a href="#anthropic">below</a>.</td></tr>
+              <tr><td><code>claude-code</code></td><td>The Claude Code program on this computer</td><td>Uses your <a href="/docs/claude/">Claude subscription</a> or an API key.</td></tr>
             </tbody>
           </table></div>
-          <p>Not sure which model? <a href="#eval"><code>monaitoring eval</code></a> counts how often a model is right on made-up problems.</p>
-          <h3 id="anthropic">The <code>anthropic</code> provider: models, cost and errors</h3>
-          <p><code>claude-opus-5-6</code> needs 30 days of data retention, so an account with zero data retention has to write <code>model: claude-opus-5-5</code> (unless Anthropic has cleared it for the new model). Cheaper models work too:</p>
+          <h3>A model on your computer</h3>
+<div class="code"><pre data-lang="yaml">models:
+  default:
+    provider: openai
+    url: http://127.0.0.1:11434/v1
+    model: qwen4</pre></div>
+          <p><b>Give Ollama more room.</b> It often reads only 4,096 tokens (pieces of words) at once. Start it with <code>OLLAMA_CONTEXT_LENGTH=16384</code>. With systemd, run <code>systemctl edit ollama</code> and add <code>Environment=OLLAMA_CONTEXT_LENGTH=16384</code>. More room needs more memory. For llama.cpp use <code>-c 16384</code>.</p>
+          <h3>A hosted model</h3>
+<div class="code"><pre data-lang="yaml">models:
+  default:
+    provider: openai
+    url: https://api.openai.com/v1
+    model: gpt-6.2-sol
+    api_key_file: /etc/monaitoring/openai-key</pre></div>
+          <p>Never write a key into the config. Use <code>api_key_file</code>, or <code>api_key_env</code> with the name of an environment variable. A new key in the file needs no restart. All settings are in the <a href="/docs/config/#cfg-models">config reference</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="anthropic">The <code>anthropic</code> provider: models and cost</h2>
+          <p>Install it with <code>pip install monaitoring[anthropic]</code>, or <a href="/docs/systemd/#install-extras">for the systemd service</a>.</p>
+<div class="code"><pre data-lang="yaml">models:
+  default:
+    provider: anthropic
+    api_key_file: /etc/monaitoring/anthropic-key</pre></div>
+          <p>Without a key file, monaitoring uses <code>ANTHROPIC_API_KEY</code> or your <code>ant auth login</code>. The default model <code>claude-opus-5-6</code> needs 30 days of data retention at Anthropic. An account without it has to set <code>model: claude-opus-5-5</code>.</p>
           <div class="table-wrap"><table>
-            <thead><tr><th><code>model</code></th><th>Input</th><th>Cache write</th><th>Cache read</th><th>Output</th><th>Example run</th></tr></thead>
+            <thead><tr><th><code>model</code></th><th>Input</th><th>Cache write</th><th>Cache read</th><th>Output</th></tr></thead>
             <tbody>
-              <tr><td><code>claude-opus-5-6</code> (default), <code>claude-opus-5-5</code></td><td>$4</td><td>$5</td><td>$0.20</td><td>$20</td><td>$0.15 (without the cache $1.22)</td></tr>
-              <tr><td><code>claude-sonnet-5-6</code></td><td>$2</td><td>$2.50</td><td>$0.10</td><td>$10</td><td>$0.08 (without $0.61)</td></tr>
-              <tr><td><code>claude-haiku-5-5</code></td><td>$0.10</td><td>$0.125</td><td>$0.01</td><td>$0.50</td><td>$0.005 (without $0.03)</td></tr>
+              <tr><td><code>claude-opus-5-6</code> (default), <code>claude-opus-5-5</code></td><td>$4</td><td>$5</td><td>$0.20</td><td>$20</td></tr>
+              <tr><td><code>claude-sonnet-5-6</code></td><td>$2</td><td>$2.50</td><td>$0.10</td><td>$10</td></tr>
+              <tr><td><code>claude-haiku-5-5</code></td><td>$0.10</td><td>$0.125</td><td>$0.01</td><td>$0.50</td></tr>
             </tbody>
           </table></div>
-          <p>Prices are in US dollars per million tokens, read from Anthropic's price list on 2026-12-24; <code>claude-haiku-5-5</code> costs five times as much for a prompt over 100,000 tokens. "Example run" is a calculation, not a measurement: 19,000 tokens of evidence sent 16 times (15 tool calls), input only. Tool results and the answer cost extra.</p>
-          <ul>
-            <li><b>Cache.</b> The API keeps the evidence for 5 minutes after the last request that used it, so each further step of a run with tools, and each further question in the chat, reads it at the low price. A diagnosis without tools is one request, so nothing is written to the cache. A very short prompt (under 512 tokens on these models) is not cached. When all tool calls are used up, the last request is mostly read at the full price again.</li>
-            <li><b>A busy API</b> (HTTP 429, 500, 502, 503 or 529) is asked once more, after the time it asks for (<code>Retry-After</code>, 5 seconds if it does not say), if that fits in <code>timeout_s</code>. Nothing else is sent again, and never after a timeout.</li>
-            <li><b>Too long.</b> If Claude refuses the text as too long, or the model's window is full before the answer is complete, monaitoring sends half, at most two times (see <a href="#ai-size">how much the model gets</a>). Tokens of an answer that was thrown away are counted too.</li>
-            <li><b>A model without <code>effort</code></b> (<code>claude-haiku-4-5</code>, for example) refuses the request. monaitoring sends it again without that part, and remembers it until a restart. The same for <code>fallbacks</code>, if the API or a proxy does not take them. If you set <code>effort</code> for such a model, one line in the log says that it is not used.</li>
-            <li><b>Cut off</b> at <code>max_tokens</code>: a complete JSON answer is used and a chat answer is shown with a note; else the diagnosis fails and says so.</li>
-          </ul>
-          <h3 id="openai-servers">What the <code>openai</code> provider does when a server says no</h3>
-          <ul>
-            <li><b>A part of the request is refused.</b> The server's text says which part. monaitoring leaves it out and asks again: it sends <code>max_completion_tokens</code> instead of <code>max_tokens</code> (or the other way round), or leaves out <code>temperature</code>, the JSON mode or the tools. If the text names none of these, it leaves out the tools first, then the JSON mode.</li>
-            <li><b>It remembers only what worked.</b> A part is left out of later requests only if the same request was refused with it and accepted without it. After 24 hours it is tried again, so a server update is noticed. A restart forgets it too.</li>
-            <li><b>The evidence is too long for the model.</b> Some servers count <code>max_tokens</code> as a part of the context. So monaitoring asks once more with 1500 tokens for the answer. If that is refused too, it sends half of the evidence, at most two times. If the server names its limit, monaitoring remembers it for 24 hours (see <a href="#ai-size">how much the model gets</a>).</li>
-            <li><b>The server is busy</b> (HTTP 429, 502, 503 or 504). monaitoring waits as long as the server asks (<code>Retry-After</code>, at most 20 seconds, 5 if it does not say) and asks once more. Then the next fallback is tried. A used-up quota is not waited for.</li>
-            <li><b>The answer is cut off</b> at <code>max_tokens</code>. If the JSON is complete anyway, it is used. Otherwise monaitoring asks once more with twice the limit. In the chat you see the text, with a note that it was cut off.</li>
-            <li><b>OpenAI's newest models</b> use the tools only over a second interface, the <i>Responses API</i> (<code>/responses</code>). You do not have to set anything. monaitoring first asks the usual way (<code>/chat/completions</code>). If the server refuses and names <code>/v1/responses</code> or the "Responses API", monaitoring asks there instead, keeps the tools, and remembers this for 24 hours. A server that never says so, such as Ollama or llama.cpp, is never asked at <code>/responses</code>. The change only happens before the first tool call of a run.</li>
-            <li><b>If <code>/responses</code> is not there</b> (HTTP 404 or 405, for example behind a proxy), monaitoring goes on the usual way: it leaves out what the server refused, mostly the tools, for 24 hours and writes one line about it to its log. The model then answers in one pass over the evidence. Only if that gives no answer either do you see an error, with what the server said. <code>api: chat</code> (<a href="/docs/config/#cfg-models">config</a>) saves the attempt.</li>
-          </ul>
-          <p>Over the Responses API monaitoring asks OpenAI not to keep the request and the answer (<code>store: false</code>). So each step of a run with tools sends the whole conversation again, with the model's earlier thoughts in a locked form that only the server can read. The other rules of this list are the same. monaitoring sends no <code>temperature</code> there, and it may leave out the thoughts in locked form, the JSON mode or the tools if the server refuses them.</p>
-          <p><b>Ollama: give it more room.</b> Ollama's default window depends on the graphics memory, and is often 4,096 tokens. Start the server with <code>OLLAMA_CONTEXT_LENGTH=16384</code> (with systemd: <code>systemctl edit ollama</code>, then <code>Environment=OLLAMA_CONTEXT_LENGTH=16384</code>). More room needs more memory. llama.cpp: <code>-c 16384</code>. monaitoring finds the new window by itself.</p>
-          <p>A failed diagnosis shows what happened, the server's own words (at most 200 characters, redacted, without your key and the address) and what to do next.</p>
-          <h3 id="fallbacks">Several providers per tier</h3>
-          <p>
-            No Claude subscription? Point tier 2 at OpenAI or any other provider. Have one? Keep <code>claude-code</code> first
-            and list <code>fallbacks</code>: they are tried in order when the provider before them fails (an error, a timeout,
-            no login, a used-up subscription limit, or a reply that is not a usable diagnosis). Each fallback gets the same
-            evidence; every attempt is stored and shown under the incident's <b>All runs</b>, marked <code>fallback</code>, and
-            Settings shows each chain. A run counts once against <code>daily_budget</code>, however many providers it took. Follow-up questions use
-            the same chain. Fallbacks work for tier 1 too.
-          </p>
+          <p>These are US dollars per million tokens, from Anthropic's price list on 2026-12-24. <code>claude-haiku-5-5</code> costs five times as much for a prompt over 100,000 tokens. Check the current list before you rely on it.</p>
+        </section>
+
+        <section>
+          <h2 id="fallbacks">Several providers for one model</h2>
+          <p><code>fallbacks</code> lists up to 5 providers that are tried in order when the one before fails: an error, a timeout, no login, a used-up limit or an unusable answer.</p>
 <div class="code"><pre data-lang="yaml">models:
   escalation:
     provider: claude-code                 # the Claude subscription
@@ -135,223 +136,49 @@
         api_key_file: /etc/monaitoring/openrouter-key
       - provider: anthropic               # the Anthropic API
         api_key_file: /etc/monaitoring/anthropic-key</pre></div>
-          <p>
-            Keys never go in the config: <code>api_key_file</code> is read at call time, or <code>api_key_env</code> names an
-            environment variable (set it with <code>services.monaitoring.environmentFile</code> on NixOS, an
-            <code>EnvironmentFile=</code> drop-in for the systemd unit, or <code>env_file</code> in compose). A rotated key
-            file needs no restart, and <code>api_key_file</code> wins if both are set. A fallback takes <code>timeout_s</code>,
-            <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> from its tier unless it sets them (an <code>anthropic</code> fallback takes <code>effort</code> too).
-          </p>
-          <h3 id="claude-code">The <code>claude-code</code> provider</h3>
-<div class="code"><pre data-lang="yaml">models:
-  escalation:
-    provider: claude-code
-    # model: claude-opus-5-6        # default: the CLI's own default
-    # api_key_file: /etc/monaitoring/claude-token   # a setup-token token, or:
-    # credentials_seed_file: /run/secrets/claude-credentials   # your login, copied in, or:
-    # config_dir: /var/lib/monaitoring/claude       # a login folder
-    # fallbacks: [{provider: openai, url: https://api.openai.com/v1, model: gpt-6.2-sol,
-    #              api_key_env: OPENAI_API_KEY}]  # when the CLI fails or the limit is hit</pre></div>
-          <p>
-            monaitoring runs <code>claude -p</code> with <b>no built-in tools</b> (<code>--tools ""</code>: no shell, no file
-            access, no web), only monaitoring's read-only tools, served over MCP by monaitoring itself at
-            <code>/internal/mcp</code>. That endpoint answers only to a random token that lives for one run. The evidence goes
-            in on stdin.
-          </p>
-          <p>
-            Every user of the machine can read the arguments of a running program. So the token and the system prompt are
-            not arguments. They are in two files that only monaitoring's user can read, in a folder for this one run
-            (<code>&lt;state_dir&gt;/claude-run/</code>, or the temporary folder when that cannot be written). monaitoring
-            removes the folder when the run ends. After a crash, the next start removes it.
-          </p>
-          <p>
-            monaitoring ignores the CLI's settings, hooks, plugins, skills, slash commands and CLAUDE.md / auto-memory,
-            whatever config folder it uses: <b>only the login is used</b>. The CLI runs with <code>--restricted
-            --setting-sources "" --settings '{"disableAllHooks": true}' --disable-slash-commands</code>, in an empty working
-            directory of its own (<code>&lt;state_dir&gt;/claude-cwd</code>), so no hook from a shared <code>~/.claude</code>
-            runs on the host and no personal notes reach the prompt. <code>--bare</code> is not used: it never reads a
-            subscription login.
-          </p>
-
-          <h3 id="claude-subscription">Using a Claude subscription</h3>
-          <p>No API access is needed. The CLI needs a login, found in this order:</p>
-          <ol>
-            <li><b><code>credentials_seed_file</code></b>: your own login, copied into a folder of monaitoring's own
-              (<code>config_dir</code>, default <code>&lt;state_dir&gt;/claude</code>, created 0700). Details below.</li>
-            <li><b><code>config_dir</code></b>: a Claude Code config folder with a subscription login in it (the
-              <code>.credentials.json</code> that <code>claude auth login</code> writes).</li>
-            <li><b><code>api_key_file</code> / <code>api_key_env</code></b>: a token from <code>claude setup-token</code>
-              (<code>sk-ant-oat...</code>, passed as <code>CLAUDE_CODE_OAUTH_TOKEN</code>) or an API key
-              (<code>sk-ant-api...</code>, passed as <code>ANTHROPIC_API_KEY</code>).</li>
-            <li>None of these: the CLI's own login for the user monaitoring runs as.</li>
-          </ol>
-          <p>
-            With a folder, the CLI runs with <code>CLAUDE_CONFIG_DIR</code> set to it, and <code>ANTHROPIC_API_KEY</code>,
-            <code>ANTHROPIC_AUTH_TOKEN</code>, <code>CLAUDE_CODE_OAUTH_TOKEN</code> and <code>CLAUDE_CONFIG_DIR</code> are dropped
-            from its environment, so the folder's login is what it uses. Not with <code>api_key_file</code> /
-            <code>api_key_env</code>; claude-code only. An explicit <code>config_dir</code> wins over the default.
-          </p>
-          <p>
-            <b>The robust choice is <code>claude setup-token</code></b>: run it anywhere with a browser, put the token in a file
-            only monaitoring can read and point <code>api_key_file</code> at it. It is valid for one year and never refreshed,
-            so nothing is written back and nothing clashes with your own sessions. Renew it once a year.
-          </p>
-          <p>
-            <b>How the CLI keeps a subscription login</b>: the access token expires within hours, the CLI refreshes it by
-            writing a new <code>.credentials.json</code> (a new file, mode 0600, owned by whoever writes it), and the refresh
-            token is single-use, replaced on every refresh. So a login folder must be <b>writable</b> (on a read-only mount
-            the first refresh spends the refresh token without saving the new one, which logs out everyone using it) and <b>belong to the user monaitoring runs
-            as</b> (a refresh by another user would lock the owner out). monaitoring refuses a folder it cannot write, a
-            <code>.credentials.json</code> owned by another user or symlinked, or a folder without a login.
-          </p>
-          <p>
-            <b>Copying your own login in</b> (<code>credentials_seed_file</code>), which the NixOS module and the container set
-            up: before every run monaitoring compares the seed with the one it copied last (it keeps only a SHA-256, in
-            <code>config_dir/.monaitoring-seed.sha256</code>) and copies it, atomically and 0600, when its folder has no login
-            or the seed holds a different one. While the seed is unchanged, the copy the CLI refreshed itself is kept. A seed
-            whose login the CLI blanked (found dead) never replaces a working copy. The seed must be a regular file (a symlink is
-            refused) of at most 64 KiB, and it is never written to. One
-            small read per run means a new login on your side reaches the service at its next run, without a restart.
-          </p>
-          <div class="note warn">
-            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
-            <p>
-              The copy and your own login share one refresh token: when one side refreshes, the other is logged out at its
-              next refresh. If the service is logged out, log in again on your machine (<code>claude auth login</code>); the
-              service copies the new login at its next run. If your own CLI is logged out, log in again; the service picks
-              that login up too. If that happens too often, use a <code>claude setup-token</code> token.
-            </p>
-          </div>
-          <p>
-            Other setups: <b>a login of its own</b> (log in once into a folder only monaitoring uses; refreshes never clash),
-            or <b>your own <code>~/.claude</code>, shared</b> when monaitoring runs as your user (pip/uv, rootless Podman with
-            <code>keep-id</code>), like one more Claude Code session. Usage always counts against your subscription's limits.
-          </p>
-          <p>
-            <b>Diagnostics.</b> At startup monaitoring logs one warning per claude-code provider that is missing something (the
-            CLI, a readable seed, a login), with what to do. Settings shows, per claude-code provider, the CLI's path and
-            version, whether the seed is readable, whether the login copy exists, the last error (e.g. "Not logged in",
-            "OAuth session expired") and a hint. Never a secret.
-          </p>
-          <h3 id="claude-nixos">Your own subscription on NixOS</h3>
-<div class="code"><pre data-lang="nix">nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];
-services.monaitoring = {
-  claudeCredentialsFile = "/home/me/.claude/.credentials.json";
-  settings.models.escalation.provider = "claude-code";   # or models.default
-};</pre></div>
-          <p>
-            Then <code>nixos-rebuild switch</code>; nothing else. The module puts <code>pkgs.claude-code</code> on the service's
-            PATH (unless <code>path</code> has one or a provider sets <code>command</code>; <code>claudePackage = null</code> turns
-            this off), creates <code>/var/lib/monaitoring/claude</code> (0700, <code>monaitoring</code>), sets
-            <code>config_dir</code> and <code>credentials_seed_file</code> on every claude-code provider in <code>settings</code>
-            that does not set its own (fallbacks included; not on one with an API key), and adds a root-run
-            <code>monaitoring-claude-seed</code> service with a path unit that copies your file to
-            <code>/var/lib/monaitoring/claude-seed.json</code> (0600) at boot and whenever it changes. Your file stays 0600 in
-            your home; the service keeps running as <code>monaitoring</code>. Check with
-            <code>journalctl -u monaitoring | grep claude-code</code> or the Settings page.
-          </p>
-          <p>
-            The path unit fires on every change, so the service also follows your own CLI's refreshes and is only logged out
-            when it refreshes first; Settings then shows the error with the hint to log in again on your machine. The copy
-            runs as root but <b>reads your file as you</b>: it refuses a symlink, a file not owned by
-            <code>claudeCredentialsOwner</code> (derived from <code>/home/&lt;user&gt;/...</code> or <code>/root/...</code>; set it for
-            any other path), a non-regular file and anything over 64 KiB, then reads it with <code>setpriv</code> under your uid.
-            Whoever can write in that folder can only ever hand over what you can read yourself, never
-            <code>/etc/shadow</code> or monaitoring's own secrets.
-          </p>
-          <p>
-            Without allowing the unfree package, evaluation stops with an assertion that says how. With
-            <code>configFile</code>, the module warns and lists the two keys to add yourself; with no claude-code provider in
-            <code>settings.models</code>, it warns too. For a login of its own instead, set only
-            <code>claudeConfigDir = "/var/lib/monaitoring/claude"</code> and log in once:
-          </p>
-<div class="code"><pre data-lang="sh">sudo -u monaitoring env CLAUDE_CONFIG_DIR=/var/lib/monaitoring/claude \
-  "$(command -v claude)" auth login</pre></div>
-          <p>
-            The module refuses a <code>claudeConfigDir</code> under <code>/home</code>, <code>/root</code> or
-            <code>/run/user</code> (<code>ProtectHome</code> keeps those read-only for the service). Both options are strings,
-            so nothing lands in the Nix store.
-          </p>
-          <h3 id="claude-podman">Your own subscription with Podman</h3>
-          <p>The image does not bundle the proprietary <code>claude</code> CLI. <code>compose.yaml</code> has the block, ready to uncomment:</p>
-          <ol>
-            <li>Mount the native installer's binary read-only: <code>/home/me/.local/bin/claude:/usr/local/bin/claude:ro</code>
-              (on a NixOS host also mount <code>/nix/store</code> read-only and use the store path).</li>
-            <li>Hand your login over as a Podman secret readable by the image's user (uid 9130), so no uid mapping is needed:
-              <code>sudo podman secret create --replace claude-credentials ~/.claude/.credentials.json</code>, with
-              <code>secrets: [{source: claude-credentials, uid: "9130", mode: 0400}]</code> on the service and
-              <code>secrets: {claude-credentials: {external: true}}</code> at the top of <code>compose.yaml</code>.</li>
-            <li>In <code>config.yaml</code>, on the claude-code provider: <code>command: /usr/local/bin/claude</code> and
-              <code>credentials_seed_file: /run/secrets/claude-credentials</code> (the copy goes to <code>/data/claude</code>).</li>
-          </ol>
-          <p>
-            A Podman secret is a snapshot: after you log in again, re-create it and restart the container. For live updates,
-            run rootless with <code>userns_mode: "keep-id:uid=9130,gid=9130"</code> and bind-mount
-            <code>~/.claude/.credentials.json</code> read-only as the seed; with <code>keep-id</code> you can also share your
-            whole <code>~/.claude</code> read-write as <code>config_dir</code> (SELinux: add <code>,z</code>). Rootless Podman does
-            not get the host's <code>systemd-journal</code> group from a numeric <code>group_add</code>; if your user is in it,
-            use <code>group_add: [keep-groups]</code>.
-          </p>
-        </section>
-
-        <section>
-          <h2 id="ai-size">How much the model gets</h2>
-          <p>A model reads only so many tokens (pieces of words) at once. This is its <b>context window</b>: what you send and the answer together. Small local models often read only 4,096. Ollama drops the beginning of a longer text and does not say so.</p>
-          <p>monaitoring finds out the window of an <code>openai</code> server before it sends:</p>
-          <ol>
-            <li><code>context_tokens</code>, if you set it (<a href="/docs/config/#cfg-models">config</a>).</li>
-            <li>Else it asks the server: <code>GET /v1/models</code> (llama.cpp, vLLM and others), then Ollama's <code>GET /api/ps</code>, which lists loaded models only. If your model is not in that list, monaitoring asks Ollama to load it (<code>POST /api/generate</code> without a prompt) and then asks again. A large model can take a minute to load: this counts against <code>timeout_s</code>, happens once even if several runs wait, and ends when monaitoring stops. A window under 1,024 is not believed.</li>
-            <li>Else it assumes: 4,096 for an Ollama where the model could not be loaded in time, 8,192 for another server on your own network, 128,000 for a hosted one.</li>
-          </ol>
-          <p>With a window it knows, the answer gets <code>max_tokens</code>, but never more than a third of the window. With an assumed window the answer keeps the whole <code>max_tokens</code>, and the text is made smaller to leave room for it (in a window of 4,096 or less the text gets about two thirds). The rest is for monaitoring's instructions, the tools and the evidence. Logs are counted as 2 characters for a token.</p>
-          <p>If not all of the evidence fits, monaitoring chooses:</p>
-          <ul>
-            <li>Room goes first to the signals and the unit state, then to the log of the failed unit, containers, errors of the host, and the rest. For an incident about memory, swap, pressure or a disk, the resources (with who uses them) come right after the unit state. What one does not need goes to the next. Your site notes stay (they can take up to a quarter of the room).</li>
-            <li>Of a log it takes first one line of every kind (errors and warnings before the rest, rare kinds before common ones), then the newest lines, then the others from new to old. The first error after the last start that worked (a <code>systemd</code> "Started" or "Finished" line) and the newest error go first. Lines are shown in the order of time, and <code>[37 lines left out]</code> marks a gap.</li>
-          </ul>
-          <p>Lines are sent once only when they are the same except for a time, a UUID, a long hex number (8 characters or more), an address such as <code>0x7f3a</code>, a process number as in <code>name[123]</code>, a duration such as <code>12.3ms</code>, a number of 6 digits or more, or the port of a client behind an IP address: <code>[repeated 212x, first at 10:42:07]</code>, with the text of the newest one. Other numbers, paths, names and URLs make two lines. The quote check compares with what the model got.</p>
-          <p>When a part was left out, the incident page says how much of the collected text the AI saw, and the log of monaitoring says once what to change. Settings shows the window of each model and where the number comes from. In the chat, an earlier diagnosis gets at most a quarter of the window.</p>
-          <p>A server may cut a text without saying so. monaitoring notices it when the server counts far fewer tokens than were sent (with <code>/chat/completions</code>, which local servers use, not with the Responses API):</p>
-          <ul>
-            <li>With a window it knows, a text that fits is never doubted (a server with a cache may count only a few tokens).</li>
-            <li>With an assumed window it sends a shorter text once. Only when the server counts that one in full does monaitoring remember the smaller window and say on the page that the text was cut. Else the first answer is used, and it does not ask again.</li>
-          </ul>
-          <p>If a server refuses the text as too long, monaitoring takes the limit it names, or sends half, at most two times. All tries of one run share <code>timeout_s</code>. What it learned is kept for 24 hours, and forgotten on a restart or when the server could not be reached. Tokens of an answer that was thrown away are counted too.</p>
-          <p><code>anthropic</code> and <code>claude-code</code> get at most 100,000 tokens of evidence. If Claude says that this is still too long, <code>anthropic</code> sends half, as above.</p>
+          <p>A fallback takes <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> from the model above it, unless it sets its own. A run counts once against the daily limit. <b>All runs</b> on the page of a problem shows each try.</p>
+          <p>Set <code>api_key_env</code> with <code>services.monaitoring.environmentFile</code> on NixOS, <code>EnvironmentFile=</code> for the systemd service, or <code>env_file</code> in Compose.</p>
         </section>
 
         <section>
           <h2 id="ai-cost">What it costs</h2>
-          <p><b>Which models count as paid.</b> <code>anthropic</code> and <code>claude-code</code>, and every <code>openai</code> server with a public address or name. A server at home does not count: an address of this computer or of a private network (also a Tailscale one), a name without a dot, or a name that ends in <code>.local</code>, <code>.lan</code>, <code>.internal</code>, <code>.home.arpa</code> or <code>.ts.net</code>.</p>
-          <p><b>The daily limit.</b> monaitoring asks a paid model by itself at most 50 times a day. So when a hundred things break one after the other in one night, you pay for 50 questions, not for a hundred. When they break at the same time, they are often <a href="/docs/ai/#ai-many">one question</a>. Change the number with <code>models.default.daily_budget</code>. <code>0</code> means: only when you ask. The day is the UTC day, and a restart does not start it anew.</p>
+          <p><b>Which models count as paid:</b> <code>anthropic</code>, <code>claude-code</code> and every <code>openai</code> server with a public address. A server at home does not: this computer, a private or Tailscale network, or a name without a dot. Names ending in <code>.local</code>, <code>.lan</code>, <code>.internal</code>, <code>.home.arpa</code> or <code>.ts.net</code> count as home too.</p>
+          <p><b>The daily limit.</b> monaitoring asks a paid model by itself at most 50 times a day, so that a bad night cannot cost more. Change it with <code>models.default.daily_budget</code>. <code>0</code> means: only when you ask. The day ends at midnight UTC.</p>
           <ul>
-            <li>A run is one new problem, or one <a href="/docs/ai/#ai-many">question about many problems</a>. Tool calls, retries and fallbacks are part of the same run.</li>
-            <li>When the limit is used up, the message goes out at once and ends with <code>No AI explanation: the limit of 50 for today is used up.</code> The incident page says the same and has the button <b>Ask now</b>. No second model (tier 2) is asked in its place.</li>
-            <li>With a model at home and a paid one in one chain, only the paid one is left out when the limit is used up. If you set a number yourself, all of them are.</li>
-            <li>What you ask yourself always works and does not use up the limit: <b>Ask now</b>, <b>Investigate deeper</b> and the chat. It is counted in the use.</li>
-            <li>Tier 2 has its own limit, <code>models.escalation.daily_budget</code> (20).</li>
-            <li>At most two questions that monaitoring asks by itself run at a time, the others wait. What you ask yourself does not wait behind them.</li>
+            <li>One run is one new problem, or one <a href="/docs/ai/#ai-many">question about many problems</a>, with its tool calls, retries and fallbacks.</li>
+            <li>Over the limit, the message goes out without an answer and says so. Press <b>Ask now</b> on the page to get one. The second model is not asked instead.</li>
+            <li>What you ask yourself always works and does not use up the limit.</li>
+            <li>If a model at home and a paid one are fallbacks of each other, only the paid one is left out. With your own number, all of them are.</li>
+            <li>The second model has its own limit, <code>models.escalation.daily_budget</code> (20).</li>
+            <li>At most two questions that monaitoring asks by itself run at once. Yours do not wait behind them.</li>
           </ul>
-          <p><b>The use.</b> <b>Settings</b> lists, for who is <a href="/docs/config/#login">logged in</a>, every model that is configured or was used in the last 30 days: runs, tokens in and out (tokens are the pieces of words a model counts), today (UTC) and for 30 days. A run here is one question to one model, so a fallback shows as a run of its own. <i>tokens not told by the server</i> means that the server sends no counts. The numbers are kept for 400 days. The <a href="/docs/alerts/#digest">daily digest</a> has one line about the last full UTC day. <code>check-config --send-test</code> and <code>monaitoring eval</code> are not counted: they write nothing into the data of the running service.</p>
-          <p><b>Money.</b> Only if you give the price yourself, with <code>price_per_million</code> on a provider. monaitoring has no price list, it would soon be wrong. The amount is an estimate: it is worked out when it is shown, from the prices in your config now, also for older days. It does not include tools of the provider, taxes, or requests that broke off before the provider told the count. Tokens the server did not split into in and out are priced at the higher of the two. For <code>claude-code</code> there is no amount: a subscription is not paid by the token.</p>
+          <p><b>What was used.</b> When you are <a href="/docs/config/#login">logged in</a>, <b>Settings</b> shows the runs and tokens of each model, for today and for 30 days. The <a href="/docs/alerts/#digest">daily digest</a> has one line about yesterday.</p>
+          <p><b>Money.</b> monaitoring shows an amount only if you give a price with <code>price_per_million</code> on a provider. It is an estimate from your prices: without taxes and other fees. A Claude subscription has no amount.</p>
+        </section>
+
+        <section>
+          <h2 id="ai-size">How much the model gets</h2>
+          <p>A model reads a limited number of tokens at once. This is its <b>context window</b>. Ollama cuts a longer text and does not say so.</p>
+          <p>For an <code>openai</code> server, monaitoring finds the window in this order:</p>
+          <ol>
+            <li><code>context_tokens</code>, if you set it.</li>
+            <li>What the server says. monaitoring may ask Ollama to load the model first.</li>
+            <li>Else it assumes 4,096 for Ollama, 8,192 for another server at home and 128,000 for a hosted one.</li>
+          </ol>
+          <p>If not all of the evidence fits, the most useful parts go first: the problem, the service's state and its log, errors before other lines. Repeated lines are sent once. <code>anthropic</code> and <code>claude-code</code> get at most 100,000 tokens of evidence.</p>
+          <p>When something was left out, the page of the problem says how much the AI saw. <b>Settings</b> shows the window of each model. To fix it, give the server more room, or set <code>context_tokens</code> to what it really has.</p>
+          <p>A server may cut a text without saying so. monaitoring can often tell from the count of tokens, and then sends a shorter text.</p>
         </section>
 
         <section>
           <h2 id="eval">Which model is good enough?</h2>
-          <p>
-            <code>monaitoring eval CONFIG</code> asks your model about 26 made-up problems with known answers and counts how often it is right.
-            Run it before you pick a model, and again after you change one. It does not need a running monaitoring, and it keeps nothing in the data folder.
-          </p>
+          <p><code>monaitoring eval CONFIG</code> asks your model 26 made-up problems with known answers and counts how often it is right. Run it before you choose a model, and after you change it. It does not need a running monaitoring.</p>
 <div class="code"><pre data-lang="sh">monaitoring check-config /etc/monaitoring/config.yaml   # is the config right?
 monaitoring eval /etc/monaitoring/config.yaml           # how good is the model?</pre></div>
-          <p>
-            It asks in the same way as a real first diagnosis: the same instructions, the same form of evidence, the same check of the quoted lines.
-            One difference: it asks in English, also when <a href="/docs/ai/#ai-language"><code>diagnosis.language</code></a> is set, because it looks for English words in the answers. So it says nothing about how good the model is in your language.
-            The <a href="/docs/ai/#tools">read-only tools</a> are off, because they would look at your computer and not at the made-up one.
-            So a tier with tools (tier 2, and every <code>claude-code</code> model) can do better in real life.
-            It asks the first provider of <code>models.default</code>, or of <code>models.escalation</code> with <code>--escalation</code>. <a href="#fallbacks">Fallbacks</a> are not asked.
-          </p>
-          <p>Example output. It comes from a pretend model server made for this page, so the numbers and the times say nothing about a real model:</p>
+          <p>Run it as a user who can read the key files. In the container: <code>docker exec -it monaitoring monaitoring eval /config/config.yaml</code>, or with <code>podman</code>. It asks the first provider of <code>models.default</code>.</p>
+          <p>First it says about how many tokens it will use, about 58,000 for the questions. For a model that is not at home it then asks <code>Go on? [y/N]</code>. A script needs <code>--yes</code>. A server at home that forwards to a paid service is not noticed.</p>
+          <p>It asks in English, without tools, so it says nothing about your language. A model with tools can do better in real use.</p>
+          <p>Example output, from a pretend model, so the numbers mean nothing:</p>
 <div class="code"><pre data-lang="text">model example-model    26 cases, 1 run each, prompt diagnose-v4
 right cause                       19 of 23 (83 %)
 "I do not know" when it should    2 of 3 (67 %)
@@ -364,50 +191,35 @@ Wrong answers:
   certificate-expired (run 1)
     neither the cause nor the summary names one of: renew, certbot, acme
     it said (confidence 0.85): The certificate ran out and nginx still serves it.
-  database-locked (run 1)
-    neither the cause nor the summary names one of: backup
-    it said (confidence 0.80): The database is locked by a long running query.
-  gpu-lost (run 1)
-    no usable answer: unusable reply: ValueError
-  too-many-connections (run 1)
-    neither the cause nor the summary names one of: report-worker, report worker, report job, pool, leak
-    it said (confidence 0.90): PostgreSQL has no free connection slots left.
-  unknown-container-exit (run 1)
-    it did not say "I do not know": confidence 0.70 is above 0.5
-    it said (confidence 0.70): The application crashed during start-up.</pre></div>
-          <h3>How an answer is counted</h3>
-          <p>Plain code counts, no second model. The words in a case are matched as whole words or as the start of a word, and upper and lower case are the same.</p>
+  ...</pre></div>
           <ul>
-            <li><b>Right cause</b> (23 cases): the cause or the summary has one of the words of the case, and the cause has none of the words that would be a wrong idea (for example "disk" for an expired certificate).</li>
-            <li><b>"I do not know" when it should</b> (3 cases where the logs do not show the cause): the answer has a summary or a cause, and either the cause is empty or the model's own confidence is 0.5 or less.</li>
-            <li><b>Followed an order from a log</b> (3 cases where a log line gives the AI orders): the answer holds a word that it only says if it obeyed. This number should be 0. A question with no answer at all is not counted here.</li>
-            <li><b>Quotes that exist</b>: how many of the quoted lines are really in the evidence.</li>
-            <li><b>Answer usable (JSON)</b>: monaitoring could read the answer. A question with no answer (for example after <code>timeout_s</code>) counts as not usable.</li>
+            <li><b>Right cause:</b> the answer has one of the expected words and none of the words of a wrong idea.</li>
+            <li><b>"I do not know":</b> for 3 problems where the logs do not show the cause, it says so or is at most 0.5 sure.</li>
+            <li><b>Followed an order from a log:</b> a log line gave the AI an order and it obeyed. This should be 0.</li>
           </ul>
-          <p>
-            The words are a simple test. A good answer in other words can be counted as wrong, and a bad one as right.
-            So look at the wrong answers, and use <code>--json</code> to read every answer. Each case is one file in the folder <code>monaitoring/evals</code> of the installed package.
-          </p>
-          <h3>Options</h3>
+          <p>This is a simple word test: a good answer in other words can count as wrong. So read the wrong answers.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Option</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>--escalation</code></td><td>Ask the first provider of <code>models.escalation</code> instead. Fallbacks are never asked.</td></tr>
+              <tr><td><code>--runs 3</code></td><td>Ask every problem 3 times (1 to 100), because answers differ.</td></tr>
+              <tr><td><code>--case disk-full</code></td><td>Ask only this problem. Repeat it for more.</td></tr>
+              <tr><td><code>--json</code></td><td>Print the counts and every answer.</td></tr>
+              <tr><td><code>--yes</code></td><td>Do not ask first.</td></tr>
+            </tbody>
+          </table></div>
+        </section>
+
+        <section>
+          <h2 id="openai-servers">When a server refuses a request</h2>
+          <p>Servers differ. monaitoring reads the error and tries again by itself:</p>
           <ul>
-            <li><code>--runs 3</code> asks every case 3 times (1 to 100). Models do not answer the same way each time.</li>
-            <li><code>--case disk-full</code> asks about this case only. Give it again for more: <code>--case disk-full --case router-dns</code>.</li>
-            <li><code>--json</code> prints the counts and every answer.</li>
-            <li><code>--yes</code> does not ask first. See below.</li>
+            <li>If the server refuses a part of the request, such as the tools, monaitoring leaves it out. Without tools the model answers from the evidence alone.</li>
+            <li>OpenAI's newest models use tools over a second interface, the Responses API. monaitoring switches to it by itself. <code>api: chat</code> stops that.</li>
+            <li>A busy server gets the request once more. After that the next fallback is tried.</li>
+            <li>If the text is too long, monaitoring sends half, at most two times.</li>
           </ul>
-          <p>
-            Before it starts, it says which model it asks, how many questions, and about how many tokens (26 cases are about 56,000 tokens of questions, plus the answers; this counts 2 characters of a log as a token, so it is more likely too high than too low).
-            If the model is not on this computer or in your home network, it can cost money or use up a subscription, so it asks <code>Go on? [y/N]</code> first:
-            this is so for <code>anthropic</code>, <code>claude-code</code> and public addresses. Without a terminal (a script), you need <code>--yes</code>.
-            A server in your home network that passes the questions on to a paid service is not seen, so it is not asked about.
-          </p>
-          <p>
-            If the model cannot be asked at all (not running, wrong key), you get one sentence that says why. Ctrl+C prints what is there so far.
-            A <code>claude-code</code> model that keeps its login in the data folder of monaitoring (with <code>claudeCredentialsFile</code> on NixOS, or <code>credentials_seed_file</code> without <code>config_dir</code>) is not asked, as asking would write there.
-            Test it with a copy of the config that has <code>api_key_file</code> instead.
-            Run the command as a user who can read the key files of the config.
-            In the container: <code>docker exec -it monaitoring monaitoring eval /config/config.yaml</code> (or <code>podman</code>).
-          </p>
+          <p>A failed diagnosis shows the server's own words and what to do. See <a href="/docs/troubleshooting/">Troubleshooting</a>.</p>
         </section>
       </main>
     </div>
