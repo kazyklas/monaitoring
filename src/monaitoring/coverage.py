@@ -466,6 +466,31 @@ def _vpn(m: Monitor) -> dict[str, Any]:
     return _is("watching", _names(cfg.vpn_interfaces, "interface"))
 
 
+def _power(m: Monitor) -> dict[str, Any] | None:
+    """None: no UPS and nothing that was asked for, so nothing to show."""
+    cfg = m.config.detectors.power
+    written = isinstance(cfg.nut, list) or isinstance(cfg.apcupsd, list)
+    if not cfg.enabled or not (cfg.nut or cfg.apcupsd):
+        return _off("detectors.power.enabled")
+    found = m.power
+    if _failed(m, "power"):
+        return _broken()
+    if found is None or not found.checked:
+        return _is("starting") if written else None
+    views = found.views()
+    lost = [v.name for v in views if v.state == "no connection"] + found.unanswered
+    if lost:
+        return _is(
+            "failing",
+            _names([v.name for v in views], "UPS") if views else "",
+            reason=f"No answer about {_names(lost, 'UPS')}.",
+            fix="Check that NUT or apcupsd runs there and lets this computer ask.",
+        )
+    if not views:
+        return _is("missing", reason="The UPS program lists no UPS.") if written else None
+    return _is("watching", _names([v.name for v in views], "UPS"))
+
+
 def _upkeep(m: Monitor) -> dict[str, Any]:
     cfg = m.config.detectors.upkeep
     if not cfg.enabled:
@@ -931,7 +956,7 @@ def _heartbeat(m: Monitor) -> dict[str, Any]:
 
 
 # id -> (title, docs anchor, who is told, how it is)
-AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
+AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None]]] = {
     "services": ("Services (systemd)", "#detectors", False, _services),
     "log": ("System log", "#log-errors", False, _log),
     "containers": ("Containers", "#detectors", False, _containers),
@@ -950,6 +975,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
+    "power": ("Battery backup (UPS)", "#ups", False, _power),
     "upkeep": ("Clock, restart and end of support", "#upkeep", False, _upkeep),
     "jobs": ("Backups and other jobs", "#jobs", False, _jobs),
     "ai": ("AI explanations", "#providers", True, _ai),
@@ -974,6 +1000,7 @@ DETECTOR_AREAS = {
     "journal": ("log",),
     "containers": ("containers",),
     "upkeep": ("upkeep",),
+    "power": ("power",),
 }
 
 
@@ -1034,7 +1061,9 @@ def assemble(areas: list[Area], suggested: list[str], hidden: list[str]) -> Cove
 def collect(m: Monitor, *, names: bool = True) -> Coverage:
     before = _WITH_NAMES.set(names)
     try:
-        areas = [area(ident, **how(m)) for ident, (_, _, _, how) in AREAS.items()]
+        answers = ((ident, how(m)) for ident, (_, _, _, how) in AREAS.items())
+        # An answer of None: the area is not there at all on this computer (no UPS).
+        areas = [area(ident, **found) for ident, found in answers if found is not None]
     finally:
         _WITH_NAMES.reset(before)
     found = assemble(areas, _suggested(m), hidden_ids(m))

@@ -119,6 +119,19 @@ export interface Drive {
   folders: string[];
 }
 
+/** A battery backup that NUT or apcupsd knows. */
+export interface Ups {
+  name: string;
+  model: string;
+  state: string;
+  /** null: not known just now. */
+  on_battery: boolean | null;
+  alert: boolean;
+  charge: number | null;
+  runtime_s: number | null;
+  load: number | null;
+}
+
 export interface Gpu {
   /** The model; with the PCI address when two cards are of one model. */
   name: string;
@@ -280,6 +293,7 @@ export interface Overview {
   restart?: string;
   /** When the security updates end, from 60 days before; "" before that. */
   support?: string;
+  ups?: Ups[];
 }
 
 /** For the browser tab: the whole overview costs the server much more. */

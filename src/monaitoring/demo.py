@@ -38,6 +38,7 @@ from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
 from .detectors.drives import DriveView
+from .detectors.power import UpsView
 from .detectors.tls import CertStatus
 from .detectors.upkeep import UpkeepDetector
 from .diagnosis import DiagnosisResult, quote_check
@@ -861,6 +862,7 @@ class DemoMonitor(Monitor):
         self.nixos = _Nixos(self.now())  # type: ignore[assignment]
         self.drives = None
         self.upkeep = self._upkeep()
+        self.power = None
         self.probe_detector = None
         self._running = set()
         self._gathering = set()
@@ -931,6 +933,9 @@ class DemoMonitor(Monitor):
             ),
         ]
 
+    def ups_views(self) -> list[UpsView]:
+        return [UpsView("rack", "Smart-UPS 1500", "on line", False, False, 100, 1980, 23)]
+
     def _upkeep(self) -> UpkeepDetector:
         """A restart that is needed, and a clock that is right. Nothing is read."""
         found = UpkeepDetector(
@@ -975,12 +980,13 @@ class DemoMonitor(Monitor):
             "ai": "a model and a second model",
             "messages": "2 channels: phone, mail",
             "upkeep": "the clock, a needed restart",
+            "power": "rack",
             "jobs": "3 jobs",
         }
         # What is not set up says the same words as on a real computer.
         other = {
-            "vpn": AREAS["vpn"][3](self),
-            "heartbeat": AREAS["heartbeat"][3](self),
+            "vpn": AREAS["vpn"][3](self) or {},
+            "heartbeat": AREAS["heartbeat"][3](self) or {},
         }
         areas = [
             area(i, state="watching", detail=watched[i]) if i in watched else area(i, **other[i])

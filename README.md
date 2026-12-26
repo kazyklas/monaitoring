@@ -12,7 +12,7 @@ once per problem, with a few reminders for a serious one that nobody acknowledge
 - **Detects** failed and crash-looping systemd services, failed mounts, sockets and timers,
   timers that no longer start their job, journal errors (only new ones send a
   message), failing websites, ports and pings,
-  DNS, containers, every disk (full, read-only, hanging or missing), broken RAID and file system errors, drives about to die, a computer whose cooling fails, memory, swap and system pressure, graphics card heat and slowdowns, OOM kills, crashes of the computer and of programs, hardware errors, logins over SSH from a new network (if you switch it on),
+  DNS, containers, every disk (full, read-only, hanging or missing), broken RAID and file system errors, drives about to die, a computer whose cooling fails, a power failure seen by the UPS (NUT or apcupsd), memory, swap and system pressure, graphics card heat and slowdowns, OOM kills, crashes of the computer and of programs, hardware errors, logins over SSH from a new network (if you switch it on),
   expiring TLS certificates and network loss (when the internet is gone, one message says whether it
   is the cable, the router or the provider), a wrong clock, a restart that is needed and the end
   of security updates. It watches Docker and Podman side by side and tells

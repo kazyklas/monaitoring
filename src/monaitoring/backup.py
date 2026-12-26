@@ -357,7 +357,15 @@ def _unpack(source: IO[bytes], into: Path) -> list[str]:
 
 # What is remembered in `meta` about the hardware. On another computer all of it would be
 # missed ("the drive is gone"); on the same one it is learned again.
-HARDWARE = ("disks_seen", "disks_read_only", "drives", "gpu_cards", "storage")
+HARDWARE = (
+    "disks_seen",
+    "disks_read_only",
+    "drives",
+    "gpu_cards",
+    "storage",
+    "power_ups",
+    "power_failed",
+)
 
 
 def _check_database(path: Path) -> None:

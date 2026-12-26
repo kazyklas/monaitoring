@@ -57,6 +57,7 @@ from ..models import Severity, Signal, SignalStatus, one_line, utcnow
 from ..store import Store, is_storage_error
 from .drives import TITLE_CHARS, folders_sentence
 from .journalwatch import LogPosition, LogRead, logged_at
+from .power import failed_power
 
 log = logging.getLogger(__name__)
 
@@ -393,7 +394,7 @@ class CrashesDetector:
             earliest = (seen or self.booted or now).timestamp() - (0 if seen else 86400)
         latest = (self.booted or now).timestamp() + 600
         crash = next((name for name, at in reversed(new) if earliest <= at <= latest), None)
-        stopped = memory["stopped"]
+        stopped, last_boot = memory["stopped"], memory["boot"]
         previous = entries[-1].get("_BOOT_ID", "") if entries else ""
         memory |= {"boot": self.boot, "stopped": False}
         if records is not None:
@@ -443,6 +444,19 @@ class CrashesDetector:
             reason = unreadable.advice or f"({self.redact(str(unreadable))[:80]})"
             message += f" {reason}"
             details["line"] = self.redact(f"{unreadable} {unreadable.advice}".strip())
+        # Not compared with the end of the log: what the journal had not written to the disk
+        # yet (up to 5 minutes) is lost with the power.
+        same_boot = previous in ("", last_boot.replace("-", ""))
+        failed = failed_power(self.store, last_boot) if same_boot and not crash else None
+        if failed:
+            what = f"the power had failed at {_when(failed[0], now)}"
+            if failed[1] is not None:
+                what += f" and the UPS battery was last at {failed[1]:.0f} %"
+            message = f"restarted without a shutdown; {what}"
+            message += f"; {log_end}." if log_end else "."
+            details["line"] = f"Before the restart {what}."
+            if len(memory["restarts"]) > 1:
+                message += f" {_ordinal(len(memory['restarts']))} time in 7 days."
         if explained and not crash:
             message = (
                 f"restarted without a shutdown; {log_end or 'its log was not read'}. The "

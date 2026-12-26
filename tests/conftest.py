@@ -11,7 +11,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from monaitoring import app as app_module
-from monaitoring import connection, drives, gpu, listeners, sensors, settle, volumes
+from monaitoring import connection, drives, gpu, listeners, sensors, settle, ups, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -89,6 +89,17 @@ def _no_real_internet(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_real_drives(monkeypatch: pytest.MonkeyPatch) -> None:
     """The drives of the machine that runs the tests are not theirs to see."""
     monkeypatch.setattr(drives, "BUS_ADDRESS", "unix:path=/nonexistent/bus")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A UPS of the machine that runs the tests is not theirs to ask (test_power.py makes
+    its own)."""
+
+    async def nobody(kind: str, host: str, port: int) -> ups.Answer:
+        return ups.Answer(failure=ups.ABSENT)
+
+    monkeypatch.setattr(ups, "ask", nobody)
 
 
 class FakeClient(ContainerClient):

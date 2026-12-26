@@ -56,6 +56,10 @@ OTHER_UNITS = (".mount", ".automount", ".swap", ".socket", ".timer", ".path")
 INTERNET_KEY = "network:internet"
 OUTAGE_MARKER = "network"
 
+# The beginning of the cause marker of "the power failed" (detectors/power.py), one for each
+# UPS. Such a problem goes out at once: no model is asked, and no quiet time after a boot.
+POWER_MARKER = "power:"
+
 # The beginning of a cause marker that names one certificate (`cert:<fingerprint>`). Such a
 # marker is exact, so symptoms that carry it are one problem however far apart they come.
 CERT_MARKER = "cert:"
@@ -285,6 +289,16 @@ def is_login(incident: Incident) -> bool:
     """Whether an incident is a login over SSH: something that happened, not something that
     is down. No model is asked about it by itself, and it gets no reminders."""
     return incident.fingerprint.startswith(f"{LOGIN_SOURCE}|")
+
+
+def is_power_failure(incident: Incident) -> bool:
+    """Whether an incident began with a UPS that runs on battery or is almost empty."""
+    return (incident.cause_marker or "").startswith(POWER_MARKER)
+
+
+def asks_no_model(incident: Incident) -> bool:
+    """No model is asked by itself: the message says all there is and must not wait."""
+    return is_outage(incident) or is_power_failure(incident) or is_login(incident)
 
 
 def waits_for_summary(incident: Incident) -> bool:
