@@ -660,6 +660,37 @@ async def test_tag_lists_follow_pages_on_the_same_host_with_one_token() -> None:
     ]
 
 
+async def test_a_registry_that_sends_everybody_on_is_followed_once() -> None:
+    """registry.k8s.io answers every question with an address on another host."""
+    target = "https://eu.pkg.test/v2/mirror/pause"
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == "registry.k8s.io":
+            rest = request.url.path.removeprefix("/v2/pause")
+            return httpx.Response(307, headers={"location": target + rest})
+        if request.url.path == "/v2/mirror/pause/manifests/3.9":
+            return httpx.Response(200, headers={"docker-content-digest": INDEX})
+        if "last" in request.url.params:
+            return httpx.Response(200, json={"tags": ["3.10"]})
+        link = '</v2/mirror/pause/tags/list?last=3.9>; rel="next"'
+        return httpx.Response(200, json={"tags": ["3.9"]}, headers={"link": link})
+
+    ref = parse_reference("registry.k8s.io/pause:3.9")
+    assert ref is not None
+    assert await remote_digest(_registry(handler), ref) == INDEX
+    assert await list_tags(_registry(handler), ref) == (["3.9", "3.10"], False)
+    assert seen == ["registry.k8s.io", "eu.pkg.test"] * 2 + ["eu.pkg.test"]
+
+    target = "https://192.0.2.1/v2/pause"  # an address of a home network, for example
+    with pytest.raises(RegistryError, match="not followed"):
+        await remote_digest(_registry(handler), ref)
+    target = "https://registry.k8s.io/v2/pause"  # in a circle
+    with pytest.raises(RegistryError, match="HTTP 307"):
+        await list_tags(_registry(handler), ref)
+
+
 async def test_an_unreadable_tag_list_is_an_error_not_a_crash() -> None:
     ref = parse_reference("ghcr.io/o/app:1.0")
     assert ref is not None
