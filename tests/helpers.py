@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 import socket
 import subprocess
@@ -11,9 +12,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from monaitoring.app import Monitor
 from monaitoring.detectors.systemd import UnitInfo
+from monaitoring.host import VitalsReader
 from monaitoring.models import Signal, SignalStatus
+from monaitoring.redact import Redactor
+from monaitoring.tools import ToolBox
 
 OPENSSL = shutil.which("openssl")
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
@@ -101,3 +107,73 @@ def unit_signal(unit: str, t: float, status: SignalStatus = SignalStatus.FAILING
 def systemd_detectors(m: Monitor) -> list[Any]:
     """Only the systemd ones: the others (journal, disks, network) read this real host."""
     return [d for d in m.detectors if d.name.startswith("systemd")]
+
+
+class FakeJournal:
+    available = True
+
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+        self.calls: list[dict[str, Any]] = []
+
+    async def read(self, **kw: Any) -> list[str]:
+        self.calls.append(kw)
+        return self.lines
+
+
+class FakeUnitProperties:
+    async def unit_properties(self, unit: str) -> dict[str, object]:
+        return {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": 1}
+
+
+def toolbox(
+    handler: Any = None,
+    *,
+    journal: Any = None,
+    probe_urls: list[str] | None = None,
+    secret: str = "hunter2-very-secret",
+    http_mode: str = "probes",
+    known_names: list[str] | None = None,
+) -> ToolBox:
+    async def names() -> list[str]:
+        return ["finance.service", "nginx.service"]
+
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler or (lambda r: httpx.Response(200)))
+    )
+    return ToolBox(
+        journal=journal
+        or FakeJournal([f"2026-12-22T11:42:00+0100 myhost finance[1]: token={secret}"]),
+        units=FakeUnitProperties(),
+        unit_names=names,
+        containers=None,
+        probe_urls=lambda: (
+            probe_urls or ["http://127.0.0.1:8096/health", "https://jf.example.org/"]
+        ),
+        http=http,
+        vitals=VitalsReader(["/"]),
+        redact=lambda: Redactor([("SECRET", secret)]),
+        public_resolvers=["1.1.1.1"],
+        http_mode=http_mode,
+        known_names=lambda: known_names or [],
+    )
+
+
+def tool_reply(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "choices": [
+            {
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                }
+            }
+        ],
+        "usage": {"total_tokens": 10},
+    }

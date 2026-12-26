@@ -629,7 +629,7 @@ why anything that looks relevant was skipped. The PR template
       `tests/test_diagnosis.py`; docs `#providers` and `#cfg-models`, design doc
       **Providers**; the README **What it does** bullet that names the providers.
 - [ ] Tool: `tools.py` (`ToolBox`, argument checks in code, redacted and size-limited
-      result), tests in `tests/test_m3_tools.py`. The tool count and list appear in the
+      result), tests in `tests/test_tools.py`. The tool count and list appear in the
       docs (`#tools`, `#security`), the landing page and the design doc **Read-only
       tools**: update all of them (and the README if it ever names them).
 

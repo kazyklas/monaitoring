@@ -296,3 +296,18 @@ async def test_ipv6_loopback_host_header_is_accepted(tmp_path: Path) -> None:
         tr = httpx.ASGITransport(app=app, client=("::1", 1))
         async with httpx.AsyncClient(transport=tr, base_url="http://[::1]:9130") as c:
             assert (await c.get("/api/health")).status_code == 200
+
+
+# -- the tools of claude-code (issue #62) ------------------------------------------------
+
+
+async def test_the_tools_address_is_answered_when_listen_is_another_address(
+    tmp_path: Path,
+) -> None:
+    """Issue #62: claude-code lost its tools when `listen` and `allowed_hosts` were set."""
+    server = ServerConfig(state_dir=tmp_path, listen="127.0.0.2", allowed_hosts=["mon.test"])
+    async with live_server(Config(server=server)) as live, raw_client() as client:
+        port = int(live.url.rsplit(":", 1)[1])
+        url = server.model_copy(update={"port": port}).local_url()
+        refused = await client.post(f"{url}/internal/mcp", json={})
+        assert refused.status_code == 401, refused.text  # past the Host check

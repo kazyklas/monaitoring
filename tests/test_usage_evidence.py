@@ -25,8 +25,8 @@ from monaitoring.store import Store
 from monaitoring.tools import SPECS, ToolError
 from monaitoring.usage import UsageReader, gpu_processes, program_name
 
+from .helpers import toolbox
 from .test_diskusage import fill
-from .test_m3_tools import toolbox
 from .test_usage import GIB, MIB, Tree
 
 # The two layouts of `dump_tasks()` (mm/oom_kill.c): up to Linux 6.7 without the parts of rss.

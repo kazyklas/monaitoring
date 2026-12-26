@@ -36,10 +36,12 @@ from monaitoring.diagnosis import (
 )
 from monaitoring.engine import EventKind
 from monaitoring.evidence import bundle_text, fold_repeats, newest
-from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
+from monaitoring.models import Incident, IncidentState, Severity, Signal, SignalStatus, utcnow
 from monaitoring.providers import Completion, OpenAIProvider, ProviderError
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
+
+from .helpers import toolbox
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -933,3 +935,68 @@ async def test_the_waiting_push_carries_the_title_of_a_later_kill(
         [body] = hits.bodies
         assert "redis: out of memory: kernel killed redis" in body["title"]
         assert "Cause: " in body["body"]
+
+
+# -- a diagnosis with tools --------------------------------------------------------------
+
+
+class ToolCallingProvider:
+    name = "anthropic"
+    model = "fake"
+
+    async def complete(
+        self, system: str, messages: list[dict[str, str]], *, json_output: bool, tools: Any = None
+    ) -> Completion:
+        assert tools is not None and "read-only tools" in system
+        text, ok = await tools.call("unit_status", {"unit": "finance.service"})
+        assert ok
+        return Completion(
+            json.dumps(
+                {
+                    "summary": "finance exits",
+                    "probable_cause": "exit code 1",
+                    "confidence": 0.8,
+                    "evidence": [{"source": "unit_status", "quote": "Result=exit-code"}],
+                }
+            ),
+            42,
+        )
+
+
+async def test_tier2_uses_tools_and_quotes_from_them_count(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        models=ModelsConfig(
+            default=ModelConfig(), escalation=EscalationConfig(provider="anthropic")
+        ),
+    )
+    now = utcnow()
+    inc = Incident(
+        id=1,
+        fingerprint="f",
+        title="finance.service failed",
+        severity=Severity.MAJOR,
+        state=IncidentState.OPEN,
+        opened_at=now,
+        down_since=now,
+    )
+    store._conn.execute(
+        "INSERT INTO incidents(id, fingerprint, title, severity, state, opened_at, down_since,"
+        " last_signal_at) VALUES (1,'f','t','major','open',?,?,?)",
+        (now.isoformat(), now.isoformat(), now.isoformat()),
+    )
+    d = Diagnoser(cfg, store, None, ToolCallingProvider(), toolbox=toolbox())  # type: ignore[arg-type]
+    result = await d.diagnose(inc, {"signals": "finance failed"}, 2, now)
+    assert result is not None and result.confidence == 0.8  # the quote was found in a tool result
+    rec = store.latest_diagnosis(1)
+    assert rec is not None and rec.tool_calls[0]["name"] == "unit_status"
+    assert rec.quote_check and rec.quote_check["missing"] == []
+
+
+def test_tools_default_on_for_tier2_only() -> None:
+    assert not ModelConfig().uses_tools(1)
+    assert ModelConfig().uses_tools(2)
+    assert ModelConfig(tools=True).uses_tools(1)
+    assert not EscalationConfig(tools=False).uses_tools(2)
+    assert ModelConfig(provider="claude-code", tools=False).uses_tools(1)

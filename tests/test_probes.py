@@ -29,9 +29,8 @@ from monaitoring.setup_guide import _typed_url
 from monaitoring.store import Store
 
 from .conftest import live_server
-from .helpers import free_port
+from .helpers import free_port, toolbox
 from .test_evidence_websites import collect
-from .test_m3_tools import toolbox
 from .test_trust import UNKNOWN, home, install, web  # noqa: F401  (the last three: fixtures)
 
 VALUE = "v" * 24  # what a token would be
