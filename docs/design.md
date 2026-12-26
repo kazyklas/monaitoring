@@ -399,7 +399,7 @@ config and writes no file. The admin key is the word `demo`, checked by the demo
 
 ## Data model and API
 
-One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in the state directory holds everything: `/var/lib/monaitoring` for a native install, a `/data` volume in a container. Probe results are kept at full resolution for 7 days, then as hourly aggregates for 90 days; incidents and diagnoses are kept for 1 year. All retention periods are configurable, from 1 to 3650 days or `forever`, which rolls up or deletes nothing.
+One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in the state directory holds everything: `/var/lib/monaitoring` for a native install, a `/data` volume in a container. Probe results are kept at full resolution for 7 days, then as hourly aggregates for 90 days (an hourly clean-up takes whole hours, in short transactions with pauses, so that nothing waits for it); incidents and diagnoses are kept for 1 year. All retention periods are configurable, from 1 to 3650 days or `forever`, which rolls up or deletes nothing.
 
 ### Tables
 

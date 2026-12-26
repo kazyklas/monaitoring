@@ -436,6 +436,7 @@ JOB_RUNS_KEPT = 30
 LINK_PRESSES = "links:"  # in `meta`, followed by the id of the incident
 LINK_PRESSES_KEPT = 20
 SAMPLE_BATCH = 2000  # rows of `host_samples` that one step of the clean-up may change
+PROBE_BATCH = 5000  # website results after which a step of the clean-up ends
 PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
 PATTERNS_PER_SOURCE = 500
 PATTERNS_KEPT = 20_000
@@ -513,6 +514,21 @@ def _ts(value: datetime) -> str:
 
 def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def _full_hour(when: datetime) -> datetime:
+    return when.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def _names_in(table: str) -> str:
+    """The websites in a table, by jumping through its index from one to the next. With them a
+    question about old rows can use the index too, which starts with the name."""
+    return (
+        f"(WITH RECURSIVE names(service) AS (SELECT MIN(service) FROM {table} UNION ALL"
+        f" SELECT (SELECT MIN(t.service) FROM {table} t WHERE t.service>names.service)"
+        " FROM names WHERE names.service IS NOT NULL)"
+        " SELECT service FROM names WHERE service IS NOT NULL)"
+    )
 
 
 class Watched(NamedTuple):
@@ -1723,6 +1739,17 @@ class Store:
     ) -> list[tuple[datetime, int, int, float | None]]:
         """(bucket start, checks, ok checks, avg latency) per bucket since `since`, from raw
         results and, where those were already rolled up, the hourly aggregates."""
+        since_ts = _ts(since)
+        with self._lock:  # the clean-up may move an hour from one table to the other
+            hours = self._all(
+                "SELECT hour, n, ok_n, avg_latency_ms FROM probe_hourly"
+                " WHERE service=? AND hour>=?",
+                (service, since_ts),
+            )
+            single = self._all(
+                "SELECT ts, ok, latency_ms FROM probe_results WHERE service=? AND ts>=?",
+                (service, since_ts),
+            )
         out: dict[datetime, list[float]] = {}
 
         def add(ts: datetime, n: int, ok_n: int, latency: float | None) -> None:
@@ -1735,23 +1762,14 @@ class Store:
                 acc[2] += latency * n
                 acc[3] += n
 
-        for r in self._all(
-            "SELECT hour, n, ok_n, avg_latency_ms FROM probe_hourly WHERE service=? AND hour>=?",
-            (service, _ts(since)),
-        ):
+        for r in hours:
             add(datetime.fromisoformat(r["hour"]), r["n"], r["ok_n"], r["avg_latency_ms"])
-        for r in self._all(
-            "SELECT ts, ok, latency_ms FROM probe_results WHERE service=? AND ts>=?",
-            (service, _ts(since)),
-        ):
+        for r in single:
             add(datetime.fromisoformat(r["ts"]), 1, r["ok"], r["latency_ms"])
         return [
             (start, int(a[0]), int(a[1]), (a[2] / a[3]) if a[3] else None)
             for start, a in sorted(out.items())
         ]
-
-    def probe_services(self) -> list[str]:
-        return [r["service"] for r in self._all("SELECT DISTINCT service FROM probe_results")]
 
     # -- evidence, diagnoses, messages ---------------------------------------------------
 
@@ -2771,42 +2789,86 @@ class Store:
         probe_days: int | None,
         probe_hourly_days: int | None,
         incident_days: int | None,
-    ) -> dict[str, int]:
-        """Roll old probe results into hourly aggregates, then delete what has aged out.
-        None keeps everything: nothing is rolled up or deleted for that key."""
+    ) -> None:
+        """Everything that has aged out, at once. None keeps everything of its kind."""
+        for _ in self.tidy_probes(now, probe_days, probe_hourly_days):
+            pass
+        self.prune_records(now, incident_days)
 
-        def cutoff(days: int | None) -> str | None:
-            return None if days is None else _ts(now - timedelta(days=days))
+    def tidy_probes(
+        self, now: datetime, days: int | None, hourly_days: int | None
+    ) -> Iterator[int]:
+        """Website results older than `days` become one row for each hour, and those rows go
+        after `hourly_days`. One short transaction before every `yield`: millions of results
+        at once would stop everything else for a minute and need as much room on the disk."""
+        if days is not None:
+            # Only whole hours, so that no hour is put together from two halves.
+            until = _full_hour(now - timedelta(days=days))
+            while (taken := self._add_up_probes(until)) > 0:
+                yield taken
+        if hourly_days is not None:
+            before = _ts(now - timedelta(days=hourly_days))
+            while (taken := self._drop_probe_hours(before)) > 0:
+                yield taken
 
-        raw_cutoff = cutoff(probe_days)
-        hourly_cutoff = cutoff(probe_hourly_days)
-        incident_cutoff = cutoff(incident_days)
-        raw = hourly = incidents = 0
+    def _add_up_probes(self, until: datetime) -> int:
+        """The oldest hours of all websites together: their rows lie next to each other in the
+        file. Returns how many results it took, 0 when nothing before `until` is left."""
+        names, taken = _names_in("probe_results"), 0
         with self._tx() as c:
-            if raw_cutoff is not None:
+            while taken < PROBE_BATCH:
+                [oldest] = c.execute(
+                    "SELECT MIN((SELECT MIN(ts) FROM probe_results p WHERE p.service=n.service))"
+                    f" FROM {names} n"
+                ).fetchone()
+                if (first := _dt(oldest)) is None or first >= until:
+                    break
+                hour = _full_hour(first)
+                end = _ts(hour + timedelta(hours=1))
+                # The hour can have a row: an older version took a part of it, or the clock
+                # was set back. A part in which nothing answered has no times.
                 c.execute(
                     "INSERT INTO probe_hourly"
                     "(service, hour, n, ok_n, avg_latency_ms, max_latency_ms)"
-                    " SELECT service, substr(ts,1,13)||':00:00+00:00', COUNT(*), SUM(ok),"
-                    " AVG(latency_ms), MAX(latency_ms) FROM probe_results WHERE ts<?"
-                    " GROUP BY service, substr(ts,1,13)"
+                    " SELECT service, ?, COUNT(*), SUM(ok), AVG(latency_ms), MAX(latency_ms)"
+                    f" FROM probe_results WHERE service IN {names} AND ts<? GROUP BY service"
                     " ON CONFLICT(service, hour) DO UPDATE SET"
-                    " avg_latency_ms=(COALESCE(avg_latency_ms,0)*n"
-                    " + COALESCE(excluded.avg_latency_ms,0)*excluded.n) / (n+excluded.n),"
+                    " avg_latency_ms=COALESCE((avg_latency_ms*n"
+                    " + excluded.avg_latency_ms*excluded.n) / (n+excluded.n),"
+                    " avg_latency_ms, excluded.avg_latency_ms),"
                     " n=n+excluded.n, ok_n=ok_n+excluded.ok_n,"
-                    " max_latency_ms=MAX(max_latency_ms, excluded.max_latency_ms)",
-                    (raw_cutoff,),
+                    " max_latency_ms=COALESCE(MAX(max_latency_ms, excluded.max_latency_ms),"
+                    " max_latency_ms, excluded.max_latency_ms)",
+                    (hour.isoformat(), end),
                 )
-                raw = c.execute("DELETE FROM probe_results WHERE ts<?", (raw_cutoff,)).rowcount
-            if hourly_cutoff is not None:
-                hourly = c.execute(
-                    "DELETE FROM probe_hourly WHERE hour<?", (hourly_cutoff,)
+                gone = c.execute(
+                    f"DELETE FROM probe_results WHERE service IN {names} AND ts<?", (end,)
                 ).rowcount
+                if gone < 1:  # never round and round with the lock held
+                    break
+                taken += gone
+        return taken
+
+    def _drop_probe_hours(self, before: str) -> int:
+        with self._tx() as c:
+            return c.execute(
+                "DELETE FROM probe_hourly WHERE rowid IN (SELECT rowid FROM probe_hourly"
+                f" WHERE service IN {_names_in('probe_hourly')} AND hour<? LIMIT ?)",
+                (before, PROBE_BATCH),
+            ).rowcount
+
+    def prune_records(self, now: datetime, incident_days: int | None) -> None:
+        """Resolved incidents with all that belongs to them, sent messages, summaries, mutes
+        that are over and other small things."""
+        incident_cutoff = None
+        if incident_days is not None:
+            incident_cutoff = _ts(now - timedelta(days=incident_days))
+        with self._tx() as c:
             if incident_cutoff is not None:
-                incidents = c.execute(
+                c.execute(
                     "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?",
                     (incident_cutoff,),
-                ).rowcount
+                )
                 c.execute(
                     "DELETE FROM meta WHERE name LIKE ? AND CAST(substr(name, ?) AS INTEGER)"
                     " NOT IN (SELECT id FROM incidents)",
@@ -2841,7 +2903,6 @@ class Store:
                     " AND incident_id NOT IN (SELECT id FROM incidents)",
                     (incident_cutoff,),
                 )
-        return {"probe_results": raw, "probe_hourly": hourly, "incidents": incidents}
 
     # -- image registry checks -----------------------------------------------------------
 
