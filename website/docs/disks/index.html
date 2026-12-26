@@ -68,156 +68,124 @@
 
         <section>
           <h1>Disks and drives</h1>
+          <p>This page says which problems with disks, drives, RAID, mounts and timers monaitoring reports, and what to do. You do not need to set anything.</p>
         </section>
 
         <section>
           <h2 id="disks">Disks</h2>
-          <p>
-            With <code>disks: auto</code> (the default) every disk of the computer is watched. The list is read again every
-            15 s, so a disk that you mount later shows up without a restart. It is read from the mount table of the system
-            (<code>/proc/1/mountinfo</code>), which also works when the settings of the service hide parts of the computer.
-          </p>
+          <p>Every disk of the computer is watched, also one that you mount later (<code>detectors.resources.disks: auto</code>). <a href="/docs/dashboard/#watching">What is watched</a> names the network and removable drives that are left out.</p>
           <ul>
-            <li><b>Taken:</b> ext2, ext3, ext4, xfs, btrfs, zfs, f2fs, bcachefs, jfs, reiserfs, nilfs2, vfat, exfat, ntfs3 and FUSE disks (<code>fuseblk</code>). <code>/</code> is always listed, and so is the disk of the state directory, whatever kind they are. The dashboard says of that one "monaitoring keeps its data here".</li>
-            <li><b>Once each:</b> every file system is one entry, named after its shortest mount point. Bind mounts and Btrfs subvolumes do not add entries. A ZFS pool is one entry (used space of all its mounted datasets, and the free space of the pool); a dataset with a quota has its own.</li>
-            <li><b>Not taken:</b> network drives; loop devices; mounts below <code>/run</code>, <code>/proc</code>, <code>/sys</code>, <code>/dev</code>, <code>/tmp</code>, <code>/snap</code>, <code>/var/snap</code>, <code>/var/lib/docker</code>, <code>/var/lib/containers</code>, <code>/var/lib/containerd</code> and <code>/var/lib/kubelet</code>; automounts; removable and USB drives that are not in <code>/etc/fstab</code>. At most 64 disks. To watch one of these as well, name it next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code>. <a href="/docs/dashboard/#watching">What is watched</a> lists the network and removable drives that are left out.</li>
+            <li><b>Watched:</b> the usual file systems, such as ext4, xfs, btrfs, zfs, vfat and NTFS. <code>/</code> is always listed, and so is the disk where monaitoring keeps its data.</li>
+            <li><b>Left out:</b> network drives, automounts, loop devices, removable and USB drives that are not in <code>/etc/fstab</code>, and mounts of containers, snaps and system folders such as <code>/tmp</code>. At most 64 disks.</li>
+            <li><b>To add one</b>, name it next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code>. To leave one out, use <code>disks_ignore</code> (<a href="/docs/config/#cfg-detectors">settings</a>).</li>
           </ul>
-          <p>A disk is a problem in these cases. One disk is one incident, with the worst problem first. Two full disks are two alerts; disks that become read-only within 5 minutes are one:</p>
+          <p>One disk is one problem, the worst first. Disks that become read-only within 5 minutes are one message.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Problem</th><th>When</th><th>Severity</th></tr></thead>
             <tbody>
-              <tr><td>Full</td><td>over <code>disk_percent</code> (90 %) in use <b>and</b> less than <code>disk_free_gb</code> (100 GiB) free</td><td>major, after <code>disk_for_s</code> (2 minutes); critical from 98 % when less than 10 GiB is free, at once</td></tr>
-              <tr><td>Full boot partition</td><td>the same rule, on <code>/boot</code> (and below it) and <code>/efi</code>; the next update of the system may fail</td><td>minor</td></tr>
-              <tr><td>File entries (inodes)</td><td>more than <code>disk_percent</code> of them in use: nothing new can be saved although there is room. Not for ZFS, and not where the system counts none (such as btrfs and vfat)</td><td>major (boot: minor), after <code>disk_for_s</code></td></tr>
-              <tr><td>Read-only</td><td>the disk became read-only, which the system does after an error. A disk that you mounted read-only yourself is never a problem, also when it is full. XFS does not show in the mount table that it shut down, so that cannot be seen there</td><td>critical</td></tr>
+              <tr><td>Full</td><td>over <code>disk_percent</code> (90 %) used <b>and</b> less than <code>disk_free_gb</code> (100 GiB) free. With <code>disk_free_gb: 0</code> the share alone counts.</td><td>major, after <code>disk_for_s</code> (2 minutes). Critical at once from 98 % with under 10 GiB free.</td></tr>
+              <tr><td>Full boot partition</td><td>the same on <code>/boot</code> and <code>/efi</code>. The next system update may fail.</td><td>minor</td></tr>
+              <tr><td>No file entries left (inodes)</td><td>more than <code>disk_percent</code> of them used. Nothing new can be saved, although there is room. Not on ZFS, btrfs or vfat.</td><td>major (boot: minor), after <code>disk_for_s</code></td></tr>
+              <tr><td>Read-only</td><td>the system made the disk read-only after an error. A disk that you mounted read-only is never a problem. An XFS disk that shut down is not seen this way.</td><td>critical</td></tr>
+              <tr><td>No answer, or an error</td><td>the disk gives no answer for 60 s, often a network drive whose server is off, or it cannot be read. <a href="/docs/troubleshooting/#disks-no-answer">What to do</a></td><td>major</td></tr>
             </tbody>
           </table></div>
+
           <h3 id="short-peaks">Short peaks: memory, disks and graphics cards</h3>
-          <p>A short peak is no problem. A build may need much memory for a minute, and a file may be large only for a moment. So the value has to stay too high:</p>
+          <p>A short peak sends nothing. The value has to stay too high:</p>
           <ul>
-            <li><b>It starts</b> when every reading for 5 minutes (memory, <code>memory_for_s</code>) or 2 minutes (disk space and file entries, <code>disk_for_s</code>) was over the limit. <code>0</code> means at once. If <code>interval_s</code> is longer than this time, the second high reading starts it. After the computer slept, the waiting starts again.</li>
-            <li><b>No waiting</b> of this kind for a disk that is almost full (98 % and less than 10 GiB free) or became read-only. One that does not answer is reported after 60 s, one that is not mounted after 3 checks.</li>
-            <li><b>It ends</b> at the first reading clearly under the limit: memory 5 points under it (90 % with the limit 95), a disk 2 points under it, or with 5 % more free space than <code>disk_free_gb</code> asks for. It also ends when every reading for 10 minutes was under the limit.</li>
-            <li><b>In between nothing changes.</b> What is open stays open, also after a restart of monaitoring, and no new message is sent. A disk that moves around 90 % is one message, not many.</li>
-            <li><b>The temperature of a <a href="/docs/hardware/#graphics-card">graphics card</a></b> works the same way, with fixed numbers: it starts after 2 minutes over the limit, and ends at 5 °C under it or after 10 minutes under it.</li>
+            <li><b>Start:</b> every reading for 5 minutes (memory, <code>memory_for_s</code>) or 2 minutes (disks, <code>disk_for_s</code>) was over the limit. <code>0</code> means at once. After the computer slept, the waiting starts again.</li>
+            <li><b>End:</b> one reading clearly under the limit (memory 5 points, a disk 2 points, or 5 % more free space than <code>disk_free_gb</code>), or all readings under it for 10 minutes.</li>
+            <li><b>In between</b> nothing changes, so a disk that moves around 90 % sends one message. The dashboard shows the value of now and can be red before you get one.</li>
+            <li><b><a href="/docs/hardware/#graphics-card">Graphics card</a> heat</b> works the same way: it starts after 2 minutes over the limit, and ends 5 °C under it or after 10 minutes under it.</li>
           </ul>
-          <p>The dashboard and the summaries show the value of now, so a disk can be red there before you get a message. A disk or memory that is already too full when monaitoring starts is reported after the same waiting time.</p>
-          <p><b>ZFS:</b> Linux counts the cache of ZFS (the ARC) as used memory, although ZFS gives it back when programs need it. monaitoring takes the part above its smallest size (<code>c_min</code>) off the used memory, on the dashboard too. It does not do this in a system container such as LXC, where the number for the cache belongs to the whole computer and the memory does not.</p>
-          <p>
-            When a disk leaves the list (a changed config, a drive that was pulled out, a new name after an update),
-            its open incident closes with the note "is not watched any more" and without a message, because nothing
-            recovered.
-          </p>
+          <p><b>ZFS</b> uses spare memory as a cache and gives it back when programs need it. monaitoring does not count most of that cache as used.</p>
+          <p>A disk that is taken out of the list closes with the note "is not watched any more", without a message.</p>
+
           <h3 id="disk-missing">A disk that is missing</h3>
-          <p>A disk that is not mounted any more is a problem of its own. Without an alert, programs would go on writing into the empty folder and fill the disk below it.</p>
+          <p>If a disk is not mounted any more, programs write into the empty folder and fill the disk below it. So monaitoring tells you.</p>
           <p><b>Which disks have to be there:</b></p>
           <ul>
-            <li>Every disk in <code>/etc/fstab</code> that is mounted at each start of the computer: a local disk, without <code>noauto</code>, <code>nofail</code>, <code>x-systemd.automount</code> or <code>bind</code>. No swap and no network drive. This also counts for a disk that monaitoring has never seen.</li>
-            <li>Every disk that was in the list at every check for 24 hours. This includes <code>nofail</code> disks. A disk that goes away sooner is forgotten. The time while monaitoring is stopped does not break the 24 hours. A <code>noauto</code> or automount entry never counts.</li>
-            <li>With a list in <code>disks</code>, only the paths of the list. A listed path with a line in <code>/etc/fstab</code> counts even with <code>nofail</code>.</li>
-            <li>Never <code>/</code>, never the disk of the state directory, and never a disk that matches <code>disks_ignore</code>. Also not what is mounted from a file, such as an image or the encrypted home folder of <code>systemd-homed</code>, which is only there while somebody is logged in. At most 64 disks are remembered.</li>
-            <li>In a system container such as LXC, the lines for drives in <code>/etc/fstab</code> do not count: systemd skips them there too.</li>
+            <li>Every disk in <code>/etc/fstab</code> that is mounted at each start, without <code>noauto</code>, <code>nofail</code>, <code>x-systemd.automount</code> or <code>bind</code>. Swap and network drives do not count.</li>
+            <li>Every disk that was seen at every check for 24 hours, also with <code>nofail</code>.</li>
+            <li>With a list in <code>disks</code>, only the paths in the list. A listed path with a line in <code>/etc/fstab</code> counts even with <code>nofail</code>.</li>
+            <li>Never <code>/</code>, the disk where monaitoring keeps its data, or a disk in <code>disks_ignore</code>.</li>
           </ul>
-          <p>The alert comes after 3 checks in a row (about 3 minutes with the default <code>60s</code>). A shorter gap is nothing. A disk that was mounted at another place is not missing: monaitoring knows it by the number of its file system (UUID, or the name of the ZFS pool) and remembers the new place. Disks that go within 5 minutes are one alert. If there is an open alert about the same disk, for example because it became read-only, you get a second message that starts with "Worse". Not when that alert is about <a href="#one-drive">a dying drive</a> and it got worse before, or the drive itself already said that it is failing. The dashboard says "is not mounted" from the first check on.</p>
+          <p>The message comes after 3 checks in a row (about 3 minutes). A disk that was mounted at another place is not missing. Disks that go within 5 minutes are one message.</p>
           <div class="table-wrap"><table>
-            <thead><tr><th>The alert says</th><th>Meaning</th><th>Severity</th></tr></thead>
+            <thead><tr><th>The alert says</th><th>Meaning and what to do</th><th>Severity</th></tr></thead>
             <tbody>
-              <tr><td>disk /srv/photos is missing: the drive is no longer connected</td><td>The system does not see the drive any more. Check cable and power.</td><td>critical</td></tr>
-              <tr><td>disk /srv/photos is not mounted, but the drive is connected</td><td>Mount it again: <code>sudo mount /srv/photos</code>. If that fails, look at the system log. An encrypted disk that is locked looks like this too.</td><td>major</td></tr>
-              <tr><td>disk /srv/photos is not mounted any more</td><td>Nothing can be said about the drive, for example a ZFS pool, or in a container without <code>/run/udev</code>.</td><td>major</td></tr>
-              <tr><td>disk /srv/photos is in /etc/fstab but not mounted</td><td>monaitoring has never seen it mounted. The drive can be missing, or encrypted and locked.</td><td>major</td></tr>
+              <tr><td>disk /srv/photos is missing: the drive is no longer connected</td><td>The system does not see the drive. Check cable and power.</td><td>critical</td></tr>
+              <tr><td>disk /srv/photos is not mounted, but the drive is connected</td><td>Mount it again: <code>sudo mount /srv/photos</code>. If that fails, look at the system log. A locked encrypted disk looks like this too.</td><td>major</td></tr>
+              <tr><td>disk /srv/photos is not mounted any more</td><td>monaitoring cannot tell about the drive, for example with a ZFS pool.</td><td>major</td></tr>
+              <tr><td>disk /srv/photos is in /etc/fstab but not mounted</td><td>monaitoring has never seen it mounted. The drive can be missing or locked.</td><td>major</td></tr>
             </tbody>
           </table></div>
-          <p>If systemd could not mount the disk (a <a href="#mounts-timers">failed mount</a>), this alert joins the incident of that mount and sends nothing more.</p>
-          <p>The message also says what to do, names up to 5 containers and services that need the disk, and names the disk that the empty folder is on. The alert goes out without the names when the container engine or systemd does not answer within 5 seconds. A summary of several problems after a start of the computer holds only their names: the incident page has the rest.</p>
-          <p><b>It ends</b> when the disk is mounted again, with a "Recovered" message. It also ends, without a message, when you:</p>
+          <p>The message also names up to 5 containers and services that need the disk. A <a href="#mounts-timers">failed mount</a> of the same disk is part of the same problem.</p>
+          <p><b>It ends</b> with "Recovered" when the disk is mounted again. To end it without a message:</p>
           <ul>
             <li>remove its line from <code>/etc/fstab</code>,</li>
             <li>add it to <code>disks_ignore</code> and restart monaitoring,</li>
-            <li>or press <b>Resolve</b> on the incident. This means "I took it out on purpose": the disk is forgotten until it is mounted again.</li>
+            <li>or press <b>Resolve</b>. The disk is then forgotten until it is mounted again.</li>
           </ul>
         </section>
 
         <section>
           <h2 id="drives">Drives</h2>
-          <p>
-            Hard drives and SSDs count their own errors and wear. monaitoring asks <code>udisks2</code> for these
-            numbers every ten minutes and warns you before a drive dies. UDisks2 is the only source: no
-            <code>smartctl</code>, no extra rights, no root helper. It reads the drives itself, and wakes a sleeping one only once, when it starts.
-            monaitoring only reads. It never starts a self-test or changes a setting. The first question can make
-            systemd start <code>udisks2</code>, if it is installed and not masked.
-          </p>
-          <p>
-            Watched are SATA drives with SMART switched on and NVMe drives. Not watched: optical drives, card readers,
-            memory sticks, virtual disks, and most drives in USB cases, which say nothing about their health
-            (<a href="/docs/dashboard/#watching">What is watched</a> names them). Also not seen: cable errors, drives behind a
-            hardware RAID controller, SAS drives, and self-tests you did not run. A drive is named by its model and
-            the last four characters of its serial number, for example <code>WDC WD40EFRX-68N32N0 (…A1B2)</code>.
-            The whole number is never stored or sent. A name like <code>sda</code> can change at every start, so it
-            is only a detail. A drive without a serial number is named after that device.
-          </p>
+          <p>Hard drives and SSDs count their own errors and wear. monaitoring asks <code>udisks2</code> for these numbers every 10 minutes and warns you when a drive is about to die. Some drives die without a sign, so you still need a backup. monaitoring only reads, and never starts a self-test. You need <code>udisks2</code> installed.</p>
+          <p>Watched are SATA drives with SMART switched on, and NVMe drives.</p>
+          <p><b>Not watched:</b> most drives in USB cases, memory sticks, card readers, virtual disks, SAS drives and drives behind a hardware RAID. Cable errors are not seen either. <a href="/docs/dashboard/#watching">What is watched</a> names the drives that say nothing. A drive is named by its model and the last 4 characters of its serial number, such as <code>WDC WD40EFRX-68N32N0 (…A1B2)</code>.</p>
           <div class="table-wrap"><table>
-            <thead><tr><th>Problem</th><th>Severity</th><th>How it is said</th></tr></thead>
+            <thead><tr><th>Problem</th><th>Severity</th><th>How long it is said</th></tr></thead>
             <tbody>
-              <tr><td>The drive says that it is failing, is out of spare blocks, has made itself read-only, or its last self-test failed</td><td>critical</td><td>as long as the drive says so</td></tr>
-              <tr><td>A health value of the drive is below its limit, or an NVMe drive has no more spare blocks than its own limit</td><td>major</td><td>as long as the drive says so</td></tr>
-              <tr><td>An NVMe drive is too hot (in two readings in a row), or its protection against a power cut does not work</td><td>major</td><td>as long as the drive says so</td></tr>
-              <tr><td>New bad sectors (SATA) or new media errors (NVMe) since the last reading</td><td>major</td><td>once; the incident closes by itself after 7 days, without "Recovered"</td></tr>
-              <tr><td>Wear at <code>wear_percent</code> (90 %) or more</td><td>minor</td><td>once for each drive, and once more at 100 %</td></tr>
-              <tr><td>Bad sectors or media errors already there at the first reading</td><td>minor</td><td>once</td></tr>
+              <tr><td>The drive says it is failing, has no spare blocks left, made itself read-only, or its last self-test failed</td><td>critical</td><td>as long as the drive says so</td></tr>
+              <tr><td>A health value is below its limit, or an NVMe drive has no more spare blocks than its own limit</td><td>major</td><td>as long as the drive says so</td></tr>
+              <tr><td>An NVMe drive is too hot (2 readings in a row), or its protection against a power cut does not work</td><td>major</td><td>as long as the drive says so</td></tr>
+              <tr><td>New bad sectors (SATA) or media errors (NVMe)</td><td>major</td><td>once; closes after 7 days without "Recovered"</td></tr>
+              <tr><td>Wear at <code>wear_percent</code> (90 %) or more</td><td>minor</td><td>once, and once more at 100 %</td></tr>
+              <tr><td>Bad sectors or media errors that were there at the first reading</td><td>minor</td><td>once</td></tr>
             </tbody>
           </table></div>
-          <p>
-            Nobody ever says that a bad sector was repaired, so an old number is never an alarm again. One drive has
-            one incident, and its title is about the worst problem. The message says which folders are on the drive
-            and what to do. If you resolve a
-            problem that the drive still reports, it comes back at the next reading; mute it to stay quiet. A drive
-            that is gone, or that is in <code>ignore</code>, closes its incident without a message (a gone one after
-            a day). If the last reading of a drive is older than two days (it is asleep), monaitoring keeps what it
-            knows and says nothing new. Wear of a SATA SSD is worked out from one of its values, so it says "about";
-            a hard disk has no wear.
-          </p>
+          <p>The message says which folders are on the drive and what to do. If you press <b>Resolve</b> on a problem that the drive still reports, it comes back. <a href="/docs/alerts/#silence">Mute</a> it to stop that. A drive that is gone for a day, or in <code>detectors.drives.ignore</code>, closes without a message.</p>
+          <p>A drive that has not been read for 2 days, because it sleeps, keeps its last state.</p>
+
           <h3 id="one-drive">One dying drive is one alert</h3>
-          <p>A drive often dies in steps: a sector cannot be read, the drive reports bad sectors, the file system reports errors, the disk becomes read-only and at last it is gone. All of this is <b>one incident</b>, however many hours or days lie between the steps. It starts with the first thing that is seen. A second message ("Worse") comes only when it gets more severe. So one drive sends at most two messages: for example <code>drive sdc: could not read or write a sector</code> and later <code>Worse: …: the drive says that it is failing</code>. The later steps change the incident page, not your phone.</p>
+          <p>A drive often dies in steps: a sector cannot be read, then it reports bad sectors, then the disk turns read-only. All of this is <b>one problem</b>. You get at most two messages, such as <code>drive sdc: could not read or write a sector</code> and later <code>Worse: …: the drive says that it is failing</code>.</p>
           <ul>
-            <li><b>Another drive is another alert.</b> Two drives that die at the same time are two incidents. Two disks that <a href="#disk-missing">disappear</a> within 5 minutes are one, because one cable or controller is the usual reason. This is also true for a second drive of a <a href="#raid">RAID</a>.</li>
-            <li><b>Only what is about one drive.</b> A file system, or a disk, that lies on several drives does not tell which of them it is about. It is grouped only by the <a href="/docs/troubleshooting/#two-alerts">rules for problems that become one</a>. A <b>full disk</b> says nothing about its drive and is always a problem of its own.</li>
-            <li><b>"Recovered"</b> comes only when nothing about this drive fails any more. Log lines, new bad sectors and file system errors are events: they end after their usual time without "Recovered".</li>
-            <li><b>After a restart of the computer</b> a name such as <code>sdc</code> can be another drive. monaitoring then knows a drive again by its serial number, which it keeps only as a hash. Without one (no <code>udev</code> data, as in a container), only the drive health check still knows it.</li>
-            <li><b>After you press Resolve</b>, the next step is a new incident.</li>
+            <li><b>Another drive is another problem.</b> But two disks that <a href="#disk-missing">disappear</a> within 5 minutes are one, because one cable or controller is the usual reason.</li>
+            <li>A <b>full disk</b> is always a problem of its own. So is a file system on several drives, unless the <a href="/docs/troubleshooting/#two-alerts">grouping rules</a> join it.</li>
+            <li><b>"Recovered"</b> comes when nothing about the drive fails any more. Errors in the log and new bad sectors end without it.</li>
           </ul>
         </section>
 
         <section>
           <h2 id="raid">RAID and file systems</h2>
-          <p>If one drive of a RAID (several drives that hold the same data) fails, everything keeps working and nobody notices, until the next one fails and the data is gone. monaitoring looks every 60 s at what Linux says about this. It only reads small files in <code>/sys</code> and <code>/proc</code>: no root, no <code>mdadm</code>, <code>zpool</code> or <code>btrfs</code>, and in a container no extra mount. A container that does not see the disks of the computer (without <code>/host</code>) names a file system by its device, such as <code>sdb1</code>.</p>
+          <p>A <i>RAID</i> keeps your data on several drives. When one fails, all keeps working and nobody notices, until the next one takes the data with it. monaitoring looks every 60 s.</p>
           <div class="table-wrap"><table>
-            <thead><tr><th>What is seen</th><th>When it opens an incident</th><th>Severity</th></tr></thead>
+            <thead><tr><th>What is seen</th><th>Opens when</th><th>Severity</th></tr></thead>
             <tbody>
-              <tr><td>Linux RAID (<code>md</code>)</td><td>a drive is missing. The message names the failed drive if Linux says which, and what is mounted on the array</td><td>critical; major while another drive may still fail (RAID6 with one missing, a mirror of three with one missing). RAID10 is always critical</td></tr>
-              <tr><td>Linux RAID that does not work</td><td>more drives are missing than its level allows (RAID4 and 5: one, RAID6: two), or Linux calls it <code>broken</code> or <code>inactive</code>. This includes RAID0 and linear</td><td>critical</td></tr>
-              <tr><td>Linux RAID, parts that do not match</td><td>a check of a RAID4, 5 or 6 found some (<code>mismatch_cnt</code>). On a mirror this is normal and is not reported</td><td>minor</td></tr>
-              <tr><td>ZFS pool</td><td>its state is not <code>ONLINE</code>. With <code>DEGRADED</code> it still works, with every other state it does not. When the ZFS event daemon (<code>zed</code>) logged which drive, at most an hour before, the message names it</td><td>critical</td></tr>
-              <tr><td>Btrfs, a missing drive</td><td>Linux marks it as <code>missing</code> (since Linux 5.6). It does this when the file system is mounted without the drive. A drive that dies while it is mounted shows up as new errors</td><td>critical</td></tr>
-              <tr><td>ext4 and Btrfs error counters</td><td>a counter grows (Btrfs since Linux 5.14). A counter that is already above 0 at the first look is told once, with the date of the last ext4 error</td><td>major; minor for old errors</td></tr>
-              <tr><td>XFS, bcachefs and f2fs, and the inner tables of Btrfs</td><td>the kernel writes to the system log that the file system is damaged. No counter says it</td><td>major</td></tr>
+              <tr><td>Linux RAID (<code>md</code>)</td><td>a drive is missing. The message names it, and what is mounted on the RAID.</td><td>critical; major while another drive may still fail. RAID10 is always critical.</td></tr>
+              <tr><td>Linux RAID that does not work</td><td>too many drives are missing, or Linux calls it <code>broken</code> or <code>inactive</code></td><td>critical</td></tr>
+              <tr><td>Linux RAID, drives that do not match</td><td>a check of a RAID4, 5 or 6 found differences. On a mirror this is normal.</td><td>minor</td></tr>
+              <tr><td>ZFS pool</td><td>its state is not <code>ONLINE</code>. With <code>DEGRADED</code> it still works.</td><td>critical</td></tr>
+              <tr><td>Btrfs, a missing drive</td><td>Linux marks it <code>missing</code> when it mounts without the drive. A drive that dies while mounted shows as new errors.</td><td>critical</td></tr>
+              <tr><td>ext4 and Btrfs error counters</td><td>a counter grows. Errors that were there before are told once.</td><td>major; minor for old errors</td></tr>
+              <tr><td>XFS, bcachefs, f2fs, inner tables of Btrfs</td><td>the kernel logs that the file system is damaged</td><td>major</td></tr>
             </tbody>
           </table></div>
           <ul>
-            <li><b>From bad to worse.</b> An array or pool that ran without protection and then stops is told a second time, as <code>Worse:</code>, although both are critical. When several stop in the same moment, for example with their controller, that is one message.</li>
-            <li><b>The failed drive.</b> When exactly one drive of an array failed and Linux names it, the array and everything else about that drive are <a href="#one-drive">one incident</a>. When a second drive dies, that is told on its own.</li>
-            <li><b>A new drive.</b> While the array is rebuilt, the incident stays open and its title shows the progress, such as <code>rebuild 43 %</code>. The number changes at each new 10 %, and no message is sent for it. A regular check or a reshape of a healthy array is not a problem.</li>
-            <li><b>Errors are events.</b> Nothing ever says that they are fixed, so their incident closes 24 h after the last new error, without "Recovered". The journal detector leaves the kernel lines about them out. A disk that becomes read-only within 5 minutes (<code>notify_rules.cause_window_s</code>) after the first errors of its file system belongs to the same incident.</li>
-            <li><b>Just after a start</b> an array can be half started for a moment. An array that monaitoring has not yet seen whole is only reported when two checks in a row say so.</li>
-            <li><b>An array that you stop</b>, or a pool that you export, closes its incident without a message.</li>
-            <li><b>NAS systems</b> (Synology, QNAP) have mirrors with 8 or more places of which most are always empty. For those, monaitoring remembers how many are empty at the first look and reports only when there are more. A drive that was already missing then is not reported.</li>
-            <li><b>Not watched yet:</b> when a scrub (the regular check of all data) ran last, RAID made with LVM, hardware RAID controllers, and the health of single drives.</li>
+            <li>A RAID that stops working is told again, as <code>Worse:</code>.</li>
+            <li>While a new drive is rebuilt, the title shows the progress, such as <code>rebuild 43 %</code>. A regular check of a healthy RAID is no problem.</li>
+            <li>Errors of a file system end after 24 hours without new ones, without "Recovered".</li>
+            <li>A RAID that you stop, or a pool that you export, closes without a message.</li>
+            <li>On a NAS (Synology, QNAP) most places of a mirror are empty on purpose. monaitoring reports only new missing drives, so <b>a drive that was already gone at the first look is not reported</b>.</li>
+            <li><b>Not watched:</b> when the last scrub ran (a check of all data), RAID made with LVM, and hardware RAID controllers. The health of single drives is under <a href="#drives">Drives</a>.</li>
           </ul>
         </section>
 
         <section>
           <h2 id="mounts-timers">Mounts, sockets and timers</h2>
-          <p>monaitoring does not only watch services. When systemd cannot mount a drive or a network drive, cannot switch on swap space, or closes a socket, you get one message that says what it is and what to do. For example:</p>
+          <p>monaitoring also tells you when systemd cannot mount a drive or network drive, cannot switch on swap, or closes a socket. The name in front, such as <code>srv.mount</code>, is the unit name. Use it in commands, mutes and <code>ignore_units</code>. For example:</p>
           <ul>
             <li><code>srv.mount: the drive could not be mounted on /srv</code></li>
             <li><code>mnt-media.mount: the network drive nas:/media could not be mounted on /mnt/media</code></li>
@@ -225,37 +193,20 @@
             <li><code>web.socket: the socket could not be opened; often another program already uses the port</code></li>
             <li><code>web.socket: its service was started too often in a short time, so systemd closed the socket: nobody can connect any more</code></li>
           </ul>
-          <p>These are found by the scan every 30 seconds. The <a href="/docs/systemd/#onfailure"><code>OnFailure=</code> hook</a> is only set up for services. If the words cannot be read from systemd within 2 seconds, the message says <code>unit entered failed state</code> and the alert still goes out. The name in front is the name of the unit: use it in commands, mutes and <code>ignore_units</code>.</p>
-          <p><b>What is left out,</b> because no person set it up or can repair it:</p>
-          <ul>
-            <li>mounts without a unit file (the kernel mounted them, not systemd),</li>
-            <li>mounts below <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and <code>/run</code>, and <code>proc-sys-fs-binfmt_misc.automount</code> (they fail in every unprivileged LXC container, and on Arch after an update of the kernel),</li>
-            <li><code>systemd-journald-audit.socket</code> (it fails in every LXC container),</li>
-            <li>devices, scopes, slices and targets.</li>
-          </ul>
-          <p><b>A drive that is not there at all</b> is different: systemd does not even try to mount it, so the mount stays inactive and not <code>failed</code>. For a local disk with a line in <code>/etc/fstab</code> the check for <a href="#disk-missing">missing disks</a> reports it. A network drive that was never tried (for example with <code>noauto</code>) is not reported.</p>
-          <p><b>One problem, one message.</b> A failed mount and the missing disk on it are one incident. It ends, with one "Recovered", when the unit is healthy <b>and</b> the disk is mounted. Drives that fail within 5 minutes, such as four network drives of one server that is off, are one incident too. A drive that fails much later is a new one.</p>
-          <p>Passwords in the address of a network drive (<code>https://user:password@host</code>) are cut out. The mount options are never read.</p>
+          <p><b>Left out</b>, because you cannot repair them: mounts without a unit file, mounts below <code>/proc</code>, <code>/sys</code>, <code>/dev</code> and <code>/run</code>, and <code>proc-sys-fs-binfmt_misc.automount</code> and <code>systemd-journald-audit.socket</code> (they fail in LXC containers).</p>
+          <p>A failed mount and its <a href="#disk-missing">missing disk</a> are one problem. A network drive that was never tried, for example with <code>noauto</code>, is not reported.</p>
+
           <h3 id="timers">Timers that do not start their job</h3>
-          <p>A timer that <i>fails</i> is reported like any other unit. Three more cases are silent in systemd. monaitoring looks every 5 minutes and reports them with severity minor:</p>
+          <p>A timer that fails is reported like any unit. monaitoring also looks every 5 minutes for timers that stay quiet, and reports them as minor:</p>
           <div class="table-wrap"><table>
             <thead><tr><th>The alert says</th><th>Meaning, and when</th><th>What to do</th></tr></thead>
             <tbody>
-              <tr><td>is switched on but stopped, so it does not start backup.service any more</td><td>A target that is active wants the timer, but it is not running, for one hour without a gap. Somebody stopped it, or enabled it without <code>--now</code>.</td><td><code>sudo systemctl start backup.timer</code>, or <code>sudo systemctl disable backup.timer</code> if you no longer want it.</td></tr>
-              <tr><td>its job backup.service has been running for 3 days, and the timer starts no other run until it ends</td><td>A <code>Type=oneshot</code> job has been working for longer than twice the time between two runs (the longest one that monaitoring has seen), and longer than 1 hour. When it has not seen one yet, for example after a restart: longer than 3 days. A run that was made up for after the computer was off (<code>Persistent=true</code>) does not count.</td><td><code>journalctl -u backup.service -b</code> shows what it waits for. <code>sudo systemctl stop backup.service</code> ends this run. <code>TimeoutStartSec=</code> in the service limits later runs.</td></tr>
-              <tr><td>never starts: it counts from the last run of backup.service, and there never was one</td><td>All entries of the timer are <code>OnUnitActiveSec=</code> or <code>OnUnitInactiveSec=</code>, and the job never ran.</td><td>Add <code>OnBootSec=5min</code> to its <code>[Timer]</code> section, then <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart backup.timer</code>.</td></tr>
+              <tr><td>is switched on but stopped, so it does not start backup.service any more</td><td>The timer is enabled, but has been stopped for an hour.</td><td><code>sudo systemctl start backup.timer</code>, or <code>sudo systemctl disable backup.timer</code> if you no longer want it.</td></tr>
+              <tr><td>its job backup.service has been running for 3 days, and the timer starts no other run until it ends</td><td>A one-shot job runs longer than twice the usual time between runs, and over 1 hour. While monaitoring does not know that time yet: over 3 days.</td><td><code>journalctl --unit=backup.service -b</code> shows what it waits for. <code>sudo systemctl stop backup.service</code> ends this run. <code>TimeoutStartSec=</code> limits later runs.</td></tr>
+              <tr><td>never starts: it counts from the last run of backup.service, and there never was one</td><td>The timer only has <code>OnUnitActiveSec=</code> or <code>OnUnitInactiveSec=</code>, and the job never ran.</td><td>Add <code>OnBootSec=5min</code> to <code>[Timer]</code>, then <code>sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart backup.timer</code>.</td></tr>
             </tbody>
           </table></div>
-          <p><b>Not reported:</b></p>
-          <ul>
-            <li>a timer that you disabled or removed. An open incident about it ends without a message.</li>
-            <li>a stopped timer whose condition says no (<code>ConditionResult=no</code>), such as <code>fstrim.timer</code> in a container,</li>
-            <li>temporary timers from <code>systemd-run</code>,</li>
-            <li>a timer that ran once after the start of the computer, whose date is over, or that systemd ends after its last run (<code>RemainAfterElapse=no</code>),</li>
-            <li>a timer whose service stays running, such as one that starts a program in the background,</li>
-            <li>timers that match <code>detectors.systemd.ignore_units</code>.</li>
-          </ul>
-          <p>After a restart of monaitoring, the hour for a stopped timer starts again. An open incident stays open and sends nothing new. Time in which the computer sleeps does not count.</p>
+          <p><b>Not reported:</b> timers that you disabled or removed, temporary timers, timers that run once, timers whose service stays running, and timers in <code>detectors.systemd.ignore_units</code>. A stopped timer that a condition excludes, such as <code>fstrim.timer</code> in a container, is not reported either.</p>
         </section>
       </main>
     </div>
