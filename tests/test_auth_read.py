@@ -117,6 +117,21 @@ async def test_every_get_route_with_and_without_a_login(
         assert (await c.get("/api/session", headers=proxy_login())).json()["actor"] == "anna"
 
 
+async def test_head_is_answered_like_get(tmp_path: Path) -> None:
+    async with live_server(make_config(tmp_path)) as live, raw_client(base_url=live.url) as c:
+        admin = bearer(live.token("admin-token"))
+        for path, login in (
+            ("/", {}),
+            ("/api/health", {}),
+            ("/api/drives", {}),
+            ("/api/drives", admin),
+        ):
+            got, asked = await c.get(path, headers=login), await c.head(path, headers=login)
+            assert (asked.status_code, asked.content) == (got.status_code, b""), path
+            assert asked.headers["content-type"] == got.headers["content-type"]
+        assert (await c.head("/api/stream", headers=admin)).status_code == 405  # never ends
+
+
 async def test_the_open_list_is_closed_to_what_is_not_on_it(tmp_path: Path) -> None:
     """A route that is added later is closed, whatever its path and method."""
     async with live_server(make_config(tmp_path)) as live, raw_client(base_url=live.url) as c:
