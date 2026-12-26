@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,10 @@ async def test_the_socket_proxy_passes_the_question_about_events_that_is_really_
     client._http = httpx.AsyncClient(
         transport=httpx.MockTransport(answer), base_url="http://docker.test"
     )
+    with suppress(ValueError):  # an empty answer
+        await client.image_disk_use()
+    [allowed] = re.findall(r"acl reads path (.+)", text)
+    assert asked.pop().path in allowed.split()  # `path` leaves the query out
     await client.events("0123456789abcdef" * 4)
     await client.aclose()
     assert re.search(query, asked[0].query.decode())

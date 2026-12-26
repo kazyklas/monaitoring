@@ -3,11 +3,13 @@
 import json
 import logging
 import re
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -274,6 +276,96 @@ async def test_each_of_the_five_channels_shows_the_links_its_way(tmp_path: Path)
     )
 
 
+TWO = (("Seen", "http://dash.test/a/one"), ("Mute 8 h", "http://dash.test/a/two"))
+LINES = "Seen: http://dash.test/a/one\nMute 8 h: http://dash.test/a/two"
+
+
+class FakeApprise:
+    """Stands in for the package: keeps the body of what was sent."""
+
+    bodies: list[str] = []
+
+    class AppriseAsset:
+        def __init__(self, **options: object) -> None: ...
+
+    class Apprise:
+        def __init__(self, asset: object) -> None: ...
+
+        def add(self, url: str) -> None: ...
+
+        def notify(self, body: str, title: str) -> bool:
+            FakeApprise.bodies.append(body)
+            return True
+
+
+@pytest.mark.parametrize("kind", ["teams", "gotify", "pushover", "matrix", "apprise"])
+async def test_the_links_in_the_form_of_each_other_channel(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "apprise", FakeApprise)
+    FakeApprise.bodies = []
+    sent: list[bytes] = []
+
+    def take(request: httpx.Request) -> httpx.Response:
+        sent.append(request.content)
+        return httpx.Response(200, json={})
+
+    entry = {
+        "teams": ncfg("teams", url="http://teams.test/x"),
+        "gotify": ncfg("gotify", url="http://gotify.test", token="t" * 20),
+        "pushover": ncfg("pushover", token="t" * 20, user_key="u" * 20),
+        "matrix": ncfg("matrix", url="http://matrix.test", token="t" * 20, room_id="!r:test"),
+        "apprise": ncfg("apprise", urls=["json://ntfy.test"], action_links=True),
+    }[kind]
+    message = Message(
+        "opened", "t", "a_*<b " * 400, "default", 1, {}, public_url=PUBLIC, buttons=TWO
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(take)) as client:
+        [notifier] = build_notifiers([entry], client)
+        await notifier.send(message)
+
+    page = f"{PUBLIC}/incidents/1"
+    if kind == "teams":
+        actions = json.loads(sent[0])["attachments"][0]["content"]["actions"]
+        assert [(a["title"], a["url"]) for a in actions] == [("Open in monaitoring", page), *TWO]
+    elif kind == "gotify":
+        body = json.loads(sent[0])
+        assert body["message"] == f"{message.body}\n\n{LINES}"
+        assert "client::display" not in body["extras"]  # the app links plain text
+    elif kind == "pushover":
+        form = parse_qs(sent[0].decode())
+        [text] = form["message"]
+        assert len(text) == 1024 and text.endswith(f"…\n\n{LINES}")
+        assert form["url"] == [page]
+    elif kind == "matrix":
+        body = json.loads(sent[0])
+        assert body["body"].endswith(f"\n{page}\n\n{LINES}")
+        assert (
+            '<br><a href="http://dash.test/a/one">Seen</a> · '
+            '<a href="http://dash.test/a/two">Mute 8 h</a>'
+        ) in body["formatted_body"]
+    else:
+        assert FakeApprise.bodies == [f"{message.body}\n{page}\n\n{LINES}"]
+
+
+async def test_a_reminder_keeps_its_matrix_id_when_the_links_are_new() -> None:
+    paths: list[str] = []
+
+    def take(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json={})
+
+    entry = ncfg("matrix", url="http://matrix.test", token="t" * 20, room_id="!r:test")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(take)) as client:
+        [notifier] = build_notifiers([entry], client)
+        for end in ("first", "second"):
+            link = (("Seen", f"http://dash.test/a/{end}"),)
+            await notifier.send(
+                Message("reminder", "t", "b", "default", 1, {}, 7, PUBLIC, buttons=link)
+            )
+    assert paths[0] == paths[1]
+
+
 @pytest.mark.parametrize(
     ("entry", "rules", "public", "expected"),
     [
@@ -288,8 +380,17 @@ async def test_each_of_the_five_channels_shows_the_links_its_way(tmp_path: Path)
             PUBLIC,
             ["Seen", "Mute 8 h"],
         ),
+        (ncfg("apprise", urls=["ntfys://ntfy.sh/topic"]), NotifyRules(), PUBLIC, []),
     ],
-    ids=["on", "no address", "off", "entry off", "public topic", "public topic, asked for"],
+    ids=[
+        "on",
+        "no address",
+        "off",
+        "entry off",
+        "public topic",
+        "public topic, asked for",
+        "apprise, not asked for",
+    ],
 )
 def test_when_a_channel_gets_no_links(
     entry: NotifierConfig, rules: NotifyRules, public: str | None, expected: list[str]
@@ -396,7 +497,7 @@ async def test_settings_say_who_gets_buttons_and_why_not(
 ) -> None:
     from monaitoring.cli import _report_links
 
-    config = make_config(tmp_path, NTFY, ncfg("teams", url="http://teams.test/x"))
+    config = make_config(tmp_path, NTFY, ncfg("webhook", url="http://hook.test/x"))
     async with running(config, Service()) as (client, monitor):
         token = (tmp_path / "admin-token").read_text().strip()
         auth = {"Authorization": f"Bearer {token}"}
@@ -404,10 +505,10 @@ async def test_settings_say_who_gets_buttons_and_why_not(
         hidden = (await client.get("/api/settings")).json()["notifiers"]
     assert [(c["buttons"], c["no_buttons"]) for c in channels] == [
         (True, None),
-        (False, "this kind of channel has no buttons yet"),
+        (False, "this kind of channel gets no buttons"),
     ]
     assert hidden[1]["no_buttons"] == "log in to see this"
     _report_links(config)
     printed = capsys.readouterr().out
     assert "ntfy: buttons Seen and Mute 8 h" in printed
-    assert "teams: no buttons: this kind of channel" in printed
+    assert "webhook: no buttons: this kind of channel" in printed

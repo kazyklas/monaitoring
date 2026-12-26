@@ -1371,7 +1371,7 @@ links:
               <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
               <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). <code>info</code> also sends the <a href="#log-errors">log errors that are not new</a>. On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
               <tr><td><code>base_url</code></td><td>none</td><td>Only for a channel that needs another address than <a href="#cfg-server"><code>server.public_url</code></a>; it wins over it. Written the same way. An entry that does not fit these rules is used as it is, and you get a warning.</td></tr>
-              <tr><td><code>action_links</code></td><td>see description</td><td>ntfy, telegram, slack, discord and email: <b>Seen</b> and <b>Mute 8 h</b> in the message (<a href="#message-buttons">Answer from the phone</a>). Not set: yes, but no for a topic on <code>ntfy.sh</code> without a token. <code>notify_rules.action_links: false</code> wins.</td></tr>
+              <tr><td><code>action_links</code></td><td>see description</td><td>Every type but webhook and the on-call tools: <b>Seen</b> and <b>Mute 8 h</b> in the message (<a href="#message-buttons">Answer from the phone</a>). Not set: yes, but no for apprise and for a topic on <code>ntfy.sh</code> without a token. <code>notify_rules.action_links: false</code> wins.</td></tr>
               <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
               <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id, as Telegram shows it (<code>-100…</code> for groups and channels; quotes are not needed) or <code>@channelname</code>. Required.</td></tr>
               <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
@@ -2085,6 +2085,11 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li><b>Update available</b>, with <code>images.registry_check</code>: the registry has a different image for the tag. One HEAD request for the tag's manifest (Docker Hub, GHCR, Quay, MCR and other registries with anonymous pull tokens), compared with the image's local repo digests. Nothing is pulled. Each tag is checked at most every 12 h, a failed check is retried after 1 h, at most 20 checks run per pass, 1 s apart, and the results survive a restart. Docker Hub does not count HEAD requests against its pull limit. A newer major also needs a few other requests, <a href="#images-versions">described below</a>.</li>
             <li><b>Newer version</b>, with <code>images.registry_check</code>: a version tag never moves, so <code>postgres:16.4</code> is up to date by digest forever. For a version tag, monaitoring also reads the repository's tag list (once per repository per pass; pages followed on the same host only) and shows the newest version in the same major (<code>16.6</code>) and, separately, in a higher major (<code>17.2</code>, usually a migration; <code>images.majors: false</code> hides it). <a href="#images-versions">Which names are understood</a> is below.</li>
           </ul>
+          <p id="images-disk">
+            The page also says how much disk space belongs to images that no container uses, and the command that frees it.
+            It asks each engine when you open the page, at most once an hour, and shows nothing below 1 GiB.
+            monaitoring deletes nothing.
+          </p>
           <h3 id="images-versions">Which version names are understood</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Name</th><th>Examples</th></tr></thead>
@@ -2136,7 +2141,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             the overview, through <code>GET /api/images</code> (<code>newer</code>, <code>newer_major</code>, <code>versioned</code> and <code>versions_error</code> per image; <code>versioned</code> is <code>null</code> when that was not asked) and as the
             metrics <code>monaitoring_images</code>, <code>monaitoring_images_newer_version</code> and
             <code>monaitoring_containers_recreate_needed</code>. A socket proxy must allow the image list
-            (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>, and <code>EVENTS=1</code>, which is on by default, for <a href="#stopped-containers">stopped containers</a>; the compose file's proxy allows all of it). The disk use of Docker and Podman in <code>disk_usage</code> needs <code>GET /system/df</code> too; a proxy that refuses it only leaves that line out. Private registries show as <code>unknown</code> for now.
+            (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>, and <code>EVENTS=1</code>, which is on by default, for <a href="#stopped-containers">stopped containers</a>; the compose file's proxy allows all of it). <a href="#images-disk">The disk space of unused images</a> and the disk use of Docker and Podman in <code>disk_usage</code> need <code>GET /system/df</code> too (<code>docker-socket-proxy</code>: <code>SYSTEM=1</code>). Private registries show as <code>unknown</code> for now.
           </p>
 
           <h2 id="jobs">Jobs and backups</h2>
@@ -3096,9 +3101,10 @@ function fromMonaitoring(headers, body, keyText) {
             <thead><tr><th>Channel</th><th>What you see</th></tr></thead>
             <tbody>
               <tr><td>ntfy</td><td>Buttons <b>Seen</b>, <b>Mute 8 h</b> and <b>Open</b>. One touch is enough.</td></tr>
-              <tr><td>Telegram</td><td>Two buttons under the message. They open a small page with one more button.</td></tr>
-              <tr><td>Slack, Discord, e-mail</td><td>Two links in the text. They open the same small page.</td></tr>
-              <tr><td>Teams, Gotify, Pushover, Matrix, Apprise, webhook, on-call tools</td><td>Nothing yet.</td></tr>
+              <tr><td>Telegram, Teams</td><td>Two buttons under the message. They open a small page with one more button.</td></tr>
+              <tr><td>Slack, Discord, e-mail, Gotify, Pushover, Matrix</td><td>Two links in the text. They open the same small page.</td></tr>
+              <tr><td>Apprise</td><td>The same two links, only with <code>action_links: true</code> in the entry.</td></tr>
+              <tr><td>webhook, on-call tools</td><td>Nothing.</td></tr>
             </tbody>
           </table></div>
           <p>
@@ -3739,7 +3745,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>POST /api/digest/send</code></td><td>admin</td><td>Send a digest now.</td></tr>
               <tr><td><code>GET /api/stream</code></td><td>read</td><td>Server-Sent Events for live updates.</td></tr>
               <tr><td><code>POST /api/events</code></td><td>app token</td><td>Report an event from your app (below).</td></tr>
-              <tr><td><code>GET /api/images</code></td><td>read</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code>, <code>newer</code>, <code>newer_major</code>, <code>versioned</code>, <code>versions_error</code> and counts per status (<code>enabled: false</code> when <code>images.enabled</code> is off).</td></tr>
+              <tr><td><code>GET /api/images</code></td><td>read</td><td>Container images with <code>status</code>, <code>containers</code>, <code>recreate</code>, <code>newer</code>, <code>newer_major</code>, <code>versioned</code>, <code>versions_error</code>, counts per status, and <code>disk</code>: what can be freed for each engine (<code>enabled: false</code> when <code>images.enabled</code> is off). <code>?disk=true</code> asks the engines when their answer is older than an hour.</td></tr>
               <tr><td><code>GET /metrics</code></td><td>open, or <code>metrics.token_file</code> (not <code>auth.read</code>)</td><td>Prometheus / OpenMetrics exposition, when <code>metrics.enabled</code> (<a href="#metrics">catalogue</a>).</td></tr>
             </tbody>
           </table></div>

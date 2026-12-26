@@ -48,7 +48,7 @@ from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
 from .host import Vitals
-from .images import Images, build_rows, parse_version
+from .images import DiskUse, Images, build_rows, parse_version
 from .jobs import Jobs
 from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
@@ -1438,6 +1438,14 @@ class DemoMonitor(Monitor):
             self.store,
         )
         images.rows = build_rows(raw, containers)
+        images.disk = {
+            "demo": DiskUse(
+                engine="Podman",
+                images_bytes=48 * 1024**3,
+                unused_bytes=31 * 1024**3,
+                prune_images="sudo podman image prune -a",
+            )
+        }
         images.refreshed_at = now
         return images
 

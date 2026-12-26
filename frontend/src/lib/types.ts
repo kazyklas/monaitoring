@@ -715,6 +715,23 @@ export interface ImagesReport {
   newer_major_count: number;
   majors: boolean;
   images: ImageRow[];
+  /** One for each engine that has something to say; asked with `?disk=true`. */
+  disk: DiskUse[];
+}
+
+/** What can be freed on the disk; a number is null when it is unknown or small. */
+export interface DiskUse {
+  engine: string;
+  /** A normal user's engine: its commands are run by that user. */
+  own_user: boolean;
+  counting: boolean;
+  /** A socket proxy does not allow the question. */
+  refused: boolean;
+  images_bytes: number | null;
+  unused_bytes: number | null;
+  build_cache_bytes: number | null;
+  prune_images: string | null;
+  prune_cache: string | null;
 }
 
 /** `GET /api/host/history`; times are seconds since 1970. */

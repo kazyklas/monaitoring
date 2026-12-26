@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -13,13 +15,15 @@ import pytest
 from prometheus_client.parser import text_string_to_metric_families as parse_prometheus
 
 from monaitoring.config import Config, ImagesConfig, MetricsConfig, ServerConfig, parse_config
-from monaitoring.containers import ContainerInfo
+from monaitoring.containers import ContainerClient, ContainerInfo, Engines
 from monaitoring.images import (
     Check,
+    DiskUse,
     Images,
     LocalImage,
     RegistryError,
     build_rows,
+    disk_use,
     image_created,
     list_tags,
     newer_versions,
@@ -1000,3 +1004,126 @@ def test_migration_v22_redoes_the_checks_that_named_a_new_major(tmp_path: Path) 
     assert store.schema_version() == len(MIGRATIONS) >= 22
     assert list(store.image_checks()) == ["b"]
     assert store.image_date("a") is None
+
+
+# -- what can be freed -----------------------------------------------------------------
+
+GIB = 1024**3
+
+
+def used(identity: str, containers: int, size: int, shared: int) -> dict[str, Any]:
+    return {
+        "Id": identity,
+        "Containers": containers,
+        "Size": size * GIB,
+        "SharedSize": shared * GIB,
+    }
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Docker since API 1.52
+        {
+            "ImageUsage": {"TotalSize": 56 * GIB, "Reclaimable": 16 * GIB},
+            "BuildCacheUsage": {"Reclaimable": 12 * GIB},
+        },
+        # Docker before, and Podman, which has a row for every tag. Two images share 30 GiB
+        # with the one that a container uses: that part stays.
+        {
+            "LayersSize": 56 * GIB,
+            "Images": [
+                used("base", 0, 30, 30),
+                used("one", 1, 40, 30),
+                used("two", 0, 45, 30),
+                used("two", 0, 45, 30),
+                used("three", 0, 1, 0),
+            ],
+            "BuildCache": [
+                {"Size": 12 * GIB},
+                {"Size": 5 * GIB, "InUse": True},
+                {"Size": 5 * GIB, "Shared": True},
+            ],
+        },
+        # Podman, asked without a version as we ask: sums without `Reclaimable`.
+        {
+            "ImageUsage": {
+                "TotalSize": 56 * GIB,
+                "Items": [used("one", 1, 40, 30), used("two", 0, 46, 30), used("two", 0, 46, 30)],
+            },
+            "BuildCache": [{"Size": 12 * GIB}],
+            "BuildCacheUsage": {},
+        },
+    ],
+    ids=["sums", "lists", "sums of Podman"],
+)
+def test_what_can_be_freed(answer: dict[str, Any]) -> None:
+    got = disk_use("Docker", False, answer)
+    assert (got.images_bytes, got.unused_bytes) == (56 * GIB, 16 * GIB)
+    assert got.build_cache_bytes == 12 * GIB
+    assert got.prune_images == "sudo docker image prune -a"
+    assert got.prune_cache == "sudo docker builder prune -a"
+
+
+def test_no_number_instead_of_a_wrong_or_a_small_one() -> None:
+    for row in (used("a", -1, 9, 0), used("a", 0, 9, -1), {"Id": "a", "Size": 9 * GIB}):
+        got = disk_use("Podman", True, {"LayersSize": 9 * GIB, "Images": [row]})
+        assert got.unused_bytes is None and got.prune_images is None
+    small = {"LayersSize": GIB, "Images": [used("a", 0, 1, 1)], "BuildCache": [{"Size": 5}]}
+    assert disk_use("Podman", True, small) == DiskUse(engine="Podman", own_user=True)
+    own = disk_use("Podman", True, {"LayersSize": 9 * GIB, "Images": [used("a", 0, 9, 0)]})
+    assert own.prune_images == "podman image prune -a"
+
+
+async def no_listings(**_: object) -> list[Any]:
+    return []
+
+
+async def test_the_page_does_not_wait_for_the_disk_use() -> None:
+    hangs = asyncio.Event()  # never set
+    asked: list[str] = []
+
+    async def engine(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.url.host} {request.url.query.decode()}")
+        if request.url.host == "slow.test":
+            await hangs.wait()
+        if request.url.host == "proxy.test":
+            return httpx.Response(403)
+        return httpx.Response(
+            200, json={"ImageUsage": {"TotalSize": 9 * GIB, "Reclaimable": 2 * GIB}}
+        )
+
+    store = Store(":memory:")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(engine)) as web:
+        images = Images(ImagesConfig(enabled=True), Engines([]), web, store)
+        for name in ("fine", "slow", "proxy"):
+            client = ContainerClient(f"http://{name}.test")
+            client._http = httpx.AsyncClient(
+                transport=httpx.MockTransport(engine), base_url=f"http://{name}.test"
+            )
+            client.engine = "Docker"
+            images.engines[name] = client
+        others = dict(images.engines)
+        images.count_disk_use()
+        assert [d.counting for d in images.report().disk] == [True, True, True]
+        done = [t for k, t in images._counting.items() if k != "slow"]
+        await asyncio.wait_for(asyncio.gather(*done), 10)
+        await asyncio.sleep(0)  # the callbacks
+        images.count_disk_use()  # the slow one is still asked, the others are new enough
+        got = {d.counting: d for d in images.report().disk if not d.refused}
+        assert got[False].unused_bytes == 2 * GIB and True in got
+        assert [d.refused for d in images.report().disk].count(True) == 1
+        assert sorted(asked) == [
+            f"{name}.test type=image&type=build-cache" for name in ("fine", "proxy", "slow")
+        ]
+        # An engine that was away for one list is asked again, not only after an hour.
+        fine = images.engines["fine"]
+        images.client = SimpleNamespace(available=True, listings=no_listings)  # type: ignore[assignment]
+        await images.refresh()
+        images.engines["fine"] = fine
+        images.count_disk_use()
+        assert "fine" in images._counting
+        images.engines.update(others)
+        await asyncio.wait_for(images.aclose(), 10)
+        for client in images.engines.values():
+            await client.aclose()

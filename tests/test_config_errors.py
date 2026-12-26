@@ -359,6 +359,11 @@ NTFY = "notify:\n  - type: ntfy\n"
         (NTFY + "    url: ntfy.sh/abc\n", "line 3, notify[0].url", "https://ntfy.sh/your-topic"),
         (NTFY + "    url: https://ntfy.test:99999/t\n", "line 3, notify[0].url", "the port"),
         (NTFY + "    url: ftp://ntfy.test/t\n", "line 3, notify[0].url", "Change its beginning"),
+        (
+            "notify:\n  - type: apprise\n    url: tgram://SECRET/1\n",
+            "line 3, notify[0].url",
+            "Write `urls: [ ... ]`, not `url`",
+        ),
         ("site_notes: a\nnixos:\n  branch: [a]\n", "line 3, nixos.branch", "not a list"),
         ("detectors:\n  dns:\n    names: yes\n", "line 3, detectors.dns.names", "a list"),
         (

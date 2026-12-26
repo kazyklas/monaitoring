@@ -44,6 +44,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _EXIT_RE = re.compile(r"Exited \((-?\d+)\)")
 # While there is no engine socket, look for one at most this often.
 LOOK_AGAIN_S = 30.0
+DF_TIMEOUT_S = 60  # an engine adds up its disk use slowly
 # The details of stopped containers, for their ports (Docker): at most this many calls at
 # once and in one round, none started after LOOKUP_ROUND_S, and a failed one is asked again
 # only after ASK_AGAIN_S. A round is so never held up for more than the two times together.
@@ -428,12 +429,17 @@ class ContainerClient:
             await self._http.aclose()
 
     async def _get(self, path: str, **params: Any) -> httpx.Response:
+        return await self._get_within(self.timeout_s, path, params)
+
+    async def _get_within(
+        self, limit_s: float, path: str, params: dict[str, Any]
+    ) -> httpx.Response:
         try:
             # For the whole answer: the client's timeout restarts with every byte.
-            async with asyncio.timeout(self.timeout_s):
-                resp = await self._client.get(path, params=params)
+            async with asyncio.timeout(limit_s):
+                resp = await self._client.get(path, params=params, timeout=limit_s)
         except TimeoutError:
-            raise httpx.ReadTimeout(f"no complete answer in {self.timeout_s:g} s") from None
+            raise httpx.ReadTimeout(f"no complete answer in {limit_s:g} s") from None
         resp.raise_for_status()
         return resp
 
@@ -555,6 +561,16 @@ class ContainerClient:
     async def system_df(self) -> dict[str, Any]:
         """What images, containers and volumes take on the disk."""
         data = (await self._get("/system/df")).json()
+        if not isinstance(data, dict):
+            raise ValueError("unexpected answer to /system/df")
+        return data
+
+    async def image_disk_use(self) -> dict[str, Any]:
+        """`/system/df` for images and the build cache only: without `type` Docker also walks
+        through every volume, which can take minutes. Podman ignores it."""
+        only = {"type": ["image", "build-cache"]}
+        resp = await self._get_within(DF_TIMEOUT_S, "/system/df", only)
+        data = resp.json()
         if not isinstance(data, dict):
             raise ValueError("unexpected answer to /system/df")
         return data

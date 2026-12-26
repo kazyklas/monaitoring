@@ -16,7 +16,7 @@ from email.utils import formatdate, make_msgid
 
 from ..config import NotifierConfig
 from ..trust import refusal, trust_context
-from .base import Message, NotifierError, click_url, host_name, incident_key
+from .base import Message, NotifierError, button_lines, click_url, host_name, incident_key
 from .thread import OneThread
 
 DEFAULT_PORTS = {"starttls": 587, "tls": 465, "none": 25}
@@ -52,9 +52,7 @@ class EmailNotifier:
         else:
             mail["Message-ID"] = make_msgid("monaitoring", domain)
         mail["X-Monaitoring-Event"] = message.kind
-        text = message.body
-        if message.buttons:
-            text += "\n\n" + "\n".join(f"{label}: {url}" for label, url in message.buttons)
+        text = message.body + button_lines(message)
         click = click_url(self.cfg.base_url, message)
         if click:
             text += f"\n\n{click}"

@@ -47,6 +47,12 @@ class Message:
     buttons: tuple[tuple[str, str], ...] = ()
 
 
+def button_lines(message: Message) -> str:
+    """The buttons as plain lines for the end of a text, or "" when there are none."""
+    lines = "\n".join(f"{label}: {url}" for label, url in message.buttons)
+    return f"\n\n{lines}" if lines else ""
+
+
 class Notifier(Protocol):
     name: str
     min_severity: Severity

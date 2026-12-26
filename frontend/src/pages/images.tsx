@@ -13,11 +13,12 @@ import {
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { CopyLine } from "@/components/copy";
 import { Table } from "@/components/ui/table";
 import { Tabs } from "@/components/ui/tabs";
 import { ago, bytes, full } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
-import type { ImageRow, ImageStatus, ImagesReport } from "@/lib/types";
+import type { DiskUse, ImageRow, ImageStatus, ImagesReport } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // Never colour alone: every status has an icon and a word.
@@ -107,8 +108,48 @@ function StatusBadge({ row }: { row: ImageRow }) {
   );
 }
 
+// What can be freed. monaitoring deletes nothing: it says the command.
+function DiskCard({ disk }: { disk: DiskUse[] }) {
+  if (disk.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Disk space</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3 text-sm">
+        {disk.map((d, i) => (
+          <div key={i} className="flex min-w-0 flex-col gap-2">
+            <p className="break-words">
+              <span className="font-medium">
+                {d.engine}
+                {d.own_user && " of a normal user"}:
+              </span>{" "}
+              {d.counting && "counting..."}
+              {d.refused &&
+                "the socket proxy does not allow counting. With docker-socket-proxy, set SYSTEM=1."}
+              {d.unused_bytes != null &&
+                `${bytes(d.images_bytes)} of images, ${bytes(d.unused_bytes)} of them are used by no container. `}
+              {d.build_cache_bytes != null && `Build cache: ${bytes(d.build_cache_bytes)}.`}
+            </p>
+            {d.prune_images && (
+              <>
+                <CopyLine text={d.prune_images} />
+                <p className="text-xs text-fg-2">
+                  It removes every image that no container uses. They are downloaded again when you
+                  need them, but one that you built yourself has to be built again.
+                </p>
+              </>
+            )}
+            {d.prune_cache && <CopyLine text={d.prune_cache} />}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ImagesPage() {
-  const { data, error } = useLiveQuery<ImagesReport>("/api/images", ["images"]);
+  const { data, error } = useLiveQuery<ImagesReport>("/api/images?disk=true", ["images"]);
   const [filter, setFilter] = useState<Filter>("all");
   if (error && !data) return <p className="text-bad">{error}</p>;
   if (!data) return <p className="text-fg-2">Loading...</p>;
@@ -177,6 +218,8 @@ export function ImagesPage() {
           </span>
         </p>
       )}
+
+      <DiskCard disk={data.disk ?? []} />
 
       <Card>
         <CardHeader>

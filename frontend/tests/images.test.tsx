@@ -40,7 +40,7 @@ test("the version column never leaves an unknown looking up to date", async () =
       image("e:1", {}),
     ],
   };
-  fakeApi((path) => (path === "/api/images" ? { body: report } : undefined));
+  fakeApi((path) => (path.startsWith("/api/images") ? { body: report } : undefined));
   open("/images");
   await screen.findByText("a:1");
   const column = screen.getAllByRole("row").slice(1).map((r) => r.querySelectorAll("td")[4]!.textContent);
@@ -49,4 +49,34 @@ test("the version column never leaves an unknown looking up to date", async () =
   expect(column[2]).toMatch(/^cannot tell\. monaitoring finds no version in this tag\./);
   expect(column[3]).toBe("Version list: rate-limited by the registry");
   expect(column[4]).toBe("-");
+});
+
+test("the card says what can be freed, and nothing is shown without a number", async () => {
+  const report: Partial<ImagesReport> = {
+    enabled: true,
+    counts: { up_to_date: 0, update_available: 0, pinned: 0, local: 0, unchecked: 0, unknown: 0 },
+    recreate_count: 0,
+    images: [],
+    disk: [
+      {
+        engine: "Docker",
+        own_user: false,
+        counting: false,
+        refused: false,
+        images_bytes: 48 * 1024 ** 3,
+        unused_bytes: 31 * 1024 ** 3,
+        build_cache_bytes: null,
+        prune_images: "sudo docker image prune -a",
+        prune_cache: null,
+      },
+    ],
+  };
+  const asked = fakeApi((path) => (path.startsWith("/api/images") ? { body: report } : undefined));
+  open("/images");
+  expect((await screen.findByText(/used by no container/)).textContent).toBe(
+    "Docker: 48.0 GiB of images, 31.0 GiB of them are used by no container. ",
+  );
+  expect(screen.getByText("sudo docker image prune -a")).toBeTruthy();
+  expect(screen.queryByText(/builder prune/)).toBeNull();
+  expect(asked).toContain("/api/images?disk=true");
 });
