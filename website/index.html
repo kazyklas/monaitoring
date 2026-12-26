@@ -107,7 +107,7 @@
         <div class="wrap">
           <p>Watches what your host already runs</p>
           <div class="strip-items">
-            <span class="pill">systemd units</span><span class="pill">journald</span><span class="pill">HTTP probes</span>
+            <span class="pill">systemd units</span><span class="pill">journald</span><span class="pill">HTTP, TCP and ping probes</span>
             <span class="pill">DNS</span><span class="pill">Podman &amp; Docker</span><span class="pill">Disks &amp; memory</span><span class="pill">Drive health</span><span class="pill">Temperatures &amp; fans</span><span class="pill">Swap &amp; pressure</span>
             <span class="pill">Graphics cards</span><span class="pill">OOM kills</span><span class="pill">TLS certificates</span>
             <span class="pill">VPN interfaces</span><span class="pill">Caddy &amp; Traefik routes</span><span class="pill">Your own apps</span>
@@ -131,7 +131,7 @@
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#search" /></svg></span>
               <h3>Detects failures out of the box</h3>
               <p>
-                Fourteen detectors switch on by themselves: failed and crash-looping services, failed mounts, sockets and timers, timers that no longer start their job, journal error bursts (only new errors send a message; container logs are judged by their own level, so health checks stay quiet), probes,
+                Fourteen detectors switch on by themselves: failed and crash-looping services, failed mounts, sockets and timers, timers that no longer start their job, journal error bursts (only new errors send a message; container logs are judged by their own level, so health checks stay quiet), probes (websites, ports and pings),
                 the internet connection (one message that says whether it is the cable, the router or the provider), DNS, containers of Docker and Podman (also one that did not come back after a reboot) and the engines themselves, every disk (full, out of file entries, switched to read-only, not answering, or not mounted any more), RAID, ZFS and Btrfs that lost a drive, errors of file systems, drives that are about to die, a computer whose cooling fails, memory, swap and system pressure, graphics cards (NVIDIA, AMD and Intel Arc: heat, slowing down, a stuck fan, or an NVIDIA card that stops working), OOM kills, restarts without a shutdown, crashed programs and errors of the kernel and hardware, certificates, the network, and a clock that is wrong, a restart that is needed and the end of security updates.
               </p>
             </article>

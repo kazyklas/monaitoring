@@ -791,7 +791,10 @@ def _reason(
         return "nothing is written here. Add the value, or remove the line."
     if kind in ("url_parsing", "url_scheme") and isinstance(value, str) and "://" in value:
         if kind == "url_scheme":
-            return "an address here starts with https:// or http://. Change its beginning."
+            these = "https:// or http://"
+            if "ping" in limits.get("expected_schemes", ""):
+                these = "https://, http://, tcp:// or ping://"
+            return f"an address here starts with {these}. Change its beginning."
         return "this address cannot be read. Check the host name and the port in it."
     if kind in ("url_parsing", "url_scheme", "url_type"):
         example = "https://nas.lan"

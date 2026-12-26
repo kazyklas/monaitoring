@@ -535,7 +535,8 @@ class Discovery:
         """Re-read the proxies. On failure the previous result is kept, not dropped."""
         taken = {p.name for p in configured}
         # An upstream that a configured probe already checks (any path) is not added again.
-        netlocs = {_netloc(str(p.url)) for p in configured}
+        # A tcp:// or ping:// check says less than the check of the page, which is still added.
+        netlocs = {_netloc(str(p.url)) for p in configured if p.url.scheme in ("http", "https")}
         found: list[ProbeConfig] = []
         hosts: list[str] = []
         severities: dict[str, Severity] = {}

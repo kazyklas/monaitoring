@@ -77,7 +77,7 @@ from .detectors.crashes import CrashesDetector
 from .detectors.dns import DnsDetector
 from .detectors.drives import DrivesDetector, DriveView
 from .detectors.gpu import GpuDetector
-from .detectors.http_probe import HttpProbeDetector
+from .detectors.http_probe import HttpProbeDetector, is_web
 from .detectors.jobs import JobsDetector
 from .detectors.journal import JournalDetector
 from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
@@ -631,7 +631,7 @@ class Monitor:
             for p in self.all_probes()
             if p.name in named or self.topology.service_of("probe", p.name) in services
         ]
-        sites = {_site(str(p.url)) for p in probes}
+        sites = {_site(str(p.url)) for p in probes if is_web(p)}
         upstreams = [
             upstream
             for upstream, links in self.discovery.links.items()
@@ -3613,7 +3613,12 @@ def _links(monitor: Monitor) -> dashboard.LinkTable:
     """Discovered links per probe (by upstream), then the config's `link:` and `links:`."""
     probes = monitor.all_probes()
     return dashboard.LinkTable.build(
-        ((p.name, monitor.discovery.links_for(str(p.url))) for p in probes),
+        # Not for a ping: it has no port, so it is no upstream of a route.
+        (
+            (p.name, monitor.discovery.links_for(str(p.url)))
+            for p in probes
+            if p.url.scheme != "ping"
+        ),
         [
             *((p.name, [str(p.link)]) for p in probes if p.link is not None),
             *((name, [str(u) for u in urls]) for name, urls in monitor.config.links.items()),

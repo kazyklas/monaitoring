@@ -345,7 +345,8 @@ def _websites(m: Monitor) -> dict[str, Any]:
         return _off("detectors.probes.enabled")
     probes = m.all_probes()
     found = len(probes) - len(m.config.probes)
-    detail = _count(len(probes), "website") if probes else ""
+    noun = "website" if all(p.url.scheme in ("http", "https") for p in probes) else "check"
+    detail = _count(len(probes), noun) if probes else ""
     if found > 0:
         detail += f", {found} of them found by discovery"
     if m.discovery.enabled and m.discovery.errors:
@@ -364,6 +365,13 @@ def _websites(m: Monitor) -> dict[str, Any]:
     if _failed(m, "http-probe"):
         return _broken()
     detector = m.probe_detector
+    if detector is not None and detector.pings_refused and not detector.last_ok:
+        return _is(
+            "failing",
+            detail,
+            reason="Pings are not allowed on this computer.",
+            fix="Set net.ipv4.ping_group_range, or use tcp:// checks.",
+        )
     if detector is None or not detector.last_ok:
         return _is("starting", detail)
     return _is("watching", detail)

@@ -169,13 +169,13 @@ class Metrics:
 
         self.probe_checks = Counter(
             "monaitoring_probe_checks_total",
-            "HTTP probe requests, by result.",
+            "Checks of `probes` (web, TCP and ping), by result.",
             ["probe", "result"],
             registry=r,
         )
         self.probe_duration = Histogram(
             "monaitoring_probe_duration_seconds",
-            "HTTP probe request duration, failures included.",
+            "Duration of a check of `probes`, failures included.",
             ["probe"],
             buckets=PROBE_BUCKETS,
             registry=r,

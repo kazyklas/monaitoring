@@ -276,6 +276,8 @@ class Topology:
         if probe.unit:
             return self._unit(probe.unit)
         url = str(probe.url)
+        if probe.url.scheme == "ping":  # it asks no port: no service is behind it
+            return None
         # Behind port 80 or 443 is the proxy. When the route is known, the service is
         # another one, and the incident of a website does not join the proxy's.
         proxied = self.is_proxy_port(url) and bool(self.behind(url))
@@ -308,6 +310,8 @@ class Topology:
         if container or unit:
             service = self._container(container) if container else self._unit(unit)
             return Served(service, "named in the config", url=url)
+        if url.startswith("ping://"):  # it asks no port: no service is behind it
+            return Served(None, url=url)
         routes = self.behind(url)
         # A public address with a route, or port 80/443 here, leads to the proxy.
         if routes and (not self.is_local(url) or self.is_proxy_port(url)):

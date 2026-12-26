@@ -20,13 +20,14 @@ import ipaddress
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import Config
+from .config import Config, ProbeConfig, headers_text
 from .files import FileTooLarge, NotRegularFile, read_limited
+from .webhook_auth import parse_headers
 
 log = logging.getLogger(__name__)
 
@@ -395,6 +396,33 @@ def read_redact_file(path: Path, all_keys: bool = False) -> FileValues:
     return out
 
 
+# Header names whose values are no secrets: removing "application/json", the own address or the
+# name of the website from every text would only spoil what the AI reads.
+_PLAIN_HEADERS = frozenset(
+    "accept accept-language cache-control content-type forwarded origin referer user-agent "
+    "x-forwarded-for x-forwarded-host x-forwarded-port x-forwarded-proto x-real-ip "
+    "x-requested-with".split()
+)
+
+
+def header_values(probes: Iterable[ProbeConfig]) -> list[tuple[str, str]]:
+    """(name, value) of the headers of the website checks, the files read now: an app may
+    write the token that it got into its log."""
+    out: list[tuple[str, str]] = []
+    for probe in probes:
+        headers = list(probe.headers.items())
+        if probe.headers_file is not None:
+            text = headers_text(probe.headers_file) or ""
+            headers += parse_headers(text, probe=True)[0]
+        for name, value in headers:
+            if name.lower() in _PLAIN_HEADERS:
+                continue
+            out.append((name, value))
+            # The token of `Bearer <token>` or of a cookie, when it stands alone.
+            out += [(name, part) for part in re.split(r"[\s;,=]+", value) if len(part) >= 12]
+    return out
+
+
 def read_secret_values(path: Path, all_keys: bool = False) -> list[tuple[str, str]]:
     """(name, value) pairs to remove, with a warning when the file cannot be read."""
     found = read_redact_file(path, all_keys)
@@ -415,9 +443,14 @@ class Redactor:
 
     @classmethod
     def from_files(
-        cls, files: Iterable[Path], *, all_keys: bool = False, emails: bool = False
+        cls,
+        files: Iterable[Path],
+        *,
+        all_keys: bool = False,
+        emails: bool = False,
+        more: Iterable[tuple[str, str]] = (),
     ) -> Redactor:
-        values: list[tuple[str, str]] = []
+        values = list(more)
         for path in files:
             values += read_secret_values(path, all_keys)
         return cls(values, emails=emails)
@@ -428,6 +461,7 @@ class Redactor:
             config.redact.files,
             all_keys=config.redact.values_from_all_keys,
             emails=config.redacts_emails(),
+            more=header_values(config.probes),
         )
 
     def __call__(self, text: str) -> str:
@@ -531,7 +565,10 @@ class RedactorCache:
         all_keys: bool = False,
         emails: bool = False,
         told_at_start: bool = False,
+        probes: Sequence[ProbeConfig] = (),
     ) -> None:
+        # The checks with headers of their own: their values are removed too.
+        self.probes = [p for p in probes if p.headers or p.headers_file]
         self.files = files
         self.clock = clock
         self.all_keys = all_keys
@@ -549,6 +586,7 @@ class RedactorCache:
             all_keys=config.redact.values_from_all_keys,
             emails=config.redacts_emails(),
             told_at_start=told_at_start,
+            probes=config.probes,
         )
 
     def __call__(self) -> Redactor:
@@ -575,11 +613,11 @@ class RedactorCache:
                     log.warning("redact: %s %s", path, summary)
                 elif not found.problem:
                     log.info("redact: %s: %s", path.name, summary)
-        return Redactor(values, emails=self.emails)
+        return Redactor([*values, *header_values(self.probes)], emails=self.emails)
 
     def _stat(self) -> list[tuple[int, int, int, int] | None]:
         out: list[tuple[int, int, int, int] | None] = []
-        for path in self.files:
+        for path in [*self.files, *(p.headers_file for p in self.probes if p.headers_file)]:
             try:
                 st = path.stat()
             except OSError:

@@ -40,9 +40,11 @@ from .config import (
     Config,
     ConfigError,
     NotifierConfig,
+    ProbeConfig,
     ProviderConfig,
     chosen_by_environment,
     dashboard_url,
+    headers_text,
     is_loopback,
     is_placeholder,
     short_topic,
@@ -50,6 +52,7 @@ from .config import (
 from .config_errors import Document, _user, read_text
 from .config_errors import checksum as checksum_of
 from .crashrules import RULE_NAMES
+from .detectors import netcheck
 from .files import MAX_SECRET_BYTES, MAX_SITE_NOTES_BYTES
 from .models import Severity
 from .mounts import AUTO
@@ -469,10 +472,17 @@ class _Check:
         if entry.type == "webhook" and inline is not None and not usable_value(inline):
             self.add("error", ("notify", i, "token"), BAD_TOKEN)
 
-    def headers_file(self, loc: tuple[str | int, ...], path: Path, entry: NotifierConfig) -> None:
+    def headers_file(
+        self,
+        loc: tuple[str | int, ...],
+        path: Path,
+        entry: NotifierConfig | ProbeConfig,
+    ) -> None:
         if self.file(loc, path) is None:
             return
-        text = entry.headers_text()
+        probe = isinstance(entry, ProbeConfig)
+        then = "The page is not asked" if probe else "Nothing is sent"
+        text = headers_text(path)
         if text is None:
             self.add(
                 "error",
@@ -485,14 +495,17 @@ class _Check:
         if not text.strip():  # the channel takes this for a file that is being written
             self.add("error", loc, "this file is empty; write its content into it.", path)
             return
-        with_token = entry.token is not None or entry.token_file is not None
-        _, bad = parse_headers(text, with_token=with_token)
+        with_token = isinstance(entry, NotifierConfig) and (
+            entry.token is not None or entry.token_file is not None
+        )
+        found, bad = parse_headers(text, with_token=with_token, probe=probe)
+        if probe and not found and not bad:
+            self.add("error", loc, "this file has no `Name: value` line; write one into it.", path)
         for number, why in bad[:BAD_LINES_SHOWN]:
             self.add(
                 "error",
                 loc,
-                f"line {number} of this file cannot be used: {why}. Nothing is sent until it "
-                "is corrected.",
+                f"line {number} of this file cannot be used: {why}. {then} until it is corrected.",
                 path,
             )
 
@@ -810,6 +823,32 @@ class _Check:
                     "to https.",
                 )
 
+    def checks(self) -> None:
+        """What a check needs from this computer."""
+        for i, probe in enumerate(self.config.probes):
+            if probe.headers_file is not None:
+                self.headers_file(("probes", i, "headers_file"), probe.headers_file, probe)
+            at = urlsplit(str(probe.url))
+            if at.scheme == "tcp" and at.port == 3306 and not is_loopback(at.hostname or ""):
+                self.add(
+                    "warning",
+                    ("probes", i, "url"),
+                    "MySQL and MariaDB block a computer after 100 connections without a login, "
+                    "and every check is one: then no program on this computer can reach the "
+                    "database. Check that computer with ping://, or set `max_connect_errors` "
+                    "on it to a very high number.",
+                )
+        pings = (i for i, p in enumerate(self.config.probes) if p.url.scheme == "ping")
+        if (first := next(pings, None)) is not None and not netcheck.ping_allowed():
+            self.add(
+                "warning",
+                ("probes", first, "url"),
+                "pings are not allowed for monaitoring on this computer, so `ping://` checks "
+                "do nothing and raise no alarm. Set the kernel setting "
+                "net.ipv4.ping_group_range to `0 2147483647`, or use tcp://host:port with a "
+                "port that the device has.",
+            )
+
     def links(self) -> None:
         """The addresses of the dashboard for the links in messages."""
         server = self.config.server
@@ -962,6 +1001,7 @@ def check_references(
             check.models,
             check.redact,
             check.other,
+            check.checks,
         ]
     for part in parts:
         try:

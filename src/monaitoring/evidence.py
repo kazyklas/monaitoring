@@ -33,7 +33,13 @@ import httpx
 from . import websites
 from .config import Config, ProbeConfig
 from .containers import Engines, describe_container
-from .detectors.http_probe import TEXT_BYTES, page_codec, page_text_of, status_ok
+from .detectors.http_probe import (
+    NO_HEADERS,
+    TEXT_BYTES,
+    page_codec,
+    page_text_of,
+    status_ok,
+)
 from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
@@ -382,6 +388,33 @@ class _Web:
     certificates: list[str] = field(default_factory=list)  # the names they are for
 
 
+def _tried(name: str, url: str) -> str:
+    """What a check that is no web page does: there is no status and no page to show."""
+    parts = urlsplit(url)
+    if parts.scheme == "ping":
+        return f"{name}: the check sends a ping (ICMP echo) to {parts.hostname}; no web page"
+    return (
+        f"{name}: the check only opens a TCP connection to {parts.hostname} port "
+        f"{parts.port} and sends nothing; no web page"
+    )
+
+
+def _asked(probe: ProbeConfig) -> list[str]:
+    """What the request of a web check has that nobody sees in its result."""
+    out = []
+    if probe.method == "HEAD":
+        out.append(
+            f"{probe.name}: the check asks with HEAD, not GET; a program that does not know "
+            "HEAD may answer 404, 405 or 501"
+        )
+    if probe.headers or probe.headers_file:
+        out.append(
+            f"{probe.name}: the check sends headers of its own (from the config); http_check "
+            "does not send them, so another answer there, such as 401 or 403, says nothing"
+        )
+    return out
+
+
 class Collector:
     def __init__(
         self,
@@ -593,7 +626,13 @@ class Collector:
                 (probe.container or "") if probe else "",
                 (probe.unit or "") if probe else "",
             )
-            web.lines += self._served_lines(site, served)
+            scheme = urlsplit(site.url).scheme
+            if scheme in ("tcp", "ping"):
+                web.lines.append(_tried(site.name, site.url))
+            elif probe is not None:
+                web.lines += _asked(probe)
+            if scheme != "ping":  # a ping asks no port, so no service is behind it
+                web.lines += self._served_lines(site, served)
             if served.service is not None:
                 found_units, found_containers = topology.parts_of(served.service)
                 web.units += [u for u in found_units if u not in units + web.units]
@@ -606,7 +645,7 @@ class Collector:
             if row is None or row.ok:
                 continue
             status = row.status_code
-            if status is not None:
+            if status is not None and probe is not None and probe.method == "GET":
                 pages.append(site)
             # A gateway error or no answer at all, and a proxy on the way.
             proxied = served.via is not None or topology.is_proxy_port(site.url)
@@ -699,6 +738,8 @@ class Collector:
         client = self.unverified if site.probe.tls == "ignore" else self.http
         assert client is not None
         page = page_text_of(site.probe)  # its text is looked for after the reading
+        if (headers := site.probe.request_headers()) is None:
+            return [f"{site.name}: the page was not asked: {NO_HEADERS}"]
         try:
             resp = await fetch(
                 client,
@@ -708,6 +749,7 @@ class Collector:
                 max_bytes=websites.PAGE_BYTES if page is None else TEXT_BYTES + 1,
                 truncate=True,
                 follow_redirects=True,
+                private=headers,
             )
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             return [f"{site.name}: the page could not be read now ({type(exc).__name__})"]
