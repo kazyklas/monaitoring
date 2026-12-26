@@ -1002,7 +1002,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "certificates": ("Certificates", "#cfg-detectors", False, _certificates),
     "dns": ("DNS", "#cfg-detectors", False, _dns),
     "network": ("Network", "#cfg-detectors", False, _network),
-    "vpn": ("VPN", "#cfg-detectors", False, _vpn),
+    "vpn": ("VPN", "#vpn", False, _vpn),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
     "drives": ("Drive health", "#drives", False, _drives),

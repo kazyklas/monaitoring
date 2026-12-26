@@ -100,6 +100,7 @@
               <tr><td><code>network</code>: internet</td><td>nothing outside answers 3 times in a row, for 45 s or more (critical). See <a href="#internet">below</a>.</td><td>2 good looks in a row</td></tr>
               <tr><td><code>network</code>: cable</td><td>the cable is slower than before, or its link is lost 3 times in an hour. Or at least 100 packets in an hour are damaged, and more than 1 in 10,000 (minor).</td><td>the speed is back, or an hour without a new one. <b>Resolve</b> accepts the new speed.</td></tr>
               <tr><td><code>network</code></td><td>an interface in <code>vpn_interfaces</code> is down (major). Or there is no default route and the internet is not watched (critical).</td><td>it is back</td></tr>
+              <tr><td><code>vpn</code></td><td><a href="#vpn">Tailscale</a> or a <a href="/docs/words/#word-tunnel">tunnel</a> is down, or the login of Tailscale ends.</td><td>it works again</td></tr>
             </tbody>
           </table></div>
 
@@ -172,6 +173,28 @@
             <li><b>Stays quiet</b> until the internet has worked once. A second working connection, such as Wi-Fi next to a cable, also keeps it quiet.</li>
             <li><b>AI.</b> No AI is asked by itself. You can still ask on the problem's page.</li>
           </ul>
+
+          <h3 id="vpn">VPN: Tailscale and tunnels</h3>
+          <p>So you hear about it before you are away and cannot reach home.</p>
+          <p>Tailscale needs no setting: it is watched once it has run on this computer. For a tunnel such as WireGuard, write an address on the other side that always answers:</p>
+<div class="code"><pre data-lang="yaml">detectors:
+  vpn:
+    tunnels:
+      wg0: 10.0.0.1                       # asked by ping
+      wg1: [192.0.2.1, "192.0.2.2:22"]    # with a port: asked by TCP</pre></div>
+          <p>Without an address only the interface is checked (<code>vpn_interfaces</code>). Traffic alone says nothing: a tunnel to phones is often silent.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Message</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td><b>Tailscale: this computer is logged out</b>, after 5 minutes (major)</td><td>Run <code>sudo tailscale up</code> and open the address it prints. Press <b>Resolve</b> if it was wanted.</td></tr>
+              <tr><td><b>Tailscale: an admin must approve this computer</b>, after 5 minutes (major)</td><td>Approve it in the admin console, under Machines.</td></tr>
+              <tr><td><b>Tailscale: no connection to its servers</b>, after 10 minutes with working internet (minor). Needs the <a href="#internet">internet check</a>.</td><td>Look at <code>tailscale status</code>, or restart <code>tailscaled</code>.</td></tr>
+              <tr><td><b>Tailscale login: ends in 13 days</b>: from 14 days (minor), from 3 days (major). Then <b>has ended</b>.</td><td>Run <code>sudo tailscale up --force-reauth</code> at the computer or over your home network: a connection over Tailscale breaks. Or choose <b>Disable key expiry</b> under Machines.</td></tr>
+              <tr><td><b>wg0: the tunnel interface is down or missing</b>, after 3 checks (major)</td><td>Start the tunnel again.</td></tr>
+              <tr><td><b>wg0 to 10.0.0.1: the other side does not answer</b>, after 3 checks (major)</td><td>Check the computer at the other end, then restart the tunnel.</td></tr>
+            </tbody>
+          </table></div>
+          <p>After <code>tailscale down</code> nothing is told. In a container, mount Tailscale's folder: uncomment the line in <code>compose.yaml</code>.</p>
 
           <h3 id="upkeep">Clock, restart and end of support</h3>
           <p>These are easy to forget on a computer in a corner. monaitoring looks once an hour, the first time 2 minutes after its start. Switch all of it off with <code>detectors.upkeep.enabled: false</code>.</p>

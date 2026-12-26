@@ -44,8 +44,8 @@ LOOKS = 3  # failed looks in a row before a tunnel is a problem
 LOGGED_OUT_S = 300.0  # renewing a login passes through "logged out"
 OFFLINE_S = 600.0
 GONE_S = 600.0  # without a socket, before what is open is closed
-ENDS_MINOR = timedelta(days=14)
-ENDS_MAJOR = timedelta(days=3)
+ENDS_MINOR = 14  # days
+ENDS_MAJOR = 3
 ANSWER_S = 5.0
 
 RENEW = (
@@ -364,8 +364,9 @@ class VpnDetector:
             return []
         self.tailscale = "off" if state == "Stopped" else "watched"
         if state == "Stopped":
-            for subject in (TAILSCALE, LOGIN):
-                self._end(subject, "Tailscale is switched off")
+            # A person did it. The key still ends: what is open about the login stays, or
+            # it would be told again at every `tailscale up`.
+            self._end(TAILSCALE, "Tailscale is switched off")
             return []
         if state in ("NeedsLogin", "NeedsMachineAuth"):
             return self._logged_out(status, mono)
@@ -418,13 +419,13 @@ class VpnDetector:
             return []  # it runs, so our clock is wrong
         self.memory.expiry = status.expiry
         self.memory.said.pop("ended", None)
-        if left > ENDS_MINOR:
+        days = left.days  # whole days, as the title says
+        if days > ENDS_MINOR:
             return [self._ok(LOGIN, "the login holds for more than 14 days")]
-        days = left.days
         ends = (
             f"ends in {days} day{'' if days == 1 else 's'}" if days else "ends in less than a day"
         )
-        severity = Severity.MAJOR if left <= ENDS_MAJOR else Severity.MINOR
+        severity = Severity.MAJOR if days <= ENDS_MAJOR else Severity.MINOR
         message = "the key of this computer ends soon"
         return [self._signal(LOGIN, ends, message, RENEW, severity)]
 

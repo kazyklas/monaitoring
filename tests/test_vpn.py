@@ -241,12 +241,20 @@ async def test_a_running_login_in_the_past_means_our_clock_is_wrong(tmp_path: Pa
 async def test_switched_off_by_hand_is_no_alarm_and_ends_one(tmp_path: Path) -> None:
     async with tailscaled(tmp_path) as fake:
         watch = Watch(tmp_path, fake)
+        fake.answer = status(**ends_in(days=10))
         await watch.look()
         fake.answer = status("NeedsLogin")
         await watch.looks(6)
         fake.answer = status("Stopped")
         assert await watch.looks(8) == []
         assert watch.open() == [] and watch.detector.tailscale == "off"
+        # A login that ends stays open over `down` and `up`: not told at every `up`.
+        fake.answer = status(**ends_in(days=10))
+        assert len(await watch.looks(1)) == 1
+        fake.answer = status("Stopped")
+        await watch.looks(2)
+        fake.answer = status(**ends_in(days=10))
+        assert await watch.looks(2) == []
 
 
 async def test_no_connection_counts_only_while_the_internet_works(tmp_path: Path) -> None:
