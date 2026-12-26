@@ -19,9 +19,14 @@ for ((i = 0; i < ${#files[@]}; i++)); do
   echo "${files[i]}" >>"$out/files$part"
 done
 
+# A test that hangs is ended by pytest (pyproject.toml). This limit is for a part that hangs
+# between or after its tests: SIGABRT makes Python say where every thread stands, and the log
+# is shown before GitHub stops the job (15 minutes) and all logs are lost.
+limit=${PART_LIMIT:-600}
 for ((p = 0; p < parts; p++)); do
   mapfile -t mine <"$out/files$p"
-  uv run --no-sync pytest "$@" "${mine[@]}" >"$out/log$p" 2>&1 &
+  PYTHONFAULTHANDLER=1 timeout --signal=ABRT --kill-after=10 "$limit" \
+    uv run --no-sync pytest "$@" "${mine[@]}" >"$out/log$p" 2>&1 &
   pids[p]=$!
 done
 

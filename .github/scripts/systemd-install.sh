@@ -87,7 +87,9 @@ RUN useradd --create-home --shell /bin/bash tester && \\
     echo 'tester ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/tester && chmod 0440 /etc/sudoers.d/tester
 CMD ["/sbin/init"]
 EOF_IMAGE
-timeout 900 "${podman[@]}" build -q -t "$name" -f "$work/Containerfile" "$work"
+build() { timeout 900 "${podman[@]}" build -q -t "$name" -f "$work/Containerfile" "$work"; }
+# A mirror of the distribution can be away for a moment: one more try.
+build || { sleep 30 && build; }
 "${podman[@]}" run -d --name "$name" --privileged --systemd=always "$name" >/dev/null
 
 step="booting systemd"
