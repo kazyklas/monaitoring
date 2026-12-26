@@ -1451,7 +1451,8 @@ class ImagesConfig(_Section):
     `detectors.containers`), the containers using each, containers still running an older
     image than their tag points to, and, opt-in, whether the registry has a newer image for
     the tag or a newer version tag. Nothing is pulled or changed; the registry check sends
-    HEAD requests for manifests and reads tag lists."""
+    HEAD requests for manifests, reads tag lists and, for a newer major, asks when that
+    image was built."""
 
     enabled: bool = False
     interval_s: float = Field(default=300, ge=30, le=_WEEK)  # local image list refresh

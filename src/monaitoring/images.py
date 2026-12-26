@@ -11,6 +11,9 @@ Also opt-in with the registry check: for a version tag (`postgres:16.4`, `v1.65.
 the repository's tag list says whether a newer version exists, in the same major or a new
 one. A version tag never moves, so the digest check alone calls it up to date forever. A
 tag whose version cannot be read is reported as such, so that it never looks up to date.
+A new major is not shown when its image was built more than half a year before the one in
+use: some projects changed their way of counting, and an image of 2021 has a higher number
+than today's.
 
 The remote digest may be a multi-arch index or a single-platform manifest, depending on
 the registry; Docker and Podman both keep the index digest of an image pulled by tag
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Callable, Iterable
@@ -69,6 +73,26 @@ MAX_CHECKS_PER_PASS = 20  # spreads a host with many images over several passes
 CHECK_PAUSE_S = 1.0
 ERROR_RETRY_S = 3600  # a failed check is retried sooner than a good one is repeated
 CHECK_KEEP = timedelta(days=30)
+# When the image of a newer major was built (`image_created`). Every GET of a manifest counts
+# as a pull on Docker Hub (100 in 6 hours per address), and the owner needs those.
+MAJORS_TRIED = 3
+DATE_KEEP = timedelta(days=30)  # then the tag is asked about again: it may be rebuilt
+DATE_GETS = 20  # manifest GETs in DATE_WINDOW, for all images together
+DATE_WINDOW = timedelta(hours=6)
+DATE_GETS_KEY = "image_date_gets"  # in `meta`: when they were made, so a restart knows
+OLDEST_DATE = 2013  # an image "of 1970" is a reproducible build, not an old one
+# A newer major may be the older image: a project builds all its majors in one go, in any
+# order (postgres:19 was built 46 s before postgres:16), or repairs an old one while the new
+# one stands still (keycloak 25.0.6 was 152 days older than 24.0.5). The wrong ones are years
+# older.
+MUCH_OLDER = timedelta(days=180)
+# Both are kept in `tags_error`. The first while the limit of requests holds a date back:
+# the page must not say "newest". The second stands next to the major that is shown.
+DATE_WAITS = "the build date of a newer major is not known yet, so that major is not shown"
+DATE_FAILED = "the registry did not say when the newer major was built, so it may be an old image"
+_REDIRECTS = (301, 302, 303, 307, 308)
+# A name with a dot that ends in a word: no IPv4 address in any spelling, no IPv6 address.
+_HOST_NAME_RE = re.compile(r"(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*\.?")
 NO_SOCKET = "no usable container socket (detectors.containers.sockets)"
 TAGS_PAGE_SIZE = 1000
 MAX_TAG_PAGES = 60  # 60,000 tags; a longer list is read that far and said to be cut off
@@ -76,6 +100,7 @@ MAX_TAG_PAGES = 60  # 60,000 tags; a longer list is read that far and said to be
 TAGS_CUT_OFF = (
     "the tag list is too long to read to its end; look on the registry's page for newer versions"
 )
+LASTING = (TAGS_CUT_OFF, DATE_FAILED)  # not a reason to ask again in an hour
 
 _COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 _REPO_RE = re.compile(rf"^{_COMPONENT}(?:/{_COMPONENT})*$")
@@ -228,18 +253,22 @@ class _Registry:
         self.token: str | None = None
         self.tried_token = False
 
-    async def request(self, method: str, url: str, headers: dict[str, str]) -> httpx.Response:
-        resp = await self._send(method, url, headers)
+    async def request(
+        self, method: str, url: str, headers: dict[str, str], max_bytes: int = MAX_REPLY_BYTES
+    ) -> httpx.Response:
+        resp = await self._send(method, url, headers, max_bytes)
         if resp.status_code == 401 and not self.tried_token:
             self.tried_token = True
             self.token = await _anonymous_token(
                 self.http, resp.headers.get("www-authenticate", ""), self.ref, self.timeout_s
             )
             if self.token:
-                resp = await self._send(method, url, headers)
+                resp = await self._send(method, url, headers, max_bytes)
         return resp
 
-    async def _send(self, method: str, url: str, headers: dict[str, str]) -> httpx.Response:
+    async def _send(
+        self, method: str, url: str, headers: dict[str, str], max_bytes: int
+    ) -> httpx.Response:
         h = dict(headers)
         if self.token:
             h["Authorization"] = f"Bearer {self.token}"
@@ -249,7 +278,7 @@ class _Registry:
             url,
             headers=h,
             deadline_s=self.timeout_s,
-            max_bytes=MAX_REPLY_BYTES,
+            max_bytes=max_bytes,
         )
 
 
@@ -321,6 +350,112 @@ async def list_tags(
     except ValueError:
         raise RegistryError("the registry sent an invalid tag list") from None
     return tags, cut_off
+
+
+async def image_created(
+    http: httpx.AsyncClient,
+    ref: Ref,
+    timeout_s: float = REGISTRY_TIMEOUT_S,
+    session: _Registry | None = None,
+    on_manifest: Callable[[], None] | None = None,
+) -> datetime | None:
+    """When the image behind `ref`'s tag was built, None when it does not say or says a date
+    that means nothing. Reads the manifest (for an index also the one of one platform) and
+    the image config; nothing is pulled. `on_manifest` is told of every manifest GET."""
+    assert ref.tag is not None
+    reg = session or _Registry(http, ref, timeout_s)
+    base = f"https://{ref.api_host}/v2/{ref.repository}"
+
+    async def manifest(name: str) -> dict[str, Any]:
+        if on_manifest is not None:
+            on_manifest()
+        url = f"{base}/manifests/{name}"
+        resp = await reg.request("GET", url, {"Accept": MANIFEST_TYPES}, MAX_MANIFEST_BYTES)
+        _raise_for(resp, "the tag is not on the registry (any more)")
+        return _json_object(resp)
+
+    try:
+        data = await manifest(ref.tag)
+        if isinstance(entries := data.get("manifests"), list):
+            digest = _one_platform(entries)
+            if digest is None:
+                return None
+            data = await manifest(digest)
+        config = data.get("config")
+        digest = str(config.get("digest", "")) if isinstance(config, dict) else ""
+        if not _DIGEST_RE.fullmatch(digest):
+            return None  # an old kind of manifest without a config
+        url = f"{base}/blobs/{digest}"
+        resp = await reg.request("GET", url, {}, MAX_MANIFEST_BYTES)
+        if resp.status_code in _REDIRECTS:
+            # To a storage host, mostly. Not through the session: the token is the
+            # registry's. One redirect only.
+            resp = await fetch(
+                http,
+                "GET",
+                _redirect_target(url, resp.headers.get("location", "")),
+                deadline_s=timeout_s,
+                max_bytes=MAX_MANIFEST_BYTES,
+            )
+        _raise_for(resp, "the image config is not on the registry")
+        return _build_date(_json_object(resp).get("created"))
+    except (DeadlineExceeded, ResponseTooLarge) as exc:
+        raise RegistryError(f"registry request failed: {exc}") from None
+    except httpx.HTTPError as exc:  # its text may hold the signed address: the type only
+        raise RegistryError(
+            f"registry unreachable ({refusal(exc) or type(exc).__name__})"
+        ) from None
+
+
+def _json_object(resp: httpx.Response) -> dict[str, Any]:
+    try:
+        data = resp.json()
+    except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
+        data = None
+    if not isinstance(data, dict):
+        raise RegistryError("the registry sent no readable answer")
+    return data
+
+
+def _one_platform(entries: list[Any]) -> str | None:
+    """The digest of the first platform in an index. `unknown` ones are attestations."""
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        platform = entry.get("platform")
+        if isinstance(platform, dict) and "unknown" in (
+            platform.get("os"),
+            platform.get("architecture"),
+        ):
+            continue
+        digest = str(entry.get("digest", ""))
+        if _DIGEST_RE.fullmatch(digest):
+            return digest
+    return None
+
+
+def _redirect_target(url: str, location: str) -> str:
+    """Where a registry sends us for a blob: `https` and a host name only, so it cannot
+    point us at an address of this network. The text of the error holds no address."""
+    try:
+        target = httpx.URL(urljoin(url, location))
+    except (ValueError, httpx.InvalidURL):
+        target = None
+    if target is None or target.scheme != "https" or not _HOST_NAME_RE.fullmatch(target.host):
+        raise RegistryError("the registry redirects to an address that is not followed")
+    return str(target)
+
+
+def _build_date(text: object) -> datetime | None:
+    if not isinstance(text, str):
+        return None
+    try:
+        built = datetime.fromisoformat(text)  # more than six digits of a second are cut
+    except ValueError:
+        return None
+    if built.year < OLDEST_DATE:  # before any time zone arithmetic: year 1 would overflow
+        return None
+    return built if built.tzinfo else built.replace(tzinfo=UTC)
 
 
 TagList = tuple[list[str], bool] | RegistryError  # (names, cut off) or why there are none
@@ -439,19 +574,19 @@ def parse_version(tag: str) -> Version | None:
     return Version(match["prefix"], numbers, variant, suffix_numbers)
 
 
-def newer_versions(tag: str, tags: Iterable[str]) -> tuple[str | None, str | None]:
-    """(the newest version in the same major, the newest in a higher major), each None
-    when there is none. `tag` itself must be a version. A later date is never a new
-    major."""
+def newer_versions(tag: str, tags: Iterable[str]) -> tuple[str | None, tuple[str, ...]]:
+    """(the newest version in the same major, None when there is none; the newest of each
+    of the three highest newer majors, highest first). `tag` itself must be a version. A
+    later date is never a new major."""
     current = parse_version(tag)
     if current is None:
-        return None, None
+        return None, ()
     same: tuple[Version, str] | None = None
-    major: tuple[Version, str] | None = None
-    # Higher majors with fewer parts, by the number of parts: Jellyfin went from 10.11.11 to
-    # 12.0. They count when the list has a name of that length for the version in use too
-    # (10.11), else they are another numbering.
-    shorter: dict[int, tuple[Version, str]] = {}
+    majors: dict[int, tuple[Version, str]] = {}  # by the number of the major
+    # Higher majors with fewer parts, by (number of parts, major): Jellyfin went from
+    # 10.11.11 to 12.0. They count when the list has a name of that length for the version in
+    # use too (10.11), else they are another numbering.
+    shorter: dict[tuple[int, int], tuple[Version, str]] = {}
     related: set[int] = set()
     width = len(str(current.numbers[0]))
     for candidate_tag in tags:
@@ -466,17 +601,21 @@ def newer_versions(tag: str, tags: Iterable[str]) -> tuple[str | None, str | Non
                 if cand.numbers == current.numbers[:parts]:
                     related.add(parts)
                 elif cand.numbers[0] > current.numbers[0]:
-                    shorter[parts] = _later(shorter.get(parts), cand, candidate_tag)
+                    key = (parts, cand.numbers[0])
+                    shorter[key] = _later(shorter.get(key), cand, candidate_tag)
         elif cand.numbers <= current.numbers:
             continue
         elif current.date or cand.numbers[0] == current.numbers[0]:
             same = _later(same, cand, candidate_tag)
         else:
-            major = _later(major, cand, candidate_tag)
-    for parts in sorted(related & shorter.keys(), reverse=True):
-        if major is None or shorter[parts][0].numbers[0] > major[0].numbers[0]:
-            major = shorter[parts]
-    return (same[1] if same else None), (major[1] if major else None)
+            number = cand.numbers[0]
+            majors[number] = _later(majors.get(number), cand, candidate_tag)
+    # For one major, the name with all its parts wins, then the longest of the shorter ones.
+    for parts, number in sorted(shorter, reverse=True):
+        if parts in related:
+            majors.setdefault(number, shorter[parts, number])
+    highest = sorted(majors, reverse=True)[:MAJORS_TRIED]
+    return (same[1] if same else None), tuple(majors[n][1] for n in highest)
 
 
 def _later(best: tuple[Version, str] | None, cand: Version, name: str) -> tuple[Version, str]:
@@ -583,7 +722,8 @@ class ImageRow(BaseModel):
     # Whether the tag names a version; None when that was not asked, or for a version tag
     # whose tag list was never asked for.
     versioned: bool | None
-    versions_error: str | None  # why the tag list was not read, or not to its end
+    # Why the tag list was not read, or not to its end, or a new major's date is not known.
+    versions_error: str | None
 
 
 class ImagesReport(BaseModel):
@@ -607,12 +747,13 @@ class Check:
     error: str | None
     newer: str | None = None
     newer_major: str | None = None
-    tags_error: str | None = None  # None: never asked; "": read to its end
+    tags_error: str | None = None  # None: never asked; "": all is known
 
     @property
     def failed(self) -> bool:
-        """Worth another try soon. A list that is too long stays too long."""
-        return bool(self.error or (self.tags_error and self.tags_error != TAGS_CUT_OFF))
+        """Worth another try soon. A list that is too long stays too long, and a registry that
+        does not answer about a date must not use up the requests for the others."""
+        return bool(self.error or (self.tags_error and self.tags_error not in LASTING))
 
 
 def status_of(
@@ -818,8 +959,70 @@ class Images:
                 names, cut_off = tags
                 tags_error = TAGS_CUT_OFF if cut_off else ""
                 # A list of many thousand names takes a while: not on the event loop.
-                newer, newer_major = await asyncio.to_thread(newer_versions, ref.tag, names)
+                newer, majors = await asyncio.to_thread(newer_versions, ref.tag, names)
+                if majors and self.cfg.majors:  # hidden ones cost no requests
+                    newer_major, note = await self._new_major(ref, majors, session)
+                    tags_error = note or tags_error
         return Check(utcnow(), digest, error, newer, newer_major, tags_error)
+
+    async def _new_major(
+        self, ref: Ref, candidates: tuple[str, ...], session: _Registry
+    ) -> tuple[str | None, str]:
+        """(the highest candidate that is not much older than the image in use, what the page
+        must say about it: DATE_WAITS, DATE_FAILED or nothing)."""
+        dates = [
+            row.created
+            for row in self.rows
+            if row.ref and row.ref.tag_key == ref.key and row.created and not self.ignored(row)
+        ]
+        in_use = min(dates, default=None)  # the same tag twice: the older one
+        for tag in candidates:
+            if in_use is None or in_use.year < OLDEST_DATE:
+                return tag, ""  # nothing to compare with: ask nobody
+            built, note = await self._built(Ref(ref.registry, ref.repository, tag, None), session)
+            if note == DATE_WAITS:
+                return None, note
+            if built is None or built >= in_use - MUCH_OLDER:
+                return tag, note
+        return None, ""
+
+    async def _built(self, ref: Ref, session: _Registry) -> tuple[datetime | None, str]:
+        """(the build date, why it is not known). An image without a useful date is (None, "")."""
+        now = utcnow()
+        stored = self.store.image_date(ref.key)
+        known: tuple[datetime | None, str] | None = None
+        if stored is not None:
+            asked_at, built, failed = stored
+            known = built, DATE_FAILED if failed and built is None else ""
+            keep = timedelta(seconds=ERROR_RETRY_S) if failed else DATE_KEEP
+            if abs(now - asked_at) < keep:  # abs: the clock may have been set back
+                return known
+        # An index needs two GETs: never start what may not be finished.
+        if len(self._date_gets(now)) > DATE_GETS - 2:
+            return known or (None, DATE_WAITS)
+        try:
+            built = await image_created(
+                self.http, ref, session=session, on_manifest=self._count_date_get
+            )
+        except RegistryError as exc:
+            log.info("images: build date of %s: %s", ref.key, exc)
+            self.store.save_image_date(ref.key, now, None, failed=True)
+            if stored and stored[1]:
+                return stored[1], ""  # an earlier date still holds
+            return None, DATE_FAILED
+        self.store.save_image_date(ref.key, now, built)
+        return built, ""
+
+    def _date_gets(self, now: datetime) -> list[float]:
+        window = DATE_WINDOW.total_seconds()
+        times = json.loads(self.store.meta(DATE_GETS_KEY) or "[]")
+        return [t for t in times if abs(now.timestamp() - t) < window]
+
+    def _count_date_get(self) -> None:
+        """Before the request: a crash must not give the request back."""
+        now = utcnow()
+        times = [*self._date_gets(now), now.timestamp()]
+        self.store.set_meta(DATE_GETS_KEY, json.dumps(times))
 
     async def run_forever(self) -> None:
         while True:
@@ -865,7 +1068,7 @@ class Images:
                 elif check.tags_error is not None:
                     versioned = True
                     versions_error = check.tags_error or None
-                    if versions_error and versions_error != TAGS_CUT_OFF:
+                    if versions_error and versions_error not in LASTING:
                         versions_error += "; tried again in about an hour"
             rows.append(
                 ImageRow(

@@ -67,7 +67,7 @@ function NewerBadges({ row }: { row: ImageRow }) {
 const NO_VERSION =
   "monaitoring finds no version in this tag. It only sees when the registry has another image for it.";
 const NEWEST =
-  "The tag list of the registry has no higher version of this kind. Rebuilds of the same version are not counted.";
+  "The tag list of the registry has no newer version of this kind. Rebuilds of the same version are not counted, and neither is a higher number whose image is much older than yours.";
 
 function Word({ text, explained }: { text: string; explained: string }) {
   return (

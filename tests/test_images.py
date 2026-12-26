@@ -20,6 +20,7 @@ from monaitoring.images import (
     LocalImage,
     RegistryError,
     build_rows,
+    image_created,
     list_tags,
     newer_versions,
     parse_reference,
@@ -359,8 +360,10 @@ async def test_checks_are_spaced_cached_and_survive_a_restart(tmp_path: Path) ->
     assert calls == [  # a version tag also gets its repository's tag list
         "/v2/library/nginx/manifests/1.27",
         "/v2/library/nginx/tags/list",
+        "/v2/library/nginx/manifests/2",  # when the newer major was built
         "/v2/o/unused/manifests/1",
         "/v2/o/unused/tags/list",
+        "/v2/o/unused/manifests/2",
     ]
     report = svc.report()
     assert report.counts["update_available"] == 2 and report.counts["local"] == 1
@@ -622,7 +625,8 @@ POSTGRES = [
 def test_newer_versions_compare_only_tags_of_the_same_kind(
     tag: str, tags: list[str], expected: tuple[str | None, str | None]
 ) -> None:
-    assert newer_versions(tag, tags) == expected
+    same, majors = newer_versions(tag, tags)
+    assert (same, majors[0] if majors else None) == expected
 
 
 async def test_tag_lists_follow_pages_on_the_same_host_with_one_token() -> None:
@@ -665,7 +669,8 @@ def _versioned_registry(tags: list[str], digest: str = INDEX) -> Any:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/tags/list"):
             return httpx.Response(200, json={"tags": tags})
-        return httpx.Response(200, headers={"docker-content-digest": digest})
+        # `{}`: a manifest that says nothing about the build date
+        return httpx.Response(200, headers={"docker-content-digest": digest}, json={})
 
     return handler
 
@@ -803,3 +808,195 @@ def test_migration_v7_keeps_v6_checks_and_adds_the_version_columns(tmp_path: Pat
 def test_majors_are_shown_by_default() -> None:
     assert Config().images.majors is True
     assert parse_config({"images": {"majors": False}}).images.majors is False
+
+
+# -- when a newer major was built ------------------------------------------------------
+
+QBIT = ["5.0.1", "5.3.2", "14.3.9", "20.04.1"]
+IN_USE = "lscr.io/linuxserver/qbittorrent:5.0.1"
+NANOS = "2021-11-29T10:11:12.123456789Z"
+BLOB_HOST = "cdn.ntfy.test"
+
+
+class DatedRegistry:
+    """A made-up registry: every tag is an index with an attestation and one platform,
+    whose config blob is on another host, with `dates[tag]` as `created`."""
+
+    def __init__(self, tags: list[str], dates: dict[str, Any], location: str = "") -> None:
+        self.tags = tags
+        self.dates = dates
+        self.location = location or f"https://{BLOB_HOST}/blob/{{tag}}?sig=signed"
+        self.seen: list[httpx.Request] = []
+
+    def manifest_gets(self) -> list[str]:
+        return [
+            r.url.path.rsplit("/", 1)[1]
+            for r in self.seen
+            if r.method == "GET" and "/manifests/" in r.url.path
+        ]
+
+    def digest(self, tag: str) -> str:
+        return "sha256:" + hashlib.sha256(tag.encode()).hexdigest()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append(request)
+        path, last = request.url.path, request.url.path.rsplit("/", 1)[1]
+        by_digest = {self.digest(t): t for t in self.tags}
+        if request.url.host == BLOB_HOST:
+            created = self.dates.get(last)
+            return httpx.Response(200, json={"created": created} if created else {})
+        if request.url.host == "auth.ntfy.test":
+            return httpx.Response(200, json={"token": "t" * 20})
+        if request.headers.get("authorization") is None:
+            challenge = 'Bearer realm="https://auth.ntfy.test/token"'
+            return httpx.Response(401, headers={"www-authenticate": challenge})
+        if path.endswith("/tags/list"):
+            return httpx.Response(200, json={"tags": self.tags})
+        if "/blobs/" in path:
+            tag = by_digest[last]
+            return httpx.Response(307, headers={"location": self.location.format(tag=tag)})
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"docker-content-digest": INDEX})
+        if last in by_digest:
+            return httpx.Response(200, json={"config": {"digest": last}})
+        if isinstance(self.dates.get(last), int):
+            return httpx.Response(self.dates[last])
+        unknown = {"os": "unknown", "architecture": "unknown"}
+        linux = {"os": "linux", "architecture": "amd64"}
+        entries = [
+            {"digest": "sha256:" + "e" * 64, "platform": unknown},
+            {"digest": self.digest(last), "platform": linux},
+        ]
+        return httpx.Response(200, json={"manifests": entries})
+
+
+def _dated(registry: DatedRegistry, store: Store | None = None, *refs: str) -> Images:
+    # `img()` says that the image in use was built in December 2025.
+    images = [
+        img("sha256:" + f"{i:064x}", [ref], [ref.rsplit(":", 1)[0] + "@" + INDEX])
+        for i, ref in enumerate(refs or [IN_USE], 1)
+    ]
+    return _service(FakeClient(images, []), registry, store, registry_check=True)
+
+
+async def _major(svc: Images) -> str | None:
+    await svc.refresh()
+    await svc.check_due(utcnow() + timedelta(days=1), pause_s=0)
+    return svc.report().images[0].newer_major
+
+
+async def test_a_major_built_before_the_image_in_use_is_left_out() -> None:
+    dates = {"20.04.1": NANOS, "14.3.9": "2026-12-25T00:00:00Z"}
+    registry = DatedRegistry(QBIT, dates)
+    svc = _dated(registry)
+    assert await _major(svc) == "14.3.9"
+    assert svc.report().images[0].newer == "5.3.2"
+    # HEAD (401, token, again) and the tag list; per candidate the index, the platform
+    # manifest and the blob (two requests: the registry and the other host)
+    assert len(registry.seen) == 4 + 2 * 4
+    assert len(registry.manifest_gets()) == 4
+
+    old = DatedRegistry(
+        ["5.0.1", "6.0.0", "14.3.9", "18.0.0", "20.04.1"],
+        {t: NANOS for t in ["14.3.9", "18.0.0", "20.04.1"]},
+    )
+    assert await _major(_dated(old)) is None  # at most three are tried, 6.0.0 is the fourth
+    assert "6.0.0" not in old.manifest_gets()
+
+    # In use twice with different dates: the older one counts.
+    twice = _dated(DatedRegistry(QBIT, {"20.04.1": "2025-06-01T00:00:00Z"}))
+    await twice.refresh()
+    older = utcnow() - timedelta(days=730)
+    twice.rows.append(LocalImage(IN_USE, parse_reference(IN_USE), OLD_ID, created=older))
+    await twice.check_due(utcnow(), pause_s=0)
+    assert twice.report().images[0].newer_major == "20.04.1"
+
+
+async def test_a_major_that_is_only_some_months_older_is_shown() -> None:
+    # Projects go on to repair an old major: mongo:9.0-noble was built 75 days before
+    # 8.3-noble. `img()` says 17 December 2025 for the image in use.
+    registry = DatedRegistry(QBIT, {"20.04.1": "2025-07-01T00:00:00Z"})
+    assert await _major(_dated(registry)) == "20.04.1"
+
+
+@pytest.mark.parametrize("created", [None, "1970-01-01T00:00:00Z", "0001-01-01T00:00:00Z", 429])
+async def test_without_a_useful_date_the_major_is_shown(created: Any) -> None:
+    svc = _dated(DatedRegistry(QBIT, {"20.04.1": created}))
+    assert await _major(svc) == "20.04.1"
+    note = svc.report().images[0].versions_error or ""
+    assert ("may be an old image" in note) == (created == 429)  # no answer: the page says so
+    assert svc.due(utcnow() + timedelta(hours=2)) == []  # and it does not hurry
+
+
+async def test_the_build_date_is_asked_once_also_after_a_restart(tmp_path: Path) -> None:
+    registry = DatedRegistry(QBIT, {"20.04.1": NANOS, "14.3.9": 500})
+    svc = _dated(registry, Store(tmp_path / "s.db"))
+    assert await _major(svc) == "14.3.9"  # the registry does not answer for it
+    svc.checks.clear()
+    assert await _major(svc) == "14.3.9"
+    again = _dated(registry, Store(tmp_path / "s.db"))
+    again.checks.clear()
+    assert await _major(again) == "14.3.9"
+    assert registry.manifest_gets().count("20.04.1") == 1
+    assert registry.manifest_gets().count("14.3.9") == 1  # a failure is not asked at once
+    with again.store._tx() as c:  # ...but later
+        c.execute("UPDATE image_dates SET asked_at='2026-01-01T00:00:00+00:00' WHERE failed=1")
+    again.checks.clear()
+    await _major(again)
+    assert registry.manifest_gets().count("14.3.9") == 2
+
+
+async def test_the_token_stays_with_the_registry_and_bad_redirects_are_not_followed() -> None:
+    registry = DatedRegistry(QBIT, {})
+    await _major(_dated(registry))
+    other = [r for r in registry.seen if r.url.host == BLOB_HOST]
+    assert other and all("authorization" not in r.headers for r in other)
+
+    ref = parse_reference(IN_USE)
+    assert ref is not None
+    for location in [
+        "http://cdn.ntfy.test/b?sig=signed",
+        "https://192.0.2.1/b?sig=signed",
+        "https://[2001:db8::1]/b?sig=signed",
+        "https://2130706433/b?sig=signed",
+    ]:
+        registry = DatedRegistry(QBIT, {}, location)
+        with pytest.raises(RegistryError) as info:
+            await image_created(_registry(registry), ref)
+        assert "signed" not in str(info.value)
+        assert {r.url.host for r in registry.seen} == {"lscr.io", "auth.ntfy.test"}
+
+
+async def test_only_so_many_build_dates_are_asked_and_the_rest_wait() -> None:
+    refs = [f"lscr.io/x/app{i}:5.0.1" for i in range(12)]
+    registry = DatedRegistry(QBIT, {"20.04.1": "2026-12-25T00:00:00Z"})
+    svc = _dated(registry, None, *refs)
+    await svc.refresh()
+    await svc.check_due(utcnow(), pause_s=0)
+    assert len(registry.manifest_gets()) == 20
+    rows = svc.report().images
+    assert [r.newer_major for r in rows].count("20.04.1") == 10
+    waiting = [r for r in rows if r.newer_major is None]
+    assert len(waiting) == 2  # not shown yet, and not called the newest
+    assert all("not known yet" in (r.versions_error or "") for r in waiting)
+
+
+def test_migration_v22_redoes_the_checks_that_named_a_new_major(tmp_path: Path) -> None:
+    import sqlite3
+
+    path = tmp_path / "v21.db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:21]:
+        conn.executescript(step)
+    for name, major in [("a", "20.04.1"), ("b", None)]:
+        conn.execute(
+            "INSERT INTO image_checks(reference, checked_at, newer_major) VALUES (?,?,?)",
+            (name, "2026-12-26T00:00:00+00:00", major),
+        )
+    conn.execute("PRAGMA user_version=21")
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 22
+    assert list(store.image_checks()) == ["b"]
+    assert store.image_date("a") is None

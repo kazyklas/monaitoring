@@ -297,7 +297,8 @@
 #images:
 #  enabled: true
 #  registry_check: true          # HEAD requests to the registries, each tag every 12 h;
-##                                  version tags (postgres:16.4) also get newer versions
+##                                  version tags (postgres:16.4) also get newer versions;
+##                                  a new major is not shown if its image is much older
 #  check_interval_s: 12h
 #  majors: true                  # also show newer major versions (17.2 for 16.4)
 #  ignore: ["localhost/*"]       # fnmatch on the image reference

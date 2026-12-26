@@ -417,6 +417,19 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE host_events ADD COLUMN until TEXT;
     """,
+    # v22: when the image behind a newer version tag was built, so a registry is asked once
+    # (a GET of a manifest counts as a pull). `created` NULL: the image gives no date;
+    # `failed`: the registry did not answer. Checks that named a new major are done again,
+    # because that major may be an old image with a high number.
+    """
+    CREATE TABLE image_dates (
+        reference TEXT PRIMARY KEY,
+        created TEXT,
+        asked_at TEXT NOT NULL,
+        failed INTEGER NOT NULL DEFAULT 0
+    );
+    DELETE FROM image_checks WHERE newer_major IS NOT NULL;
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -2860,9 +2873,34 @@ class Store:
             for r in rows
         }
 
+    def save_image_date(
+        self, reference: str, asked_at: datetime, created: datetime | None, *, failed: bool = False
+    ) -> None:
+        """A failed question keeps the date that an earlier one gave."""
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO image_dates(reference, created, asked_at, failed) VALUES (?,?,?,?)"
+                " ON CONFLICT(reference) DO UPDATE SET asked_at=excluded.asked_at,"
+                " failed=excluded.failed,"
+                " created=CASE WHEN excluded.failed THEN created ELSE excluded.created END",
+                (reference, _ts(created) if created else None, _ts(asked_at), failed),
+            )
+
+    def image_date(self, reference: str) -> tuple[datetime, datetime | None, bool] | None:
+        """(asked_at, created, failed) for one tag."""
+        row = self._one("SELECT * FROM image_dates WHERE reference=?", (reference,))
+        if row is None:
+            return None
+        return datetime.fromisoformat(row["asked_at"]), _dt(row["created"]), bool(row["failed"])
+
     def prune_image_checks(self, before: datetime) -> int:
+        """Drop checks older than `before`. Build dates stay 30 days longer: they are asked
+        again after 30 days, and until the registry answers the old one still holds."""
         with self._tx() as c:
             cur = c.execute("DELETE FROM image_checks WHERE checked_at<?", (_ts(before),))
+            c.execute(
+                "DELETE FROM image_dates WHERE asked_at<?", (_ts(before - timedelta(days=30)),)
+            )
         return cur.rowcount
 
 
