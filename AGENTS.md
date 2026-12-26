@@ -98,6 +98,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/service_install.py` | `monaitoring install-service`, the only code that writes outside of the data folder; run by a person as root, never by the service. Tests in `tests/test_service_install.py`. |
 | `src/monaitoring/setup_guide.py` | `monaitoring init`: the four questions, then the steps of `install-service` (or only files with `--config`; NixOS and the image only get text to copy). Every question's text is in class `T`; never imported by the service. Tests in `tests/test_setup_guide.py` run whole sessions in a pseudo terminal (`tests/init_session.py`). |
 | `src/monaitoring/doctor.py` | `monaitoring doctor`: looks at an installation and prints what is wrong. Only reads; never imported by the service. Without `--details` the output is pasted into public bug reports, so it may hold no name, path, address or config value: build texts from our own words, and add a word-marker test in `tests/test_doctor.py` for anything new. Coverage areas are read from `/api/coverage?names=0`, so a new detector needs nothing extra here (a name put into an area's text goes through `_names()`). |
+| `packaging/linux/` | The `.deb` and `.rpm`: `build.sh WHEEL FOLDER` (own Python, the versions of `uv.lock`, a pinned nfpm), `nfpm.yaml` and the scripts of the package. They hold only the program; user, config and units come from `install-service`. Tried by `.github/scripts/systemd-install.sh IMAGE FOLDER`; script rules in `tests/test_packages.py`. |
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
@@ -313,7 +314,7 @@ To release:
 1. In a pull request, run `uv version 0.2.0` (it changes `pyproject.toml` and `uv.lock`). A
    test version is `0.2.0rc1`, not `0.2.0-rc1`: PyPI knows only the first form. For the first
    release, also change "from the first tagged release" and similar in the README, the docs
-   and the landing page.
+   and the landing page, and make the package the first install tab there.
 2. Merge it. Then tag that commit of `main`: `git tag v0.2.0 && git push origin v0.2.0`.
 3. Approve the `pypi` job when GitHub asks.
 
@@ -322,9 +323,11 @@ To release:
 1. `check`: the tag is `v` plus the version, `uv.lock` agrees, the commit is on `main`.
 2. `tests`: all of `ci.yml`.
 3. Build, and try what was built: `wheel` and sdist, installed with `pip` in clean Python
-   containers (`try`); the `image` for amd64 and arm64, each built and started on its own
+   containers (`try`); the `.deb` and `.rpm` (`packages`, amd64 and arm64), installed, updated
+   and removed on systems with systemd (`try-packages`); the `image` for amd64 and arm64, each built and started on its own
    kind of machine; both put together in a throwaway registry (`manifest`).
-4. Publish: `pypi`, then `ghcr` (push, sign, then the other tags), then `github-release`.
+4. Publish: `pypi`, then `ghcr` (push, sign, then the other tags), then `github-release` (wheel,
+   sdist, `.deb`, `.rpm` and `SHA256SUMS`).
 
 The image gets the tag of its version. `0.2` and `latest` are added only when no higher
 normal version has a git tag, and never for a test version (`.github/scripts/release.py`).
@@ -453,7 +456,7 @@ Observed in the code; follow them.
   operations with every argument checked in code. Never add anything that acts on the host.
   Two commands write to the system: `monaitoring install-service` (`service_install.py`) and
   `monaitoring init` (`setup_guide.py`, which uses its steps). A person runs them by hand, as
-  root. The service never imports or calls them (a test
+  root (the scripts in `packaging/linux/` run `install-service` at an update and a removal). The service never imports or calls them (a test
   checks this); keep it so.
   The `claude` CLI runs with `ISOLATION_FLAGS` (`providers.py`: no settings files, hooks,
   plugins, slash commands, CLAUDE.md or memory) in an empty working directory; keep them,
@@ -690,6 +693,9 @@ why anything that looks relevant was skipped. The PR template
 - [ ] Workflow changes keep `ci.yml`, `release.yml` and the docs release notes (and the
       README **Status** / quick start) in agreement. Every action is pinned to a full commit.
       `actionlint` and `zizmor .github/workflows` (both in nixpkgs) show nothing new.
+
+- [ ] A change of `packaging/linux/`, of `service_install.py` or of the dependencies: the
+      `install` and `release` workflows try the packages; look at them.
 
 ### Website-only changes
 

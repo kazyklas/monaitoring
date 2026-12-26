@@ -26,7 +26,7 @@ from .docs_pages import docs_text
 ROOT = Path(__file__).parent.parent
 GUIDES = "website/docs/guides/index.html"
 DOCS = "website/docs/"  # all pages of the docs, as one
-PAGES = ["README.md", "website/index.html", DOCS, GUIDES]
+PAGES = [DOCS, GUIDES]  # those with the install by `uv`
 VARIABLES = (
     "UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python",
     # Beside the Python, never around it: uv takes a folder inside UV_TOOL_DIR for a tool.
@@ -76,6 +76,8 @@ def test_the_docs_name_one_python_and_ci_tests_it() -> None:
             found = re.search(r"(?:--python|--no-bin(?: --upgrade)?) (\d\S*)", line)
             assert found, f"{page}: {line}"
             named.add(found[1])
+    build = (ROOT / "packaging/linux/build.sh").read_text()
+    named.add(re.findall(r"^PYTHON=(\S+)", build, re.M)[0])  # the one in the .deb and .rpm
     assert len(named) == 1, f"the docs name more than one Python: {sorted(named)}"
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     assert named <= set(ci["jobs"]["test"]["strategy"]["matrix"]["python"])
@@ -83,15 +85,37 @@ def test_the_docs_name_one_python_and_ci_tests_it() -> None:
 
 @pytest.mark.parametrize("page", PAGES)
 def test_sudo_gets_the_full_path(page: str) -> None:
-    """sudo's own PATH has no /usr/local/bin on RHEL and its clones."""
+    """sudo's own PATH has no /usr/local/bin on RHEL and its clones. The program of the
+    package is /usr/bin/monaitoring, which every sudo finds: its lines say `.deb`."""
     for line in commands(page, r"\bsudo\b"):
+        if "<code>.deb</code>" in line or line == "sudo monaitoring init":
+            continue
         for command in re.findall(r"\bsudo (?:-u \S+ |[A-Z_]+=\S+ |env )*([^\s<]+)", line):
             assert command not in ("uv", "monaitoring"), f"{page}: {line}"
 
 
+def test_the_package_is_installed_with_the_same_commands_everywhere() -> None:
+    """CI runs those of the systemd page. The others would break without anybody seeing it."""
+    blocks = {}
+    text = (ROOT / "website/docs/systemd/index.html").read_text()
+    for kind in ("deb", "rpm"):
+        blocks[kind] = html.unescape(text.split(f'<pre id="install-{kind}" data-lang="sh">')[1])
+        blocks[kind] = blocks[kind].split("</pre>")[0]
+    for page, kinds in {
+        "README.md": ["deb"],
+        "website/index.html": ["deb", "rpm"],
+        "website/docs/index.html": ["deb", "rpm"],
+    }.items():
+        shown = html.unescape((ROOT / page).read_text())
+        assert shown.count("/releases/latest/download/") == len(kinds), page
+        for kind in kinds:
+            assert blocks[kind] in shown, f"{page}: {kind}"
+
+
 @pytest.mark.parametrize(
     "name",
-    ["uv", "monaitoring", "service", "test", "hook", "update", "remove", "remove-program"],
+    ["uv", "monaitoring", "service", "test", "hook", "update", "remove", "remove-program"]
+    + ["deb", "rpm", "remove-deb", "purge-deb", "remove-rpm", "package-init"],
 )
 def test_the_blocks_that_ci_runs_are_there(name: str) -> None:
     # The page that .github/scripts/systemd-install.sh reads.

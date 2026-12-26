@@ -1,7 +1,8 @@
 """`monaitoring install-service`: set monaitoring up as a systemd service, or remove it.
 
-The only code of monaitoring that writes outside of its data folder. A person runs it once,
-by hand, as root; the running service never imports this module.
+The only code of monaitoring that writes outside of its data folder. A person runs it as root
+(the scripts of the .deb and .rpm do, at an update and a removal); the running service never
+imports this module.
 
 `plan_install` and `plan_uninstall` only read and give the list of steps; `apply` carries
 them out. Every path here is the one on the real system; `Host.at` puts it below `Host.root`,
@@ -38,6 +39,7 @@ from .redact import Redactor
 
 SERVICE_USER = "monaitoring"  # as in references.py
 USUAL_PROGRAM = "/usr/local/bin/monaitoring"  # what the unit files name
+PACKAGE_PROGRAM = "/usr/bin/monaitoring"  # of the .deb and .rpm (packaging/linux/)
 PROGRAM_FOLDERS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # never PATH: we are root
 DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/"
 # The block `install-monaitoring` of the docs (a test compares them).
@@ -65,6 +67,10 @@ WAIT_S = 60.0  # for the service to answer
 STABLE_S = 2.0  # and to still be the same process this much later
 _MAX_FILE = 1024 * 1024  # of a file that we compare
 _CHECKSUM = re.compile(rb"# monaitoring-checksum: ([0-9a-f]{64})[^\n]*\n")
+
+
+# What a person types, by kind of package: the tool and the file to download.
+_PACKAGE_FILES = {"deb": ("apt", "monaitoring.deb"), "rpm": ("dnf", "monaitoring.rpm")}
 
 
 class InstallError(Exception):
@@ -157,8 +163,23 @@ class Host:
     sleep: Callable[[float], None] = time.sleep
     monotonic: Callable[[], float] = time.monotonic
 
+    def __post_init__(self) -> None:
+        # Always the same path, however it was typed (/usr/sbin/... on a merged /usr): the
+        # units and the scripts of the package name this one.
+        if self.package_kind():
+            self.program = PACKAGE_PROGRAM
+
     def at(self, path: str) -> Path:
         return self.root / path.lstrip("/")
+
+    def package_kind(self) -> str:
+        """ "deb" or "rpm" when this copy came as a package, else "". The only place that
+        finds out: the packages put a file of this name beside the code."""
+        try:
+            kind = (self.at(self.package) / "installed-by").read_text().strip()
+        except (OSError, UnicodeError):
+            return ""
+        return kind if kind in _PACKAGE_FILES else ""
 
     def os_release(self) -> dict[str, str]:
         for path in ("/etc/os-release", "/usr/lib/os-release"):
@@ -269,6 +290,13 @@ def check_program(host: Host, *, again: str = "install-service") -> None:
             )
         else:
             continue
+        if kind := host.package_kind():
+            tool, file = _PACKAGE_FILES[kind]
+            raise InstallError(
+                f"{why}. The package gives every file the rights it needs, so something changed "
+                f"them. Correct them, or install the package again (`sudo {tool} remove "
+                f"monaitoring`, then `sudo {tool} install ./{file}`), then run {again} again."
+            )
         raise InstallError(
             f"{why}. Install monaitoring to /opt/monaitoring with these commands, then run "
             f"{again} again:\n{INSTALL_COMMANDS}"
@@ -752,10 +780,24 @@ KEPT = f"""Never removed by this command: your config (/etc/monaitoring), the hi
 ({SYSTEM_STATE_DIR}) and the user {SERVICE_USER}. To delete them too:
   sudo rm -rf /etc/monaitoring {SYSTEM_STATE_DIR}
   sudo userdel {SERVICE_USER}
-To remove the program and its Python, if you installed it as the docs say:
+"""
+_REMOVE_PROGRAM = """To remove the program and its Python, if you installed it as the docs say:
   sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \\
     UV_TOOL_BIN_DIR=/usr/local/bin /usr/local/bin/uv tool uninstall monaitoring
   sudo rm -rf /opt/monaitoring"""
+
+
+def kept(host: Host) -> str:
+    """What is left after a removal of the service, and how to remove that too."""
+    # The removal of the package runs this, and `apt purge` deletes the rest afterwards.
+    if os.environ.get("MONAITORING_PACKAGE_SCRIPT"):
+        return f"This step keeps your config, the history of incidents and the user {SERVICE_USER}."
+    match host.package_kind():
+        case "deb":
+            return f"{KEPT}To remove the program: sudo apt remove monaitoring"
+        case "rpm":
+            return f"{KEPT}To remove the program: sudo dnf remove monaitoring"
+    return KEPT + _REMOVE_PROGRAM
 
 
 # -- doing it ---------------------------------------------------------------------------------
@@ -852,7 +894,7 @@ def command(host: Host, *, with_hook: bool, dry_run: bool, yes: bool, uninstall:
                 return 1
             apply(host, plan)
         if uninstall:
-            print(KEPT)
+            print(kept(host))
             return 0
         if _is_null_link(host.at(UNIT)):
             return 0

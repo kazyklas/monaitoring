@@ -63,19 +63,17 @@ sudo docker compose up -d    # Podman needs two more settings: see the docs
 sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml
 ```
 
-**Python package and systemd** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-systemd))
+**Debian, Ubuntu, Fedora, RHEL** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-package), also for the `.rpm`)
 
 ```sh
-curl -LsSf https://astral.sh/uv/install.sh |
-  sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
-# A Python of its own, and everything where the service can read it.
-sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
-sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin \
-  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
+cd /tmp
+wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring_$(dpkg --print-architecture).deb
+sudo apt install ./monaitoring.deb
 # Four questions, a test message, then the user, settings and service. It asks before it writes.
-sudo /usr/local/bin/monaitoring init
+sudo monaitoring init
 ```
+
+**Other systems with systemd**: [install it with `uv`](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-with-uv).
 
 Then open <http://127.0.0.1:9130>. In a checkout, before the first release:
 `uv run monaitoring init --config config.yaml`
@@ -109,7 +107,7 @@ Every key has a default. The annotated example is
 | --- | --- |
 | Get started with `monaitoring init` | [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/) |
 | First alert, update, back up, move, remove | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
-| Install (NixOS, container, systemd, source) | [install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/install/) |
+| Install (package, container, NixOS, source) | [install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/install/) |
 | What is watched | [checks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/), [disks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/disks/), [containers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/containers/), [jobs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/jobs/) |
 | Messages: when, where, how often | [alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/alerts/), [notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/notifiers/) |
 | AI: how it works, which model, what it costs | [ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai/), [models](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai-models/) |

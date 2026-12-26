@@ -137,6 +137,7 @@
             <thead><tr><th>Installed as</th><th>Command</th></tr></thead>
             <tbody>
               <tr><td>Python package and systemd</td><td><code>sudo /usr/local/bin/monaitoring doctor</code></td></tr>
+              <tr><td><code>.deb</code> or <code>.rpm</code></td><td><code>sudo monaitoring doctor</code></td></tr>
               <tr><td>NixOS</td><td><code>sudo /run/current-system/sw/bin/monaitoring doctor</code></td></tr>
               <tr><td>Container</td><td><code>sudo docker exec monaitoring monaitoring doctor</code> (or <code>sudo podman</code>). When the container does not stay up, in the folder of <code>compose.yaml</code>: <code>sudo docker compose run --rm monaitoring doctor</code></td></tr>
               <tr><td>From source</td><td><code>uv run monaitoring doctor --config PATH</code></td></tr>

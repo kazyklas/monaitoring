@@ -2,11 +2,15 @@
 # Runs the documented systemd install (website/docs/systemd/index.html, the <pre id="install-...">
 # blocks) in a container where systemd is PID 1, as a normal user with sudo: as root, two of
 # the mistakes of #111 would stay hidden. Only the package name is replaced by the wheel.
-# Usage: systemd-install.sh IMAGE WHEEL, from anywhere. Needs rootful podman and python3.
+# Usage: systemd-install.sh IMAGE WHEEL, or systemd-install.sh IMAGE FOLDER for the .deb and
+# .rpm: FOLDER holds both for this machine's architecture, FOLDER/older both of a lower version.
+# There only the download is replaced. Needs rootful podman and python3.
 set -Eeuo pipefail
 
 image=$1
 wheel=$(realpath "$2")
+mode=uv
+[ -d "$wheel" ] && mode=package
 root=$(cd "$(dirname "$0")/../.." && pwd)
 read -ra podman <<<"${PODMAN:-sudo podman}"
 name=monaitoring-install-$$
@@ -20,7 +24,8 @@ import html, pathlib, re, sys
 docs, work, wheel = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2]), sys.argv[3]
 guides = pathlib.Path(sys.argv[1]).parent.parent.joinpath("guides/index.html").read_text()
 for block in ("uv", "monaitoring", "service", "test", "hook", "update", "remove",
-              "remove-program", "remove-data", "backup", "restore"):
+              "remove-program", "remove-data", "backup", "restore", "deb", "rpm",
+              "remove-deb", "purge-deb", "remove-rpm", "package-init"):
     page, name = (guides, f"systemd-{block}") if block in ("backup", "restore") else (docs, f"install-{block}")
     found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', page, re.DOTALL)
     if not found:
@@ -32,10 +37,26 @@ for block in ("uv", "monaitoring", "service", "test", "hook", "update", "remove"
             sys.exit("the install block no longer says 'uv tool install ... monaitoring'")
         text = text.replace(said[0], f"{said[1]} {wheel}")
         (work / "python-version").write_text(said[2])
+    if block == "package-init":
+        # It asks questions, so it needs a terminal: guided_setup() below types it.
+        if text != "sudo monaitoring init":
+            sys.exit(f"the block install-package-init says {text!r}, guided_setup types another command")
+        continue
+    if block in ("deb", "rpm"):
+        # The download becomes a copy of the file that was built, under the name of the docs.
+        text, said = re.subn(
+            r"(?m)^(?:wget -O|curl -fLo) (\S+) \S+/releases/latest/download/(.+)$",
+            r"cp /tmp/packages/$from/\2 \1",
+            text,
+        )
+        if said != 1:
+            sys.exit(f"the block install-{block} no longer downloads one file")
+    # There is no terminal here, and apt and dnf would ask.
+    text = re.sub(r"\bsudo (apt|dnf) (\w+) ", r"sudo \1 \2 -y ", text)
     # There is no terminal here to answer the question of install-service.
     text = text.replace("monaitoring install-service", "monaitoring install-service --yes")
     # set -v: the log shows the line that failed, as written (no token in it).
-    header = "set -euo pipefail\ncd /home/tester\nset -v\n"
+    header = "set -euo pipefail\ncd /home/tester\nfrom=${1:-.}\nset -v\n"
     (work / f"{block}.sh").write_text(header + text + "\n")
 PY
 chmod -R a+rX "$work"
@@ -102,16 +123,23 @@ case $state in running | degraded) ;; *) die "systemd is not up: $state" ;; esac
 # shellcheck disable=SC2016
 echo "$image: sudo is $(inside sh -c 'readlink -f "$(command -v sudo)"')"
 
-inside mkdir -p /tmp/steps
-"${podman[@]}" cp "$wheel" "$name:/tmp/"
+inside mkdir -p /tmp/steps /tmp/packages
+if [ $mode = uv ]; then
+  "${podman[@]}" cp "$wheel" "$name:/tmp/"
+  inside chmod a+r "/tmp/$(basename "$wheel")"
+else
+  "${podman[@]}" cp "$wheel/." "$name:/tmp/packages"
+  inside chmod -R a+rX /tmp/packages
+fi
 "${podman[@]}" cp "$work/." "$name:/tmp/steps"
-inside chmod -R a+rX /tmp/steps "/tmp/$(basename "$wheel")"
+inside chmod -R a+rX /tmp/steps
 
 # run BLOCK: the block of the docs, typed by the user. Its output stays in $output.
 run() {
   step=$1
   echo "=== $image: install-$1"
-  timeout 600 "${podman[@]}" exec "$name" su - tester -c "bash /tmp/steps/$1.sh" | tee "$work/out"
+  timeout 600 "${podman[@]}" exec "$name" su - tester -c "bash /tmp/steps/$1.sh ${2:-.}" 2>&1 |
+    tee "$work/out"
   output=$(<"$work/out")
 }
 
@@ -129,6 +157,8 @@ healthy() {
 main_pid() { inside systemctl show -p MainPID --value monaitoring; }
 
 # The service's process: whose it is, and which program and Python it runs.
+home=/opt/monaitoring
+[ $mode = uv ] || home=/usr/lib/monaitoring
 check_process() {
   local pid uid exe argv0 version link
   pid=$(main_pid)
@@ -138,15 +168,16 @@ check_process() {
   [ "$uid" = "$(inside id -u monaitoring)" ] || die "the service runs as uid $uid"
   argv0=$(inside sh -c "tr '\\0' '\\n' </proc/$pid/cmdline | head -n 1")
   case $argv0 in
-    /opt/monaitoring/tool/*) ;;
+    /opt/monaitoring/tool/* | /usr/lib/monaitoring/python/bin/*) ;;
     *) die "the service runs $argv0" ;;
   esac
   exe=$(inside readlink -f "/proc/$pid/exe")
   echo "python of the service: $exe"
   case $exe in
-    /opt/monaitoring/python/*) ;;
+    "$home"/python/*) ;;
     *) die "the service uses a Python that it should not: $exe" ;;
   esac
+  [ $mode = uv ] || return 0
   # The folder of the minor version, not of one patch version: only then do updates arrive.
   version=$(<"$work/python-version")
   link=$(inside readlink /opt/monaitoring/tool/monaitoring/bin/python)
@@ -174,9 +205,6 @@ check_files() {
   rights $units/monaitoring.service "644 root:root"
   masked $units/monaitoring.service.d/10-monaitoring.conf
 }
-
-run uv
-run monaitoring
 
 # The guided setup (#64), as the user types it: a terminal, sudo, an answer to every question.
 # The message channel is a small server in here. Afterwards all of it is removed again.
@@ -251,7 +279,7 @@ def session(command):
     return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), text
 
 
-command = ["sudo", "/usr/local/bin/monaitoring", "init"]
+command = ["sudo", sys.argv[1], "init"]
 code, text = session(command)
 if code != 0 or "monaitoring runs." not in text or len(got) != 1:
     sys.exit(f"init ended with {code}, messages: {len(got)}")
@@ -280,9 +308,146 @@ if code != 1 or "There is a config already" not in text:
 PY
 chmod a+r "$work/init.py"
 "${podman[@]}" cp "$work/init.py" "$name:/tmp/steps/init.py"
-step="init, the guided setup"
-echo "=== $image: init"
-timeout 300 "${podman[@]}" exec "$name" su - tester -c "python3 -I /tmp/steps/init.py"
+# guided_setup PROGRAM: `init` as the user types it.
+guided_setup() {
+  step="init, the guided setup"
+  echo "=== $image: init"
+  timeout 300 "${podman[@]}" exec "$name" su - tester -c "python3 -I /tmp/steps/init.py $1"
+}
+
+# What a user expects from the hook: a unit fails, monaitoring is told and opens an incident.
+failing=monaitoring-ci-fails.service
+report_of_a_failed_unit() {
+  local reported="" log incidents
+  step="the report of a failed unit"
+  inside sh -c "printf '[Service]\nType=oneshot\nExecStart=/bin/false\n' >/etc/systemd/system/$failing"
+  inside systemctl daemon-reload
+  inside systemctl start --no-block "$failing"
+  # The scan would find the unit by itself after a while: the request shows that the hook did.
+  for _ in $(seq 60); do
+    log=$(inside journalctl -u monaitoring --no-pager || true)
+    incidents=$(inside curl -fs --max-time 5 http://127.0.0.1:9130/api/incidents || true)
+    if grep -q "POST /internal/unit-failed/${failing}[? ].*\" 202" <<<"$log" &&
+      grep -q "$failing" <<<"$incidents"; then
+      reported=yes
+      break
+    fi
+    sleep 1
+  done
+  [ "${reported:-}" = yes ] || die "the failed unit was not reported: no request or no incident"
+  echo "the hook reported $failing"
+}
+
+# The .deb or .rpm, as the docs say it: install, init, update from a lower version, removal.
+package_test() {
+  local program=/usr/bin/monaitoring family=rpm files before older found left
+  if inside sh -c 'command -v apt-get' >/dev/null; then family=deb; fi
+  # Everything of the package is of root, and nobody else can write it.
+  safe_files() {
+    found=$(inside find /usr/lib/monaitoring /usr/bin/monaitoring \
+      '(' ! -user root -o ! -group root -o '(' ! -type l -perm /022 ')' ')')
+    [ -z "$found" ] || die "not of root alone: $(head -n 5 <<<"$found")"
+  }
+  files_of_the_program() { inside find /usr/lib/monaitoring | LC_ALL=C sort; }
+  program_is_gone() {
+    inside test ! -e /usr/lib/monaitoring -a ! -e /usr/bin/monaitoring ||
+      die "left behind: $(inside find /usr/lib/monaitoring /usr/bin/monaitoring | head -n 5)"
+  }
+  service_is_gone() {
+    left=$(inside find /etc/systemd/system -name '*monaitoring*' ! -name '*.old*')
+    [ -z "$left" ] || die "left behind: $left"
+    if inside curl -fs --max-time 5 http://127.0.0.1:9130/api/health; then
+      die "something still answers on port 9130"
+    fi
+  }
+
+  run $family older
+  step="after the install"
+  grep -q 'Next step: sudo monaitoring init' <<<"$output" || die "no line about the next step"
+  if grep -q unsandboxed <<<"$output"; then die "apt warns about the folder of the file"; fi
+  inside test ! -e $units/monaitoring.service -a ! -e /etc/monaitoring ||
+    die "the package did more than install the program"
+  older=$(inside $program --version)
+  safe_files
+  guided_setup monaitoring # as the block install-package-init says it
+  step="the service after init"
+  healthy
+  check_files
+  rights /etc/monaitoring/ntfy-url "640 root:monaitoring"
+  check_process
+  inside grep -q "^ExecStart=$program " $units/monaitoring.service || die "the unit names another program"
+  step="a second run"
+  grep -qx 'nothing to do' <<<"$(inside $program install-service --yes)" ||
+    die "a second run did not say 'nothing to do'"
+  step="the hook"
+  inside $program install-service --with-hook --yes
+  report_of_a_failed_unit
+  inside rm "/etc/systemd/system/$failing"
+  inside systemctl daemon-reload
+
+  step="the update"
+  before=$(main_pid)
+  run $family
+  healthy
+  [ "$(inside $program --version)" != "$older" ] || die "the version is the old one"
+  [ "$(main_pid)" != "$before" ] || die "the service was not restarted"
+  inside curl -fs --max-time 5 http://127.0.0.1:9130/api/health |
+    grep -qF "\"$(inside $program --version | cut -d' ' -f2)\"" || die "the service is the old one"
+  check_files
+  check_process
+  safe_files
+  inside test -f $units/service.d/10-monaitoring.conf || die "the hook is gone"
+  inside $program doctor
+  files=$(files_of_the_program)
+
+  step="an update with a config that is refused"
+  inside cp -p /etc/monaitoring/config.yaml /tmp/config.before
+  inside sh -c "echo 'server: 5' >>/etc/monaitoring/config.yaml"
+  if [ $family = deb ]; then
+    output=$(timeout 600 "${podman[@]}" exec "$name" sh -c 'apt-get reinstall -y /tmp/packages/monaitoring_*.deb 2>&1')
+  else
+    output=$(timeout 600 "${podman[@]}" exec "$name" sh -c 'dnf reinstall -y /tmp/packages/monaitoring.*.rpm 2>&1')
+  fi
+  echo "$output"
+  grep -q 'the service was not updated' <<<"$output" || die "no word about the refused config"
+  inside cp -p /tmp/config.before /etc/monaitoring/config.yaml
+  inside $program install-service --yes
+  healthy
+  [ "$(files_of_the_program)" = "$files" ] || die "something was written below /usr/lib/monaitoring"
+
+  run remove-$family
+  step="after the removal"
+  program_is_gone
+  service_is_gone
+  inside test -f /etc/monaitoring/config.yaml -a -f /var/lib/monaitoring/monaitoring.db
+  inside id monaitoring >/dev/null
+
+  run $family
+  step="installed again"
+  grep -q 'Next step: sudo monaitoring install-service' <<<"$output" || die "no line about the next step"
+  inside $program install-service --yes
+  healthy
+  if [ $family = deb ]; then
+    run purge-deb
+  else
+    run remove-rpm
+    run remove-data
+  fi
+  step="nothing is left"
+  program_is_gone
+  service_is_gone
+  inside sh -c '! id monaitoring >/dev/null 2>&1' || die "the user is still there"
+  inside test ! -e /etc/monaitoring -a ! -e /var/lib/monaitoring || die "data is left"
+}
+if [ $mode = package ]; then
+  package_test
+  echo "$image: ok"
+  exit 0
+fi
+
+run uv
+run monaitoring
+guided_setup /usr/local/bin/monaitoring
 step="the service after init"
 healthy
 check_files
@@ -385,25 +550,7 @@ rights $units/monaitoring-report@.service "644 root:root"
 rights $units/service.d/10-monaitoring.conf "644 root:root"
 masked $units/monaitoring-report@.service.d/10-monaitoring.conf
 check_files
-# What a user expects from the hook: a unit fails, monaitoring is told and opens an incident.
-step="the report of a failed unit"
-failing=monaitoring-ci-fails.service
-inside sh -c "printf '[Service]\nType=oneshot\nExecStart=/bin/false\n' >/etc/systemd/system/$failing"
-inside systemctl daemon-reload
-inside systemctl start --no-block "$failing"
-# The scan would find the unit by itself after a while: the request shows that the hook did.
-for _ in $(seq 60); do
-  log=$(inside journalctl -u monaitoring --no-pager || true)
-  incidents=$(inside curl -fs --max-time 5 http://127.0.0.1:9130/api/incidents || true)
-  if grep -q "POST /internal/unit-failed/${failing}[? ].*\" 202" <<<"$log" &&
-    grep -q "$failing" <<<"$incidents"; then
-    reported=yes
-    break
-  fi
-  sleep 1
-done
-[ "${reported:-}" = yes ] || die "the failed unit was not reported: no request or no incident"
-echo "the hook reported $failing"
+report_of_a_failed_unit
 
 # A backup that is a systemd service, as in the docs (#90). The job fails and so does its
 # service: one incident with both names. Only a real systemd starts the wrapper as its child.

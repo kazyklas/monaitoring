@@ -76,7 +76,8 @@
               <tbody>
                 <tr><td><a href="/docs/nixos/#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
                 <tr><td><a href="/docs/container/#install-container">Container</a></td><td><code>sudo docker compose up -d</code> (or <code>sudo podman compose up -d</code>)</td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
-                <tr><td><a href="/docs/systemd/#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then <code>monaitoring install-service</code></td><td>from the first tagged release</td></tr>
+                <tr><td><a href="/docs/systemd/#install-package">Package (<code>.deb</code>, <code>.rpm</code>)</a></td><td><code>sudo apt install ./monaitoring.deb</code> or <code>sudo dnf install ./monaitoring.rpm</code>, then <code>sudo monaitoring init</code></td><td>from the first tagged release</td></tr>
+                <tr><td><a href="/docs/systemd/#install-with-uv">Python package</a></td><td><code>uv tool install monaitoring</code>, then <code>monaitoring install-service</code></td><td>from the first tagged release</td></tr>
                 <tr><td><a href="/docs/#quickstart">Only the demo</a></td><td><code>uvx monaitoring demo</code></td><td>from the first tagged release; before that, <code>uv run monaitoring demo</code> in a checkout</td></tr>
                 <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
               </tbody>

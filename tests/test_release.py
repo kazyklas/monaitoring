@@ -64,6 +64,11 @@ def test_the_release_page_follows_the_same_answer(
     assert result.stdout.split() == expected.split(), result.stderr
 
 
+def test_a_test_version_of_a_package_is_older_than_the_final_one() -> None:
+    assert script("package", "0.2.0rc1").stdout == "0.2.0~rc1\n"
+    assert script("package", "0.2.0").stdout == "0.2.0\n"
+
+
 def project(root: Path, version: str, locked: str | None = None) -> str:
     name = 'name = "monaitoring"'
     (root / "pyproject.toml").write_text(f'[project]\n{name}\nversion = "{version}"\n')
@@ -115,7 +120,8 @@ def needs(jobs: dict[str, Any], name: str) -> set[str]:
 
 def test_nothing_is_published_before_everything_was_tried() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert needs(jobs, "pypi") >= {"check", "tests", "wheel", "try", "image", "manifest"}
+    tried = {"check", "tests", "wheel", "try", "image", "manifest", "packages", "try-packages"}
+    assert needs(jobs, "pypi") >= tried
     assert "pypi" in needs(jobs, "ghcr") and "ghcr" in needs(jobs, "github-release")
     for name, job in jobs.items():
         may_write = {k for k, v in job.get("permissions", {}).items() if v == "write"}

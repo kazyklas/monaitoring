@@ -389,7 +389,7 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
           <div class="note">
             <svg class="icon"><use href="/assets/icons.svg#info" /></svg>
             <p>
-              <b>Before the first tagged release</b>, the container image and the PyPI package are not published yet.
+              <b>Before the first tagged release</b>, the packages and the container image are not published yet.
               The NixOS flake and the from-source install work today.
             </p>
           </div>
@@ -402,8 +402,8 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
               <button role="tab" id="t-ctr" aria-controls="p-ctr" aria-selected="false" tabindex="-1">
                 <svg class="icon"><use href="/assets/icons.svg#box" /></svg>Container
               </button>
-              <button role="tab" id="t-pip" aria-controls="p-pip" aria-selected="false" tabindex="-1">
-                <svg class="icon"><use href="/assets/icons.svg#server" /></svg>systemd service
+              <button role="tab" id="t-pkg" aria-controls="p-pkg" aria-selected="false" tabindex="-1">
+                <svg class="icon"><use href="/assets/icons.svg#server" /></svg>Debian, Ubuntu, Fedora
               </button>
               <button role="tab" id="t-src" aria-controls="p-src" aria-selected="false" tabindex="-1">
                 <svg class="icon"><use href="/assets/icons.svg#code" /></svg>From source
@@ -449,29 +449,23 @@ sudo docker compose up -d
               </div>
             </div>
 
-            <div class="tabpanel" role="tabpanel" id="p-pip" aria-labelledby="t-pip" hidden>
-              <p>Install system-wide, then answer four questions: <code>monaitoring init</code> creates the user, the settings and the hardened unit, and sends a test message. Install <code>git</code> too if you link your NixOS repository.</p>
+            <div class="tabpanel" role="tabpanel" id="p-pkg" aria-labelledby="t-pkg" hidden>
+              <p>One package for 64-bit computers. Then <code>monaitoring init</code> asks four questions, sends a test message and sets up the service. It asks before it writes. <a href="/docs/systemd/#install-package">All steps</a></p>
               <div class="code">
-                <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">curl -LsSf https://astral.sh/uv/install.sh |
-  sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
-# A Python of its own, and everything where the service can read it.
-sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
-sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin \
-  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-# four questions, a test message, then the service; it asks before it writes
-sudo /usr/local/bin/monaitoring init</pre>
+                <div class="code-head"><span>Debian, Ubuntu, Raspberry Pi OS</span></div>
+<pre data-lang="sh">cd /tmp
+wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring_$(dpkg --print-architecture).deb
+sudo apt install ./monaitoring.deb
+sudo monaitoring init</pre>
               </div>
-              <p>To write the settings yourself instead, run <code>install-service</code>, then fill in the file and send a test message:</p>
               <div class="code">
-                <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">sudo /usr/local/bin/monaitoring install-service
-sudoedit /etc/monaitoring/config.yaml      # alerts, checks, AI (all optional)
-sudo systemctl restart monaitoring
-sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre>
+                <div class="code-head"><span>Fedora, RHEL 9 and its clones</span></div>
+<pre data-lang="sh">cd /tmp
+curl -fLo monaitoring.rpm https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring.$(uname -m).rpm
+sudo dnf install ./monaitoring.rpm
+sudo monaitoring init</pre>
               </div>
-              <p>Something not working? <code>sudo /usr/local/bin/monaitoring doctor</code> says what is wrong and what to do.</p>
+              <p>Another system with systemd? <a href="/docs/systemd/#install-with-uv">Install it with <code>uv</code></a>. Something not working? <code>monaitoring doctor</code> says what is wrong and what to do.</p>
             </div>
 
             <div class="tabpanel" role="tabpanel" id="p-src" aria-labelledby="t-src" hidden>
