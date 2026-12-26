@@ -1,6 +1,6 @@
 """The reverse proxy examples in the docs, run with the real proxies.
 
-The configs and commands are taken out of `website/docs/index.html` (the `<pre id="proxy-...">`
+The configs and commands are taken out of `website/docs/` (the `<pre id="proxy-...">`
 blocks), only the documented placeholders are replaced, and the real Caddy, nginx or Traefik
 is started in front of a real monaitoring. So the docs and the programs cannot drift apart.
 
@@ -38,15 +38,15 @@ from monaitoring.config import Config, parse_config
 from monaitoring.models import Signal, SignalStatus
 
 from .conftest import Live, live_server
+from .docs_pages import docs_text
 
-DOCS = Path(__file__).parent.parent / "website" / "docs" / "index.html"
 SITE = "monaitoring.example.org"
 PASSWORD = "p" * 12
 CADDY_SECRET = "/run/credentials/caddy.service/monaitoring-proxy-secret"
 
 
 def block(name: str) -> str:
-    found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', DOCS.read_text(), re.DOTALL)
+    found = re.search(rf'<pre id="{name}"[^>]*>(.*?)</pre>', docs_text(), re.DOTALL)
     assert found, f'the docs have no <pre id="{name}"> block'
     return html.unescape(found[1])
 

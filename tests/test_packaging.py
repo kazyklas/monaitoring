@@ -19,6 +19,8 @@ from monaitoring.config import ContainersDetector
 from monaitoring.containers import ContainerClient
 from monaitoring.detectors import systemd
 
+from .docs_pages import docs_text
+
 CONTAINER = Path(__file__).parents[1] / "packaging" / "container"
 
 
@@ -106,7 +108,7 @@ def test_the_setup_makes_the_user_of_the_image_known_to_the_host(
     monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
     monkeypatch.setattr(systemd.os, "getuid", lambda: int(uid))
     [command] = re.findall(r"sudo systemd-sysusers --inline '[^']+'", systemd.closed_advice())
-    docs = (root / "website/docs/index.html").read_text()
+    docs = docs_text()
     for block in ("container-docker-setup", "container-podman-setup"):
         [steps] = re.findall(rf'<pre id="{block}"[^>]*>(.*?)</pre>', docs, re.DOTALL)
         assert command in steps.splitlines()

@@ -18,6 +18,7 @@
         else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
       } catch {}
     </script>
+    <script src="/assets/docs-nav.js" defer></script>
     <script src="/assets/site.js" defer></script>
   </head>
   <body>
@@ -36,7 +37,7 @@
             <a href="/#integrations">Integrations</a>
             <a href="/#install">Install</a>
             <a href="/docs/" aria-current="true">Docs</a>
-            <a href="/docs/#configuration">Configuration</a>
+            <a href="/docs/config/#configuration">Configuration</a>
           </nav>
           <div class="header-actions">
             <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
@@ -55,31 +56,8 @@
 
     <div class="wrap docs">
       <aside class="docs-side glass" aria-label="Guides">
-        <input class="docs-search" type="search" placeholder="Filter the guides…" aria-label="Filter the guides" />
-        <h5>Start</h5>
         <ul>
-          <li><a href="#first-alert">Your first alert</a></li>
-          <li><a href="#message">A message arrived</a></li>
-          <li><a href="#too-many">Too many messages</a></li>
-          <li><a href="#which-ai">Which AI?</a></li>
-          <li><a href="#raspberry-nas">Raspberry Pi and NAS</a></li>
-        </ul>
-        <h5>Look after it</h5>
-        <ul>
-          <li><a href="#update">Update</a></li>
-          <li><a href="#backup">Back up</a></li>
-          <li><a href="#restore">Restore</a></li>
-          <li><a href="#move">Move</a></li>
-          <li><a href="#remove">Remove</a></li>
-        </ul>
-        <h5>More</h5>
-        <ul>
-          <li><a href="#web-server">Behind a web server</a></li>
-          <li><a href="#watcher">Who watches the watcher?</a></li>
-        </ul>
-        <h5>Reference</h5>
-        <ul>
-          <li><a href="/docs/">All settings (docs)</a></li>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
         </ul>
       </aside>
 
@@ -99,7 +77,7 @@
           <p>Want to look first? <a href="/docs/#demo">The demo</a> shows the dashboard with made-up data.</p>
           <p>
             You need monaitoring installed already. If you do not have it, start with
-            <a href="/docs/#install">Install</a>. There are three <b>install methods</b>: NixOS, a container (Docker or
+            <a href="/docs/install/#install">Install</a>. There are three <b>install methods</b>: NixOS, a container (Docker or
             Podman), and a service of systemd. <b>systemd</b> is the part of Linux that starts programs. Follow only the
             lines for your method.
           </p>
@@ -201,7 +179,7 @@ sudo chmod 640 /etc/monaitoring/ntfy-url</pre></div>
                 <b>Did you start the computer less than 15 minutes ago?</b> Then monaitoring waits, because many things
                 fail during a start. On NixOS it also waits 5 minutes after a rebuild, such as the one above. After the
                 wait it sends one summary of what still fails. This wait is called the
-                <a href="/docs/#settle">settle time</a>.
+                <a href="/docs/alerts/#settle">settle time</a>.
               </p>
             </li>
             <li>
@@ -209,8 +187,8 @@ sudo chmod 640 /etc/monaitoring/ntfy-url</pre></div>
                 Look at the problem. On the computer that runs monaitoring, open
                 <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a> in a browser. Press <b>Incidents</b>, then the
                 line with <code>monaitoring-demo</code>. An <b>incident</b> is one problem, from start to end. From
-                another computer or your phone, see <a href="/docs/#home-network">home network</a>. Set <code>auth.read: login</code>
-                there too: then the page asks once for the <a href="/docs/#login">admin token</a>, and others in your network see nothing.
+                another computer or your phone, see <a href="/docs/config/#home-network">home network</a>. Set <code>auth.read: login</code>
+                there too: then the page asks once for the <a href="/docs/config/#login">admin token</a>, and others in your network see nothing.
               </p>
               <p><i>You should now see the page of this incident.</i></p>
             </li>
@@ -220,7 +198,7 @@ sudo chmod 640 /etc/monaitoring/ntfy-url</pre></div>
               <p><i>You should now see, after about three minutes, a message that starts with "Recovered".</i></p>
             </li>
           </ol>
-          <p>No message? Run <a href="/docs/#doctor"><code>monaitoring doctor</code></a>: it says what is wrong with your installation. Then look at <a href="/docs/#troubleshooting">No pushes arrive</a> in the troubleshooting list.</p>
+          <p>No message? Run <a href="/docs/troubleshooting/#doctor"><code>monaitoring doctor</code></a>: it says what is wrong with your installation. Then look at <a href="/docs/troubleshooting/#troubleshooting">No pushes arrive</a> in the troubleshooting list.</p>
         </section>
 
         <section>
@@ -286,7 +264,7 @@ major · affected: monaitoring-demo.service</pre></div>
           </table></div>
           <p>
             You do not have to close anything. When a thing works again for 30 minutes, the incident closes by itself. A
-            later failure sends a new message at once. More in <a href="/docs/#alerts">How alerts behave</a>.
+            later failure sends a new message at once. More in <a href="/docs/alerts/#alerts">How alerts behave</a>.
           </p>
         </section>
 
@@ -296,14 +274,14 @@ major · affected: monaitoring-demo.service</pre></div>
           <div class="table-wrap"><table>
             <thead><tr><th>I want to silence</th><th>Do this</th></tr></thead>
             <tbody>
-              <tr><td>everything, while I work on the computer</td><td>Press <b>Pause</b> on the dashboard, or run <code>sudo /usr/local/bin/monaitoring pause 30</code> (on NixOS without the folder). It ends by itself (<a href="/docs/#pause">pause</a>).</td></tr>
+              <tr><td>everything, while I work on the computer</td><td>Press <b>Pause</b> on the dashboard, or run <code>sudo /usr/local/bin/monaitoring pause 30</code> (on NixOS without the folder). It ends by itself (<a href="/docs/alerts/#pause">pause</a>).</td></tr>
               <tr><td>this problem, once</td><td>On the incident page, press <b>Mute 24 h</b>. A later, new problem sends a message again.</td></tr>
               <tr><td>this thing, for a night</td><td>Press its name at the top of the incident page. There, press <b>Mute 24 h</b>.</td></tr>
               <tr><td>this thing, for ever</td><td>Press <b>Mute forever</b>. Undo it under <b>Settings</b>, <b>Mutes</b>.</td></tr>
               <tr><td>all but the important ones</td><td>Add <code>min_severity: major</code> to your entry under <code>notify</code>.</td></tr>
               <tr><td>this log line</td><td>There is no button for one line. <b>Mute forever</b> on its incident silences all log errors of that program.</td></tr>
               <tr><td>this service</td><td>Name it under <code>detectors</code>, <code>systemd</code>, <code>ignore_units</code>. For a container: <code>containers</code>, <code>ignore</code>.</td></tr>
-              <tr><td>this website</td><td>Delete it under <code>probes</code>. A website that monaitoring <a href="/docs/#discovery">found by itself</a>: name its host under <code>ignore</code> there.</td></tr>
+              <tr><td>this website</td><td>Delete it under <code>probes</code>. A website that monaitoring <a href="/docs/dashboard/#discovery">found by itself</a>: name its host under <code>ignore</code> there.</td></tr>
             </tbody>
           </table></div>
           <p>This is how the settings look. Keep only the parts you need. A line such as <code>notify:</code> may be in the file only once:</p>
@@ -329,9 +307,9 @@ detectors:
           <p>
             What leaves your house: for every new problem, the collected <b>evidence</b>. These are lines of your logs,
             names of services, your site notes and facts about the computer. monaitoring removes
-            <a href="/docs/#security">passwords and keys it can recognise</a> first. It cannot recognise every one. The
+            <a href="/docs/security/#security">passwords and keys it can recognise</a> first. It cannot recognise every one. The
             company usually charges money. monaitoring asks such a model by itself at most 50 times a day; you can
-            <a href="/docs/#ai-cost">change that number</a>.
+            <a href="/docs/ai-models/#ai-cost">change that number</a>.
           </p>
           <ol>
             <li>
@@ -365,7 +343,7 @@ sudo nano config/ai-key</pre></div>
   model = "NAME-OF-THE-MODEL";
   api_key_file = "/etc/monaitoring/ai-key";
 };</pre></div>
-              <p>For Anthropic's Claude see <a href="/docs/#providers">Model providers</a>.</p>
+              <p>For Anthropic's Claude see <a href="/docs/ai-models/#providers">Model providers</a>.</p>
               <p><i>You should now see the lines with your model name.</i></p>
             </li>
             <li>
@@ -438,7 +416,7 @@ sudo nano config/ai-key</pre></div>
           </ol>
           <p>
             If the box says "the evidence does not fit into the model", give the model more room. See
-            <a href="/docs/#troubleshooting">Troubleshooting</a>.
+            <a href="/docs/troubleshooting/#troubleshooting">Troubleshooting</a>.
           </p>
         </section>
 
@@ -447,7 +425,7 @@ sudo nano config/ai-key</pre></div>
           <h3>Raspberry Pi</h3>
           <p>
             Raspberry Pi OS is a kind of Debian Linux. Use the normal steps of the
-            <a href="/docs/#install-container">container</a> or the <a href="/docs/#install-systemd">systemd service</a>.
+            <a href="/docs/container/#install-container">container</a> or the <a href="/docs/systemd/#install-systemd">systemd service</a>.
             It must be the <b>64-bit</b> system.
           </p>
           <ol>
@@ -457,7 +435,7 @@ sudo nano config/ai-key</pre></div>
               <p><i>You should now see <code>aarch64</code>. If you see something with <code>armv</code>, install the 64-bit system first.</i></p>
             </li>
             <li>
-              <p>Follow <a href="/docs/#install">Install</a>.</p>
+              <p>Follow <a href="/docs/install/#install">Install</a>.</p>
               <p><i>You should now see the dashboard at <code>http://127.0.0.1:9130</code>.</i></p>
             </li>
           </ol>
@@ -516,7 +494,7 @@ sudo podman compose up -d --force-recreate</pre></div>
             If <code>git pull</code> says your changes would be overwritten, you changed <code>compose.yaml</code>. Copy it
             aside, run <code>git checkout compose.yaml</code>, pull, and add your lines again. Built the image yourself?
             Then build it again in place of the line with <code>pull</code>. Coming from a <code>compose.yaml</code>
-            without a file <code>.env</code>? Do <a href="/docs/#install-container">step 3 of the install</a> once first.
+            without a file <code>.env</code>? Do <a href="/docs/container/#install-container">step 3 of the install</a> once first.
           </p>
           <h3 id="update-systemd">systemd service</h3>
           <ol>
@@ -525,7 +503,7 @@ sudo podman compose up -d --force-recreate</pre></div>
               <p><i>You should now see "Saved the database".</i></p>
             </li>
             <li>
-              <p>Run the commands of <a href="/docs/#systemd-update">Update</a> in the install docs.</p>
+              <p>Run the commands of <a href="/docs/systemd/#systemd-update">Update</a> in the install docs.</p>
               <p><i>You should now see the new version number as the last line.</i></p>
             </li>
           </ol>
@@ -545,7 +523,7 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitor
   UV_TOOL_BIN_DIR=/usr/local/bin \
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring==0.2.0
 sudo systemctl restart monaitoring</pre></div>
-              <p>Extras are named as in <a href="/docs/#install-extras">Optional extras</a>. To update later, install again without <code>==0.2.0</code>.</p>
+              <p>Extras are named as in <a href="/docs/systemd/#install-extras">Optional extras</a>. To update later, install again without <code>==0.2.0</code>.</p>
               <p><i>You should now see the old version installed.</i></p>
             </li>
             <li>
@@ -662,7 +640,7 @@ sudo systemctl start monaitoring</pre></div>
               <p><i>You should now see them there.</i></p>
             </li>
             <li>
-              <p><a href="/docs/#install">Install</a> monaitoring there, with the same install method if you can.</p>
+              <p><a href="/docs/install/#install">Install</a> monaitoring there, with the same install method if you can.</p>
               <p><i>You should now see the new, empty dashboard.</i></p>
             </li>
             <li>
@@ -683,7 +661,7 @@ sudo systemctl start monaitoring</pre></div>
           </ol>
           <p>
             A login for Claude that you made by hand in the data folder is not in the backup: log in again. See
-            <a href="/docs/#claude-subscription">Claude subscription</a>.
+            <a href="/docs/ai-models/#claude-subscription">Claude subscription</a>.
           </p>
         </section>
 
@@ -725,7 +703,7 @@ sudo userdel monaitoring-container</pre></div>
           <h3 id="remove-systemd">systemd service</h3>
           <ol>
             <li>
-              <p>Run the commands of <a href="/docs/#systemd-remove">Remove</a> in the install docs.</p>
+              <p>Run the commands of <a href="/docs/systemd/#systemd-remove">Remove</a> in the install docs.</p>
               <p><i>You should now see the dashboard no longer answer.</i></p>
             </li>
           </ol>
@@ -735,7 +713,7 @@ sudo userdel monaitoring-container</pre></div>
           <h2 id="web-server">Behind a web server</h2>
           <p>
             You can open the dashboard through your own web server, with a login. The steps for Caddy, nginx and Traefik
-            are in <a href="/docs/#proxy">Behind a reverse proxy</a>.
+            are in <a href="/docs/proxy/#proxy">Behind a reverse proxy</a>.
           </p>
         </section>
 
@@ -779,7 +757,7 @@ sudo userdel monaitoring-container</pre></div>
           </ol>
           <p>
             monaitoring also stops the calls when it cannot send its messages. See
-            <a href="/docs/#digest">Digest and heartbeat</a>.
+            <a href="/docs/alerts/#digest">Digest and heartbeat</a>.
           </p>
         </section>
       </main>

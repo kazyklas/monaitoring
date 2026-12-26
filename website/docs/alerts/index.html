@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>How alerts behave · monaitoring</title>
+    <meta
+      name="description"
+      content="When you get a message, reminders, pause, silence and the daily digest."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="alerts">How alerts behave</h1>
+          <ul>
+            <li><b>One incident per watched thing</b> (<code>source:subject</code>), however the error text changes.</li>
+            <li id="severities"><b>Severities</b> are <code>info</code>, <code>minor</code>, <code>major</code> and <code>critical</code>. <code>info</code> is for things to know about, such as <a href="/docs/checks/#log-errors">log errors that are not new</a>: by default no channel gets it, it is not an open incident on the overview, and it is not part of the summary after a start or a boot. An incident never gets a lower severity while it is open.</li>
+            <li><b>A restart that works is only counted.</b> A systemd service that crashes and is running again within seconds sends nothing. You hear about it at the third restart within 10 minutes (<a href="/docs/systemd/#self-restart">details</a>).</li>
+            <li><b>Shared causes fold.</b> Symptoms that share a cause (for example DNS) fold into one incident.</li>
+            <li id="one-certificate"><b>One certificate is one incident.</b> Twelve websites with the same certificate send one message, not twelve. Its title is like <code>certificate for *.example.org expires in 13 days (used by 12 sites)</code> and it lists the websites. With one website it is <code>example.org:443: certificate expires in 13 days</code>. In the last two days it says hours, such as <code>expires in 20 hours</code>.
+              <ul>
+                <li>You get one message each time it gets worse: under 14 days left (<code>detectors.tls.warn_days</code>), under 3 days, and when it has expired. Browsers refuse an expired certificate, so this one is critical. The check runs every 6 hours, also at these moments, and every 5 minutes while a certificate has a problem.</li>
+                <li>If you set <code>severity: minor</code> or <code>info</code> for a website, its certificate never gets higher than that. Where several websites share one host and port, the highest severity counts.</li>
+                <li>A website check that fails because of this certificate joins the same incident, also days later. If the website check is the first to see the problem, monaitoring checks the certificates at once, so the first message names every website. A website that is down for another reason has its own incident.</li>
+                <li>If one server still shows the old certificate while another one already has the new one, the title says so: <code>renewed, but nas.example.org:443 still uses the old one: reload that server</code>. "The new one" means a certificate for the same names that lasts longer.</li>
+                <li>The incident closes when every website in it is fine again. monaitoring sees a renewed certificate within 5 minutes (sooner if <code>detectors.tls.interval_s</code> is shorter).</li>
+                <li>This also works for a certificate that no known authority signed, such as your own or the default one of a proxy: <code>certificate for s01.example.org is rejected: self-signed certificate (used by 12 sites)</code>. Devices with different certificates (a router, a printer) are one incident each.</li>
+                <li>The <a href="#digest">daily summary</a> has one line for each certificate.</li>
+              </ul>
+            </li>
+            <li><b>Many problems with one cause.</b> They stay separate incidents, but when the <a href="/docs/ai/#ai-many">AI finds one cause</a>, one message explains it and the others only point to it.</li>
+            <li id="one-service"><b>One broken service is one incident.</b> Say the container <code>nextcloud</code> crashes. Its container, its systemd unit, its log and its website check all start to fail, one after the other. You get one incident and one message, and the incident page lists all four. If an incident gets worse while its title still names the first problem, the message adds a line <code>New: …</code> that says what came. One exception: if new log errors come first, they are a small (minor) problem, and the crash sends a second message, "Worse". Log errors that are not new send nothing, so then there is only the message about the crash.
+              <ul>
+                <li>The title names what says the most: an out-of-memory kill, then the container or unit, then the website check, then the log.</li>
+                <li>When the container, the unit and the website check are fine again, the log errors are closed too.</li>
+                <li>A service often logs errors while it starts. Log lines written before "Recovered" is sent belong to the old outage. They are kept in the history and send nothing. Errors written later count.</li>
+                <li>The container is often back before the website is. If the website check fails before "Recovered" was sent, the same incident opens again, without a new message.</li>
+                <li>Memory kills are often read late. A kill read before "Recovered" is sent goes into that incident, so the message names the reason. A muted incident never takes in late log lines or kills.</li>
+                <li>Two website checks of one service are one incident only if its container or unit is failing too (or did in the last 5 minutes), or the outage began less than 5 minutes ago. Otherwise a second broken page would go unnoticed.</li>
+                <li>If you muted the log errors of a service and then it crashes, you still get a message. Two services stay two incidents, also two services of one Compose project.</li>
+                <li>When monaitoring is not sure that two things belong together, it sends two messages (<a href="/docs/troubleshooting/#two-alerts">how to help it</a>).</li>
+              </ul>
+            </li>
+            <li><b>Reopen and flapping.</b> A failure right after recovery reopens the same incident. The second reopen within an hour is <i>flapping</i>: one notice, then silence until it has been stable for 30 minutes.</li>
+            <li><b>Honest recoveries.</b> A "Recovered" push waits 2 minutes, doubling after each bounce, so your last push never says "recovered" while the thing is down.</li>
+            <li><b>Nothing is lost.</b> Pushes go through a database outbox and are retried for up to 24 hours, so a down ntfy delays an alert instead of losing it. So does a wrong key or a "not found" from a restarting proxy. Each notifier sends on its own, so a dead one does not delay the others (see <a href="/docs/notifiers/#notifiers">Notifiers</a>). An alert that <a href="/docs/ai/#ai">waits for the AI diagnosis</a> is in the outbox too, so a crash or a power cut does not lose it. It shows as <i>pending</i> on the incident page. ntfy (and every chat, push and on-call integration) gets only the <i>latest</i> state of an incident; webhooks get every event, in order (except the ones a new webhook <a href="/docs/notifiers/#new-notifier">has no use for</a>).</li>
+            <li><b>A stop waits for a message that is on its way.</b> At a stop (<code>systemctl stop</code>, <code>docker stop</code>, Ctrl+C) monaitoring begins no new message and gives the ones on their way up to 3 seconds to finish. So a restart does not send them again. A message that needs longer, or that a crash or a power cut stops, is sent again after the next start: better twice than never. An on-call tool does not page twice for it.</li>
+            <li><b>A serious problem that nobody acknowledged is said again.</b> See <a href="#reminders">Reminders</a>.</li>
+            <li><b>A new notifier is told what is broken.</b> Add or replace a notifier while something is down, and it gets one list of the open problems. An on-call tool gets one alert for each. See <a href="/docs/notifiers/#new-notifier">A new notifier</a>.</li>
+            <li><b>Health for outside checks.</b> <code>GET /api/health</code> answers <code>degraded</code> with HTTP 503 when a notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), when messages had to be given up, when monaitoring cannot save to its database, or when <a href="#self-checks">one of its own checks stopped working</a>, and 200 <code>ok</code> otherwise, so an outside dead-man check can watch the status code alone. <code>reason</code> says which.</li>
+            <li><b>A full state disk is still reported.</b> Alerts are normally saved before they are sent. When saving fails (the disk is full, or the database is read-only, moved or damaged), monaitoring sends one message straight to every notifier, whatever its <code>min_severity</code>: "monaitoring cannot save anything", with the reason and how full the disk is (at the start: <a href="/docs/troubleshooting/#cannot-start">"monaitoring cannot start"</a>). While the same problem goes on, it repeats every 6 hours. Until saving works again, new problems get no incident and no alert of their own, health is <code>degraded</code> and the heartbeat stops. monaitoring tries a test write every 15 seconds (once a minute while all is well). When it works, health and heartbeat are normal again at once. "monaitoring can save again" follows after 5 minutes without a new failure; a failure within those 5 minutes sends nothing, one after them alerts at once. A database that is only locked by another program (a backup, <code>VACUUM</code>) is reported when it is still locked 15 seconds later. A database that gets damaged while monaitoring runs needs a restart after you have repaired or deleted it.</li>
+            <li><b>Also at start.</b> If the database cannot be opened or written when monaitoring starts (for example the disk is completely full), it sends the same message, waits, and tries again every 15 seconds. It watches nothing and the web page does not answer until it can start. A restart during this time sends the message again.</li>
+            <li><b>Acknowledge</b> says "someone is on it". <b>Resolve</b> means "this one is dealt with": if it is still failing, the next check opens a new incident. For a systemd unit that is still <code>failed</code> or crash-looping that would happen within 30 seconds, so resolve is refused with 409 until the unit has been fixed and left <code>failed</code> (<code>systemctl reset-failed &lt;unit&gt;</code>).</li>
+            <li><b>Mute</b> stays quiet instead: muting an incident lasts as long as that incident; <code>POST /api/mutes</code> mutes a watched thing (<code>source:subject</code>) for a number of hours or forever, <code>GET /api/mutes</code> lists the mutes and <code>DELETE /api/mutes/{key}</code> clears one. See <a href="#silence">Silencing known problems</a>.</li>
+            <li><b>Quiet after a boot or rebuild.</b> For 15 minutes after a boot and 5 minutes after a NixOS switch, incidents open but nothing is sent; then one summary lists what is still failing. See <a href="#settle">After a boot or rebuild</a>.</li>
+            <li id="stopped-watching"><b>You stopped watching it.</b> A problem of something that monaitoring does not look at any more closes by itself, so the dashboard does not stay red for ever. This is checked at each start and after each <a href="/docs/dashboard/#discovery">route discovery</a>. It closes when you removed it from the config (a probe, a DNS name, a certificate's website, a VPN interface, an app), when you added a unit or timer to <code>detectors.systemd.ignore_units</code>, or when you switched its check off (also when it has nothing left to look at, or cannot run at all, such as the log without <code>journalctl</code>). A renamed probe is a new one: the old problem closes, and the new name reports after two failed checks. Nobody gets a "Recovered" message; only an open page in an on-call tool is resolved. The history of the incident says why. An incident with other failing things stays open for those. Three things differ: without a config file (a folder that is not mounted) nothing is closed; reports of the <a href="/docs/systemd/#onfailure"><code>OnFailure=</code> hook</a> with the systemd check switched off close after 1 h without a report; and websites that a proxy lists wait (<a href="/docs/dashboard/#discovery">Route discovery</a>).</li>
+            <li>Push-style sources that go silent are closed quietly: apps after <code>expire_after_s</code>, and unit reports after 1 h if systemd has not answered since monaitoring started (without systemd nothing can tell when a unit is healthy again). That is not a recovery, so nobody is told it recovered; only an open page in an on-call tool is resolved.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="reminders">Reminders</h2>
+          <p>A message can be overlooked. So a serious problem that nobody has acknowledged is said again, a few times and no more.</p>
+          <ul>
+            <li><b>When.</b> A <code>critical</code> problem after 1 h, 6 h, 1 day, 3 days and 7 days. A <code>major</code> one after 1 day and 7 days. <code>minor</code> and <code>info</code> never. After the last time there is no more reminder. Change the times with <a href="/docs/config/#cfg-notify-rules"><code>remind_critical</code> and <code>remind_major</code></a>.</li>
+            <li><b>Counted from the last message</b> that said the problem is down. When it gets worse or comes back, you hear about that, and the times start again.</li>
+            <li><b>How to stop it.</b> Press <b>Acknowledge</b> on the page of the problem. If it is still open 7 days later, you get one more reminder, and then none.</li>
+            <li><b>No reminder</b> for a problem that is muted, that has recovered, that keeps going up and down, or that you were never told about. None during the <a href="#settle">quiet period</a> after a boot or during a <a href="#pause">pause</a>. None about a lost internet connection itself.</li>
+            <li><b>One message for all.</b> When a reminder is due, it names every problem that is due now or within 10 minutes. At least 1 hour lies between two such messages. One problem reads <code>Still open for 26 h: nextcloud: HTTP 502</code>, with the cause the AI found. Several read <code>3 problems are still open</code>, the oldest first, at most 20 lines, then <code>and 12 more</code>.</li>
+            <li><b>Nothing is made up for.</b> If monaitoring was off for three days, or you update it while a problem is a month old, you get one message, not one for each time that passed. A restart sends nothing twice. After the update, problems that are already open get reminders too.</li>
+            <li><b>Which channels.</b> Every notifier gets the problems that reach its <code>min_severity</code>. On-call tools get no reminders: they repeat by themselves. A webhook gets the event <code>reminder</code>; its <code>incident</code> field holds the worst <code>severity</code> and <code>incidents</code>, each with <code>id</code>, <code>title</code> and <code>severity</code>. The message shows in the history of each problem it names.</li>
+            <li><b>A channel that is down</b> keeps the reminder. Before each try it is written again, so it names only what is still open.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="pause">Pause: quiet while you work</h2>
+          <p>You repair, update or restart something on purpose and do not want an alarm for each step. Pause the messages for a while. The pause ends by itself, so nobody has to remember to switch them on again.</p>
+<div class="code"><pre data-lang="sh">sudo /usr/local/bin/monaitoring pause 30 --reason "new disk"   # 30 minutes
+sudo /usr/local/bin/monaitoring resume                         # end it now
+sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade only when the pause runs</pre></div>
+          <p>On NixOS leave out <code>/usr/local/bin/</code>.</p>
+          <ul>
+            <li><b>How to start it.</b> On the dashboard press <b>Pause</b>, then <b>30 min</b>, <b>1 h</b> or <b>4 h</b>, and say why if you like. You see the button when you are logged in. Or use the command above: <code>monaitoring pause</code> takes 1 to 1440 minutes (a day), 60 when you give none. It needs the admin token, so run it as root or as the user of the service. In a container: <code>sudo docker exec monaitoring monaitoring pause 30</code> (or <code>sudo podman</code>). If you changed the port, add <code>--url http://127.0.0.1:PORT</code> or <code>--config</code>.</li>
+            <li><b>Meanwhile</b> everything is checked and recorded as always, and incidents open on the dashboard. No message about a new problem, no page, no reminder, and the AI is not asked by itself. A line on every page says until when.</li>
+            <li><b>Still sent:</b> "Recovered" for a problem that you were told about before; the message that monaitoring cannot save anything; test messages; the daily summary, with a line that monaitoring is paused. The <a href="/docs/config/#cfg-other">heartbeat</a> goes on. A message that was already waiting for its AI explanation when the pause began still goes out.</li>
+            <li><b>A critical problem is not hidden for long.</b> 4 hours after the start of the pause it is sent, also when it began earlier in the pause, with the line "Sent although monaitoring is paused until 15:30."</li>
+            <li><b>At the end</b> you get one message, "The pause is over: 2 problems are still open", with a line for each. A problem that you heard of before is in it only when it got worse meanwhile. When nothing is broken, there is no message. On-call tools get a page for each problem then, and the AI is asked then.</li>
+            <li><b>A second pause</b> replaces the end and the reason of the running one. The 4 hours still count from the first start.</li>
+            <li><b>Restarts.</b> The pause is saved, so it survives a restart and a reboot. If a <a href="#settle">quiet time after a boot</a> also runs, the later end counts and there is one message. After a start of monaitoring, or after the computer slept, this message waits 2 minutes so that the checks can run first.</li>
+            <li><b>Later</b> a problem that began in a pause says so ("opened 3 min after monaitoring was paused at 15:00 (new disk)"), on its page and in what the AI reads.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="self-checks">When a check of monaitoring stops working</h2>
+          <p>monaitoring watches its own checks and internal loops. A broken one means: what it looks after is <b>not watched</b> just now. You see it like this:</p>
+          <ul>
+            <li>One message, "monaitoring cannot check the containers". Several at once are one incident, "monaitoring cannot run several of its checks". The incident page shows the error.</li>
+            <li>A red box on the overview page.</li>
+            <li><code>GET /api/health</code> answers <code>degraded</code> (503) with the reason.</li>
+            <li>The heartbeat stops.</li>
+          </ul>
+          <p>All of it ends with the next success.</p>
+          <p><b>What to do:</b> look at the log of monaitoring (<code>journalctl -u monaitoring</code>, or the container's log). If the problem stays, report it as a bug. Until there is a fix you can switch that detector off in the config, for example <code>detectors.network.enabled: false</code>, and restart monaitoring. Its incident then closes without a "Recovered" message and health is fine again.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What</th><th>When it counts as broken</th></tr></thead>
+            <tbody>
+              <tr><td>A check</td><td>No success for 5 minutes, or 3 times its interval if that is more (the certificate check runs every 6 hours, so 18 hours). One run is stopped and counts as failed after 2 minutes, or 3 times the interval if that is more.</td></tr>
+              <tr><td>The HTTP probes</td><td>Like a check. With a long <code>timeout_s</code> they get longer: one run may take <code>timeout_s</code> plus 30 s, and they are broken only after their interval plus <code>timeout_s</code> plus 30 s without a success.</td></tr>
+              <tr><td>The loops that send notifications, close incidents, read the host's values and report on the checks</td><td>No finished pass for 5 minutes, or it keeps ending with an error for 5 minutes.</td></tr>
+              <tr><td>The other loops (digest, heartbeat, discovery, images, NixOS repository, deleting old data)</td><td>It keeps ending with an error for 5 minutes. A loop that ends is started again after 30 s.</td></tr>
+            </tbody>
+          </table></div>
+          <p>Never reported:</p>
+          <ul>
+            <li>one failed run;</li>
+            <li>anything in the first 5 minutes after a start;</li>
+            <li>the time the computer sleeps.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="settle">After a boot or rebuild</h2>
+          <p>You can also ask for quiet yourself, with a <a href="#pause">pause</a>.</p>
+          <p>A power failure that the <a href="/docs/hardware/#ups">UPS</a> reports is not held: it is told at once.</p>
+          <p>Right after a boot, services take minutes to start, and <code>nixos-rebuild switch</code> restarts every changed unit. Both turn the dashboard red without anything for you to do. monaitoring notices these <i>host events</i> and holds back while the host settles:</p>
+          <ul>
+            <li><b>What counts.</b> A <b>boot</b>: the kernel's boot time (<code>btime</code> in <code>/proc/stat</code>) and boot id. A restart of monaitoring itself is not a boot: on a host that has been up for days, starting monaitoring starts no quiet period (units that were already failed are still summed up in one start-up message, as before). A <b>NixOS rebuild</b>: a change of the <code>/run/current-system</code> link, checked every 15 seconds with one <code>readlink</code>. <code>nixos-rebuild switch</code> names the new generation from <code>/nix/var/nix/profiles</code>; <code>nixos-rebuild test</code> moves the link without a new generation and counts too. <code>nixos-rebuild boot</code> restarts nothing and does not count, nor does a switch that activates the same system again. Other distributions get boot detection only.</li>
+            <li><b>During the quiet period</b> (<code>settle.boot_s</code>, 900 s; <code>settle.rebuild_s</code>, 300 s), detectors keep running and incidents open as usual, red on the dashboard. No chat message, no on-call page and no AI diagnosis. A banner on every dashboard page says why and when notifications resume. You can still ask by hand on the incident page.</li>
+            <li><b>When it ends</b>, what recovered meanwhile stays silent. What is still failing is announced in <b>one</b> summary ("2 problems still failing after the host boot at 09:12"), which lists each problem's title on a line of its own. An incident that you heard of before the boot is in it only when it got worse meanwhile. On-call tools, which never take summaries, get one page per still-failing incident, and the diagnosis of each starts now. From then on every incident behaves normally. A "Recovered" push for an incident you were told about before the boot or rebuild still goes out: it is good news and closes an open page.</li>
+            <li><b>Critical incidents</b> wait too by default: right after a boot the main site is often down for a minute, and that is exactly the page you do not want. Set <code>settle.notify_critical: true</code> to send them at once.</li>
+            <li><b>Attribution.</b> An incident that opens up to <code>settle.attribute_s</code> (30 minutes) after a boot or rebuild is tagged "after boot" or "after rebuild" in the incident list and page ("opened 3 min after the NixOS rebuild to generation 42 at 09:12"). The same line goes into the evidence, and the model is asked to say whether the incident is part of it. Boots and rebuilds are stored, listed by <code>GET /api/host-events</code> and in the daily digest.</li>
+            <li>The quiet period is stored with the host event, so a restart of monaitoring in the middle of it (a switch often restarts monaitoring too) keeps it and still sends the summary at its end.</li>
+          </ul>
+          <p>Access: boot detection reads <code>/proc</code>, which works everywhere, also in a container. Rebuild detection reads <code>/run/current-system</code> and <code>/nix/var/nix/profiles</code>; the NixOS module and the hardened unit can read both. In a container on NixOS, mount <code>/nix/var/nix/profiles</code> read-only (see <code>packaging/container/compose.yaml</code>). A bind mount cannot keep <code>/run/current-system</code> a link, so there the <code>system</code> profile link stands in; it cannot tell <code>switch</code> from <code>boot</code>, so every new generation counts. Without the mount only boots are noticed.</p>
+
+          <h3 id="silence">Silencing known problems</h3>
+          <p>To stop hearing about something that already happened, from the lightest to the most permanent:</p>
+          <ul>
+            <li><b>Mute 24 h</b> on the incident page (<code>POST /api/incidents/{id}/mute</code> with <code>{"hours": 24}</code>): quiet for the life of this incident. A later, separate failure opens a new incident that notifies.</li>
+            <li><b>Mute 24 h</b> on a service page (<code>POST /api/mutes</code> with <code>{"key": "source:subject", "hours": 24}</code>, up to 30 days): the watched thing stays quiet for that long, whatever incident it is in.</li>
+            <li><b>Mute forever</b> on the incident or service page (<code>{"forever": true}</code> in either call): the watched things of the incident never notify or page again, not when the incident reopens or flaps, and not for later incidents. Incidents still open on the dashboard, so you can see them. Retention never removes a permanent mute. Settings &rarr; <b>Mutes</b> lists every mute with a <b>Clear</b> button; <b>Unmute</b> on the incident page lifts a permanent mute set there; <code>DELETE /api/mutes/{key}</code> does the same over the API.</li>
+            <li><b>In the config</b>, for things that should not even appear: <code>detectors.systemd.ignore_units</code> and <code>detectors.journal.ignore_units</code> (fnmatch patterns), <code>detectors.containers.ignore</code>, or remove the probe.</li>
+          </ul>
+          <p>A recovery of a muted incident still resolves a page that was raised before the mute, so nothing stays open in an on-call tool.</p>
+        </section>
+
+        <section>
+          <h2 id="digest">Daily digest and heartbeat</h2>
+<div class="code"><pre data-lang="yaml">digest:
+  enabled: true
+  at: "08:00"          # the clock of the computer
+heartbeat:
+  url_file: /etc/monaitoring/heartbeat-url    # e.g. https://hc-ping.com/&lt;uuid&gt;</pre></div>
+          <p>
+            The digest names first the problems that are open for more than a day, with how long. Then it lists the last 24 h of incidents, one line about the <a href="/docs/jobs/#jobs">jobs</a> (such as <code>Jobs: 3 ran, 1 is late</code>), the services that <a href="/docs/systemd/#self-restart">restarted by themselves</a> (most restarts first, at most 10 names; this is not a warning, and with <code>when_quiet: false</code> restarts alone send nothing), what is still open, a <a href="/docs/checks/#restart-needed">restart that is needed</a> and, from 60 days before, the <a href="/docs/checks/#end-of-support">end of support</a> (ordinary lines, not warnings: with <code>when_quiet: false</code> they alone send nothing until they have become a problem), disk use (the 10 fullest disks), the next certificate expiry and
+            warnings (a disk within 10 points of being <a href="/docs/disks/#disks">full</a>, a read-only one, one that is <a href="/docs/disks/#disk-missing">not mounted</a>, a certificate under 28 days (one line for each certificate, however many websites use it), dropped notifications). All incidents of severity <code>info</code> from the log are one line, for example <code>Known log errors: 5 bursts from 3 sources</code>, and a day with nothing else is a quiet day. It goes to every notifier
+            except the on-call tools (PagerDuty, incident.io, JSM, Splunk On-Call), whatever its <code>min_severity</code>, is kept on the Digest page, and a digest missed while monaitoring was
+            down is sent at the next start. <code>POST /api/digest/send</code> sends one now. On a quiet day it says "all good"
+            (<code>when_quiet: false</code> skips it).
+          </p>
+          <p>
+            It comes once a day at <code>at</code>, by the clock on the wall, also on the days when the clocks change. A time
+            that such a day does not have (02:30 in spring) comes an hour later. If the computer sleeps at that time, the
+            summary comes within a minute after it wakes up. One sent by hand before <code>at</code> does not replace the
+            daily one. In the container the time zone comes from the computer (<a href="/docs/container/#install-container">container</a>).
+          </p>
+          <p>
+            When the AI was used, one line says what it used on the last full day (UTC), for example
+            <code>AI yesterday (UTC): 12 explanations, 340,000 tokens read, 8,000 written.</code> With
+            <a href="/docs/ai-models/#ai-cost">prices</a> in the config it adds an estimate of the money. A full day, so that two digests
+            never count the same question twice.
+          </p>
+          <p>
+            The heartbeat pings an outside dead-man's switch (healthchecks.io, Uptime Kuma push) every minute while monaitoring is healthy, and stops while
+            a notifier is not working, notifications are being given up, monaitoring cannot save to its database or <a href="#self-checks">one of its own checks stopped working</a>, so the outside service raises the alarm when monaitoring cannot.
+            The health check, the log and the digest name the notifiers that gave messages up. Given-up notifications stop counting when that notifier delivers a later message, when its <b>Send test</b> gets through, or when you remove it from <code>notify</code>.
+          </p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/alerts/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

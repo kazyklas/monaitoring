@@ -1,5 +1,6 @@
 // monaitoring website: theme toggle, mobile menu, tabs, copy buttons, light syntax
-// colouring, and the docs sidebar (filter + scrollspy). No dependencies.
+// colouring, and the docs: the list on the left (from docs-nav.js), search, scrollspy.
+// No dependencies.
 (() => {
   const root = document.documentElement;
   const KEY = "monaitoring-site.theme";
@@ -133,57 +134,215 @@
     });
   });
 
-  // ---- Docs: heading anchors, sidebar filter, scrollspy ----
+  // ---- Docs: the list on the left, heading anchors, search, before and after ----
   const side = document.querySelector(".docs-side");
-  if (side) {
-    document.querySelectorAll(".docs-content h2[id], .docs-content h3[id]").forEach((h) => {
-      const a = document.createElement("a");
-      a.href = "#" + h.id;
-      a.className = "anchor";
-      a.textContent = "#";
-      a.setAttribute("aria-label", "Link to this section");
-      h.appendChild(a);
+  const content = document.querySelector(".docs-content");
+  if (side && content && window.DOCS_NAV) {
+    const make = (tag, props = {}, ...children) => {
+      const el = Object.assign(document.createElement(tag), props);
+      el.append(...children);
+      return el;
+    };
+    const pages = window.DOCS_NAV.flatMap(([, list]) => list);
+    const here = location.pathname.replace(/index\.html$/, "").replace(/\/?$/, "/");
+
+    // Headings without an id of their own get one from their words, so that the search can
+    // go to them. The same function runs on this page and on the pages that the search reads.
+    const nameHeadings = (main) => {
+      const used = new Set([...main.querySelectorAll("[id]")].map((el) => el.id));
+      main.querySelectorAll("h2:not([id]), h3:not([id]), h4:not([id])").forEach((h) => {
+        const words = h.textContent.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        let id = "h-" + words.slice(0, 80);
+        for (let n = 2; used.has(id); n++) id = `h-${words.slice(0, 80)}-${n}`;
+        used.add(id);
+        h.id = id;
+      });
+    };
+
+    // The headings of this page, read before the "#" links are added to them.
+    const headings = [...content.querySelectorAll("h2[id], h3[id]")].map((h) => ({
+      h,
+      text: h.textContent,
+    }));
+    headings.forEach(({ h }) => {
+      h.appendChild(make("a", { href: "#" + h.id, className: "anchor", textContent: "#", ariaLabel: "Link to this section" }));
     });
+    nameHeadings(content);
+
+    // A target inside a closed tab or <details> is opened before it is shown.
+    const reveal = () => {
+      const target = document.getElementById(location.hash.slice(1));
+      if (!target) return;
+      const panel = target.closest('[role="tabpanel"][hidden]');
+      if (panel) document.querySelector(`[role="tab"][aria-controls="${panel.id}"]`)?.click();
+      const details = target.closest("details");
+      if (details) details.open = true;
+      if (panel || details || target.id.startsWith("h-")) target.scrollIntoView();
+    };
+    addEventListener("hashchange", reveal);
+    reveal();
+
+    // ---- The list ----
+    const search = make("input", { type: "search", className: "docs-search", placeholder: "Search the docs…", ariaLabel: "Search the docs" });
+    const status = make("p", { className: "docs-status" });
+    status.setAttribute("role", "status");
+    const results = make("ul", { className: "docs-results" });
+    const list = make("div");
+    const spied = new Map();
+    for (const [group, entries] of window.DOCS_NAV) {
+      const ul = make("ul");
+      for (const [url, name] of entries) {
+        const link = make("a", { href: url, textContent: name });
+        const li = make("li", {}, link);
+        if (url === here) {
+          link.className = "current";
+          link.setAttribute("aria-current", "page");
+          if (headings.length) {
+            const own = make("ul");
+            for (const { h, text } of headings) {
+              const a = make("a", { href: "#" + h.id, textContent: text, className: h.tagName.toLowerCase() });
+              spied.set(h, a);
+              own.append(make("li", {}, a));
+            }
+            li.append(own);
+          }
+        }
+        ul.append(li);
+      }
+      list.append(make("h5", { textContent: group }), ul);
+    }
+    side.replaceChildren(search, status, results, list);
+    // The open page and its headings are in view, also when it is low in the list.
+    const current = list.querySelector("a.current");
+    if (current) list.scrollTop = current.getBoundingClientRect().top - list.getBoundingClientRect().top - 40;
 
     const toggle = document.querySelector(".docs-toggle");
-    if (toggle) {
-      toggle.addEventListener("click", () => {
-        const open = side.classList.toggle("open");
-        toggle.setAttribute("aria-expanded", String(open));
-      });
-    }
+    toggle?.addEventListener("click", () => {
+      const open = side.classList.toggle("open");
+      toggle.setAttribute("aria-expanded", String(open));
+    });
+    side.addEventListener("click", (e) => {
+      if (!e.target.closest("a")) return;
+      side.classList.remove("open");
+      toggle?.setAttribute("aria-expanded", "false");
+    });
 
-    const search = side.querySelector(".docs-search");
-    const items = [...side.querySelectorAll("li")];
-    if (search) {
-      search.addEventListener("input", () => {
-        const q = search.value.trim().toLowerCase();
-        items.forEach((li) => {
-          const a = li.querySelector("a");
-          const href = a && a.getAttribute("href");
-          const target = href && href.startsWith("#") && document.querySelector(href);
-          const hay = (li.textContent + " " + (target ? target.parentElement.textContent : "")).toLowerCase();
-          li.hidden = q !== "" && !hay.includes(q);
-        });
-      });
-    }
-
-    const links = new Map();
-    side.querySelectorAll('a[href^="#"]').forEach((a) => links.set(a.getAttribute("href").slice(1), a));
-    const targets = [...links.keys()].map((id) => document.getElementById(id)).filter(Boolean);
+    // ---- "You are here" ----
     let active = null;
     const spy = () => {
-      let cur = targets[0];
-      for (const t of targets) {
-        if (t.getBoundingClientRect().top < 140) cur = t;
+      let cur = null;
+      for (const h of spied.keys()) {
+        if (h.getBoundingClientRect().top < 140) cur = h;
         else break;
       }
-      if (cur && cur.id !== active) {
-        active = cur.id;
-        links.forEach((a, id) => a.classList.toggle("active", id === active));
+      if (cur !== active) {
+        active = cur;
+        spied.forEach((a, h) => a.classList.toggle("active", h === active));
       }
     };
     addEventListener("scroll", spy, { passive: true });
     spy();
+
+    // ---- Before and after ----
+    const at = pages.findIndex(([url]) => url === here);
+    if (at >= 0) {
+      const pager = make("nav", { className: "docs-pager", ariaLabel: "Pages before and after" });
+      if (at > 0) pager.append(make("a", { href: pages[at - 1][0], rel: "prev", textContent: "← " + pages[at - 1][1] }));
+      if (at + 1 < pages.length) pager.append(make("a", { href: pages[at + 1][0], rel: "next", textContent: pages[at + 1][1] + " →" }));
+      content.append(pager);
+    }
+
+    // ---- Search in all pages: they are loaded at the first letter, once ----
+    const clean = (text) => text.replace(/\s+/g, " ").trim();
+    const sectionsOf = (html, url, page) => {
+      const main = new DOMParser().parseFromString(html, "text/html").querySelector(".docs-content");
+      nameHeadings(main);
+      const found = [];
+      let cur = null;
+      const blocks = "p, li, tr, pre, figcaption";
+      main.querySelectorAll("h1, h2, h3, h4, " + blocks).forEach((el) => {
+        if (/^H\d$/.test(el.tagName)) {
+          cur = { href: el.id ? `${url}#${el.id}` : url, page, title: clean(el.textContent), text: [] };
+          found.push(cur);
+        } else if (cur && !el.parentElement.closest(blocks)) {
+          const parts = el.tagName === "TR" ? [...el.children] : [el];
+          cur.text.push(parts.map((part) => part.textContent).join(" "));
+        }
+      });
+      return found.map((s) => ({ ...s, text: clean(s.text.join(" ")) }));
+    };
+    let loading = null;
+    const load = () =>
+      (loading ??= Promise.all(
+        pages.map(async ([url, name]) => {
+          const answer = await fetch(url);
+          if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
+          return sectionsOf(await answer.text(), url, name);
+        }),
+      ).then(
+        (all) => all.flat(),
+        (error) => {
+          loading = null; // the next letter tries again
+          throw error;
+        },
+      ));
+    const show = async () => {
+      const q = clean(search.value).toLowerCase();
+      list.hidden = q !== "";
+      results.replaceChildren();
+      status.textContent = q ? "Searching…" : "";
+      if (!q) return;
+      let sections;
+      try {
+        sections = await load();
+      } catch {
+        status.textContent = "The pages could not be loaded. Check the connection and type again.";
+        return;
+      }
+      if (q !== clean(search.value).toLowerCase()) return; // there is a newer letter
+      // First a heading with all the words, then the words as they were typed, then anywhere.
+      const typed = q.split(" ");
+      const rank = ({ title, text }) => {
+        const all = `${title} ${text}`.toLowerCase();
+        if (typed.every((word) => title.toLowerCase().includes(word))) return 0;
+        if (all.includes(q)) return 1;
+        return typed.every((word) => all.includes(word)) ? 2 : 3;
+      };
+      const hits = sections.filter((s) => rank(s) < 3).sort((a, b) => rank(a) - rank(b)).slice(0, 10);
+      results.replaceChildren(
+        ...hits.map((s) => {
+          const found = [q, ...typed].map((word) => s.text.toLowerCase().indexOf(word)).find((i) => i >= 0) ?? 0;
+          const from = Math.max(found - 40, 0);
+          const words = (from ? "…" : "") + s.text.slice(from, found + 80) + (found + 80 < s.text.length ? "…" : "");
+          return make("li", {}, make("a", { href: s.href },
+            make("b", { textContent: s.title }),
+            make("small", { textContent: s.page }),
+            make("span", { textContent: words }),
+          ));
+        }),
+      );
+      status.textContent = hits.length ? "" : "Nothing found";
+    };
+    search.addEventListener("input", show);
+    side.addEventListener("keydown", (e) => {
+      const links = [...results.querySelectorAll("a")];
+      const i = links.indexOf(document.activeElement);
+      if (i < 0 && e.target !== search) return;
+      if (e.key === "ArrowDown" && links.length) {
+        e.preventDefault();
+        links[Math.min(i + 1, links.length - 1)].focus();
+      } else if (e.key === "ArrowUp" && i >= 0) {
+        e.preventDefault();
+        (i ? links[i - 1] : search).focus();
+      } else if (e.key === "Enter" && e.target === search && links.length) {
+        e.preventDefault();
+        links[0].click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        search.value = "";
+        search.focus();
+        show();
+      }
+    });
   }
 })();

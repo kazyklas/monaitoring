@@ -10,7 +10,7 @@ the website landing page, packaging (Nix, container, systemd), the design doc an
 short summary changes, the README. See [Definition of done](#definition-of-done-change-checklist).
 
 **Where user documentation goes:** details (every key, default, behaviour, install step,
-table) go in the website docs, `website/docs/index.html`. `README.md` is a short landing
+table) go in the website docs: the page of the topic in `website/docs/`. `README.md` is a short landing
 page for the repository and PyPI: the pitch, the feature bullets, the quick start per
 install method, a minimal config, the list of links to the docs, the status and the
 license. It changes only when one of those changes. Links in it are absolute (`https://`),
@@ -102,7 +102,8 @@ Read the relevant section before changing behaviour.
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
 | `scripts/screenshots.mjs` | Makes the pictures in `website/assets/` from the demo (see [Pictures](#pictures)). |
-| `website/` | Product website (`index.html`), docs (`docs/index.html`) and the guides (`docs/guides/index.html`, same header, footer and script as the docs; keep them in step). No build step. CI runs the `<pre id="install-...">` and `id="container-...">` blocks of the docs, and the `id="systemd-backup"`, `systemd-restore` and `container-<engine>-backup/restore/update/remove/remove-data` blocks of the guides (`.github/scripts/`). |
+| `website/` | Product website (`index.html`), the docs (`docs/<page>/index.html`, one page for each topic; `docs/index.html` is the start) and the guides (`docs/guides/index.html`). Header and footer are written out in every page; keep them in step. `assets/docs-nav.js` is the list on the left, `assets/docs-ids.js` the map of old `/docs/#...` addresses (written by the check). No build step. CI runs the `<pre id="install-...">` blocks of `docs/systemd/`, the `id="container-...">` blocks of `docs/container/`, and the `id="systemd-backup"`, `systemd-restore` and `container-<engine>-backup/restore/update/remove/remove-data` blocks of the guides (`.github/scripts/`). |
+| `scripts/check_docs.py` | Checks the docs: links, ids, the list on the left, the map of old addresses, settings and defaults, YAML examples, API routes, commands, length. Runs in CI; tests in `tests/test_check_docs.py`. `tests/docs_pages.py` gives tests all pages as one text. |
 | `.github/workflows/` | `ci.yml` (tests, dashboard, Nix checks and build, proxy examples, compose and image start tests, `all-green`), `nixos.yml` (the NixOS VM test), `newest.yml` (tests with the newest packages), `install.yml` (the systemd install of the docs, see [Systemd install](#systemd-install)), `release.yml` (publishes on `v*` tags, see [Release](#release)), `website.yml` (Azure deploy). See [Workflows](#workflows). |
 | `README.md` | Short landing page (pitch, features, quick start, links to the docs). Also the PyPI description, so links are absolute. |
 | `docs/design.md` | Design doc: goals, architecture, decisions, milestones. |
@@ -274,6 +275,7 @@ are over 1 MB.
 
 ```sh
 uv run python -m http.server -d website     # preview at http://127.0.0.1:8000
+uv run python scripts/check_docs.py          # the docs check (CI runs it); --write renews the map
 ```
 
 Plain HTML/CSS/JS, no build step, same design tokens as the dashboard.
@@ -282,6 +284,23 @@ external fonts or third-party scripts. The `website` workflow deploys to Azure S
 Apps on every push to `main` that touches `website/`, and gives pull requests from this
 repository a preview URL (3 at a time on the free plan; others stay green without one).
 It needs the secret `AZURE_STATIC_WEB_APPS_API_TOKEN`.
+
+**The docs.** "A new feature gets as few sentences as possible in the docs:
+what it does, how to turn it on, what you will see. Why it was built that way belongs in the design doc or the commit."
+
+- **An id is the permanent address of a topic** (`/docs/#notifiers`): the program, the
+  README on PyPI and bookmarks use it. Do not rename or remove one. A topic may move to
+  another page; then run the check with `--write`.
+- Links inside the docs name the page (`/docs/notifiers/#webhook`), or only `#webhook` on the
+  same page.
+- **A new page:** `website/docs/<name>/index.html` (copy the frame of another page: title,
+  description, "Edit this page"), one line in `website/assets/docs-nav.js`, one line in the
+  list on `docs/index.html`, then `check_docs.py --write`.
+- **Length:** a page has at most 2,000 words without tables and code, no sentence over 40
+  words and no paragraph or list item over 80. Pages that were longer have their numbers in
+  `check_docs.py`; the numbers may only get smaller.
+- A YAML example must load without a warning. One that is only a part of a file, or belongs
+  to another program, gets `data-check="part"` on its `<pre>`.
 
 ## Release
 
@@ -519,9 +538,9 @@ why anything that looks relevant was skipped. The PR template
       the API changed.
 - [ ] A new field, page or route that the dashboard shows also has a value in the demo
       (`src/monaitoring/demo.py`); new pictures if it shows in them.
-- [ ] `website/docs/index.html` describes the change: the feature section, the
-      configuration reference, the API or CLI table, the troubleshooting list. A new
-      section also gets an entry in the docs sidebar navigation. This is where details go.
+- [ ] The page of the topic in `website/docs/` describes the change: the feature section, the
+      configuration reference, the API or CLI table, the troubleshooting list. This is where
+      details go. `uv run python scripts/check_docs.py` passes.
 - [ ] `README.md` only if its summary changed: the feature bullets (a new user-visible
       feature), the quick start, the minimal config, the docs link table (a new docs
       section worth linking), or **Status** (a milestone or release state). Keep it short;
@@ -652,7 +671,8 @@ why anything that looks relevant was skipped. The PR template
 
 ### Website-only changes
 
-- [ ] Preview locally; check both pages and the 404 page; no external resources (CSP).
+- [ ] Preview locally; check the pages that you changed, the guides and the 404 page; no
+      external resources (CSP).
 - [ ] Every docs link from the README (`https://.../docs/#anchor`) still resolves: an
       anchor that is renamed or removed breaks it.
 - [ ] Check the preview URL the `website` workflow posts on the pull request.

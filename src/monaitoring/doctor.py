@@ -768,7 +768,7 @@ class _Look:
             level, text = "warn", "runs, but not as a service, so it may not start again"
         else:
             level, text = "FAIL", "is not installed as a service, and none answers"
-        self.add("service", "service", level, "service", text, fix, "quick-start")
+        self.add("service", "service", level, "service", text, fix, "quickstart")
 
     def ask_service(self) -> None:
         """Ask what only the running service knows."""

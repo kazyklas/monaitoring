@@ -1,0 +1,44 @@
+// The list on the left of every docs page, and the order of "before" and "after".
+// A new page is one line here (and one on /docs/). scripts/check_docs.py reads this as JSON.
+window.DOCS_NAV = [
+  ["Start", [
+    ["/docs/", "Get started"],
+    ["/docs/guides/", "Guides"]
+  ]],
+  ["Install", [
+    ["/docs/install/", "Install methods"],
+    ["/docs/nixos/", "NixOS"],
+    ["/docs/container/", "Container"],
+    ["/docs/systemd/", "systemd service"],
+    ["/docs/config/", "Configuration file"]
+  ]],
+  ["What is watched", [
+    ["/docs/checks/", "Detectors and checks"],
+    ["/docs/disks/", "Disks and drives"],
+    ["/docs/hardware/", "Hardware"],
+    ["/docs/containers/", "Containers and images"],
+    ["/docs/jobs/", "Jobs and backups"]
+  ]],
+  ["Alerts", [
+    ["/docs/alerts/", "How alerts behave"],
+    ["/docs/notifiers/", "Notifiers"],
+    ["/docs/names/", "Names of notifiers"]
+  ]],
+  ["AI", [
+    ["/docs/ai/", "AI diagnosis"],
+    ["/docs/ai-models/", "Models and providers"],
+    ["/docs/nixos-repo/", "NixOS repository"]
+  ]],
+  ["Dashboard and API", [
+    ["/docs/dashboard/", "Dashboard"],
+    ["/docs/proxy/", "Behind a reverse proxy"],
+    ["/docs/metrics/", "Metrics"],
+    ["/docs/api/", "HTTP API"],
+    ["/docs/cli/", "Command line"]
+  ]],
+  ["Help", [
+    ["/docs/troubleshooting/", "Troubleshooting"],
+    ["/docs/security/", "Security model"],
+    ["/docs/contributing/", "Contributing"]
+  ]]
+];

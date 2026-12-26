@@ -21,6 +21,8 @@ import pytest
 from monaitoring import __version__, cli, service_install
 from monaitoring.service_install import Account, Host, Result
 
+from .docs_pages import docs_text
+
 ROOT = Path(__file__).parent.parent
 DATA = ROOT / "src" / "monaitoring" / "data" / "systemd"
 
@@ -712,7 +714,7 @@ def test_the_command_line(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_commands_of_the_refusal_are_those_of_the_docs() -> None:
-    docs = (ROOT / "website/docs/index.html").read_text()
+    docs = docs_text()
     block = docs.split('<pre id="install-monaitoring" data-lang="sh">')[1].split("</pre>")[0]
     assert service_install.INSTALL_COMMANDS == block
 

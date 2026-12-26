@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Metrics · monaitoring</title>
+    <meta
+      name="description"
+      content="Prometheus and OpenTelemetry metrics."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="metrics">Prometheus and OpenTelemetry metrics</h1>
+          <p>
+            monaitoring can expose metrics about itself, so a Prometheus, VictoriaMetrics, Grafana Alloy or OpenTelemetry
+            stack sees what it sees: which probes are down, how many incidents are open, whether notifications get through,
+            how long and how well the AI diagnoses run. Off by default:
+          </p>
+<div class="code"><pre data-lang="yaml">metrics:
+  enabled: true
+  token_file: /etc/monaitoring/metrics-token   # optional</pre></div>
+          <p>
+            <code>GET /metrics</code> then serves the Prometheus text format (0.0.4), or OpenMetrics 1.0 when the scraper
+            asks for it in <code>Accept</code> (Prometheus does). It lives on the API's listen address and port. It
+            does not follow <code>auth.read</code>: it is open to everybody who reaches the port (loopback by default).
+            When monaitoring listens beyond loopback, set
+            <code>token_file</code>: every scrape must then send <code>Authorization: Bearer &lt;token&gt;</code>, and an
+            empty or unreadable file locks the endpoint rather than opening it. The file is read on every scrape, so
+            rotation needs no restart. Prometheus can always scrape an IP address or <code>localhost</code>. A name
+            must be in <a href="/docs/config/#cfg-server"><code>server.allowed_hosts</code></a> (or be the name in <code>public_url</code>) if you set that list, or if
+            monaitoring listens on loopback only.
+          </p>
+<div class="code"><pre data-lang="yaml" data-check="part"># prometheus.yml
+scrape_configs:
+  - job_name: monaitoring
+    authorization:
+      credentials_file: /etc/prometheus/monaitoring-token   # only with token_file
+    static_configs:
+      - targets: ["127.0.0.1:9130"]</pre></div>
+          <p>
+            For OpenTelemetry, scrape the same endpoint with the Collector's <code>prometheus</code> receiver and export it
+            anywhere with OTLP. The names follow the <a href="https://prometheus.io/docs/practices/naming/">Prometheus naming
+            practices</a> and the <a href="https://opentelemetry.io/docs/specs/otel/compatibility/prometheus_and_openmetrics/">OpenTelemetry
+            Prometheus compatibility spec</a> (base units in the name, <code>_total</code> on counters), so they map 1:1 in
+            both directions. <code>job</code> and <code>instance</code> come from your scrape config, as usual.
+          </p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Metric</th><th>Type</th><th>Labels</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>monaitoring_build_info</code></td><td>gauge</td><td><code>version</code></td><td>Always 1.</td></tr>
+              <tr><td><code>monaitoring_incidents</code></td><td>gauge</td><td><code>state</code> (open, diagnosed, recovered), <code>severity</code></td><td>Incidents not resolved yet. All 12 combinations are always present. An alert on any incident should leave out <code>info</code>: <code>{severity!="info"}</code>.</td></tr>
+              <tr><td><code>monaitoring_incident_events_total</code></td><td>counter</td><td><code>kind</code> (opened, reopened, flapping, escalated, updated, recovered, baseline, improved, expired), <code>severity</code></td><td>Incident lifecycle events from the engine.</td></tr>
+              <tr><td><code>monaitoring_signals_total</code></td><td>counter</td><td><code>source</code> (probe, systemd, systemd-restart, systemd-timer, dns, tls, disk, journal, container, container-engine, monaitoring, <code>app:&lt;name&gt;</code>, ...), <code>status</code> (ok, failing)</td><td>Signals from detectors, the hook and apps.</td></tr>
+              <tr><td><code>monaitoring_probe_success</code></td><td>gauge</td><td><code>probe</code></td><td>1 if the probe's last check succeeded, else 0 (like blackbox exporter's <code>probe_success</code>).</td></tr>
+              <tr><td><code>monaitoring_probe_checks_total</code></td><td>counter</td><td><code>probe</code>, <code>result</code> (success, failure)</td><td>Checks of <code>probes</code>.</td></tr>
+              <tr><td><code>monaitoring_probe_duration_seconds</code></td><td>histogram</td><td><code>probe</code></td><td>Time until the probe got its status, or gave up.</td></tr>
+              <tr><td><code>monaitoring_tls_certificate_expiry_timestamp_seconds</code></td><td>gauge</td><td><code>target</code> (host:port)</td><td>When the certificate expires.</td></tr>
+              <tr><td><code>monaitoring_detector_runs_total</code></td><td>counter</td><td><code>detector</code>, <code>outcome</code> (ok, error)</td><td>Detector checks; <code>error</code> means the check itself crashed.</td></tr>
+              <tr><td><code>monaitoring_detector_run_duration_seconds</code></td><td>histogram</td><td><code>detector</code></td><td>How long one check took.</td></tr>
+              <tr><td><code>monaitoring_detector_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>detector</code></td><td>Freshness: the last check that did not crash.</td></tr>
+              <tr><td><code>monaitoring_loop_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>loop</code> (sweep, outbox, vitals, selfcheck, discovery)</td><td>Freshness of the internal loops.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_runs_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>outcome</code> (success, failure)</td><td>AI diagnosis attempts; each provider tried in a fallback chain counts once.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_duration_seconds</code></td><td>histogram</td><td><code>tier</code></td><td>Wall time of a run, tool calls included.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_tokens_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code></td><td>Tokens processed (input, cached input included, plus output, as the provider reports them).</td></tr>
+              <tr><td><code>monaitoring_diagnosis_tokens_by_kind_total</code></td><td>counter</td><td><code>tier</code>, <code>provider</code>, <code>model</code>, <code>kind</code></td><td>The same tokens split by <code>kind</code>: <code>input</code> (full price), <code>cache_write</code>, <code>cache_read</code>, <code>output</code>. A server that does not tell them apart adds none. Like the total, it counts finished diagnosis runs, not chat questions or failed runs.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_tool_calls_total</code></td><td>counter</td><td><code>tier</code></td><td>Read-only tool calls made by the model.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_confidence_ratio</code></td><td>histogram</td><td><code>tier</code></td><td>Confidence of successful diagnoses after the quote check, 0 to 1.</td></tr>
+              <tr><td><code>monaitoring_diagnoses_in_progress</code></td><td>gauge</td><td></td><td>Investigations running now.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_daily_limit</code>, <code>monaitoring_diagnosis_daily_limit_remaining</code></td><td>gauge</td><td></td><td>The <a href="/docs/ai-models/#ai-cost">daily limit</a> of tier 1 and what is left of it today. Only when there is a limit.</td></tr>
+              <tr><td><code>monaitoring_diagnosis_left_out_total</code></td><td>counter</td><td></td><td>Runs that got no explanation because the limit was used up.</td></tr>
+              <tr><td><code>monaitoring_escalation_daily_budget</code>, <code>monaitoring_escalation_budget_remaining</code></td><td>gauge</td><td></td><td>Tier 2 runs per UTC day, and left today (only with <code>models.escalation</code>).</td></tr>
+              <tr><td><code>monaitoring_notification_deliveries_total</code></td><td>counter</td><td><code>notifier</code> (the <a href="/docs/names/#notifier-names">name</a>: <code>ntfy</code>, ...), <code>outcome</code> (sent, retry, dropped)</td><td>Delivery attempts.</td></tr>
+              <tr><td><code>monaitoring_notifications_pending</code></td><td>gauge</td><td></td><td>Queued, not delivered yet. Includes alerts that wait for the AI diagnosis or for a retry; that alone is not a problem.</td></tr>
+              <tr><td><code>monaitoring_notifier_failing</code></td><td>gauge</td><td><code>notifier</code></td><td>1 while the notifier is not working (at least 3 tries failed over 5 minutes or more, and nothing got through), else 0.</td></tr>
+              <tr><td><code>monaitoring_check_failing</code></td><td>gauge</td><td><code>check</code> (<code>containers</code>, <code>network</code>, <code>sweep</code>, ...: fixed names)</td><td>1 while this check or loop of monaitoring has <a href="/docs/alerts/#self-checks">stopped working</a>, else 0.</td></tr>
+              <tr><td><code>monaitoring_notifications_failed</code></td><td>gauge</td><td></td><td>Given up on since the last success or passed test of that notifier; only notifiers in the config count. &gt; 0 means <code>/api/health</code> is degraded.</td></tr>
+              <tr><td><code>monaitoring_network_internet_up</code></td><td>gauge</td><td></td><td>1 if something <a href="/docs/checks/#internet">outside</a> answers, 0 while nothing does. Absent while unknown, switched off, or while it has never answered.</td></tr>
+              <tr><td><code>monaitoring_host_clock_offset_seconds</code></td><td>gauge</td><td></td><td>How far the <a href="/docs/checks/#clock">clock</a> is off; positive: it is ahead. Absent while unknown.</td></tr>
+              <tr><td><code>monaitoring_host_restart_needed</code></td><td>gauge</td><td></td><td>1 if a <a href="/docs/checks/#restart-needed">restart is needed</a>, else 0. Absent while unknown.</td></tr>
+              <tr><td><code>monaitoring_ups_on_battery</code></td><td>gauge</td><td><code>ups</code> (its name)</td><td>1 while the <a href="/docs/hardware/#ups">UPS</a> runs on battery, else 0. All four UPS series are absent while there is no contact. At most 16 UPSes.</td></tr>
+              <tr><td><code>monaitoring_ups_battery_charge_ratio</code></td><td>gauge</td><td><code>ups</code></td><td>How full its battery is, 0 to 1.</td></tr>
+              <tr><td><code>monaitoring_ups_runtime_seconds</code></td><td>gauge</td><td><code>ups</code></td><td>How long the battery lasts, as the UPS estimates it.</td></tr>
+              <tr><td><code>monaitoring_ups_load_ratio</code></td><td>gauge</td><td><code>ups</code></td><td>Its load; 1 is all it can give.</td></tr>
+              <tr><td><code>monaitoring_drive_temperature_celsius</code></td><td>gauge</td><td><code>drive</code> (its name)</td><td>Temperature of a <a href="/docs/disks/#drives">drive</a>. Unknown values are left out; a drive that is gone loses its series. At most 64 drives.</td></tr>
+              <tr><td><code>monaitoring_drive_wear_ratio</code></td><td>gauge</td><td><code>drive</code></td><td>Share of the planned life of an SSD that is used up, 0 to 1 and sometimes more.</td></tr>
+              <tr><td><code>monaitoring_drive_bad_sectors</code></td><td>gauge</td><td><code>drive</code></td><td>Bad sectors of a SATA drive. The number can fall.</td></tr>
+              <tr><td><code>monaitoring_temperature_celsius</code></td><td>gauge</td><td><code>sensor</code> (the name, such as <code>k10temp/Tctl</code>)</td><td>A <a href="/docs/hardware/#temperatures">temperature</a> of the computer. A value that cannot be read has no series. At most 64 sensors.</td></tr>
+              <tr><td><code>monaitoring_fan_rpm</code></td><td>gauge</td><td><code>sensor</code></td><td>Turns per minute of a <a href="/docs/hardware/#temperatures">fan</a>. At most 32 fans.</td></tr>
+              <tr><td><code>monaitoring_gpu_temperature_celsius</code></td><td>gauge</td><td><code>gpu</code> (its name; two equal cards have their address in it)</td><td>Temperature of a <a href="/docs/hardware/#graphics-card">graphics card</a>. Unknown values are left out; a card that is gone or asleep has no series. At most 16 cards.</td></tr>
+              <tr><td><code>monaitoring_gpu_utilization_ratio</code></td><td>gauge</td><td><code>gpu</code></td><td>Share of the time the card was busy, 0 to 1.</td></tr>
+              <tr><td><code>monaitoring_gpu_memory_used_bytes</code></td><td>gauge</td><td><code>gpu</code></td><td>Memory of the card in use.</td></tr>
+              <tr><td><code>monaitoring_gpu_memory_total_bytes</code></td><td>gauge</td><td><code>gpu</code></td><td>Memory of the card.</td></tr>
+              <tr><td><code>monaitoring_gpu_power_watts</code></td><td>gauge</td><td><code>gpu</code></td><td>Power the card draws.</td></tr>
+              <tr><td><code>monaitoring_job_state</code></td><td>gauge</td><td><code>name</code></td><td>One per <a href="/docs/jobs/#jobs">job</a>: 0 ran well, 1 waiting for its first run, 2 running, 3 late, 4 runs longer than allowed, 5 the last run failed.</td></tr>
+              <tr><td><code>monaitoring_job_last_success_timestamp_seconds</code></td><td>gauge</td><td><code>name</code></td><td>Unix time of the last good run; absent until there was one.</td></tr>
+              <tr><td><code>monaitoring_job_last_duration_seconds</code></td><td>gauge</td><td><code>name</code></td><td>How long the last run with a known start took.</td></tr>
+              <tr><td><code>monaitoring_app_events_total</code></td><td>counter</td><td><code>app</code>, <code>outcome</code> (accepted, rate_limited)</td><td>Events posted to <code>/api/events</code>.</td></tr>
+              <tr><td><code>monaitoring_discovery_up</code></td><td>gauge</td><td><code>proxy</code> (caddy, traefik)</td><td>1 if the last route discovery worked (only with discovery on).</td></tr>
+              <tr><td><code>monaitoring_discovered_probes</code></td><td>gauge</td><td></td><td>Probe targets found in the proxies' routes.</td></tr>
+              <tr><td><code>monaitoring_heartbeat_last_success_timestamp_seconds</code></td><td>gauge</td><td></td><td>Last successful dead-man's-switch ping (after the first one).</td></tr>
+              <tr><td><code>monaitoring_digest_last_sent_timestamp_seconds</code></td><td>gauge</td><td></td><td>Last daily digest (only with <code>digest.enabled</code>).</td></tr>
+              <tr><td><code>monaitoring_images</code></td><td>gauge</td><td><code>status</code> (up_to_date, update_available, pinned, local, unchecked, unknown)</td><td>Container images by status (only with <code>images.enabled</code>).</td></tr>
+              <tr><td><code>monaitoring_images_newer_version</code></td><td>gauge</td><td><code>scope</code> (same_major, new_major)</td><td>Images whose version tag has a newer version (only with <code>images.registry_check</code>).</td></tr>
+              <tr><td><code>monaitoring_containers_recreate_needed</code></td><td>gauge</td><td></td><td>Containers running an older image than their tag points to (only with <code>images.enabled</code>).</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Plus the standard <code>process_*</code> and <code>python_*</code> metrics. Labels only ever hold values that come
+            from your config or from the code, or job names (at most 200) (probe, notifier, app and detector names, tiers, models, severities); never an
+            incident ID, a host's unit name, a message or a timestamp, so the number of series stays flat however many
+            incidents you have. With 20 probes and two notifiers a scrape is about 600 series, most of them histogram
+            buckets. Event counters reset when monaitoring restarts, which <code>rate()</code> and <code>increase()</code>
+            handle; incident and outbox gauges are read from the database at scrape time. Host metrics (CPU, disk, memory)
+            are deliberately not duplicated: run node_exporter for those.
+          </p>
+<div class="code"><pre data-lang="yaml" data-check="part"># example alert rules
+- alert: MonaitoringNotifierNotWorking  # for example a wrong key
+  expr: monaitoring_notifier_failing == 1
+- alert: MonaitoringNotificationsLost   # given up, after 24 h of retries
+  expr: monaitoring_notifications_failed &gt; 0
+- alert: MonaitoringDetectorStale       # a detector stopped completing checks
+  expr: time() - monaitoring_detector_last_success_timestamp_seconds &gt; 600
+- alert: MonaitoringCriticalIncident
+  expr: sum(monaitoring_incidents{severity="critical",state!="recovered"}) &gt; 0
+- alert: MonaitoringProbeDown
+  expr: monaitoring_probe_success == 0</pre></div>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/metrics/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
