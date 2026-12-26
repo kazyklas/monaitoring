@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type LucideIcon } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type LucideIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
@@ -153,10 +153,21 @@ function ServiceGrid({ services, problems }: { services: Service[]; problems: bo
   );
 }
 
+// No alarm is there for a busy processor: never red.
+const CPU_LIMITS = { warn: 90, bad: 101 };
+
+/** Red where the alarm is, yellow 10 points below; without an alarm never red. */
+function memoryLimits(v: Vitals) {
+  const limit = v.memory_limit_percent;
+  return { warn: (limit ?? 100) - 10, bad: limit ?? 101 };
+}
+
 function Hero({ data }: { data: Overview }) {
   const ok = data.status === "ok";
+  // Nothing is open, but a box above says that something is not watched or does not arrive.
+  const look = ok && !!(data.checks?.length || data.failing?.length || data.hints?.length);
   const first = data.incidents[0];
-  const Icon = ok ? CheckCircle2 : XCircle;
+  const Icon = look ? AlertTriangle : ok ? CheckCircle2 : XCircle;
   const v = data.vitals;
   const withUptime = data.services.filter((s) => s.uptime_24h != null);
   const avgUptime = withUptime.length
@@ -174,22 +185,28 @@ function Hero({ data }: { data: Overview }) {
     <div
       className={cn(
         "status-mark group flex items-start gap-3 rounded-2xl border p-4 transition-colors",
-        ok ? "border-ok/25 bg-ok/[0.07]" : "border-bad/40 bg-bad/10 hover:bg-bad/15",
+        look
+          ? "border-warn/40 bg-warn/10"
+          : ok
+            ? "border-ok/25 bg-ok/[0.07]"
+            : "border-bad/40 bg-bad/10 hover:bg-bad/15",
       )}
     >
       <span
         className={cn(
           "grid size-10 shrink-0 place-items-center rounded-xl",
-          ok ? "bg-ok/15 text-ok" : "bg-bad/15 text-bad",
+          look ? "bg-warn/15 text-warn" : ok ? "bg-ok/15 text-ok" : "bg-bad/15 text-bad",
         )}
       >
         <Icon className="size-5" aria-hidden />
       </span>
       <div className="min-w-0 flex-1">
         <div className="font-semibold">
-          {ok
-            ? "All systems operational"
-            : `${data.open_count} open incident${data.open_count === 1 ? "" : "s"}`}
+          {look
+            ? "No open incidents, but monaitoring needs a look"
+            : ok
+              ? "All systems operational"
+              : `${data.open_count} open incident${data.open_count === 1 ? "" : "s"}`}
         </div>
         {!ok && data.headline ? (
           <div className="mt-0.5 line-clamp-2 text-sm">
@@ -200,7 +217,7 @@ function Hero({ data }: { data: Overview }) {
             {data.headline}
           </div>
         ) : (
-          <div className="text-sm text-fg-2">Nothing is failing right now.</div>
+          <div className="text-sm text-fg-2">{look ? "See the box above." : "Nothing is failing right now."}</div>
         )}
       </div>
       {!ok && first && (
@@ -264,11 +281,13 @@ function Hero({ data }: { data: Overview }) {
             <RadialGauge
               label="CPU"
               value={v.cpu_percent}
+              {...CPU_LIMITS}
               sub={v.load ? `load ${v.load[0].toFixed(2)}` : `${v.cpu_count} cores`}
             />
             <RadialGauge
               label="Memory"
               value={v.memory_percent}
+              {...memoryLimits(v)}
               sub={v.memory_used_bytes != null ? bytes(v.memory_used_bytes) : undefined}
             />
             {firstDisk && (
@@ -435,6 +454,7 @@ function HostPanel({
               <Meter
                 label="CPU"
                 value={vitals.cpu_percent}
+                {...CPU_LIMITS}
                 sub={
                   vitals.load
                     ? `load ${vitals.load.map((l) => l.toFixed(2)).join(" ")} · ${vitals.cpu_count} cores`
@@ -448,6 +468,7 @@ function HostPanel({
               <Meter
                 label="Memory"
                 value={vitals.memory_percent}
+                {...memoryLimits(vitals)}
                 sub={`${bytes(vitals.memory_used_bytes)} of ${bytes(vitals.memory_total_bytes)}`}
               />
               <HistoryLine k="memory" now={vitals.memory_percent} />

@@ -827,14 +827,23 @@ class Store:
         since: datetime | None = None,
         limit: int = 200,
         info: bool | None = None,
+        severity: Severity | None = None,
+        before: int | None = None,
     ) -> list[Incident]:
         """`info`: True for those of severity `info` only, False for all others, so that
-        many of one kind cannot push the other out of the `limit`."""
+        many of one kind cannot push the other out of the `limit`. `before`: only those
+        with a smaller id."""
         where: list[str] = []
         params: list[Any] = []
         if info is not None:
             where.append("severity=?" if info else "severity!=?")
             params.append(Severity.INFO.value)
+        if severity:
+            where.append("severity=?")
+            params.append(severity.value)
+        if before is not None:
+            where.append("id<?")
+            params.append(before)
         if states:
             where.append(f"state IN ({','.join('?' * len(states))})")
             params += [s.value for s in states]

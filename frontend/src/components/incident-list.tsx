@@ -22,9 +22,9 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
           !active || inc.muted || inc.severity === "info"
             ? "bg-track"
             : inc.severity === "critical"
-              ? "bg-bad"
+              ? "bg-bad-fill"
               : inc.severity === "major"
-                ? "bg-warn"
+                ? "bg-warn-fill"
                 : "bg-fg-2/40",
         )}
       />

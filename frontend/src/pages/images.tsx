@@ -30,6 +30,11 @@ export const IMAGE_STATUS: Record<ImageStatus, { label: string; color: string; i
   unknown: { label: "Unknown", color: "text-muted", icon: CircleHelp },
 };
 
+// The headings of the table. On a phone there is none, so two cells say theirs themselves.
+const COLUMN = { used: "Used by", newer: "Newer version" };
+
+const PHONE_LABEL = "max-md:before:text-xs max-md:before:text-fg-2 max-md:before:content-[attr(data-label)]";
+
 type Filter = "all" | "updates" | "versions" | "recreate" | "used";
 
 const TITLES: Record<Filter, string> = {
@@ -80,7 +85,7 @@ function NewerCell({ row, majors }: { row: ImageRow; majors: boolean }) {
   );
   if (found || problem) {
     return (
-      <div className="flex flex-col items-start gap-1">
+      <div className="flex flex-col items-start gap-1 max-md:inline-flex max-md:align-top">
         <NewerBadges row={row} />
         {problem}
       </div>
@@ -187,31 +192,35 @@ export function ImagesPage() {
             </p>
           ) : (
             <div className="-mx-5">
-              <Table className="min-w-[860px] text-sm">
-                <thead>
+              {/* On a phone each row is a block: name, status, newer version, used by. */}
+              <Table className="text-sm max-md:block md:min-w-[860px]">
+                <thead className="max-md:hidden">
                   <tr className="border-b border-border text-left text-xs text-fg-2">
                     <th className="px-5 py-2 font-medium">Image</th>
-                    <th className="px-3 py-2 font-medium">Used by</th>
+                    <th className="px-3 py-2 font-medium">{COLUMN.used}</th>
                     <th className="px-3 py-2 font-medium">Created</th>
                     <th className="px-3 py-2 text-right font-medium">Size</th>
-                    <th className="px-3 py-2 font-medium">Newer version</th>
+                    <th className="px-3 py-2 font-medium">{COLUMN.newer}</th>
                     <th className="px-5 py-2 font-medium">Status</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="max-md:block">
                   {rows.map((r) => (
-                    <tr key={`${r.engine}-${r.reference}-${r.image_id}`} className="border-b border-border/60 last:border-0 align-top">
-                      <td className="px-5 py-2.5">
-                        <div className="num font-medium break-all max-sm:min-w-52">{r.reference}</div>
+                    <tr key={`${r.engine}-${r.reference}-${r.image_id}`} className="border-b border-border/60 last:border-0 align-top max-md:flex max-md:flex-col max-md:py-2">
+                      <td className="px-5 py-2.5 max-md:-order-1 max-md:py-1">
+                        <div className="num font-medium break-all">{r.reference}</div>
                         <div className="num text-[11px] text-fg-2">
                           {r.engine ? `${r.engine} · ${r.image_id}` : r.image_id}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5">
+                      <td
+                        className={cn("px-3 py-2.5 max-md:order-last max-md:px-5 max-md:py-1", PHONE_LABEL)}
+                        data-label={`${COLUMN.used}: `}
+                      >
                         {r.containers.length === 0 ? (
                           <span className="text-fg-2">unused</span>
                         ) : (
-                          <div className="flex flex-wrap gap-1">
+                          <div className="flex flex-wrap gap-1 max-md:inline-flex">
                             {r.containers.map((c) => (
                               <Badge
                                 key={c}
@@ -226,14 +235,17 @@ export function ImagesPage() {
                           </div>
                         )}
                       </td>
-                      <td className="num px-3 py-2.5 whitespace-nowrap text-fg-2" title={full(r.created)}>
+                      <td className="num px-3 py-2.5 whitespace-nowrap text-fg-2 max-md:hidden" title={full(r.created)}>
                         {r.created ? ago(r.created) : "-"}
                       </td>
-                      <td className="num px-3 py-2.5 text-right whitespace-nowrap text-fg-2">{bytes(r.size_bytes)}</td>
-                      <td className="px-3 py-2.5">
+                      <td className="num px-3 py-2.5 text-right whitespace-nowrap text-fg-2 max-md:hidden">{bytes(r.size_bytes)}</td>
+                      <td
+                        className={cn("px-3 py-2.5 max-md:order-2 max-md:px-5 max-md:py-1", PHONE_LABEL)}
+                        data-label={`${COLUMN.newer}: `}
+                      >
                         <NewerCell row={r} majors={data.majors} />
                       </td>
-                      <td className="px-5 py-2.5">
+                      <td className="px-5 py-2.5 max-md:order-1 max-md:py-1">
                         <StatusBadge row={r} />
                         {r.detail && r.status !== "update_available" && <div className="mt-1 max-w-[260px] text-[11px] text-fg-2">{r.detail}</div>}
                         {r.checked_at && (

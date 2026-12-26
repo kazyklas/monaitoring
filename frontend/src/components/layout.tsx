@@ -1,12 +1,13 @@
 import { Activity, Boxes, LayoutGrid, ScrollText, Settings, Siren, type LucideIcon } from "lucide-react";
+import { useEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { Part } from "@/components/errors";
 import { ExposedBar } from "@/components/exposed";
 import { LoginPage } from "@/components/login";
 import { SettleBanner } from "@/components/settle";
-import { useConnection } from "@/lib/live";
+import { useConnection, useLiveQuery } from "@/lib/live";
 import { useSession } from "@/lib/session";
-import type { SessionInfo } from "@/lib/types";
+import type { OpenCount, SessionInfo } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
@@ -41,11 +42,31 @@ function LivePill({ live }: { live: boolean }) {
       title={live ? "Live updates connected" : "Live updates disconnected; retrying"}
     >
       <span
-        className={cn("size-1.5 rounded-full", live ? "pulse-dot bg-ok text-ok" : "bg-muted")}
+        className={cn("size-1.5 rounded-full", live ? "pulse-dot bg-ok-fill text-ok" : "bg-muted")}
       />
       {live ? "Live" : "Reconnecting"}
     </span>
   );
+}
+
+/** How many incidents are open, in the title and the icon of the browser tab: it is seen
+ * while the tab is in the background. Gone with the pages, so a login page names nothing. */
+function useTabMark() {
+  const { data } = useLiveQuery<OpenCount>("/api/open", ["incident"]);
+  const count = data?.open_count ?? 0;
+  const host = data?.host;
+  useEffect(() => {
+    const name = host ? `monaitoring · ${host}` : "monaitoring";
+    document.title = count > 0 ? `(${count}) ${name}` : name;
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    const plain = icon?.getAttribute("href");
+    // The dot of index.html in red. The number in the title says it without colour.
+    if (count > 0 && plain) icon!.setAttribute("href", plain.replace(/%23[0-9a-f]{6}/i, "%23e11d48"));
+    return () => {
+      document.title = "monaitoring";
+      if (plain) icon!.setAttribute("href", plain);
+    };
+  }, [count, host]);
 }
 
 export function Layout() {
@@ -58,6 +79,7 @@ export function Layout() {
 function Shell({ session }: { session: SessionInfo | null }) {
   const live = useConnection();
   const location = useLocation();
+  useTabMark();
   return (
     <div className="min-h-dvh lg:flex">
       {/* Desktop sidebar */}

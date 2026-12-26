@@ -27,8 +27,9 @@ export function clock(iso: string | null | undefined): string {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${time}`;
 }
 
+/** Date and time with the time zone, for tooltips. */
 export function full(iso: string | null | undefined): string {
-  return iso ? new Date(iso).toLocaleString() : "-";
+  return iso ? new Date(iso).toLocaleString([], { timeZoneName: "short" }) : "-";
 }
 
 export function bytes(n: number | null | undefined): string {

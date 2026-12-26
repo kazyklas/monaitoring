@@ -193,6 +193,8 @@ export interface Vitals {
   memory_total_bytes: number | null;
   memory_used_bytes: number | null;
   memory_percent: number | null;
+  /** Where the memory alarm is; null: nothing alerts for memory. */
+  memory_limit_percent?: number | null;
   disks: Disk[];
   /** Watched paths that are not in `disks`: no answer, or cannot be read. */
   disk_problems?: { path: string; kind: "waiting" | "no-answer" | "error" | "missing"; reason: string }[];
@@ -276,6 +278,12 @@ export interface Overview {
   restart?: string;
   /** When the security updates end, from 60 days before; "" before that. */
   support?: string;
+}
+
+/** For the browser tab: the whole overview costs the server much more. */
+export interface OpenCount {
+  host: string;
+  open_count: number;
 }
 
 export interface EvidenceItem {
@@ -428,7 +436,6 @@ export interface IncidentDetail {
   /** The clock of the server when it answered. */
   now: string;
   ai: AiState;
-  resolvable: boolean;
   job_outputs?: JobOutput[];
 }
 

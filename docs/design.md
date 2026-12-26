@@ -430,9 +430,10 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | --- | --- |
 | `GET /api/session`, `POST`, `DELETE` | Whether reading needs a login; log in and out |
 | `GET /api/overview` | Banner, service grid, open incidents, vitals |
+| `GET /api/open` | The number of open incidents and the name of the host, for the browser tab |
 | `GET /api/host/history?key=&hours=&until=&points=` | The history of the host's values: at most 300 points a key, average and highest |
 | `GET /api/services`, `GET /api/services/{name}` | The tiles; one thing with a page, with health and history |
-| `GET /api/incidents?state=&service=&since=` | Incident list |
+| `GET /api/incidents?state=&service=&since=&severity=&before=&limit=` | Incident list; `before` (an id) and `limit` (at most 200) page through older ones |
 | `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence, whether a question is being answered and what the AI can do (no model names) |
 | `POST /api/incidents/{id}/investigate` | Run tier 2 now |
 | `POST /api/incidents/{id}/ack`, `/resolve`, `/mute`, `DELETE /api/incidents/{id}/mute` | State changes; need the admin token or a trusted-proxy identity header. An incident mute ends with the incident. Resolve answers 409 while a unit of the incident is still `failed` or crash-looping |

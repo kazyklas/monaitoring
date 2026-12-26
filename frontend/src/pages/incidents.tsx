@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { IncidentItem } from "@/components/incident-list";
 import { Button } from "@/components/ui/button";
@@ -7,13 +7,45 @@ import { useLiveQuery } from "@/lib/live";
 import type { IncidentRow, Severity } from "@/lib/types";
 
 const STATES = ["", "open", "diagnosed", "recovered", "resolved"] as const;
+const SEVERITIES: Severity[] = ["critical", "major", "minor", "info"];
+const PAGE = 200; // what the server answers at most: a full page means that there may be more
+const UNDO_MS = 10_000;
+
+interface Loaded {
+  rows: IncidentRow[];
+  more: boolean;
+  /** A page was full of severity info, so there may be more of them than are counted. */
+  infoCut: boolean;
+}
+
+/** The first `pages` pages of the list, newest first. All are asked again on every change,
+ * so that none goes stale and none is lost between two of them. */
+async function load(path: string, pages: number, severity: string): Promise<Loaded> {
+  const rows = new Map<number, IncidentRow>();
+  let before = "";
+  let more = false;
+  let infoCut = false;
+  for (let i = 0; i < pages; i++) {
+    const page = await api.get<IncidentRow[]>(path + before);
+    for (const r of page) rows.set(r.id, r);
+    // Without a severity the server adds a list of severity info of its own: it does not count.
+    const counted = severity ? page : page.filter((r) => r.severity !== "info");
+    infoCut ||= page.filter((r) => r.severity === "info").length >= PAGE;
+    more = counted.length >= PAGE;
+    if (!more) break;
+    before = `&before=${Math.min(...counted.map((r) => r.id))}`;
+  }
+  return { rows: [...rows.values()].sort((a, b) => b.id - a.id), more, infoCut };
+}
+
 const RANGES: Record<string, number | null> = { "24h": 1, "7d": 7, "30d": 30, all: null };
 
 export function IncidentsPage() {
   const [params, setParams] = useSearchParams();
   const state = params.get("state") ?? "";
   const service = params.get("service") ?? "";
-  const severity = (params.get("severity") ?? "") as Severity | "";
+  const asked = params.get("severity") as Severity;
+  const severity = SEVERITIES.includes(asked) ? asked : "";
   const range = params.get("range") ?? "7d";
   const since = useMemo(() => {
     const days = RANGES[range];
@@ -23,16 +55,29 @@ export function IncidentsPage() {
   if (state) query.set("state", state);
   if (service) query.set("service", service);
   if (since) query.set("since", since);
-  const { data, error, reload } = useLiveQuery<IncidentRow[]>(`/api/incidents?${query}`, [
-    "incident",
-    "diagnosis",
-  ]);
+  if (severity) query.set("severity", severity);
+  const path = `/api/incidents?${query}`;
+  // How many pages of which list: another filter begins with one again.
+  const pages = useRef({ path, n: 1 });
+  if (pages.current.path !== path) pages.current = { path, n: 1 };
+  const { data, error, reload } = useLiveQuery<Loaded>(
+    path,
+    ["incident", "diagnosis"],
+    undefined,
+    (p) => load(p, pages.current.n, severity),
+  );
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [msg, setMsg] = useState<string | null>(null);
+  const [undo, setUndo] = useState<number[]>([]); // the incidents that "Undo" unmutes
+  useEffect(() => {
+    const timer = window.setTimeout(() => setUndo([]), UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [undo]);
 
   // Severity info is mostly known log noise: shown only when chosen.
-  const rows = (data ?? []).filter((r) => (severity ? r.severity === severity : r.severity !== "info"));
-  const hidden = severity ? 0 : (data ?? []).length - rows.length;
+  const all = data?.rows ?? [];
+  const rows = all.filter((r) => (severity ? r.severity === severity : r.severity !== "info"));
+  const hidden = severity ? 0 : all.length - rows.length;
 
   function set(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -41,18 +86,53 @@ export function IncidentsPage() {
     setParams(next, { replace: true });
   }
 
-  async function bulk(action: "resolve" | "mute") {
+  /** `work` for each of them; the ids it worked for, and a line for each that it did not. */
+  async function forEach(ids: number[], work: (id: number) => Promise<unknown>) {
+    const done: number[] = [];
     const failures: string[] = [];
-    for (const id of selected) {
+    for (const id of ids) {
       try {
-        if (action === "resolve") await api.post(`/api/incidents/${id}/resolve`);
-        else await api.post(`/api/incidents/${id}/mute`, { hours: 24 });
+        await work(id);
+        done.push(id);
       } catch (e) {
         failures.push(`#${id}: ${e instanceof ApiError ? e.message : e}`);
       }
     }
-    setMsg(failures.length ? failures.join("\n") : `${action === "resolve" ? "Resolved" : "Muted"} ${selected.size}.`);
+    return { done, failures };
+  }
+
+  async function bulk(action: "resolve" | "mute") {
+    setUndo([]);
+    let ids = [...selected];
+    // A muted one stays as it is: 24 h would cut a longer mute, and Undo would lift it.
+    const muted = action === "mute" ? all.filter((r) => r.muted && selected.has(r.id)).length : 0;
+    if (muted) ids = ids.filter((id) => !all.some((r) => r.id === id && r.muted));
+    const { done, failures } = await forEach(ids, (id) =>
+      action === "resolve"
+        ? api.post(`/api/incidents/${id}/resolve`)
+        : api.post(`/api/incidents/${id}/mute`, { hours: 24 }),
+    );
+    let said =
+      action === "resolve"
+        ? `Resolved ${done.length}. What still fails opens again.`
+        : `Muted ${done.length}.`;
+    if (muted) said += ` ${muted} ${muted === 1 ? "was" : "were"} muted already.`;
+    setMsg([said, ...failures].join("\n"));
+    if (action === "mute") setUndo(done);
     setSelected(new Set());
+    await reload();
+  }
+
+  async function unmute() {
+    const ids = undo;
+    setUndo([]);
+    const { done, failures } = await forEach(ids, (id) => api.del(`/api/incidents/${id}/mute`));
+    setMsg([`Unmuted ${done.length}.`, ...failures].join("\n"));
+    await reload();
+  }
+
+  async function older() {
+    pages.current.n += 1;
     await reload();
   }
 
@@ -106,10 +186,22 @@ export function IncidentsPage() {
           </div>
         )}
       </div>
-      {msg && <pre className="text-xs whitespace-pre-wrap text-fg-2">{msg}</pre>}
+      {msg && (
+        <div className="flex flex-wrap items-center gap-2">
+          <pre role="status" className="min-w-0 text-xs whitespace-pre-wrap text-fg-2">
+            {msg}
+          </pre>
+          {undo.length > 0 && (
+            <Button size="sm" onClick={() => void unmute()}>
+              Undo
+            </Button>
+          )}
+        </div>
+      )}
       {error && <p className="text-bad">{error}</p>}
       {hidden > 0 && (
         <p className="text-xs text-fg-2">
+          {data?.infoCut && "At least "}
           <span className="num">{hidden}</span> of severity info {hidden === 1 ? "is" : "are"} hidden.{" "}
           <button className="font-medium text-accent hover:underline" onClick={() => set("severity", "info")}>
             Show {hidden === 1 ? "it" : "them"}
@@ -143,6 +235,11 @@ export function IncidentsPage() {
             </li>
           ))}
         </ul>
+      )}
+      {data?.more && (
+        <Button size="sm" className="self-center" onClick={() => void older()}>
+          Show older
+        </Button>
       )}
     </div>
   );

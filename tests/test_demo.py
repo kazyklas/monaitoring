@@ -154,6 +154,8 @@ async def test_every_route_and_page_answers() -> None:
             return r
 
         overview = (await call("GET", "/api/overview")).json()
+        tab = (await call("GET", "/api/open")).json()
+        assert tab == {"host": overview["host"], "open_count": overview["open_count"]}
         usage = (await call("GET", "/api/usage")).json()
         assert usage["entries"][0]["name"] == "container jellyfin" and not usage["reason"]
         incidents = (await call("GET", "/api/incidents")).json()

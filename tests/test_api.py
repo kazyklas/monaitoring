@@ -956,3 +956,51 @@ async def test_host_history_limits_unknown_keys_and_gaps(tmp_path: Path) -> None
             "&".join(["key=a"] * 101),
         ):
             assert (await c.get(f"/api/host/history?{query}")).status_code == 422, query
+
+
+# -- the list of incidents ----------------------------------------------------------------
+
+
+async def test_incident_list_is_filtered_and_paged_by_the_server(app: FastAPI) -> None:
+    m = monitor(app)
+    for i, severity in enumerate(("major", "info", "major", "minor", "major")):
+        await m.emit(
+            Signal(
+                source="app:finance",
+                subject=f"job{i}",
+                status=SignalStatus.FAILING,
+                message="failed",
+                severity=Severity(severity),
+            )
+        )
+    async with client(app) as c:
+
+        async def ids(query: str = "") -> list[int]:
+            return [r["id"] for r in (await c.get(f"/api/incidents{query}")).json()]
+
+        # Without the new parameters the answer is as it always was: all of them.
+        assert await ids() == [5, 4, 3, 2, 1]
+        assert await ids("?severity=major&limit=2") == [5, 3]
+        assert await ids("?severity=major&limit=2&before=3") == [1]
+        assert await ids("?severity=info") == [2]
+        # With no severity the limit is for info and for the others, each of its own.
+        assert await ids("?limit=1") == [5, 2]
+        for wrong in ("severity=high", "limit=0", "limit=201", "before=0", "before=" + "9" * 30):
+            assert (await c.get(f"/api/incidents?{wrong}")).status_code == 422, wrong
+        # The number in the browser tab: all open ones, not only those that the overview lists.
+        for i in range(100):
+            await m.emit(
+                Signal(source="app:finance", subject=f"more{i}", status=SignalStatus.FAILING)
+            )
+        overview = (await c.get("/api/overview")).json()
+        assert (overview["open_count"], len(overview["incidents"])) == (104, 100)
+        assert (await c.get("/api/open")).json() == {"host": overview["host"], "open_count": 104}
+
+
+async def test_the_overview_says_where_the_memory_alarm_is(app: FastAPI) -> None:
+    m = monitor(app)
+    m.vitals = await m.vitals_reader.read(disk_wait_s=0.5, gpu_wait_s=0.5)
+    async with client(app) as c:
+        assert (await c.get("/api/overview")).json()["vitals"]["memory_limit_percent"] == 95
+        m.config.detectors.resources.enabled = False  # no alarm, so no limit
+        assert (await c.get("/api/overview")).json()["vitals"]["memory_limit_percent"] is None

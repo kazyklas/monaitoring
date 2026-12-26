@@ -2638,16 +2638,25 @@ def build_app(
         state: IncidentState | None = None,
         service: str | None = None,
         since: datetime | None = None,
+        severity: Severity | None = None,
+        before: Annotated[int | None, Query(ge=1, le=2**62)] = None,  # an id: only older ones
+        limit: Annotated[int, Query(ge=1, le=200)] = 200,
     ) -> list[IncidentRow]:
         if since is not None and since.tzinfo is None:
             since = since.replace(tzinfo=UTC)  # a bare timestamp means UTC, never server-local
-        # The newest 200 of severity `info` and the newest 200 of the others, so that
-        # known log errors cannot push real incidents out of the list.
+        # Without `severity`: the newest of severity `info` and the newest of the others,
+        # `limit` of each, so that known log errors cannot push real incidents out.
         incidents = [
             i
-            for info in (False, True)
+            for info in ((None,) if severity else (False, True))
             for i in monitor.store.list_incidents(
-                [state] if state else None, service=service, since=since, info=info
+                [state] if state else None,
+                service=service,
+                since=since,
+                info=info,
+                severity=severity,
+                before=before,
+                limit=limit,
             )
         ]
         incidents.sort(key=lambda i: -i.id)
@@ -2742,12 +2751,16 @@ def build_app(
 
     @app.get("/api/overview")
     async def get_overview(monitor: MonitorDep) -> Overview:
+        vitals = monitor.vitals
+        resources = monitor.config.detectors.resources
+        if vitals is not None and resources.enabled:
+            vitals = vitals.model_copy(update={"memory_limit_percent": resources.memory_percent})
         return dashboard.overview(
             monitor.store,
             monitor.now(),
             _probe_list(monitor),
             monitor.config.detectors.dns.names,
-            monitor.vitals,
+            vitals,
             monitor.diagnoser.enabled,
             _links(monitor),
             monitor.failing_notifiers(),
@@ -2758,6 +2771,12 @@ def build_app(
             restart=monitor.upkeep.restart_line(monitor.now()) if monitor.upkeep else "",
             support=monitor.upkeep.support_line(monitor.now()) if monitor.upkeep else "",
             checked=_checked(monitor),
+        )
+
+    @app.get("/api/open")
+    async def get_open(monitor: MonitorDep) -> dashboard.OpenCount:
+        return dashboard.OpenCount(
+            host=monitor.host_name(), open_count=dashboard.open_count(monitor.store)
         )
 
     @app.get("/api/host/history")
