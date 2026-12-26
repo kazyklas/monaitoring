@@ -27,8 +27,9 @@ check_docs = load()
 
 @pytest.fixture
 def copy(tmp_path: Path) -> Path:
-    """The website, and what of the program the check reads."""
+    """The website and the README, and what of the program the check reads."""
     shutil.copytree(ROOT / "website", tmp_path / "website")
+    shutil.copy(ROOT / "README.md", tmp_path / "README.md")
     (tmp_path / "src/monaitoring").mkdir(parents=True)
     for name in ("app.py", "coverage.py", "doctor.py"):
         shutil.copy(ROOT / "src/monaitoring" / name, tmp_path / "src/monaitoring" / name)
@@ -116,3 +117,11 @@ def test_the_length_of_a_page_may_only_get_smaller(
     monkeypatch.setitem(check_docs.LONG_PAGES, "/docs/cli/", 9000)
     monkeypatch.setitem(check_docs.LONG_PARAGRAPHS, "/docs/cli/", 1)
     assert "words now: write " in faults(copy)
+
+
+def test_the_readme_and_the_start_page_stay_short(copy: Path) -> None:
+    (copy / "README.md").write_text("word " * 851)
+    add(copy, "index.html", f"<p>{'word ' * 81}</p>")
+    found = faults(copy)
+    assert "README.md:1: 851 words, at most 850" in found
+    assert "website/index.html:" in found and "over 80 words" in found

@@ -566,8 +566,8 @@ class Check:
         readme = self.root / "README.md"
         if (words := len(readme.read_text(encoding="utf-8").split())) > README_WORDS:
             self.fault(readme, 1, f"{words} words, at most {README_WORDS}: make it shorter")
-        start = {"/": page for page in self.others if page.path.name == "index.html"}
-        for url, page in (self.pages | start).items():
+        start = next(page for page in self.others if page.path.name == "index.html")
+        for url, page in [*self.pages.items(), ("/", start)]:
             sentences = [
                 line
                 for text, line in page.paragraphs
