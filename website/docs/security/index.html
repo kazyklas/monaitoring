@@ -75,10 +75,10 @@
           <h2 id="security-access">Who can open the dashboard</h2>
           <ul>
             <li><b>Only your computer</b>, by default: monaitoring listens on <code>127.0.0.1</code>. Every user and program on it can reach it. It also answers only to the names it knows (<a href="/docs/config/#cfg-server"><code>allowed_hosts</code></a>), so that a website cannot reach it through your browser.</li>
-            <li><b>Reading needs no login</b> on that address. Every change on the dashboard needs the <a href="/docs/config/#login">admin token</a> or the login of your <a href="/docs/proxy/#proxy">proxy</a>.</li>
-            <li><b>If you <a href="/docs/config/#home-network">open it to your network</a>, set <a href="/docs/config/#login"><code>auth.read: login</code></a>.</b> Without it everybody there reads everything, and monaitoring says so.</li>
+            <li><b>Reading needs no login</b> on that address. Every change on the dashboard needs the <a href="/docs/access/#login">admin token</a> or the login of your <a href="/docs/proxy/#proxy">proxy</a>.</li>
+            <li><b>If you <a href="/docs/access/#home-network">open it to your network</a>, set <a href="/docs/access/#login"><code>auth.read: login</code></a>.</b> Without it everybody there reads everything, and monaitoring says so.</li>
             <li><b>A stranger who can read sees</b> problems with their log lines, service and folder names, and website addresses. <b>Settings</b> hides addresses, paths and error texts from people who are not logged in. <code>/metrics</code> shows names of services, so give it its <a href="/docs/metrics/#metrics">own token</a>.</li>
-            <li>After 10 <a href="/docs/config/#wrong-tokens">wrong tokens</a> in a minute, an address has to wait. The same goes for wrong links of messages.</li>
+            <li>After 10 <a href="/docs/access/#wrong-tokens">wrong tokens</a> in a minute, an address has to wait. The same goes for wrong links of messages.</li>
             <li>The browser loads nothing from other servers, and other pages cannot show the dashboard in a frame (<a href="/docs/config/#cfg-server"><code>frame_ancestors</code></a>).</li>
           </ul>
           <p><b>Links in messages</b> (<a href="/docs/notifiers/#message-buttons">buttons</a>) need no login. Everybody who reads the channel, such as a Slack room, can use them. A link works for 24 hours and does one thing, once, for one problem: mark it seen, or mute it for 8 hours. It shows the title of the problem. It can never mute a critical problem.</p>

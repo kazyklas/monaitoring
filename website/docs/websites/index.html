@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Websites, ports and pings · monaitoring</title>
+    <meta
+      name="description"
+      content="Watch a website, a port or a device that answers a ping."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="websites">Websites, ports and pings</h1>
+          <p>monaitoring can check a website, a port or a device that answers a ping. This page shows how to turn that on and what counts as down.</p>
+        </section>
+
+        <section>
+          <h2 id="watch-website">Watch a website</h2>
+          <p>Add this to the <a href="/docs/config/#where-config">config file</a> and restart monaitoring:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: nextcloud
+    url: https://cloud.example.org/status.php</pre></div>
+          <p>Every 60 seconds monaitoring asks the page for its status. After 2 failed checks in a row you get a message such as <code>nextcloud: HTTP 502</code>. The first good check ends the problem.</p>
+          <p>The check is made from the computer that runs monaitoring. It does not tell you that others can reach the website. When that computer is off, you hear nothing: see <a href="/docs/guides/#watcher">who watches the watcher</a>.</p>
+          <p>Routes found in your reverse proxy are <a href="/docs/dashboard/#discovery">checked too</a>. All keys are under <a href="/docs/config/#cfg-probes"><code>probes</code></a>.</p>
+        </section>
+
+        <section>
+          <h2 id="what-is-down">What counts as down</h2>
+          <ul>
+            <li>A status above <code>399</code>, after redirects. Set <code>expect_status</code> or <code>max_ok_status</code> to change that.</li>
+            <li>No status within 10 seconds (<code>timeout_s</code>).</li>
+            <li>For <code>https</code>, a certificate that this computer does not trust.</li>
+          </ul>
+          <p>monaitoring does not download the page. A camera stream that never ends counts as up. A page that sends its status and then stops also counts as up.</p>
+          <p>It also warns you before a certificate runs out, <a href="/docs/alerts/#one-certificate">14 days</a> before by default.</p>
+          <p>Each check is a new visitor, with no cookies and no sign-in. Its user agent is <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code>. An app that starts a session for every visitor gets one with each check. Check its health address, such as <code>/healthz</code>.</p>
+          <p>A slow website can have more time and more tries:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: archive
+    url: http://127.0.0.1:8090/
+    timeout_s: 30            # at most 60
+    failures_to_open: 5</pre></div>
+        </section>
+
+        <section>
+          <h2 id="expect-text">Check the words on a page</h2>
+          <p>A page can answer 200 and still show an error. Use <code>reject_text</code> or <code>expect_text</code>:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: wiki
+    url: http://127.0.0.1:8080/
+    reject_text: database error
+    # or the other way round: expect_text: Main page</pre></div>
+          <ul>
+            <li>The status is checked first, then the text.</li>
+            <li>It is plain text. Capital and small letters count.</li>
+            <li>monaitoring reads the source that the server sends, not what a browser shows. It runs no JavaScript.</li>
+            <li>It reads at most the first 256 KiB of the page.</li>
+          </ul>
+          <p><b>Do not write a password there.</b> The texts show up in messages, on the dashboard and in what the AI reads.</p>
+        </section>
+
+        <section>
+          <h2 id="own-certificate-check">A device with its own certificate</h2>
+          <p>A router or a printer often signs its certificate itself. You can <a href="/docs/trouble-checks/#own-certificate">install it on this computer</a>, or turn the check of the certificate off:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: router
+    url: https://192.0.2.1/
+    tls: ignore</pre></div>
+          <p><b>This check then accepts any certificate,</b> also an expired one, also after a redirect to another host. monaitoring cannot tell your device from somebody who pretends to be it. You are not warned about its expiry date.</p>
+        </section>
+
+        <section>
+          <h2 id="probe-headers">A page that needs a token</h2>
+          <p>Put the headers into a file that monaitoring may read, one in each line, and name the file:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: app
+    url: https://app.home.example/api/health
+    headers_file: /etc/monaitoring/app-headers   # Authorization: Bearer &lt;your token&gt;</pre></div>
+          <ul>
+            <li>The file is read at every check, so a new token needs no restart. Empty lines and lines that start with <code>#</code> are skipped.</li>
+            <li>If the file cannot be used, the page is not asked and the check fails. <code>monaitoring check-config</code> names the bad line.</li>
+            <li>For values that are no secret, write <code>headers:</code> in the config. A header in both places comes from the file.</li>
+            <li>You cannot set <code>Host</code>, <code>Content-Length</code>, <code>Transfer-Encoding</code>, <code>Accept-Encoding</code> or <code>Connection</code>.</li>
+            <li>A redirect to another host or port, or from <code>https</code> to <code>http</code>, gets no headers. From <code>http://name/</code> to <code>https://name/</code> they stay.</li>
+          </ul>
+          <p>The values do not appear in messages, the log, the database or <b>Settings</b>. monaitoring removes values of 6 characters or more from what the AI reads. Headers that hold no secret, such as <code>User-Agent</code>, are left in.</p>
+          <p>When a check fails, monaitoring sends them again to read the page for the AI. The AI's own web tool never sends them.</p>
+        </section>
+
+        <section>
+          <h2 id="tcp-ping">A port or a ping</h2>
+          <p>For a device that has no website, check a port or send a ping:</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: printer
+    url: ping://192.0.2.20
+    severity: minor
+  - name: nas
+    url: tcp://nas.home:445            # the port for Windows file shares
+    link: https://nas.home:5001/       # where you open it
+  - name: database
+    url: tcp://127.0.0.1:5432</pre></div>
+          <ul>
+            <li><b><code>tcp://host:port</code></b> is up when the port takes a connection. monaitoring sends nothing. It does not know whether the program behind the port works.</li>
+            <li><b><code>ping://host</code></b> sends up to 3 pings, and one answer is enough. Some devices do not answer pings. Check a port then.</li>
+          </ul>
+          <p>Both open a problem after 2 failed checks, like a website. The message says, for example, <code>nothing answers at port 5432</code> or <code>no answer within 10 s</code>.</p>
+          <p>The services and containers of this computer are <a href="/docs/checks/#detectors">watched anyway</a>. Use a port check mainly for other devices. Some programs write a log line for each check.</p>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p><b>Do not check port 3306 of a MySQL or MariaDB server on another computer.</b> It blocks a computer after 100 connections without a login, and every check is one. Then no program on this computer can reach the database. Use <code>ping://</code>, or set <code>max_connect_errors</code> on the server very high, such as <code>1000000</code>.</p>
+          </div>
+        </section>
+
+        <section>
+          <h2 id="ping-rights">May monaitoring send pings?</h2>
+          <p>The Linux setting <code>net.ipv4.ping_group_range</code> says who may send a ping without being root. It counts for IPv4 and IPv6. To see yours, run <code>cat /proc/sys/net/ipv4/ping_group_range</code>. <code>0 2147483647</code> means everybody, <code>1 0</code> means nobody.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Where monaitoring runs</th><th>Pings</th></tr></thead>
+            <tbody>
+              <tr><td>NixOS, Debian 13, Ubuntu 26.04, Fedora 43</td><td>allowed</td></tr>
+              <tr><td>Debian 12, Ubuntu 24.04</td><td>not allowed until you set it</td></tr>
+              <tr><td>Container with the network of the host (our compose file)</td><td>like the host</td></tr>
+              <tr><td>Container with a network of its own</td><td>Docker allows it; Podman usually does not</td></tr>
+            </tbody>
+          </table></div>
+          <p>To allow it on the host:</p>
+<div class="code"><pre data-lang="sh">echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/99-ping.conf
+sudo sysctl --system</pre></div>
+          <p>You need no restart of monaitoring then. For a container with its own network, add <code>sysctls: ["net.ipv4.ping_group_range=0 65535"]</code> to its service in the compose file and create the container again.</p>
+          <p>While pings are not allowed, a <code>ping://</code> check does nothing. It shows as unknown and raises no alarm. <code>check-config</code>, the log and <b>Settings</b> say why.</p>
+        </section>
+
+        <section>
+          <h2 id="websites-help">If it does not work</h2>
+          <ul>
+            <li><b><code>HTTP 401</code> or <code>403</code>:</b> the page needs a <a href="#probe-headers">token</a>, or a firewall blocks programs. Allow the user agent, or check another address.</li>
+            <li><b>A certificate error:</b> <a href="/docs/trouble-checks/#own-certificate">install the authority</a>, or use <a href="#own-certificate-check"><code>tls: ignore</code></a>.</li>
+            <li><b>A ping stays unknown:</b> <a href="#ping-rights">allow pings</a>.</li>
+          </ul>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/websites/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

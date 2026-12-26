@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Who can open the dashboard · monaitoring</title>
+    <meta
+      name="description"
+      content="Open the dashboard to your home network and protect it with a login."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="access">Who can open the dashboard</h1>
+          <p>By default only the computer that runs monaitoring can open the dashboard. This page shows how to open it to your home network, and how to protect it.</p>
+        </section>
+
+        <section>
+          <h2 id="home-network">Open the dashboard to your home network</h2>
+          <p>Write this into the <a href="/docs/config/#where-config">config file</a> and restart monaitoring. On NixOS the same keys go into <code>services.monaitoring.settings</code>.</p>
+<div class="code"><pre data-lang="yaml">server:
+  listen: 192.0.2.10                  # the address of this computer in your network
+  public_url: http://192.0.2.10:9130  # so that messages link to the dashboard
+  # allowed_hosts: [myhost.lan]       # only if you also open it by another name
+auth:
+  read: login                         # ask for the admin token before anything is shown</pre></div>
+          <p>Then open <code>http://192.0.2.10:9130</code>, with your address. The page asks for the <a href="#login">admin token</a> once on each device.</p>
+          <p><b>Without <code>auth.read: login</code>, everybody who can reach the port can read everything:</b> names, addresses and log lines. monaitoring warns you in <code>check-config</code>, the log, <b>Settings</b> and a bar on the dashboard. If you want it that way, write <code>auth.read: open</code>. Changing something always needs the admin token.</p>
+          <p><b>This is for your own network. Do not open the port to the internet.</b> The page is plain <code>http</code>, so somebody on the way can read the token. From outside, use a <a href="/docs/proxy/#proxy">reverse proxy</a> with HTTPS, or a VPN.</p>
+          <p>If nothing answers, the firewall may block the port. Allow it for your own network only, with your network and your network card:</p>
+<div class="code"><pre data-lang="sh">sudo ufw allow from 192.0.2.0/24 to any port 9130 proto tcp      # Ubuntu, Debian with ufw
+# Fedora and others with firewalld:
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.0.2.0/24" port port="9130" protocol="tcp" accept'
+sudo firewall-cmd --reload
+# NixOS: networking.firewall.interfaces."eth0".allowedTCPPorts = [ 9130 ];</pre></div>
+          <p>If the page says <code>monaitoring does not answer to the name …</code>, add that name to <a href="/docs/config/#cfg-server"><code>server.allowed_hosts</code></a>.</p>
+        </section>
+
+        <section>
+          <h2 id="login">The login</h2>
+          <p>With <code>auth.read: login</code>, every page asks for the admin token first. This is where the token is:</p>
+<div class="code"><pre data-lang="sh">sudo cat /var/lib/monaitoring/admin-token           # NixOS and the systemd service
+sudo docker exec monaitoring cat /data/admin-token  # container (Podman: sudo podman exec ...)</pre></div>
+          <p>The log also says where the file is when monaitoring starts. You type the token once in each browser.</p>
+          <ul>
+            <li><b>30 days.</b> After that the browser logs in again with the token that it kept.</li>
+            <li><b>Sign out</b> under <b>Settings</b> forgets the token in this browser.</li>
+            <li><b>End every login:</b> write a new token into the file and restart monaitoring. A restart alone ends nothing.</li>
+            <li><b>Your own proxy's login counts too</b> (<a href="/docs/proxy/#proxy">reverse proxy</a>).</li>
+            <li><b>Scripts and widgets</b> send <code>Authorization: Bearer &lt;admin token&gt;</code>.</li>
+          </ul>
+          <p>The browser keeps a cookie that only lets you read. To change something, the token itself is needed. A browser sends a cookie to every port of a computer, so another program there can see it.</p>
+          <p><b>Some things stay open without a login:</b> the files of the dashboard and your themes, which hold no data. Also <code>/api/health</code>, which then shows only status and version. Addresses with a key of their own, such as <code>/api/events</code> and the links in messages, need no login.</p>
+          <p><b><code>/metrics</code> needs no login and holds names of your services.</b> Set <a href="/docs/metrics/#metrics"><code>metrics.token_file</code></a> too.</p>
+        </section>
+
+        <section>
+          <h2 id="wrong-tokens">Wrong tokens</h2>
+          <p>Each wrong admin token is one line in the log: <code>wrong admin token from 192.0.2.7</code>. After 10 in a minute, that address is refused until the minute is over, also with the right token. People who are logged in are not affected. For IPv6, one network (<code>/64</code>) counts as one address.</p>
+          <p><b>Behind a reverse proxy, one guesser can block the login for everybody for a minute,</b> because all requests come from the proxy. Put the proxy's address into <code>auth.trusted_proxies</code>. Then monaitoring counts the real address.</p>
+          <p><a href="https://github.com/fail2ban/fail2ban">fail2ban</a> can block an address for longer. For the systemd service and NixOS:</p>
+<div class="code"><pre data-lang="ini"># /etc/fail2ban/filter.d/monaitoring.conf
+[Definition]
+failregex = wrong admin token from &lt;HOST&gt;$
+journalmatch = _SYSTEMD_UNIT=monaitoring.service
+
+# /etc/fail2ban/jail.d/monaitoring.conf
+[monaitoring]
+enabled = true
+backend = systemd
+port = 9130
+maxretry = 5
+findtime = 10m
+bantime = 1h</pre></div>
+          <p>Behind a reverse proxy, block at the proxy, where the guesser connects.</p>
+        </section>
+
+        <section>
+          <h2 id="frames">Frames and the login</h2>
+          <p>Another page, such as Homarr or Home Assistant, can show the dashboard in a frame. Write its address into <a href="/docs/config/#cfg-server"><code>server.frame_ancestors</code></a>.</p>
+          <p>With <code>read: login</code>, the browser keeps the login only when both pages are on the same site. The same name with another port is fine. Else the page says that the login was not kept. Then open the dashboard in its own tab, or use <code>read: open</code> in a network that you trust.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/access/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

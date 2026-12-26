@@ -106,7 +106,7 @@ sudo dnf install ./monaitoring.rpm</pre>
           </p>
           <h3 id="package-update">Update the package</h3>
           <p>
-            <a href="/docs/guides/#backup-systemd">Back up</a> first, then run your install commands again. The service
+            <a href="/docs/upkeep/#backup-systemd">Back up</a> first, then run your install commands again. The service
             restarts.
           </p>
           <h3 id="package-remove">Remove the package</h3>
@@ -197,7 +197,7 @@ sudo systemctl restart monaitoring</pre>
           <p>Then:</p>
           <ul>
             <li><a href="#onfailure">Report failed services at once</a>.</li>
-            <li><a href="/docs/config/#home-network">Open the dashboard from another computer</a>.</li>
+            <li><a href="/docs/access/#home-network">Open the dashboard from another computer</a>.</li>
             <li>Install <code>git</code> if you link a <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a>.</li>
             <li>For an NVIDIA graphics card there is nothing to do. If it is not shown, see <a href="/docs/trouble-disks/#no-graphics-card">troubleshooting</a>.</li>
           </ul>
@@ -261,8 +261,8 @@ sudo systemctl restart monaitoring</pre>
         <section>
           <h2 id="systemd-update">Update (with <code>uv</code>)</h2>
           <p>
-            <b><a href="/docs/guides/#backup-systemd">Back up</a> first</b>: an older version cannot open the database of a
-            newer one (<a href="/docs/guides/#go-back">how to go back</a>).
+            <b><a href="/docs/upkeep/#backup-systemd">Back up</a> first</b>: an older version cannot open the database of a
+            newer one (<a href="/docs/upkeep/#go-back">how to go back</a>).
           </p>
           <p>
             The commands update Python and monaitoring, then restart the service. <code>install-service</code> asks before

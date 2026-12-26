@@ -70,9 +70,9 @@
           <h1 id="api">HTTP API</h1>
           <p>The dashboard uses this API, and your scripts and apps can use it too.</p>
           <ul>
-            <li><b>read</b> in the table: everybody who reaches the port. With <a href="/docs/config/#login"><code>auth.read: login</code></a> it needs a login, the admin token or a proxy login, else <code>401</code>.</li>
+            <li><b>read</b> in the table: everybody who reaches the port. With <a href="/docs/access/#login"><code>auth.read: login</code></a> it needs a login, the admin token or a proxy login, else <code>401</code>.</li>
             <li><b>admin</b>: needs <code>Authorization: Bearer &lt;admin token&gt;</code> or a proxy login. The login cookie is not enough.</li>
-            <li>Too many <a href="/docs/config/#wrong-tokens">wrong admin tokens</a> answer <code>429</code> with <code>Retry-After</code>.</li>
+            <li>Too many <a href="/docs/access/#wrong-tokens">wrong admin tokens</a> answer <code>429</code> with <code>Retry-After</code>.</li>
             <li>Bodies over 64 KB to <code>/api/</code> are refused. Every <code>GET</code> except <code>/api/stream</code> also answers <code>HEAD</code>.</li>
             <li>The description of the API is at <code>/openapi.json</code>. There are no <code>/docs</code> or <code>/redoc</code> pages.</li>
           </ul>

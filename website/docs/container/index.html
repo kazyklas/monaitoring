@@ -161,7 +161,7 @@ sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
             <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>, only on this computer.
           </p>
           <p>
-            <a href="/docs/config/#home-network">Opening it to your home network</a> lets everybody in that network reach
+            <a href="/docs/access/#home-network">Opening it to your home network</a> lets everybody in that network reach
             it. <b>Set <code>auth.read: login</code> then.</b> If the dashboard says "Setup is not finished", do what it
             says.
           </p>
@@ -221,7 +221,7 @@ sudo docker compose restart monaitoring</pre>
         <section>
           <h2 id="container-more">More</h2>
           <ul>
-            <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up</a>, <a href="/docs/guides/#remove">remove</a>.</li>
+            <li><a href="/docs/upkeep/#update">Update</a>, <a href="/docs/upkeep/#backup">back up</a>, <a href="/docs/upkeep/#remove">remove</a>.</li>
             <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, so that monaitoring sees rebuilds.</li>
             <li>NVIDIA card: remove the <code>#</code> of the block for your engine in <code>compose.yaml</code>, then start again. It needs the <a href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html">NVIDIA Container Toolkit</a>. AMD and Intel cards need nothing.</li>
             <li>The image checks itself every 60 s with <a href="/docs/cli/#cli"><code>monaitoring health</code></a>. It fails while monaitoring is <code>degraded</code>, for example when <a href="/docs/alerts/#self-checks">one of its checks stopped working</a>. It does not restart the container.</li>

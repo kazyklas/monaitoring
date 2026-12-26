@@ -25,8 +25,9 @@ from .docs_pages import docs_text
 
 ROOT = Path(__file__).parent.parent
 GUIDES = "website/docs/guides/index.html"
+UPKEEP = "website/docs/upkeep/index.html"  # update, back up, move, remove
 DOCS = "website/docs/"  # all pages of the docs, as one
-PAGES = [DOCS, GUIDES]  # those with the install by `uv`
+PAGES = [DOCS, UPKEEP]  # those with the install by `uv`
 VARIABLES = (
     "UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python",
     # Beside the Python, never around it: uv takes a folder inside UV_TOOL_DIR for a tool.
@@ -83,7 +84,7 @@ def test_the_docs_name_one_python_and_ci_tests_it() -> None:
     assert named <= set(ci["jobs"]["test"]["strategy"]["matrix"]["python"])
 
 
-@pytest.mark.parametrize("page", PAGES)
+@pytest.mark.parametrize("page", [*PAGES, GUIDES])
 def test_sudo_gets_the_full_path(page: str) -> None:
     """sudo's own PATH has no /usr/local/bin on RHEL and its clones. The program of the
     package is /usr/bin/monaitoring, which every sudo finds: its lines say `.deb`."""
@@ -131,13 +132,13 @@ def test_the_blocks_that_ci_runs_are_there(name: str) -> None:
         for name in ("backup", "restore", "update", "remove", "remove-data")
     ],
 )
-def test_the_blocks_of_the_guides_that_ci_runs_are_there(block: str) -> None:
-    assert f'<pre id="{block}"' in (ROOT / GUIDES).read_text()
+def test_the_blocks_of_the_upkeep_page_that_ci_runs_are_there(block: str) -> None:
+    assert f'<pre id="{block}"' in (ROOT / UPKEEP).read_text()
 
 
-def section(anchor: str) -> str:
-    """The HTML of one `<h2>` of the guides."""
-    text = (ROOT / GUIDES).read_text()
+def section(anchor: str, page: str = GUIDES) -> str:
+    """The HTML of one `<h2>` of a page."""
+    text = (ROOT / page).read_text()
     return text.split(f'<h2 id="{anchor}">')[1].split("</section>")[0]
 
 
@@ -237,7 +238,7 @@ def test_the_lines_that_the_guides_promise_are_the_ones_that_are_printed(
 
 
 def test_the_claude_login_is_said_to_be_left_out() -> None:
-    lead = re.search(r"<p>(.*?)</p>", section("backup"), re.S)
+    lead = re.search(r"<p>(.*?)</p>", section("backup", UPKEEP), re.S)
     assert lead and "Claude login" in " ".join(lead[1].split()).split(". Keep")[0]
     docs = docs_text()
     row = next(line for line in docs.splitlines() if "<code>monaitoring backup FILE" in line)

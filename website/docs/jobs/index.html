@@ -126,7 +126,7 @@ curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/$code</p
           <ul>
             <li>A POST body is taken as the output of the run. The last 10 kB are kept, and more than 1 MB is refused.</li>
             <li>One job takes 60 calls a minute. A wrong token answers "not found".</li>
-            <li><b>From another computer</b>, monaitoring must <a href="/docs/config/#home-network">listen on your network</a>. The call is plain <code>http</code>, so use it only in your own network, or behind a <a href="/docs/proxy/#proxy">proxy with HTTPS</a>. A proxy with a password must let <code>/ping/</code> through.</li>
+            <li><b>From another computer</b>, monaitoring must <a href="/docs/access/#home-network">listen on your network</a>. The call is plain <code>http</code>, so use it only in your own network, or behind a <a href="/docs/proxy/#proxy">proxy with HTTPS</a>. A proxy with a password must let <code>/ping/</code> through.</li>
             <li><b>With the container install</b>, use the address: a job on the host cannot run <code>monaitoring job</code> inside the container.</li>
           </ul>
           <p>Settings of the config win over those of <code>monaitoring job</code> with the same name. To stop watching such a job, remove it from the config and restart.</p>

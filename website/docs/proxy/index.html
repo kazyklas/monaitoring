@@ -69,7 +69,7 @@
         <section>
           <h1 id="proxy">Behind a reverse proxy</h1>
           <p>A reverse proxy (Caddy, nginx, Traefik) can give monaitoring a public name, HTTPS and a login. You then need no admin token, and monaitoring records who closed a problem.</p>
-          <p><b>Everybody who can log in at your proxy can do everything.</b> For your own network only, without a proxy, see <a href="/docs/config/#home-network">Open the dashboard to your home network</a>.</p>
+          <p><b>Everybody who can log in at your proxy can do everything.</b> For your own network only, without a proxy, see <a href="/docs/access/#home-network">Open the dashboard to your home network</a>.</p>
           <p>First tell monaitoring about the proxy, and restart it:</p>
 <div class="code"><pre id="proxy-config" data-lang="yaml">server:
   public_url: https://monaitoring.example.org   # the public address
@@ -84,8 +84,8 @@ auth:
           </ol>
           <p><b>Your proxy must set <code>Remote-User</code> itself</b> and replace what the browser sent. It must ask for a login first. If it sends the secret without asking for a login, anybody can claim a name. All examples below do it right. <code>X-Forwarded-For</code> never gives anybody rights.</p>
           <ul>
-            <li>A proxy in a container has its own address. Then <code>server.listen</code> must be an address that it can reach. <b>Everybody who reaches that address can read the dashboard</b>, see <a href="/docs/config/#home-network">home network</a>.</li>
-            <li>A proxy login does not stop others from reading on <code>127.0.0.1</code>, and monaitoring cannot warn about it. Set <a href="/docs/config/#login"><code>auth.read: login</code></a>, or let the proxy ask for a login on every page. A proxy login counts for reading too.</li>
+            <li>A proxy in a container has its own address. Then <code>server.listen</code> must be an address that it can reach. <b>Everybody who reaches that address can read the dashboard</b>, see <a href="/docs/access/#home-network">home network</a>.</li>
+            <li>A proxy login does not stop others from reading on <code>127.0.0.1</code>, and monaitoring cannot warn about it. Set <a href="/docs/access/#login"><code>auth.read: login</code></a>, or let the proxy ask for a login on every page. A proxy login counts for reading too.</li>
           </ul>
         </section>
 
@@ -224,7 +224,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             </tbody>
           </table></div>
           <ul>
-            <li><b>A saved admin token and a password at the proxy</b> do not work together: the browser sends only one, so every button is refused. Remove the token under <b>Settings</b>. The <a href="/docs/config/#login">login for reading</a> also saves the token.</li>
+            <li><b>A saved admin token and a password at the proxy</b> do not work together: the browser sends only one, so every button is refused. Remove the token under <b>Settings</b>. The <a href="/docs/access/#login">login for reading</a> also saves the token.</li>
             <li><b>Programs that send a token</b>, such as <a href="/docs/api/#app-events">your apps</a>, cannot pass a proxy password. Let them talk to monaitoring directly.</li>
             <li><b>Tailscale Serve</b> cannot send an extra header, so its login cannot be used. Use the admin token.</li>
           </ul>

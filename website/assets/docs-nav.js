@@ -10,9 +10,11 @@ window.DOCS_NAV = [
     ["/docs/nixos/", "NixOS"],
     ["/docs/container/", "Container"],
     ["/docs/systemd/", "systemd service"],
-    ["/docs/config/", "Configuration file"]
+    ["/docs/config/", "Configuration file"],
+    ["/docs/upkeep/", "Update, back up, remove"]
   ]],
   ["What is watched", [
+    ["/docs/websites/", "Websites, ports and pings"],
     ["/docs/checks/", "Detectors and checks"],
     ["/docs/disks/", "Disks and drives"],
     ["/docs/hardware/", "Hardware"],
@@ -32,6 +34,7 @@ window.DOCS_NAV = [
   ]],
   ["Dashboard and API", [
     ["/docs/dashboard/", "Dashboard"],
+    ["/docs/access/", "Who can open it"],
     ["/docs/proxy/", "Behind a reverse proxy"],
     ["/docs/metrics/", "Metrics"],
     ["/docs/api/", "HTTP API"],

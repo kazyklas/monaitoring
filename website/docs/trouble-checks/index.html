@@ -157,7 +157,7 @@
         </section>
 
         <section>
-          <h2 id="websites">Websites and certificates</h2>
+          <h2 id="trouble-websites">Websites and certificates</h2>
 
           <h3 id="own-certificate">"the certificate is not signed by an authority that this computer trusts"</h3>
           <p>A website, mail server or AI server uses a certificate of your own. Your browser may know its authority, but the computer with monaitoring does not. Copy the certificate <b>of the authority</b>, not of the website, to this computer as <code>home-ca.crt</code>. Install it and restart monaitoring.</p>
@@ -198,7 +198,7 @@
           <p>The container needs <code>network_mode: host</code>. Without it, it tests its own name lookup and cannot reach services on <code>127.0.0.1</code>.</p>
 
           <h3 id="ping-not-allowed">Pings are not allowed</h3>
-          <p>Your kernel does not let monaitoring send pings, so <code>ping://</code> checks do nothing and raise no alarm. Allow pings (<a href="/docs/config/#ping-rights">how</a>), or check a port that the device has, such as <code>tcp://host:443</code>. A printer often has 631.</p>
+          <p>Your kernel does not let monaitoring send pings, so <code>ping://</code> checks do nothing and raise no alarm. Allow pings (<a href="/docs/websites/#ping-rights">how</a>), or check a port that the device has, such as <code>tcp://host:443</code>. A printer often has 631.</p>
         </section>
 
         <section>
