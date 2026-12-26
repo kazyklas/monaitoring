@@ -42,7 +42,6 @@ README_WORDS = 850  # all of README.md, with its commands: a summary, the detail
 LONG_PAGES: dict[str, int] = {
     "/docs/ai/": 3130,
     "/docs/ai-models/": 4312,
-    "/docs/alerts/": 3990,
     "/docs/checks/": 3018,
     "/docs/config/": 3167,
     "/docs/containers/": 2236,
@@ -55,7 +54,6 @@ LONG_PAGES: dict[str, int] = {
 LONG_SENTENCES: dict[str, int] = {
     "/docs/ai/": 4,
     "/docs/ai-models/": 9,
-    "/docs/alerts/": 7,
     "/docs/api/": 1,
     "/docs/checks/": 3,
     "/docs/config/": 2,
@@ -66,7 +64,6 @@ LONG_SENTENCES: dict[str, int] = {
     "/docs/": 2,
     "/docs/metrics/": 2,
     "/docs/nixos-repo/": 3,
-    "/docs/notifiers/": 1,
     "/docs/security/": 1,
     "/docs/systemd/": 1,
     "/docs/troubleshooting/": 6,
@@ -74,7 +71,6 @@ LONG_SENTENCES: dict[str, int] = {
 LONG_PARAGRAPHS: dict[str, int] = {
     "/docs/ai/": 6,
     "/docs/ai-models/": 13,
-    "/docs/alerts/": 10,
     "/docs/api/": 2,
     "/docs/checks/": 10,
     "/docs/config/": 7,
@@ -86,10 +82,8 @@ LONG_PARAGRAPHS: dict[str, int] = {
     "/docs/hardware/": 1,
     "/docs/": 1,
     "/docs/metrics/": 2,
-    "/docs/names/": 9,
     "/docs/nixos/": 1,
     "/docs/nixos-repo/": 3,
-    "/docs/notifiers/": 2,
     "/docs/proxy/": 2,
     "/docs/security/": 4,
     "/docs/systemd/": 4,
