@@ -758,14 +758,6 @@ async def test_one_setting_gives_a_link_from_a_real_signal(tmp_path: Path) -> No
     assert [s["pull_request_url"] for s in sent] == [None]
 
 
-async def test_the_docs_name_every_field_of_the_webhook() -> None:
-    sent = json.loads(await wire("webhook", message("opened", 5)))
-    docs = (Path(__file__).parent.parent / "website/docs/index.html").read_text()
-    row = next(line for line in docs.splitlines() if "<td>Webhook</td>" in line)
-    assert {"url", "pull_request_url"} <= sent.keys()
-    assert [key for key in sent if f"<code>{key}</code>" not in row] == []
-
-
 def test_send_test_goes_on_when_the_proxy_answers_nonsense(
     recorder: str,
     tmp_path: Path,

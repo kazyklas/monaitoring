@@ -950,7 +950,7 @@ uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</p
             <thead><tr><th>It says</th><th>When</th></tr></thead>
             <tbody>
               <tr><td><code>error</code>: this part cannot work</td><td>A file or folder that the config names is not there or is the wrong kind, or a file is empty, is not text or is too large. An address in a <code>url_file</code> is not one full <code>http://</code> or <code>https://</code> address, or an ntfy address has no topic. <code>apprise</code> or <code>anthropic</code> is needed and not installed. The <code>claude</code> program given in <code>command</code> with its path is not there. A <code>claude-code</code> folder has no login.</td></tr>
-              <tr><td><code>warning</code>: probably wrong, or it cannot be known here</td><td>This user may not read a file. A relative path. <code>claude</code> or <code>git</code> is not on the PATH of the check (the service can have another one). A file in <code>redact.files</code> that cannot be used. An address from an example, or a short <code>ntfy.sh</code> topic. Two settings that do not fit together, so that one of them does nothing or a check misses problems. A disk or container socket that you listed and that is not there. A key that monaitoring does not know.</td></tr>
+              <tr><td><code>warning</code>: probably wrong, or it cannot be known here</td><td>This user may not read a file. A relative path. <code>claude</code> or <code>git</code> is not on the PATH of the check (the service can have another one). A file in <code>redact.files</code> that cannot be used. An address from an example, or a short <code>ntfy.sh</code> topic. Two settings that do not fit together, so that one of them does nothing or a check misses problems. A disk or container socket that you listed and that is not there. A key that monaitoring does not know, or a <code>notify</code> key that the type of the channel does not use.</td></tr>
               <tr><td><code>hint</code>: allowed, but good to know</td><td>No <code>notify</code>, every channel only for <code>major</code> and above, no <code>models.default</code>, no <code>heartbeat</code>.</td></tr>
             </tbody>
           </table></div>
@@ -1259,7 +1259,7 @@ links:
           <p>Each request to the proxy's API may take 10 s as a whole and answer with at most 16 MiB. Otherwise the discovery of that proxy fails, and the service log says so.</p>
 
           <h3 id="cfg-notify">notify</h3>
-          <p>A list of notifiers; several at once is fine.</p>
+          <p>A list of notifiers; several at once is fine. A key that the type does not use, for example <code>token</code> for <code>email</code>, gets a warning at the start, in <code>check-config</code> and in <code>doctor</code>.</p>
           <p>
             Addresses copied from an example are refused, so an unfinished config cannot send your alerts to a stranger.
             Refused everywhere: the topic or path names <code>your-topic</code> and <code>changeme</code>, and any host
@@ -1277,7 +1277,9 @@ links:
               <tr><td><code>name</code></td><td>the type, then <code>ntfy-2</code>, …</td><td>What Settings, the incident page, logs and metrics call this entry. Up to 40 letters, digits, <code>.</code>, <code>_</code> or <code>-</code>; no two the same. See <a href="#notifier-names">Names</a>.</td></tr>
               <tr><td><code>type</code></td><td>required</td><td><code>pagerduty</code>, <code>incidentio</code>, <code>jsm</code>, <code>splunk_oncall</code>, <code>slack</code>, <code>discord</code>, <code>teams</code>, <code>telegram</code>, <code>pushover</code>, <code>matrix</code>, <code>email</code>, <code>ntfy</code>, <code>gotify</code>, <code>apprise</code> or <code>webhook</code>.</td></tr>
               <tr><td><code>url</code> / <code>url_file</code></td><td>see description</td><td>The endpoint. Required for ntfy (topic URL), gotify and matrix (server URL), webhook, slack, discord, teams (webhook URL), splunk_oncall (REST endpoint URL) and incidentio (alert source URL). Optional for pagerduty (e.g. <code>https://events.eu.pagerduty.com/v2/enqueue</code>), jsm (e.g. <code>https://api.opsgenie.com</code>) and telegram (a self-hosted Bot API server). <code>url_file</code> wins and is read at send time; use it for webhook URLs, which are credentials.</td></tr>
-              <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The type's secret: ntfy access token (optional), Gotify application token, PagerDuty integration (routing) key, incident.io alert source token, JSM API key, Telegram bot token, Pushover application token, Matrix access token. <code>token_file</code> wins and is read at send time.</td></tr>
+              <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The type's secret: ntfy access token (optional), Gotify application token, PagerDuty integration (routing) key, incident.io alert source token, JSM API key, Telegram bot token, Pushover application token, Matrix access token, the bearer token of a webhook (optional). <code>token_file</code> wins and is read at send time.</td></tr>
+              <tr><td><code>secret_file</code></td><td>none</td><td>webhook: a file with the key that signs every message (base64 of at least 24 bytes, with or without <code>whsec_</code> in front). See <a href="#webhook">What a webhook receives</a>.</td></tr>
+              <tr><td><code>headers_file</code></td><td>none</td><td>webhook: a file with more headers, one <code>Name: value</code> per line. There is no such key in the config itself, because the values are secrets. See <a href="#webhook">What a webhook receives</a>.</td></tr>
               <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
               <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). <code>info</code> also sends the <a href="#log-errors">log errors that are not new</a>. On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
               <tr><td><code>base_url</code></td><td>none</td><td>Only for a channel that needs another address than <a href="#cfg-server"><code>server.public_url</code></a>; it wins over it. Written the same way. An entry that does not fit these rules is used as it is, and you get a warning.</td></tr>
@@ -2714,7 +2716,7 @@ Wrong answers:
               <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link.</td></tr>
               <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
               <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>, or <a href="#install-extras">for the systemd service</a>).</td></tr>
-              <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident: <code>event</code>, <code>title</code>, <code>body</code>, <code>priority</code>, <code>incident</code>, <code>url</code> (<a href="#message-links">the link to the dashboard</a>; <code>null</code> when there is no address) and <code>pull_request_url</code> (the AI's pull request; <code>null</code> when there is none). For a <a href="#disk-missing">missing disk</a>, <code>incident.more</code> says what to do and what needs the disk.</td></tr>
+              <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident, to any program. It can carry a token, a signature and your own headers: <a href="#webhook">What a webhook receives</a>.</td></tr>
             </tbody>
           </table></div>
 <div class="code"><pre data-lang="yaml">notify:
@@ -2763,7 +2765,105 @@ Wrong answers:
   - type: apprise                               # pip install monaitoring[apprise]
     urls: ["rocket://user:pass@chat.example.org/room", "mailto://user:pass@example.org"]
   - type: webhook
-    url: https://n8n.example.org/webhook/abc</pre></div>
+    url: https://n8n.example.org/webhook/abc
+    secret_file: /etc/monaitoring/webhook-signing-key   # signs every message</pre></div>
+          <h3 id="webhook">What a webhook receives</h3>
+          <p>
+            A <code>webhook</code> channel sends one <code>POST</code> with a JSON body for every event, in order. The body is
+            a promise: later versions only add fields, so read the fields you need and ignore the rest.
+          </p>
+          <div class="table-wrap"><table id="webhook-fields">
+            <thead><tr><th>Field</th><th>Type</th><th>Example</th><th>Meaning, and when it is <code>null</code></th></tr></thead>
+            <tbody>
+              <tr><td><code>version</code></td><td>number</td><td><code>1</code></td><td>The version of this format. Never <code>null</code>.</td></tr>
+              <tr><td><code>event</code></td><td>string</td><td><code>"opened"</code></td><td>What happened: see the list below. Never <code>null</code>.</td></tr>
+              <tr><td><code>title</code></td><td>string</td><td><code>"nginx.service failed"</code></td><td>One line for a person. Never <code>null</code>.</td></tr>
+              <tr><td><code>body</code></td><td>string</td><td><code>"major · affected: nginx.service"</code></td><td>The text of the message. Never <code>null</code>.</td></tr>
+              <tr><td><code>priority</code></td><td>string</td><td><code>"default"</code></td><td><code>urgent</code>, <code>default</code> or <code>low</code>. Never <code>null</code>.</td></tr>
+              <tr><td><code>incident</code></td><td>object</td><td><code>{"id": 7, "severity": "major", …}</code></td><td>The details. Never <code>null</code>; empty for a test. What is in it depends on the event, see below.</td></tr>
+              <tr><td><code>url</code></td><td>string or null</td><td><code>"https://mon.example.org/incidents/7"</code></td><td>The <a href="#message-links">link to the dashboard</a>. <code>null</code> when there is no address.</td></tr>
+              <tr><td><code>pull_request_url</code></td><td>string or null</td><td><code>"https://github.com/me/nixos/pull/3"</code></td><td>The pull request that the AI opened. <code>null</code> when there is none.</td></tr>
+            </tbody>
+          </table></div>
+          <p>The values of <code>event</code>:</p>
+          <div class="table-wrap"><table id="webhook-events">
+            <thead><tr><th><code>event</code></th><th>When it comes, and what <code>incident</code> holds</th></tr></thead>
+            <tbody>
+              <tr><td><code>opened</code></td><td>A new problem. The incident. Also "monaitoring cannot write the database".</td></tr>
+              <tr><td><code>reopened</code></td><td>A problem that had recovered is back. The incident.</td></tr>
+              <tr><td><code>escalated</code></td><td>A problem became worse. The incident.</td></tr>
+              <tr><td><code>flapping</code></td><td>A problem keeps failing and recovering, so it stays quiet from now on. The incident.</td></tr>
+              <tr><td><code>recovered</code></td><td>A problem is over. The incident. Also "the database can be written again".</td></tr>
+              <tr><td><code>improved</code></td><td>A second look by the AI found a different cause. The incident with the new <code>diagnosis</code>.</td></tr>
+              <tr><td><code>baseline</code></td><td>One summary of what was already broken at the start of monaitoring or after a boot. The first of these incidents, and <code>covers</code> with the numbers of all of them.</td></tr>
+              <tr><td><code>open_problems</code></td><td>The list of what is open, for a <a href="#new-notifier">new webhook</a>. The worst <code>severity</code> and <code>incidents</code>, each with <code>id</code>, <code>title</code> and <code>severity</code>.</td></tr>
+              <tr><td><code>reminder</code></td><td>A serious problem is still open and nobody has acknowledged it (<a href="#reminders">reminders</a>). The same two fields as <code>open_problems</code>.</td></tr>
+              <tr><td><code>channel_failing</code></td><td>Another notifier does not work. Its name as <code>notifier</code>, and <code>since</code>.</td></tr>
+              <tr><td><code>digest</code></td><td>The daily digest. <code>digest_id</code> and the data of the digest.</td></tr>
+              <tr><td><code>test</code></td><td>You pressed <b>Send test</b>, or ran <code>check-config --send-test</code>. An empty object.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            An incident has among others <code>id</code>, <code>title</code>, <code>severity</code>, <code>state</code>,
+            <code>opened_at</code>, <code>down_since</code> and <code>affected</code>, and <code>diagnosis</code>
+            (<code>null</code> without one). For a <a href="#disk-missing">missing disk</a>, <code>more</code> says what to do
+            and what needs the disk. For "cannot write the database" it holds only <code>title</code>,
+            <code>severity</code>, <code>opened_at</code> and <code>affected</code>.
+          </p>
+          <p>
+            <b>Proving who sends.</b> A receiver on the network cannot know where a message comes from, unless the message
+            carries proof. There are three ways, and you can use them together. A change of these keys counts as a changed
+            notifier, so the channel gets the <a href="#new-notifier">list of open problems</a> once.
+          </p>
+          <ul>
+            <li><code>token</code> or <code>token_file</code>: sent as <code>Authorization: Bearer &lt;token&gt;</code>. It
+              replaces a user name and password in the address.</li>
+            <li><code>secret_file</code>: every message is signed as <a href="https://www.standardwebhooks.com/">Standard
+              Webhooks</a> says, so ready-made libraries can check it. Make the key with
+              <code>echo "whsec_$(openssl rand -base64 32)"</code>, put it into the file and give the same text to your
+              receiver.</li>
+            <li><code>headers_file</code>: more headers, one <code>Name: value</code> per line, for a receiver that wants for
+              example <code>X-Api-Key</code>. Empty lines and lines that start with <code>#</code> are left out. Names have
+              letters, digits and <code>-</code>. <code>Host</code>, <code>Content-Length</code>, <code>Content-Type</code>,
+              <code>Transfer-Encoding</code> and <code>webhook-…</code> cannot be set, and <code>Authorization</code> cannot be
+              set when there is a <code>token</code>.</li>
+          </ul>
+          <p>
+            All files are read at every send, so you can change them without a restart. If one cannot be read or is wrong,
+            nothing is sent without it: the message waits, the notifier counts as <a href="#notifiers">not working</a>, and
+            <code>monaitoring check-config</code> says what is wrong. Every message also has the header
+            <code>User-Agent: monaitoring/&lt;version&gt;</code>. Redirects are not followed.
+          </p>
+          <p>
+            A signed message has three headers: <code>webhook-id</code>, <code>webhook-timestamp</code> (seconds since 1970,
+            of this try) and <code>webhook-signature</code>: <code>v1,</code> and the base64 of HMAC-SHA256 over
+            <code>&lt;id&gt;.&lt;timestamp&gt;.&lt;body&gt;</code>. The <code>id</code> stays the same when a message is sent
+            again, so your program can skip a message it has seen. The text of a reminder or a list can be newer at the next
+            try. A test and "monaitoring cannot write the database" have a new <code>id</code> each time.
+          </p>
+          <p><b>Check it on the raw bytes of the body, before you parse the JSON.</b> Python:</p>
+<div class="code"><pre data-lang="python">import base64, hashlib, hmac, time
+
+def from_monaitoring(headers, body: bytes, key_text: str) -> bool:
+    key = base64.b64decode(key_text.strip().removeprefix("whsec_"))
+    msg_id, stamp = headers["webhook-id"], headers["webhook-timestamp"]
+    if abs(time.time() - int(stamp)) > 300:  # an old message, sent again by somebody
+        return False
+    signed = f"{msg_id}.{stamp}.".encode() + body
+    good = b"v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest())
+    return any(hmac.compare_digest(good, p.encode()) for p in headers["webhook-signature"].split())</pre></div>
+          <p>Node (header names in small letters, as <code>node:http</code> gives them; <code>body</code> is a Buffer):</p>
+<div class="code"><pre data-lang="javascript">const crypto = require("node:crypto");
+
+function fromMonaitoring(headers, body, keyText) {
+  const key = Buffer.from(keyText.trim().replace(/^whsec_/, ""), "base64");
+  const id = headers["webhook-id"], stamp = headers["webhook-timestamp"];
+  if (Math.abs(Date.now() / 1000 - Number(stamp)) > 300) return false;
+  const hash = crypto.createHmac("sha256", key).update(`${id}.${stamp}.`).update(body);
+  const good = Buffer.from("v1," + hash.digest("base64"));
+  return (headers["webhook-signature"] || "").split(" ").map((p) => Buffer.from(p))
+    .some((p) => p.length === good.length && crypto.timingSafeEqual(p, good));
+}</pre></div>
           <h3 id="message-links">Links to the dashboard in messages</h3>
           <p>Every message can carry a link to the dashboard. Set the address once:</p>
 <div class="code"><pre data-lang="yaml">server:
@@ -2915,7 +3015,8 @@ Wrong answers:
           </p>
           <p>
             <b>Secrets.</b> Every credential can come from a file read at send time (<code>token_file</code>,
-            <code>url_file</code>, <code>user_key_file</code>, <code>password_file</code>), so rotation needs no restart. Webhook URLs (Slack, Discord,
+            <code>url_file</code>, <code>user_key_file</code>, <code>password_file</code>, and for a webhook <code>secret_file</code> and
+            <code>headers_file</code>), so rotation needs no restart. Webhook URLs (Slack, Discord,
             Teams, Splunk On-Call, ntfy topics, Apprise) are credentials too. Secrets are never stored in error text, logs or
             the public API; an error shows the status and the service's reason (<code>HTTP 400: Bad Request: chat not
             found</code>) with URLs and token-like strings removed. Email refuses a password with
@@ -3723,6 +3824,8 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>monaitoring asked a paid model 50 times today and stops there, so that a bad night cannot cost more. It starts again at midnight UTC. To get this one explanation now, open the incident and press <b>Ask now</b>. To ask more often every day, set <code>models.default.daily_budget</code> and restart. See <a href="#ai-cost">What it costs</a>.</p>
           <h4 id="no-messages">No message arrives</h4>
           <p>Run <code>sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</code> (<a href="#check">checking the config</a>). It names the file that is missing or cannot be read, and shows for each channel what the service answered.</p>
+          <h4 id="webhook-signature">My receiver says the signature is wrong</h4>
+          <p>Check the signature on the body exactly as it arrived, before it is parsed: JSON that is read and written again has other bytes. Use the same key text as in <code>secret_file</code>. If the check of the time fails, set the clock of both computers. The <a href="#webhook">code to check it</a> is short.</p>
           <h4>The log says "the ntfy address has no topic"</h4>
           <p>An ntfy address ends with the name of a topic, such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>. A server of your own can have a path before it: <code>https://home.example/ntfy/alerts</code>. <code>monaitoring gen-token --topic</code> makes a safe one. monaitoring starts without the topic, but that channel cannot send, and <code>check-config</code> calls it an error.</p>
           <h4>Messages have no link to the dashboard</h4>

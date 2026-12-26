@@ -40,6 +40,9 @@ class Message:
     outbox_id: int = 0
     # Where the dashboard is, if known when this is sent. A channel's `base_url` wins.
     public_url: str | None = None
+    # A random text of this database. With `outbox_id` it names a message for all its
+    # tries, and no message of another installation (webhook-id).
+    sender_id: str = ""
 
 
 class Notifier(Protocol):

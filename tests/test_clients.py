@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 import monaitoring
-from monaitoring import clients
+from monaitoring import __version__, clients
 from monaitoring.app import create_app
 from monaitoring.clients import new_client
 from monaitoring.config import Config, NotifierConfig
@@ -311,7 +311,7 @@ async def test_only_checks_send_the_user_agent(tmp_path: Path) -> None:
             await provider.complete("s", [{"role": "user", "content": "u"}], json_output=False)
     agents = {path: h["user-agent"] for path, h in server.requests}
     assert agents["/probe"] == agents["/health"] == USER_AGENT
-    assert not agents["/alert"].startswith("monaitoring")
+    assert agents["/alert"] == f"monaitoring/{__version__}"  # without the address of the checks
     assert not agents["/v1/chat/completions"].startswith("monaitoring")
 
 

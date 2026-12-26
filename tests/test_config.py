@@ -509,7 +509,7 @@ def test_the_settings_inside_the_blocks_load_too() -> None:
     with pytest.raises(ConfigError, match="address from the example"):
         parse_config(yaml.safe_load(text))
     config = parse_config(yaml.safe_load(filled_in(text)))
-    assert len(config.notify) == 12  # ntfy and the eleven others
+    assert len(config.notify) == 13  # ntfy and the twelve others
     assert config.models.escalation and len(config.models.escalation.fallbacks) == 2
     assert config.detectors.journal.container_stderr == "level"
 

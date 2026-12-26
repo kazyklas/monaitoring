@@ -39,9 +39,10 @@ from pydantic import (
 
 from . import config_errors
 from .config_errors import ConfigError, unknown_keys
-from .files import read_secret_file
+from .files import MAX_SECRET_BYTES, read_limited, read_secret_file
 from .models import Severity
 from .short_forms import Words, written_out, written_seconds
+from .webhook_auth import parse_headers
 
 __all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
 
@@ -780,9 +781,13 @@ class NotifierConfig(_Section):
     base_url: str | None = None
     # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,
     # incident.io alert source token, JSM API key, Telegram bot token, Pushover app token,
-    # Matrix access token.
+    # Matrix access token, the bearer token of a webhook.
     token: str | None = None
     token_file: Path | None = None  # like `token`, read at send time
+    # webhook: the key that signs each message, and more headers to send (webhook_auth.py).
+    # Both only from a file and read at send time.
+    secret_file: Path | None = None
+    headers_file: Path | None = None
     # apprise: notification URLs (tgram://..., discord://..., mailto://...).
     urls: list[str] = Field(default_factory=list)
     # On-call tools: the alert's source and part of its dedup key. Default: the host name.
@@ -899,6 +904,19 @@ class NotifierConfig(_Section):
             return value
         return str(self.url) if self.url is not None else None
 
+    def signing_text(self) -> str | None:
+        """What `secret_file` holds. None when there is none or it cannot be read."""
+        return _read_secret(None, self.secret_file)
+
+    def headers_text(self) -> str | None:
+        """What `headers_file` holds, with all its lines, so that their numbers are right."""
+        if self.headers_file is None:
+            return None
+        try:
+            return read_limited(self.headers_file, MAX_SECRET_BYTES).decode("utf-8-sig")
+        except (OSError, UnicodeError):
+            return None
+
     def secret_user_key(self) -> str | None:
         return _read_secret(self.user_key, self.user_key_file)
 
@@ -907,7 +925,12 @@ class NotifierConfig(_Section):
 
     def secrets(self) -> tuple[str | None, ...]:
         """Every secret this entry holds, for scrubbing error details."""
+        signing = self.signing_text()
+        headers, _ = parse_headers(self.headers_text() or "", with_token=False)
         return (
+            signing,
+            signing.removeprefix("whsec_") if signing else None,
+            *(value for _, value in headers),
             self.secret_token(),
             self.secret_url(),
             self.secret_user_key(),

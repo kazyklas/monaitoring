@@ -34,6 +34,11 @@
 #  #  url_file: /etc/monaitoring/discord-webhook
 #  #- type: teams                     # Workflows "Send webhook alerts to a channel"
 #  #  url_file: /etc/monaitoring/teams-workflow
+#  #- type: webhook                   # every event as JSON, to any program
+#  #  url: https://n8n.example.org/webhook/abc
+#  #  token_file: /etc/monaitoring/webhook-token            # Authorization: Bearer <token>
+#  #  secret_file: /etc/monaitoring/webhook-signing-key     # signs every message
+#  #  headers_file: /etc/monaitoring/webhook-headers        # lines `Name: value`
 #  #- type: telegram                  # bot from @BotFather, added to the chat
 #  #  token_file: /etc/monaitoring/telegram-bot
 #  #  chat_id: -1001234567890
