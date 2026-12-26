@@ -245,7 +245,8 @@ in
         from loading it fails the build, anything else is only printed. Written to the Nix store,
         which is world-readable: keep secrets out (use `token_file`, `url_file`,
         `api_key_file`, `api_key_env` with `environmentFile`, or `configFile`).
-        `server.state_dir` is fixed to ${stateDir}.
+        The module sets `server.state_dir` to ${stateDir}. Do not change it: the service may
+        write nowhere else.
       '';
     };
 
