@@ -169,10 +169,24 @@
     });
     nameHeadings(content);
 
+    // An address whose topic has moved goes on to its page. The map is loaded only for this.
+    const follow = (id) => {
+      const go = () => {
+        const page = Object.hasOwn(window.DOCS_IDS, id) ? window.DOCS_IDS[id] : here;
+        if (page !== here) location.replace(page + "#" + id);
+      };
+      if (window.DOCS_IDS) go();
+      else document.head.append(make("script", { src: "/assets/docs-ids.js", onload: go }));
+    };
+
     // A target inside a closed tab or <details> is opened before it is shown.
     const reveal = () => {
-      const target = document.getElementById(location.hash.slice(1));
-      if (!target) return;
+      const id = location.hash.slice(1);
+      const target = document.getElementById(id);
+      if (!target) {
+        if (id) follow(id);
+        return;
+      }
       const panel = target.closest('[role="tabpanel"][hidden]');
       if (panel) document.querySelector(`[role="tab"][aria-controls="${panel.id}"]`)?.click();
       const details = target.closest("details");

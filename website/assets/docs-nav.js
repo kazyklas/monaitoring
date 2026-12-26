@@ -27,6 +27,7 @@ window.DOCS_NAV = [
   ["AI", [
     ["/docs/ai/", "AI diagnosis"],
     ["/docs/ai-models/", "Models and providers"],
+    ["/docs/claude/", "Claude subscription"],
     ["/docs/nixos-repo/", "NixOS repository"]
   ]],
   ["Dashboard and API", [

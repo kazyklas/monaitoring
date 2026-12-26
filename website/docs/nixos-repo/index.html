@@ -68,51 +68,44 @@
 
         <section>
           <h1 id="nixos-repo">NixOS repository &amp; pull requests</h1>
-          <p>
-            If the host is built from a NixOS configuration repository, link it (<a href="/docs/config/#cfg-nixos"><code>nixos:</code></a>,
-            or <code>services.monaitoring.nixosRepo</code> on NixOS) so the model sees how the failing service is actually
-            configured. With <code>pr_enabled</code>, the models may also propose a fix as a pull request (GitHub, Gitea/Forgejo) or a merge request (GitLab): both tiers by default, set by <code>pr_tiers</code>. Everything is off by
-            default.
-          </p>
+          <p>Link your NixOS configuration repository, and the <a href="/docs/ai/">AI</a> sees how the failing service is set up. It can also propose a fix as a pull request (GitLab: merge request). Both are off by default.</p>
 <div class="code"><pre data-lang="nix">services.monaitoring.nixosRepo = {
   enable = true;
   url = "https://github.com/me/nixos-config";
   path = "hosts/myhost";
   tokenFile = config.age.secrets.monaitoring-github.path;   # private repos / pull requests
   pullRequests = true;
-  # pullRequestTiers = [ 2 ];   # default [ 1 2 ]: every tier may open one
+  # pullRequestTiers = [ 2 ];   # default [ 1 2 ]: both models may open one
 };</pre></div>
-          <p>
-            <b>git</b> does the checkout and the pushes. The Nix package carries its own (a <code>git</code> in
-            <code>services.monaitoring.path</code> comes first), so a <code>nixos:</code> section works the same in
-            <code>settings</code>, through <code>nixosRepo</code> or in a <code>configFile</code>. With <code>configFile</code> the
-            module cannot read the file: write the <code>nixos:</code> section there yourself (with the token at
-            <code>token_file</code>). The container image includes git; for the Python package install it from your
-            distribution. Without git the repository is never fetched: startup logs an error, <code>check-config</code>
-            warns, and Settings and the evidence say "git is not on the service's PATH".
-          </p>
+          <p>Without NixOS, write a <a href="/docs/config/#cfg-nixos"><code>nixos:</code></a> section in the config. monaitoring needs <code>git</code>; the Nix package and the container image include it. With <code>configFile</code> on NixOS, write the section into your file.</p>
+<div class="code"><pre data-lang="yaml">nixos:
+  enabled: true
+  repo: https://github.com/me/nixos-config
+  token_file: /etc/monaitoring/github-token
+  pr_enabled: true</pre></div>
+          <h3>What you will see</h3>
+          <p>The evidence of a problem gets a part <b>NixOS config</b>: the lines that mention the failing service. A model with tools can also list, read and search the files, only inside the repository. Secrets are taken out as everywhere.</p>
+          <p>The AI is told to open a pull request only when it is sure that the configuration is the cause. It uses a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code>. The link is on the diagnosis. <b>Nothing is applied to your computer:</b> you read the change, merge it and deploy it.</p>
+          <p><b>It never</b> pushes to your main branch, force-pushes, changes a branch that exists, or writes a secret that monaitoring recognises into the change. Still, read every change before you merge it.</p>
+          <p>The first model has no tools by default. When it may open pull requests, it gets only the repository tools. A model server without tool support opens none.</p>
+          <h3 id="pr-limits">Limits</h3>
           <ul>
-            <li><b>Read access.</b> A shallow checkout in <code>&lt;state_dir&gt;/nixos-repo</code>, fetched at start and every <code>refresh_s</code>. Every incident's evidence gets a <b>NixOS config</b> part: repository, branch, commit, and the <code>.nix</code> lines that mention the affected services, so even a tier 1 model without tools sees them.</li>
-            <li><b>Three read tools</b> for models with tools: <code>nixos_list_files</code>, <code>nixos_read_file</code> (with line numbers) and <code>nixos_search</code> (plain text, not a regular expression). Paths are checked in code: nothing outside the checkout, nothing under <code>.git</code>, no symlinks out. Results are redacted like every tool result.</li>
-            <li><b>Pull requests</b> (the tiers in <code>pr_tiers</code>, both by default). The model is told to call <code>nixos_propose_fix</code> only when the evidence shows the cause is in the configuration and it is sure of the change. It takes exact-text edits (each <code>old</code> must occur exactly once). monaitoring applies them in a separate worktree on the newest commit, commits as <code>monaitoring</code>, pushes a new branch <code>monaitoring/&lt;host&gt;/incident-&lt;id&gt;</code> and opens a pull (merge) request against the base branch. It never pushes to the base branch, never force-pushes, never touches an existing branch, refuses edits that hold redacted text or a known secret, and opens at most one per incident and <code>max_prs_per_day</code> (3) in 24 hours, all tiers together (<a href="#pr-limits">limits</a>). Every provider of an allowed tier gets the tool, fallbacks included. Once an incident has a request, whichever tier opened it, no tier gets the tool again for that incident: later runs (a fallback, tier 2 escalating after tier 1 opened one, a follow-up question) are told the existing link instead, also after a restart. If the push worked but opening the request failed, it is not retried. <code>pr_tiers: [2]</code> keeps pull requests to tier 2 (the behaviour before <code>pr_tiers</code> existed). The link is shown on the diagnosis. Nothing is applied to the host: you review, merge and deploy.</li>
-            <li id="pr-limits"><b>Limits.</b> monaitoring writes each push into its database, so a restart or an update does not start the count again. A push counts even if monaitoring was stopped before the request was opened. One that failed does not. Before a new request it also asks the forge once which requests are open. When <code>max_open_prs</code> (5) of them come from monaitoring on this computer and still wait for you, it opens no new one. Requests from forks do not count. If the forge does not answer, only the daily limit counts. <b>Settings</b> lists the last ten requests: link, incident, time, and what became of it: opened, not pushed, failed (pushed, but the request was refused) or not finished. It does not know whether you merged one.</li>
-            <li><b>Tier 1 and small models.</b> Tier 1 runs without tools by default (<code>tools: auto</code>). When it may open pull requests, <code>auto</code> gives it the four <code>nixos_*</code> tools and nothing else, so a small local model is not handed the host tools too; <code>tools: true</code> gives it all tools, <code>tools: false</code> none. A model server without function calling gets one pass over the evidence instead, and opens no request.</li>
-            <li><b>The token</b> is read from <code>token_file</code> only when needed and handed to git as an HTTP Basic header scoped to the repository's host, through the environment: never in the URL, on a command line, in a git config file or in a log, scrubbed from error messages, and redacted from everything monaitoring stores or sends. Forge API calls send it in the forge's own header. Without pull requests, a read-only token is enough for a private repository.</li>
+            <li>One pull request for each problem, whichever model opened it.</li>
+            <li>At most 3 in 24 hours (<code>max_prs_per_day</code>), also after a restart.</li>
+            <li>No new one while 5 of monaitoring from this computer wait for your review (<code>max_open_prs</code>). Requests from forks do not count.</li>
+            <li>If the request cannot be opened after the push, it is not tried again. <b>Settings</b> lists the last ten requests and what became of each. It does not know if you merged one.</li>
           </ul>
-          <p>
-            Any host the table does not recognise needs <code>forge:</code> set when <code>pr_enabled</code> is on (config
-            validation says so), and <code>api_url</code> when the API is not at the default root, for example GitLab behind
-            a path prefix. A read-only checkout works with any <code>https://</code> or <code>file://</code> remote, whatever
-            the forge.
-          </p>
+          <h3>Forges and tokens</h3>
+          <p>The token is only used to reach your repository. It is never in the address, the log or what monaitoring sends to a model. To only read a private repository, a read-only token is enough.</p>
           <div class="table-wrap"><table>
-            <thead><tr><th>Forge</th><th>Detected from</th><th>Request and API</th><th>Token</th></tr></thead>
+            <thead><tr><th>Forge</th><th>Detected from</th><th>Token needed</th></tr></thead>
             <tbody>
-              <tr><td><code>github</code></td><td><code>github.com</code></td><td>Pull request through <code>https://api.github.com</code>, or <code>https://HOST/api/v3</code> for GitHub Enterprise (set <code>forge: github</code>). Git user <code>x-access-token</code>.</td><td>Fine-grained token for this repository: <b>Contents</b> and <b>Pull requests</b> read/write.</td></tr>
-              <tr><td><code>gitlab</code></td><td><code>gitlab.com</code>, or a host with <code>gitlab</code> in its name</td><td>Merge request through <code>https://HOST/api/v4</code>; nested groups work (<code>group/sub/project</code>). Git user <code>oauth2</code>.</td><td>Project (or personal) access token with the <b><code>api</code></b> scope and the Developer role.</td></tr>
-              <tr><td><code>gitea</code></td><td><code>codeberg.org</code>, or a host with <code>gitea</code> or <code>forgejo</code> in its name</td><td>Pull request through <code>https://HOST/api/v1</code>; Forgejo is the same API. The git user name is ignored.</td><td>Access token with <b>repository</b> read/write.</td></tr>
+              <tr><td><code>github</code></td><td><code>github.com</code></td><td>Fine-grained token for this repository: <b>Contents</b> and <b>Pull requests</b> read and write.</td></tr>
+              <tr><td><code>gitlab</code></td><td><code>gitlab.com</code>, or a name with <code>gitlab</code></td><td>Project (or personal) token with the <code>api</code> scope and the Developer role.</td></tr>
+              <tr><td><code>gitea</code></td><td><code>codeberg.org</code>, or a name with <code>gitea</code> or <code>forgejo</code></td><td>Access token with repository read and write.</td></tr>
             </tbody>
           </table></div>
+          <p>For your own server with another name, set <code>forge:</code>. Set <code>api_url</code> only if the API is at an unusual address:</p>
 <div class="code"><pre data-lang="yaml">nixos:                                  # self-hosted GitLab with its API behind a prefix
   enabled: true
   repo: https://git.example.org/infra/nixos/hosts
@@ -120,6 +113,12 @@
   api_url: https://git.example.org/gitlab/api/v4
   token_file: /etc/monaitoring/gitlab-token
   pr_enabled: true</pre></div>
+          <h3>If it does not work</h3>
+          <ul>
+            <li><code>git is not on the service's PATH</code>: install git. The log, <code>check-config</code> and <b>Settings</b> say it.</li>
+            <li><code>cannot tell the forge from the repo host</code>: set <code>forge:</code>.</li>
+            <li>The repository is not read: <b>Settings</b> shows the last error. Check the address and the token.</li>
+          </ul>
         </section>
       </main>
     </div>
