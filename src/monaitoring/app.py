@@ -31,12 +31,18 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from pydantic import BaseModel, Field, field_validator
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp
 
-from . import __version__, aiuse, clock, coverage, dashboard, listeners, together
+from . import __version__, aiuse, clock, coverage, dashboard, listeners, message_links, together
 from . import digest as digest_mod
 from .auth import SESSION_S, Auth, bearer, check_same_origin, counted_as
 from .clients import Clients, app_clients
@@ -46,6 +52,8 @@ from .config import (
     MAX_JOBS,
     AppConfig,
     Config,
+    NotifierConfig,
+    NotifyRules,
     ProbeConfig,
     ServerConfig,
 )
@@ -115,6 +123,7 @@ from .joboutput import MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, WINDOW_BYTES, clean_o
 from .jobs import SOURCE as JOB_SOURCE
 from .jobs import Jobs, JobView, TooManyJobs
 from .limits import (
+    LINK_TOKEN_KEY,
     MAX_WRONG,
     PING_TOKEN_KEY,
     BodyLimitMiddleware,
@@ -133,6 +142,7 @@ from .models import (
     HostEvent,
     Incident,
     IncidentState,
+    LinkPress,
     MuteRecord,
     SensorInfo,
     Severity,
@@ -367,6 +377,7 @@ class Monitor:
         self.outbox.gate = self.still_down
         self.outbox.offline = self.offline
         self.outbox.public_url = self.public_url
+        self.outbox.sign_link = self.auth.sign_link
         # `told`: whom the start already warned that the database cannot be written.
         self.storage = StorageAlarm(
             store, self.outbox.notifiers, config.server.state_dir, told=told
@@ -391,6 +402,7 @@ class Monitor:
         with _storage_may_fail("set up the jobs"):
             self.jobs.sync(utcnow())
         self.ping_guesses = WrongGuesses()  # its own count: a bad cron line is not a login
+        self.link_guesses = WrongGuesses()
         resources = config.detectors.resources
         failed: set[str] = set()
         with _storage_may_fail("read which disks are read-only"):
@@ -1190,6 +1202,103 @@ class Monitor:
         if token and self.ping_guesses.add(key) <= MAX_WRONG:
             log.warning("ping with a wrong token from %s", address)
         raise HTTPException(404, "not found")
+
+    # One behaviour for the buttons of the dashboard and the links in messages.
+    def acknowledge(self, incident_id: int, actor: str) -> None:
+        self.store.set_ack(incident_id, actor, self.now())
+        self.bus.publish("incident", {"id": incident_id})
+
+    def mute_until(self, incident_id: int, until: datetime, actor: str) -> None:
+        self.store.mute_incident(incident_id, until, actor)
+        self.outbox.mute_held()
+        self.bus.publish("incident", {"id": incident_id})
+
+    def open_link(self, request: Request, token: str) -> Response:
+        """The page of `/a/LINK`; a POST does what the link is for. Nothing here waits, so
+        two requests cannot both do it."""
+        try:
+            sign, find = self.auth.sign_link, self.store.get_incident
+            if link := message_links.read(token, sign, find, utcnow()):
+                if not link.usable:
+                    return _link_page(message_links.TOO_OLD)
+                return _link_page(self._answer_link(link, press=request.method == "POST"))
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return _link_page(message_links.CANNOT_SAVE)
+        # A right link is never held back: behind a proxy, everybody has one address.
+        address = self.auth.client_address(request)
+        key = counted_as(address)
+        if wait := self.link_guesses.wait(key):
+            return _link_page(message_links.SLOW_DOWN, {"Retry-After": str(wait)})
+        if token and self.link_guesses.add(key) <= MAX_WRONG:
+            log.warning("wrong link of a message from %s", address)
+        return _link_page(message_links.NOT_OURS)
+
+    def _answer_link(self, link: message_links.Link, *, press: bool) -> message_links.Page:
+        now = self.now()
+        ident = link.incident_id
+        incident = self.store.get_incident(ident, now)
+
+        def page(text: str, status: int = 200, button: str = "") -> message_links.Page:
+            title = self.redact(incident.title)
+            return message_links.Page(status, text, title, button, f"../incidents/{ident}")
+
+        if incident.state not in message_links.ACTIVE:
+            return page("This problem is over already. There is nothing to do.")
+        if link.action == message_links.SEEN:
+            if not incident.ack_by and not press:
+                return page(
+                    "Say that you have seen it, and its reminders stop for 7 days.",
+                    button="I have seen it",
+                )
+            if not incident.ack_by:
+                self.acknowledge(ident, message_links.ACTOR)
+                self.store.add_link_press(
+                    ident, LinkPress(ts=now, action=link.action, end=link.end)
+                )
+            if incident.ack_by not in (None, message_links.ACTOR):  # on the dashboard
+                return page("This problem is marked as seen already. There is nothing to do.")
+            return page(
+                "You said that you have seen it. There are no reminders in the 7 days after that."
+            )
+
+        def quiet() -> message_links.Page:
+            until = incident.muted_until
+            text = message_links.until_text(until, now) if until and until > now else ""
+            return page(f"Quiet {text}." if text else "This problem is muted.")
+
+        target = now + message_links.MUTE_FOR
+        used = any(
+            p.action == link.action and p.end == link.end for p in self.store.link_presses(ident)
+        )
+        if incident.muted_until and incident.muted_until >= target:
+            return quiet()
+        if used:  # one link mutes once, also after somebody unmuted
+            if incident.muted:
+                return quiet()
+            return page(
+                "This link was used already, and the problem is not muted now. Open the "
+                "dashboard to mute it again."
+            )
+        if incident.severity is Severity.CRITICAL:
+            return page(
+                "This problem is critical, so a link cannot mute it. Open the dashboard to "
+                "mute it.",
+                409,
+            )
+        if not press:
+            return page(
+                "Mute this problem, and there are no messages about it for 8 hours, unless it "
+                "becomes critical.",
+                button="Mute for 8 hours",
+            )
+        self.mute_until(ident, target, message_links.ACTOR)
+        self.store.add_link_press(
+            ident, LinkPress(ts=now, action=link.action, until=target, end=link.end)
+        )
+        incident = self.store.get_incident(ident, now)
+        return quiet()
 
     async def ping(
         self, name: str, action: str, run: str | None, body: bytes, truncated: bool
@@ -2279,6 +2388,8 @@ class NotifierInfo(BaseModel):
     name: str
     type: str
     min_severity: Severity
+    buttons: bool = False  # "Seen" and "Mute 8 h" in its messages
+    no_buttons: str | None = None  # why not
 
 
 class ConfigProblem(BaseModel):
@@ -2368,6 +2479,28 @@ class Health(BaseModel):
     reason: str | None = None  # why it is degraded, in words
     failing: list[dashboard.FailingNotifier] = []  # the notifiers that are not working
     checks: list[BrokenCheck] = []  # monaitoring's own checks and loops that stopped working
+
+
+def _notifier_info(
+    entry: NotifierConfig,
+    name: str,
+    rules: NotifyRules,
+    address: str | None,
+    auth: Auth,
+    limited: bool,
+) -> NotifierInfo:
+    why = message_links.why_none(entry, rules)
+    if why is None and not (entry.base_url or address):
+        why = "there is no address that people can open; set server.public_url"
+    elif why is None and not auth.token_usable:
+        why = "the file of the admin token cannot be used; the log says why"
+    return NotifierInfo(
+        name=name,
+        type=entry.type,
+        min_severity=entry.min_severity,
+        buttons=why is None,
+        no_buttons=HIDDEN if why and limited else why,
+    )
 
 
 def get_monitor(request: Request) -> Monitor:
@@ -2695,6 +2828,7 @@ def build_app(
             answering=monitor.answering.get(incident_id),
             now=monitor.now(),
             ai=_ai_state(monitor),
+            link_presses=store.link_presses(incident_id),
             job_outputs=monitor.jobs.outputs(
                 [s for k, s, _ in store.subjects_of(incident_id) if k.startswith(f"{JOB_SOURCE}:")],
                 incident.opened_at - timedelta(minutes=5),
@@ -2927,7 +3061,7 @@ def build_app(
                 for p in monitor.all_probes()
             ],
             notifiers=[
-                NotifierInfo(name=name, type=n.type, min_severity=n.min_severity)
+                _notifier_info(n, name, cfg.notify_rules, address, monitor.auth, limited)
                 for n, name in zip(cfg.notify, notifier_names(cfg.notify), strict=True)
             ],
             links=links,
@@ -3060,8 +3194,7 @@ def build_app(
     @app.post("/api/incidents/{incident_id}/ack")
     async def ack(incident_id: int, monitor: MonitorDep, actor: ActorDep) -> Incident:
         _require(monitor, incident_id)
-        monitor.store.set_ack(incident_id, actor, monitor.now())
-        monitor.bus.publish("incident", {"id": incident_id})
+        monitor.acknowledge(incident_id, actor)
         return monitor.store.get_incident(incident_id)
 
     @app.post("/api/incidents/{incident_id}/resolve")
@@ -3109,12 +3242,9 @@ def build_app(
             # "Never tell me about this again": the watched things, not only this incident.
             for key, _subject, _failing in monitor.store.subjects_of(incident_id):
                 monitor.store.set_mute(key, FOREVER, actor)
-            monitor.store.mute_incident(incident_id, FOREVER, actor)
+            monitor.mute_until(incident_id, FOREVER, actor)
         else:
-            until = monitor.now() + timedelta(hours=body.hours)
-            monitor.store.mute_incident(incident_id, until, actor)
-        monitor.outbox.mute_held()
-        monitor.bus.publish("incident", {"id": incident_id})
+            monitor.mute_until(incident_id, monitor.now() + timedelta(hours=body.hours), actor)
         return monitor.store.get_incident(incident_id)
 
     @app.delete("/api/incidents/{incident_id}/mute")
@@ -3185,6 +3315,17 @@ def build_app(
 
     for path in ("/ping", "/ping/{rest:path}"):
         app.add_api_route(path, ping, methods=["GET", "HEAD", "POST"], include_in_schema=False)
+
+    async def message_link(request: Request, monitor: MonitorDep) -> Response:
+        """`/a/LINK`; `PingPaths` has taken the link out of the path."""
+        response = monitor.open_link(request, request.scope.get(LINK_TOKEN_KEY, ""))
+        if request.method == "POST":
+            # The web app of ntfy sends from its own site and must see that it worked. This
+            # lets no page do more than it can with the link alone.
+            response.headers["Access-Control-Allow-Origin"] = "*"
+        return response
+
+    app.add_api_route("/a", message_link, methods=["GET", "HEAD", "POST"], include_in_schema=False)
 
     @app.post("/internal/job", include_in_schema=False, dependencies=[Depends(_with_hook_token)])
     async def job_report(report: JobReport, monitor: MonitorDep) -> JobAnswer:
@@ -3278,6 +3419,11 @@ def build_app(
 
     _mount_ui(app)
     return app
+
+
+def _link_page(page: message_links.Page, more: dict[str, str] | None = None) -> Response:
+    headers = message_links.HEADERS | (more or {})
+    return HTMLResponse(page.html(), status_code=page.status, headers=headers)
 
 
 def _cookie_flags(request: Request) -> dict[str, Any]:

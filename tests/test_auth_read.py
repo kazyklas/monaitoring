@@ -239,6 +239,8 @@ async def test_a_cookie_changes_nothing(tmp_path: Path) -> None:
                     continue
                 if path.startswith("/ping"):
                     continue  # the token in the address is the login (test_jobs.py)
+                if path == "/a":
+                    continue  # the signed link is the login (test_message_links.py)
                 asked = re.sub(r"\{[^}]*\}", "1", path)
                 body = {"text": "x", "key": "a:b", "subject": "x", "token": "x"}
                 answer = await c.request(method, asked, headers=cookie(session), json=body)

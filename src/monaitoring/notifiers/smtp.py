@@ -53,6 +53,8 @@ class EmailNotifier:
             mail["Message-ID"] = make_msgid("monaitoring", domain)
         mail["X-Monaitoring-Event"] = message.kind
         text = message.body
+        if message.buttons:
+            text += "\n\n" + "\n".join(f"{label}: {url}" for label, url in message.buttons)
         click = click_url(self.cfg.base_url, message)
         if click:
             text += f"\n\n{click}"

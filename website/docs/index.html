@@ -1284,6 +1284,7 @@ links:
               <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
               <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). <code>info</code> also sends the <a href="#log-errors">log errors that are not new</a>. On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
               <tr><td><code>base_url</code></td><td>none</td><td>Only for a channel that needs another address than <a href="#cfg-server"><code>server.public_url</code></a>; it wins over it. Written the same way. An entry that does not fit these rules is used as it is, and you get a warning.</td></tr>
+              <tr><td><code>action_links</code></td><td>see description</td><td>ntfy, telegram, slack, discord and email: <b>Seen</b> and <b>Mute 8 h</b> in the message (<a href="#message-buttons">Answer from the phone</a>). Not set: yes, but no for a topic on <code>ntfy.sh</code> without a token. <code>notify_rules.action_links: false</code> wins.</td></tr>
               <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
               <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id, as Telegram shows it (<code>-100…</code> for groups and channels; quotes are not needed) or <code>@channelname</code>. Required.</td></tr>
               <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
@@ -1310,6 +1311,7 @@ links:
               <tr><td><code>delivery_ttl_s</code></td><td><code>1d</code></td><td>How long a push is retried, also after refusals, before it is dropped and reported in <code>/api/health</code>. <code>1m</code> to <code>30d</code>.</td></tr>
               <tr><td><code>remind_critical</code></td><td><code>[1h, 6h, 1d, 3d, 7d]</code></td><td>When an open <code>critical</code> problem that nobody acknowledged is said again (<a href="#reminders">Reminders</a>), counted from the last message that said it is down. At most 10 times, each <code>10m</code> to <code>366d</code>. <code>[]</code>: never.</td></tr>
               <tr><td><code>remind_major</code></td><td><code>[1d, 7d]</code></td><td>The same for <code>major</code> problems.</td></tr>
+              <tr><td><code>action_links</code></td><td><code>true</code></td><td>Put <b>Seen</b> and <b>Mute 8 h</b> into messages (<a href="#message-buttons">Answer from the phone</a>). <code>false</code>: no channel gets them.</td></tr>
             </tbody>
           </table></div>
 
@@ -2742,7 +2744,7 @@ Wrong answers:
               <tr><td>Pushover</td><td><code>pushover</code></td><td>Messages API, priority from the incident.</td></tr>
               <tr><td>Matrix</td><td><code>matrix</code></td><td>Client-server API, <code>m.notice</code> in one room.</td></tr>
               <tr><td>Email</td><td><code>email</code></td><td>SMTP with STARTTLS or TLS, one thread per incident.</td></tr>
-              <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link. A text over 4,096 bytes is cut, else ntfy would send it as a file.</td></tr>
+              <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link. A text of 4,096 bytes or more is cut, else ntfy would send it as a file.</td></tr>
               <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
               <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>, or <a href="#install-extras">for the systemd service</a>).</td></tr>
               <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident, to any program. It can carry a token, a signature and your own headers: <a href="#webhook">What a webhook receives</a>.</td></tr>
@@ -2942,6 +2944,54 @@ function fromMonaitoring(headers, body, keyText) {
             the key and the alert (default: the machine's host name), so two monitors can share one service. Chat, push and email get the same
             messages as ntfy, digest included; email follows up in the thread of an incident's first message.
           </p>
+          <h3 id="message-buttons">Answer from the phone</h3>
+          <p>
+            A message that says something is down can carry two answers: <b>Seen</b> and <b>Mute 8 h</b>. They need no
+            login and no key.
+          </p>
+          <ul>
+            <li><b>Seen</b> is the same as <b>Acknowledge</b> on the dashboard: there are no <a href="#reminders">reminders</a> for 7 days.</li>
+            <li><b>Mute 8 h</b> keeps quiet about this one problem for 8 hours. A problem that is already muted for longer stays muted for longer. A <code>critical</code> problem gets no <b>Mute</b>. When a problem that was muted this way becomes <code>critical</code>, the mute ends and you get the message.</li>
+          </ul>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Channel</th><th>What you see</th></tr></thead>
+            <tbody>
+              <tr><td>ntfy</td><td>Buttons <b>Seen</b>, <b>Mute 8 h</b> and <b>Open</b>. One touch is enough.</td></tr>
+              <tr><td>Telegram</td><td>Two buttons under the message. They open a small page with one more button.</td></tr>
+              <tr><td>Slack, Discord, e-mail</td><td>Two links in the text. They open the same small page.</td></tr>
+              <tr><td>Teams, Gotify, Pushover, Matrix, Apprise, webhook, on-call tools</td><td>Nothing yet.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Opening a link changes nothing, because mail programs, chat apps and virus scanners open links by themselves.
+            Only the button on the page does something. The page then says what is true now. Times are in the time of the computer that monaitoring runs on.
+          </p>
+          <p>
+            You get them on a message about one problem: it is new, it is down again, it got worse, the cause is new, or it
+            is a reminder about this one problem. Messages about several problems, "Recovered", the daily summary and tests
+            have none. A problem that somebody acknowledged has no <b>Seen</b>. A link works for 24 hours, and one
+            <b>Mute</b> link mutes only once.
+          </p>
+          <p>
+            <b>They need an address that your phone can open</b> (<a href="#message-links">public_url</a>). Without one there
+            are none. If your <a href="#proxy">reverse proxy</a> asks for its own login, the ntfy buttons cannot pass it and
+            the links ask you to log in first. You can let the proxy pass the paths that start with <code>/a/</code> without
+            a login.
+          </p>
+          <p>
+            To switch them off, set <code>notify_rules.action_links: false</code> (all channels) or
+            <code>action_links: false</code> in one channel. A topic on <code>ntfy.sh</code> without a token has none,
+            because everybody who guesses its name can read it; write <code>action_links: true</code> in that entry if you
+            want them anyway. Settings and <code>monaitoring check-config</code> say for each channel whether it gets them,
+            and why not.
+          </p>
+          <p>The history of the problem then says <b>from a link in a message</b>.</p>
+          <p>
+            A service may refuse a message because of its buttons. Telegram, for example, takes no button for an address
+            whose name has no dot, such as <code>http://myhost:9130</code>. The message then goes again at once without
+            them, and the log says so.
+          </p>
+
           <h3 id="notifier-names">Names</h3>
           <p>
             Every notifier has a name. You see it in Settings, on the incident page, in the log and in the metrics. Set it with
@@ -3497,6 +3547,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9130/api/inciden
               <tr><td><code>GET /api/incidents</code></td><td>read</td><td>Incident list, newest first: the newest 200 of severity <code>info</code> and the newest 200 others. <code>state</code>, <code>service</code> and <code>since</code> narrow it. <code>severity</code> (<code>critical</code>, <code>major</code>, <code>minor</code> or <code>info</code>) gives only that one. <code>before</code> (an incident id) gives only older ones. <code>limit</code> (1 to 200, default 200) says how many; without <code>severity</code> it counts for <code>info</code> and for the others each.</td></tr>
               <tr><td><code>GET /api/incidents/{id}</code></td><td>read</td><td>One incident with diagnosis, evidence, tool calls and timeline. <code>answering</code> is the time of the question that the AI is working on, else <code>null</code>; <code>now</code> is the server's time. <code>ai</code> is <code>{enabled, deeper, deeper_left, deeper_limit}</code>: whether there is a first and a second AI, and how many runs the second has left today and may make a day (<code>null</code> without a second AI).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/ack</code></td><td>admin</td><td>Acknowledge.</td></tr>
+              <tr><td><code>GET</code>/<code>HEAD</code>/<code>POST /a/LINK</code></td><td>the signed link</td><td>The <a href="#message-buttons">link in a message</a>. <code>GET</code> shows a small page and changes nothing; <code>POST</code> does the one action. 404 for a link that is not right, 410 when it is too old, 409 for <b>Mute</b> on a critical problem. No login and no <code>Origin</code> check. Taken out of the path before anything logs it.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/resolve</code></td><td>admin</td><td>Resolve (409 while a unit is still failed). Also resolves the alert in on-call notifiers.</td></tr>
               <tr><td><code>POST /api/incidents/{id}/mute</code></td><td>admin</td><td>Mute for the life of the incident: <code>{"hours": 24}</code>. <code>{"forever": true}</code> mutes the incident's watched things with no end, also for later incidents. <code>DELETE</code> unmutes (and lifts a permanent mute set this way).</td></tr>
               <tr><td><code>POST /api/incidents/{id}/investigate</code></td><td>admin</td><td>Ask the AI now. <code>{"tier": 1}</code> or <code>2</code>; without it the second AI if there is one. 409 without a model or while a run is under way, 429 when tier 2 has no runs left today.</td></tr>
@@ -3741,7 +3792,9 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <ul>
             <li><b>Loopback by default.</b> Reading is open on the listen address (<code>127.0.0.1</code>); every state change needs the admin token or a trusted proxy identity. The names in Host headers are checked to defeat DNS rebinding (<a href="#cfg-server"><code>allowed_hosts</code></a>). Who <a href="#home-network">opens it to a network</a> should set <a href="#login"><code>auth.read: login</code></a>; without it everybody there reads everything, and monaitoring says so.</li>
             <li><b>Protection headers on every answer.</b> A Content-Security-Policy lets the browser load scripts, styles, fonts and pictures from monaitoring only, and lets no other page put the dashboard into a frame (<a href="#cfg-server"><code>frame_ancestors</code></a>). Also <code>X-Content-Type-Options: nosniff</code> and <code>Referrer-Policy: same-origin</code>.</li>
-            <li><b>Guessing is slowed down.</b> After 10 <a href="#wrong-tokens">wrong admin tokens</a> in a minute, an address has to wait.</li>
+            <li><b>Guessing is slowed down.</b> After 10 <a href="#wrong-tokens">wrong admin tokens</a> in a minute, an address has to wait. The same for wrong links of messages.</li>
+            <li><b>A stolen link of a message can do little.</b> The <a href="#message-buttons">links in messages</a> need no login. Who has one can, for 24 hours, do that one thing to that one problem: say that it was seen, or mute it for 8 hours, once. It also shows the title of the problem. It can never mute a critical problem, and it opens nothing else. Everybody who can read a channel (a Slack room, a topic) can use its links.</li>
+            <li><b>How to end all links.</b> They are signed with a key made from the admin token. Write a new token into the file <code>admin-token</code> in the data folder (or your <code>auth.admin_token_file</code>) and restart. This ends all links and all logins. To stop new ones, set <code>notify_rules.action_links: false</code>.</li>
             <li><b>No secrets in program arguments.</b> Other users of the machine can read the arguments of running programs, so the <code>claude</code> CLI gets the temporary key of its <a href="#claude-code">tools</a> in a private file.</li>
             <li><b>Separate tokens.</b> The admin token, the hook token, the proxy secret and each app token and job token are distinct. Apps can only report under their own name and up to their own severity, and a job token only about its job.</li>
             <li><b>Least privilege.</b> Its own system user in <code>systemd-journal</code>, a hardened unit, a read-only container with all capabilities dropped. Never mount the container socket writable: it is root on the host. Use the read-only socket proxy.</li>
@@ -3784,6 +3837,8 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <h2 id="troubleshooting">Troubleshooting</h2>
           <h4 id="router-silent">What does "the router does not answer" mean?</h4>
           <p>The cable or Wi-Fi is fine, but the router did not say who it is. Check that it has power, then switch it off and on. If it happens again and again, the router may be broken. The other messages are in <a href="#internet">this table</a>.</p>
+          <h4 id="no-buttons">My messages have no "Seen" and no "Mute 8 h"</h4>
+          <p>Look at <b>Settings</b> or run <code>monaitoring check-config</code>: both say for each channel why not. Messages about several problems and "Recovered" never have them. <a href="#message-buttons">Answer from the phone</a> says which messages do.</p>
           <h4 id="clock-wrong">The clock is wrong</h4>
           <p>Run <code>timedatectl status</code>. "System clock synchronized: no" means no time server has set it: run <code>sudo timedatectl set-ntp true</code>, and check that UDP port 123 is not blocked. If it says "yes" and the clock is still wrong, the time server is wrong: see which one is used with <code>timedatectl show-timesync</code> or <code>chronyc sources</code>. Certificates that are "not valid yet" are often only a wrong clock.</p>
           <h4 id="internet-wrong">It says there is no internet, but there is</h4>

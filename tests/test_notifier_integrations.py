@@ -946,7 +946,8 @@ async def test_the_longest_answer_in_japanese_fits_the_limits_of_every_service()
             text = json.dumps(body, ensure_ascii=False)
         assert "障害の説明🔥" in text and "\ufffd" not in text, kind
         if kind == "ntfy":  # more is turned into an attached file, or refused
-            assert len(body["message"].encode()) <= 4096 and len(request.content) <= 8192
+            # From 4096 bytes on ntfy answers 500 or makes an attached file of it.
+            assert len(body["message"].encode()) < 4096 and len(request.content) <= 8192
             assert body["message"].endswith(link)
         elif kind == "slack":
             assert len(body["blocks"][1]["text"]["text"]) <= 3000 and len(body["text"]) <= 3000

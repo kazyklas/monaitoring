@@ -27,6 +27,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 
+from . import message_links
 from .aiuse import DailyLimit, daily_limit, day_of
 from .app import Monitor, build_app
 from .auth import bearer
@@ -52,7 +53,17 @@ from .jobs import Jobs
 from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
 from .metrics import Metrics
-from .models import FOREVER, FanInfo, GpuInfo, SensorInfo, Severity, Signal, SignalStatus, utcnow
+from .models import (
+    FOREVER,
+    FanInfo,
+    GpuInfo,
+    LinkPress,
+    SensorInfo,
+    Severity,
+    Signal,
+    SignalStatus,
+    utcnow,
+)
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
@@ -583,6 +594,12 @@ class _Auth:
 
     cookie = "monaitoring_demo"
     token_usable = True
+    # Nothing is sent in the demo, so nobody gets a link. One made with this random key
+    # acts on the made-up data only.
+    link_key = secrets.token_bytes(32)
+
+    def sign_link(self, text: str) -> str:
+        return message_links.signature(self.link_key, text)
 
     def viewer(self, request: Request) -> str | None:
         return "demo"  # everything is made up, so there is nothing to hide from anybody
@@ -843,6 +860,7 @@ class DemoMonitor(Monitor):
         self._app_hits = {}
         self.jobs = Jobs(store, cfg)
         self.ping_guesses = WrongGuesses()
+        self.link_guesses = WrongGuesses()
         self.started = self.now()
         # Websites that do not answer now, and what the check says.
         self._down = {"paperless": "HTTP 500"}
@@ -1120,7 +1138,9 @@ class DemoMonitor(Monitor):
         def explain() -> None:
             self._explain(ident[0], story, begin + timedelta(seconds=40))
             if story.seen:
-                self.store.set_ack(ident[0], "admin-token")
+                self.store.set_ack(ident[0], message_links.ACTOR)
+                seen = begin + timedelta(minutes=3)
+                self.store.add_link_press(ident[0], LinkPress(ts=seen, action="ack", end=0))
 
         # The five of one question must all be there when the first one is explained.
         asked = begin + timedelta(seconds=40) if story.together else begin

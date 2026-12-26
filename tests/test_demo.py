@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 from fastapi.routing import APIRoute
 
+from monaitoring import message_links
 from monaitoring.cli import main, server_config
 from monaitoring.config import Config, ServerConfig
 from monaitoring.demo import (
@@ -33,6 +34,7 @@ from monaitoring.demo import (
     create_demo_app,
 )
 from monaitoring.listener import open_sockets
+from monaitoring.models import utcnow
 
 from .conftest import live_server, raw_client
 
@@ -210,6 +212,14 @@ async def test_every_route_and_page_answers() -> None:
         for method in ("GET", "HEAD", "POST"):  # no job of the demo has a token
             await call(method, "/ping", "/ping/" + "x" * 20, ok=404)
             await call(method, "/ping/{rest:path}", f"/ping/{'x' * 20}/start", ok=404)
+        for method in ("GET", "HEAD", "POST"):  # nobody was sent a link
+            await call(method, "/a", "/a/1.ack.1." + "x" * 22, ok=404)
+        demo = app.state.monitor  # its own key: nothing is sent, so nobody has a link
+        link = message_links.make(
+            demo.auth.sign_link, demo.store.get_incident(1), "mute8h", utcnow()
+        )
+        for method in ("GET", "HEAD", "POST"):
+            await call(method, "/a", f"/a/{link}")
         await call("POST", "/internal/job", ok=401, json={})
         assert any(s["status"] == "muted" for s in overview["services"])
 

@@ -28,10 +28,15 @@ LIMITED_PREFIXES = ("/api/", "/internal/")
 PING_TOKEN_KEY = "monaitoring.ping"  # in the ASGI scope: the token of /ping/TOKEN
 
 
+# The same for /a/LINK, the signed links in messages (message_links.py).
+LINK_TOKEN_KEY = "monaitoring.link"
+
+
 class PingPaths:
-    """Takes the token out of the path of `/ping/TOKEN/...` before anything else sees it,
-    so that it is in no log: the access log of the server reads the same scope. Also forgives
-    doubled and closing slashes; a redirect would let `curl` count the ping as sent."""
+    """Takes the token out of the path of `/ping/TOKEN/...` and of `/a/LINK` before anything
+    else sees it, so that it is in no log: the access log of the server reads the same scope.
+    Also forgives doubled and closing slashes; a redirect would let `curl` count the ping as
+    sent."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -39,9 +44,10 @@ class PingPaths:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             parts = [part for part in scope["path"].split("/") if part]
-            if parts and parts[0] == "ping":
-                scope[PING_TOKEN_KEY] = parts[1] if len(parts) > 1 else ""
-                scope["path"] = "/".join(["", "ping", *parts[2:]])
+            if parts and parts[0] in ("ping", "a"):
+                key = PING_TOKEN_KEY if parts[0] == "ping" else LINK_TOKEN_KEY
+                scope[key] = parts[1] if len(parts) > 1 else ""
+                scope["path"] = "/".join(["", parts[0], *parts[2:]])
                 scope["raw_path"] = quote(scope["path"]).encode()
         await self.app(scope, receive, send)
 

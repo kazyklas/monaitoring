@@ -168,7 +168,12 @@ export function SettingsPage() {
         <CardContent>
           {data.notifiers.map((n) => (
             <div key={n.name} className={row}>
-              <span className="min-w-0 break-words">{notifierLabel(n.name, n.type)}</span>
+              <span className="min-w-0 break-words">
+                {notifierLabel(n.name, n.type)}
+                <span className="block text-xs text-fg-2">
+                  {n.buttons ? "buttons: Seen, Mute 8 h" : n.no_buttons && `no buttons: ${n.no_buttons}`}
+                </span>
+              </span>
               <span className="shrink-0 text-fg-2">from {n.min_severity}</span>
             </div>
           ))}

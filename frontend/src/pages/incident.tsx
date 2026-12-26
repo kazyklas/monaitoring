@@ -785,6 +785,13 @@ function Timeline({ data }: { data: IncidentDetail }) {
         text: `${n.notifier} ${n.state}${n.last_error ? ` (${n.last_error})` : ""}`,
         tone: n.state === "failed" ? "fail" : "info",
       });
+    for (const p of data.link_presses ?? [])
+      out.push({
+        ts: p.ts,
+        kind: p.action === "ack" ? "seen" : "muted",
+        text: `${p.until ? `until ${clock(p.until)}, ` : ""}from a link in a message`,
+        tone: "info",
+      });
     return out.sort((a, b) => b.ts.localeCompare(a.ts));
   }, [data]);
   return (

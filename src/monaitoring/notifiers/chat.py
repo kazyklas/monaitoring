@@ -84,6 +84,12 @@ class _Chat:
 class SlackNotifier(_Chat):
     """Slack incoming webhook with Block Kit. The webhook URL is the credential."""
 
+    def _footer(self, message: Message) -> str:
+        """The context line, with the links. Links, not buttons: a button makes Slack ask a
+        server, and there is none."""
+        links = [f"<{escape_markup(url)}|{label}>" for label, url in message.buttons]
+        return " · ".join([escape_markup(_context(message, self.host)), *links])
+
     async def send(self, message: Message) -> None:
         blocks: list[dict[str, Any]] = [
             {
@@ -101,9 +107,7 @@ class SlackNotifier(_Chat):
             },
             {
                 "type": "context",
-                "elements": [
-                    {"type": "mrkdwn", "text": escape_markup(_context(message, self.host))}
-                ],
+                "elements": [{"type": "mrkdwn", "text": self._footer(message)}],
             },
         ]
         click = click_url(self.cfg.base_url, message)
@@ -126,6 +130,13 @@ class SlackNotifier(_Chat):
         check_response(resp, detail=safe_detail(resp.text, self.cfg.secrets(), 60))
 
 
+def _described(message: Message) -> str:
+    """The body of a Discord embed. The text is cut to leave room for the links."""
+    links = " · ".join(f"[{label}]({url.replace(')', '%29')})" for label, url in message.buttons)
+    tail = f"\n\n{links}" if links else ""
+    return truncate(message.body, 4096 - len(tail)) + tail
+
+
 class DiscordNotifier(_Chat):
     """Discord webhook with one embed. Mentions are switched off, so text from a failing
     service ("@everyone") can never ping a whole server."""
@@ -133,7 +144,7 @@ class DiscordNotifier(_Chat):
     async def send(self, message: Message) -> None:
         embed: dict[str, Any] = {
             "title": truncate(message.title, 256),
-            "description": truncate(message.body, 4096),
+            "description": _described(message),
             "color": _colour(message),
             "footer": {"text": truncate(_context(message, self.host), 2048)},
         }
@@ -235,6 +246,9 @@ class TelegramNotifier(_Chat):
             "link_preview_options": {"is_disabled": True},
             "disable_notification": message.priority == "low",
         }
+        if message.buttons:
+            row = [{"text": label, "url": url} for label, url in message.buttons]
+            body["reply_markup"] = {"inline_keyboard": [row]}
         if self.cfg.thread_id:
             body["message_thread_id"] = self.cfg.thread_id
         base = (self.cfg.secret_url() or TELEGRAM_API).rstrip("/")

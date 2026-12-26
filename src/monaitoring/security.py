@@ -17,6 +17,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Match
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .limits import LINK_TOKEN_KEY
+
 LOGIN_REQUIRED = "login required"  # the dashboard shows its login page on this
 
 # The routes that answer without a login, each with the reason.
@@ -28,6 +30,7 @@ OPEN = {
     "/api/events": "has the app tokens",
     "/ping": "the token is the login, and nothing can be read",
     "/ping/{rest:path}": "the same",
+    "/a": "the signed link of a message is the login: one action on one problem",
     "/internal/job": "has the hook token",
     "/internal/mcp": "has the key of a running diagnosis",
     "/themes/{name}": "files of the dashboard: no data",
@@ -60,8 +63,11 @@ class SecurityHeaders:
             if message["type"] == "http.response.start":
                 message.setdefault("headers", [])
                 headers = MutableHeaders(scope=message)
+                # The page of a link in a message brings stricter ones of its own.
+                own = scope.get(LINK_TOKEN_KEY) is not None
                 for name, value in self.headers.items():
-                    headers[name] = value
+                    if not (own and name in headers):
+                        headers[name] = value
             await send(message)
 
         await self.app(scope, receive, with_headers)

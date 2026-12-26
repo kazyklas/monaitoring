@@ -144,6 +144,15 @@ class Incident(BaseModel):
     host_event: HostEvent | None = None
 
 
+class LinkPress(BaseModel):
+    """What somebody did with a link in a message, for the history of the problem."""
+
+    ts: AwareDatetime
+    action: Literal["ack", "mute8h"]
+    until: AwareDatetime | None = None  # of the mute
+    end: int = Field(exclude=True)  # of the link: one link mutes once
+
+
 class MuteRecord(BaseModel):
     key: str
     until: AwareDatetime
