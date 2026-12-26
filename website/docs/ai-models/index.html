@@ -136,7 +136,7 @@
         api_key_file: /etc/monaitoring/openrouter-key
       - provider: anthropic               # the Anthropic API
         api_key_file: /etc/monaitoring/anthropic-key</pre></div>
-          <p>A fallback takes <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code> and <code>max_tool_calls</code> from the model above it, unless it sets its own. A run counts once against the daily limit. <b>All runs</b> on the page of a problem shows each try.</p>
+          <p>A fallback takes <code>timeout_s</code>, <code>max_tokens</code>, <code>tools</code>, <code>max_tool_calls</code> and <code>effort</code> from the model above it, unless it sets its own. A run counts once against the daily limit. <b>All runs</b> on the page of a problem shows each try.</p>
           <p>Set <code>api_key_env</code> with <code>services.monaitoring.environmentFile</code> on NixOS, <code>EnvironmentFile=</code> for the systemd service, or <code>env_file</code> in Compose.</p>
         </section>
 
