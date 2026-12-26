@@ -298,7 +298,7 @@ what it does, how to turn it on, what you will see. Why it was built that way be
   description, "Edit this page"), one line in `website/assets/docs-nav.js`, one line in the
   list on `docs/index.html`, then `check_docs.py --write`.
 - **Length:** a page has at most 2,000 words without tables and code, no sentence over 40
-  words and no paragraph or list item over 80. The README has at most 850 words. When a page
+  words and no paragraph or list item over 60. The README has at most 850 words. When a page
   gets too long, take something out or give a topic a page of its own.
 - A YAML example must load without a warning. One that is only a part of a file, or belongs
   to another program, gets `data-check="part"` on its `<pre>`.

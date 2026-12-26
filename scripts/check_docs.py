@@ -38,7 +38,7 @@ SITE = "https://gray-glacier-0e522ec03.6.azurestaticapps.net"
 # code. There are no exceptions: take something out, or move a topic to a page of its own.
 PAGE_WORDS = 2000
 SENTENCE_WORDS = 40
-PARAGRAPH_WORDS = 80
+PARAGRAPH_WORDS = 60
 README_WORDS = 850  # all of README.md, with its commands: a summary, the details are in the docs
 
 # What a reader has to replace. The program refuses these on purpose, so they are filled in

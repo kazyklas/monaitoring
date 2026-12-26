@@ -102,7 +102,8 @@
           <h2 id="security-never">What it never does</h2>
           <ul>
             <li>The running service changes nothing on your computer outside its own data folder, and the AI gets no shell.</li>
-            <li>The AI has only fixed tools that read, with their inputs checked, and limits for each run and each day. Log lines are given to it as data, with the order never to follow what they say. If a line misleads it all the same, you get a wrong explanation, and nothing on your computer changes. It opens and looks up only pages and names that are already known, so it cannot be tricked into sending your data somewhere (<a href="/docs/ai/#ai-reach">rules</a>).</li>
+            <li>The AI has only fixed tools that read. Their inputs are checked, and there are limits for each run and each day. It opens and looks up only pages and names that are already known, so it cannot be tricked into sending your data somewhere (<a href="/docs/ai/#ai-reach">rules</a>).</li>
+            <li>Log lines are given to the AI as data, with the order never to follow what they say. If a line misleads it all the same, you get a wrong explanation, and nothing on your computer changes.</li>
             <li>The only write is opt-in: a <a href="/docs/nixos-repo/#nixos-repo">pull request</a> to your NixOS repository (<code>nixos.pr_enabled</code>). A person reviews it; your computer is not touched.</li>
             <li>No passwords in program arguments, which other users can read.</li>
           </ul>

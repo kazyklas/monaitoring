@@ -3,7 +3,7 @@
 # blocks) as they are, then checks what a user expects from it: a failed unit, a crashed
 # container and a line in the log each open an incident, a container stopped by hand does not. After that the mistakes that used to
 # end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID, a user that
-# the host does not know. Then backup, restore, update and remove of the upkeep (#114). Only
+# the host does not know. Then backup, restore, update and remove of the upkeep page (#114). Only
 # the address of the repository is replaced by this checkout, and `compose pull` in the update
 # is left out: the image is only here, not in a registry.
 #
