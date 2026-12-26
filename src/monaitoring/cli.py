@@ -1,5 +1,5 @@
 """Command line: `monaitoring run|demo|check-config|eval|health|report|job|backup|restore|
-gen-token|init|install-service|doctor` and `--version`."""
+pause|resume|gen-token|init|install-service|doctor` and `--version`."""
 
 from __future__ import annotations
 
@@ -32,7 +32,9 @@ from .config import (
     ProviderConfig,
     ServerConfig,
     ServerOptions,
+    default_state_dir,
     job_duration,
+    load_admin_file,
     load_config_document,
     load_hook_file,
     load_server_address,
@@ -770,6 +772,138 @@ def _report(args: argparse.Namespace) -> int:
     return 1
 
 
+def _pause_settings(args: argparse.Namespace) -> tuple[str, Path]:
+    """(address of monaitoring, the file of the admin token) for `pause` and `resume`."""
+    config: Path | None = args.config
+    if config is None:
+        image = os.environ.get("MONAITORING_IMAGE_CONFIG")
+        config = Path(image) if image else SERVICE_CONFIG / "config.yaml"
+        if not os.access(config, os.R_OK):
+            config = None
+    base = args.url or os.environ.get("MONAITORING_URL")
+    admin_file = Path(args.admin_file) if args.admin_file else None
+    if config is not None and not missing_image_config(config):
+        base = base or _config_url(config, args.cmd)
+        try:
+            admin_file = admin_file or load_admin_file(config)
+        except (ConfigError, OSError) as exc:
+            why = getattr(exc, "short", exc)
+            print(f"monaitoring {args.cmd}: cannot use {config}: {why}", file=sys.stderr)
+    if admin_file is None:
+        admin_file = default_state_dir() / "admin-token"
+        own = _own_folder(args.config)
+        if own is not None and (own / "admin-token").is_file():
+            admin_file = own / "admin-token"
+    return str(base or DEFAULT_URL).rstrip("/"), admin_file
+
+
+def _ask_pause(args: argparse.Namespace, method: str, body: dict[str, Any] | None) -> Any:
+    """The answer of `/api/pause`, or None with one line that says what to do."""
+    from .jobwrap import NoRedirect  # lazy: `report` must stay light
+
+    base, admin_file = _pause_settings(args)
+    again = "resume" if args.cmd == "resume" else f"pause {args.minutes}"
+
+    def say(text: str) -> None:
+        print(f"monaitoring {args.cmd}: {text}", file=sys.stderr)
+
+    try:
+        admin_key = read_secret_file(admin_file)
+    except (OSError, UnicodeError) as exc:
+        why = exc.strerror if isinstance(exc, OSError) else "it is not text"
+        # The full path: sudo's own PATH has no /usr/local/bin on RHEL and its clones.
+        program = sys.argv[0] if os.path.isabs(sys.argv[0]) else "monaitoring"
+        advice = "give the file with the admin token with --token-file"
+        if isinstance(exc, PermissionError):
+            advice = f"run it as root or as the user of the service: sudo {program} {again}"
+        say(f"cannot read {admin_file}: {why}; {advice}")
+        return None
+    shown = re.sub(r"//[^/@]*@", "//", base)  # never a password of --url
+    try:
+        request = urllib.request.Request(
+            f"{base}/api/pause",
+            method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={
+                "Authorization": f"Bearer {admin_key}",
+                "Content-Type": "application/json",
+            },
+        )
+        # The admin token is for this address alone: no proxy, no redirect is followed.
+        opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=10) as resp:
+            return json.loads(resp.read(64 * 1024))
+    except urllib.error.HTTPError as exc:
+        if method == "DELETE" and exc.code == 404:
+            return {}
+        if exc.code in (301, 302, 303, 307, 308):
+            say(f"{shown} points to another address; give that one with --url")
+            return None
+        say(f"{shown} answered {exc.code}: {_refusal(exc, admin_key)}")
+    except (OSError, http.client.HTTPException) as exc:
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        say(f"cannot reach {shown}: {reason}; is monaitoring running?")
+    except ValueError:  # its text can quote the header, and with it the token
+        say(
+            f"cannot use the answer of {shown}: check that --url is the address of monaitoring "
+            "and that the token file holds only the token"
+        )
+    return None
+
+
+def _pause(args: argparse.Namespace) -> int:
+    """Exit 0 only when the pause runs, so that `monaitoring pause 30 && apt upgrade` is
+    right."""
+    # Cut, not refused: a long reason must not keep a script from its pause.
+    answer = _ask_pause(args, "POST", {"minutes": args.minutes, "reason": args.reason[:200]})
+    if answer is None:
+        return 1
+    try:
+        cause = answer["cause"]
+        assert cause["kind"] == "pause"
+        until = datetime.fromisoformat(cause["until"]).astimezone()
+    except (AssertionError, KeyError, TypeError, ValueError):
+        print("monaitoring pause: monaitoring did not start the pause", file=sys.stderr)
+        return 1
+    print(
+        f"monaitoring is paused until {until:%H:%M}. Problems are recorded, no messages are "
+        "sent. `monaitoring resume` ends it."
+    )
+    return 0
+
+
+def _resume(args: argparse.Namespace) -> int:
+    answer = _ask_pause(args, "DELETE", None)
+    if answer is None:
+        return 1
+    if answer:
+        print("The pause is over. What is still broken is sent in one message.")
+    else:
+        print("monaitoring was not paused.")
+    return 0
+
+
+def _minutes(text: str) -> int:
+    if not text.isdigit() or not 1 <= int(text) <= 1440:
+        raise argparse.ArgumentTypeError("write 1 to 1440 minutes")
+    return int(text)
+
+
+def _add_pause_commands(sub: Any) -> None:
+    pause = sub.add_parser("pause", help="send no messages for a while; all is still recorded")
+    pause.add_argument(
+        "minutes", nargs="?", type=_minutes, default=60, help="1 to 1440 (default: 60)"
+    )
+    pause.add_argument("--reason", default="", help="shown on the dashboard, one line")
+    pause.set_defaults(func=_pause)
+    resume = sub.add_parser("resume", help="end a pause now")
+    resume.set_defaults(func=_resume)
+    for command in (pause, resume):
+        command.add_argument("--url", help=f"monaitoring base URL (default {DEFAULT_URL})")
+        command.add_argument("--config", type=Path, help="monaitoring config, for port and token")
+        command.add_argument("--token-file", dest="admin_file", help="file with the admin token")
+
+
 def _job_settings(args: argparse.Namespace) -> tuple[str, Path]:
     """(address of monaitoring, the file of the hook token) for `monaitoring job`."""
     config = args.config or (SERVICE_CONFIG / "config.yaml")
@@ -1154,6 +1288,7 @@ def main(argv: list[str] | None = None) -> None:
     token.set_defaults(func=_gen_token)
 
     _add_job_command(sub)
+    _add_pause_commands(sub)
     _add_backup_commands(sub)
     _add_init_command(sub)
     _add_install_command(sub)

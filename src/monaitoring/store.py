@@ -412,6 +412,10 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX pull_requests_incident ON pull_requests(incident_id);
     """,
+    # v21: a pause that a person starts is a host event that also says when it ends.
+    """
+    ALTER TABLE host_events ADD COLUMN until TEXT;
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -464,6 +468,11 @@ AI_COUNTS = (
     "output",
     "unsplit",
 )
+
+
+PAUSE_MAX = timedelta(days=1)  # the longest pause that can be started
+PAUSE_OWED = "pause_owed"  # meta: the pause whose summary is still to be made
+PAUSE_HELD = "pause_held"  # meta: what that summary must look at
 
 
 def is_storage_error(exc: BaseException) -> bool:
@@ -1405,6 +1414,81 @@ class Store:
             event_id = int(cur.lastrowid or 0)
         return HostEvent(id=event_id, kind=kind, ts=ts, detail=detail)
 
+    def start_pause(self, now: datetime, until: datetime, reason: str) -> HostEvent:
+        """A new pause, or a new end and reason for the running one. The running one keeps
+        its start: the rule about critical problems counts from there."""
+        with self.one_write():
+            running = self.running_pause(now)
+            if running is None:
+                self.end_pause(now)
+                with self._tx() as c:
+                    cur = c.execute(
+                        "INSERT INTO host_events(kind, ts, detail, ident, until)"
+                        " VALUES ('pause',?,?,?,?)",
+                        (_ts(now), reason, f"pause:{_ts(now)}:{os.urandom(4).hex()}", _ts(until)),
+                    )
+                    event_id = int(cur.lastrowid or 0)
+                started = now
+            else:
+                event_id, started = running.id, running.ts
+                with self._tx() as c:
+                    c.execute(
+                        "UPDATE host_events SET until=?, detail=? WHERE id=?",
+                        (_ts(until), reason, event_id),
+                    )
+            self.set_meta(PAUSE_OWED, str(event_id))
+        return HostEvent(id=event_id, kind="pause", ts=started, detail=reason, until=until)
+
+    def end_pause(self, now: datetime) -> bool:
+        """False when none runs. One that a clock started that was ahead ends too: else it
+        would begin by itself when its time comes."""
+        running = self.running_pause(now) is not None
+        with self._tx() as c:
+            c.execute(
+                "UPDATE host_events SET until=? WHERE kind='pause' AND until>?",
+                (_ts(now), _ts(now)),
+            )
+        return running
+
+    def running_pause(self, now: datetime) -> HostEvent | None:
+        # A start later than now: the clock was ahead, or has not been set yet after a boot.
+        # The minute is for the small steps of a time server.
+        row = self._one(
+            "SELECT * FROM host_events WHERE kind='pause' AND until>? AND ts<=?"
+            " ORDER BY ts DESC, id DESC LIMIT 1",
+            (_ts(now), _ts(now + timedelta(minutes=1))),
+        )
+        return _host_event(row) if row else None
+
+    def pause_at(self, at: datetime) -> HostEvent | None:
+        """The pause that was running at `at`."""
+        row = self._one(
+            "SELECT * FROM host_events WHERE kind='pause' AND ts<=? AND until>=?"
+            " ORDER BY ts DESC, id DESC LIMIT 1",
+            (_ts(at), _ts(at)),
+        )
+        return _host_event(row) if row else None
+
+    def owed_pause(self) -> HostEvent | None:
+        """The pause whose summary at the end has not been made yet (it may still run)."""
+        owed = self.meta(PAUSE_OWED)
+        return self.host_event(int(owed)) if owed else None
+
+    def pause_held(self) -> tuple[set[int], set[int]]:
+        """(held, worse): the incidents that the summary of the pause must look at, also
+        after a restart of monaitoring."""
+        raw = _json_object(self.meta(PAUSE_HELD) or "{}")
+        return set(raw.get("held", [])), set(raw.get("worse", []))
+
+    def set_pause_held(self, held: set[int], worse: set[int]) -> None:
+        if (held, worse) != self.pause_held():
+            self.set_meta(PAUSE_HELD, json.dumps({"held": sorted(held), "worse": sorted(worse)}))
+
+    def pause_told(self) -> None:
+        with self.one_write():
+            self.set_meta(PAUSE_OWED, "")
+            self.set_meta(PAUSE_HELD, "")
+
     def host_event(self, event_id: int) -> HostEvent | None:
         row = self._one("SELECT * FROM host_events WHERE id=?", (event_id,))
         return _host_event(row) if row else None
@@ -1413,10 +1497,13 @@ class Store:
         row = self._one("SELECT ts FROM host_events WHERE ident=?", (ident,))
         return datetime.fromisoformat(row["ts"]) if row else None
 
-    def host_events(self, since: datetime | None = None, limit: int = 100) -> list[HostEvent]:
+    def host_events(
+        self, since: datetime | None = None, limit: int = 100, *, pauses: bool = True
+    ) -> list[HostEvent]:
         """Newest first."""
+        kinds = "" if pauses else " AND kind!='pause'"
         rows = self._all(
-            "SELECT * FROM host_events WHERE ts>=? ORDER BY ts DESC, id DESC LIMIT ?",
+            f"SELECT * FROM host_events WHERE ts>=?{kinds} ORDER BY ts DESC, id DESC LIMIT ?",
             (_ts(since) if since else "", limit),
         )
         return [_host_event(r) for r in rows]
@@ -2694,7 +2781,10 @@ class Store:
                     (incident_cutoff,),
                 )
                 c.execute("DELETE FROM digests WHERE ts<?", (incident_cutoff,))
-                c.execute("DELETE FROM host_events WHERE ts<?", (incident_cutoff,))
+                c.execute(
+                    "DELETE FROM host_events WHERE ts<? AND (until IS NULL OR until<?)",
+                    (incident_cutoff, incident_cutoff),
+                )
                 # At least a day old (the key's lower bound), so the daily limit keeps what
                 # it counts. A live incident keeps its row: one request per incident.
                 c.execute(
@@ -2894,6 +2984,7 @@ def _host_event(row: sqlite3.Row) -> HostEvent:
         kind=row["kind"],
         ts=datetime.fromisoformat(row["ts"]),
         detail=row["detail"],
+        until=_dt(row["until"]),
     )
 
 

@@ -80,7 +80,9 @@ when the problem began.
 - The site notes are written by the owner and describe known quirks. Prefer them over guesses.
 - A "host event" line in the signals means the incident opened shortly after a host boot or \
 a NixOS rebuild. Say whether it is part of that (a service still starting, a unit the switch \
-restarted, a changed configuration) and name it in "related_change" when it is.
+restarted, a changed configuration) and name it in "related_change" when it is. A host event \
+"monaitoring was paused" means that a person asked for quiet, often to work on the computer: \
+consider that the problem comes from that work.
 - If the evidence does not show the cause, say so and give a low confidence.
 - You cannot run anything. Suggested fixes and verify commands are text for a person; prefer \
 read-only verify commands.

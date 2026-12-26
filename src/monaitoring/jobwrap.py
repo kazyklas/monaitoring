@@ -56,7 +56,7 @@ class ReportError(Exception):
         self.again = again
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None  # the token is for this address only
 
@@ -73,7 +73,7 @@ class Reporter:
             parts = urlsplit(self.base)
             if parts.username or parts.password:
                 shown = f"{parts.scheme}://{parts.hostname}"
-            handlers: list[urllib.request.BaseHandler] = [_NoRedirect()]
+            handlers: list[urllib.request.BaseHandler] = [NoRedirect()]
             if _is_local(parts.hostname or ""):
                 handlers.append(urllib.request.ProxyHandler({}))  # never through a proxy
             request = urllib.request.Request(

@@ -79,8 +79,14 @@ class Settling:
     def quiet_for(self, severity: Severity, now: datetime) -> bool:
         return self.on
 
-    def active(self, now: datetime) -> bool:
+    def holding(self, now: datetime) -> bool:
         return self.on
+
+    def paused(self, now: datetime) -> None:
+        return None
+
+    def ready(self, now: datetime) -> bool:
+        return True
 
     def status(self, now: datetime) -> Any:
         return type("S", (), {"active": self.on, "cause": self.event if self.on else None})()
