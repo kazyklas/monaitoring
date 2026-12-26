@@ -98,9 +98,9 @@ config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write o
           <p>More on <a href="/docs/config/#cfg-values">how to write values</a>.</p>
 
           <h3 id="exec-203">The service does not start: <code>status=203/EXEC</code></h3>
-          <p><code>systemctl status monaitoring</code> shows this when systemd cannot start the program. Usually the user <code>monaitoring</code> may not read the program or its Python, or that Python is gone. Test it with <code>sudo -u monaitoring /usr/local/bin/monaitoring --version</code>. Then do what fits, and run <code>sudo systemctl restart monaitoring</code>.</p>
+          <p><code>systemctl status monaitoring</code> shows this when systemd cannot start the program. It happens after an <a href="/docs/systemd/#install-with-uv">install with <code>uv</code></a>: usually the user <code>monaitoring</code> may not read the program or its Python, or that Python is gone. Test it with <code>sudo -u monaitoring /usr/local/bin/monaitoring --version</code>. Then do what fits, and run <code>sudo systemctl restart monaitoring</code>.</p>
           <ul>
-            <li><b>Python is in <code>/root</code>, or an upgrade of your system removed it:</b> run <a href="/docs/systemd/#install-systemd">step 2 of the install</a> again. Add <code>--force</code> to its second command. Name your <a href="/docs/systemd/#install-extras">extras</a> again. Then run <a href="/docs/systemd/#systemd-update"><code>sudo /usr/local/bin/monaitoring install-service</code></a>.</li>
+            <li><b>Python is in <code>/root</code>, or an upgrade of your system removed it:</b> run <a href="/docs/systemd/#install-with-uv">step 2 of the install</a> again. Add <code>--force</code> to its second command. Name your <a href="/docs/systemd/#install-extras">extras</a> again. Then run <a href="/docs/systemd/#systemd-update"><code>sudo /usr/local/bin/monaitoring install-service</code></a>.</li>
             <li><b>A strict <code>umask</code> such as <code>077</code></b> closed <code>/opt/monaitoring</code> to other users: run <code>sudo chmod -R a+rX /opt/monaitoring</code>. Do this after an update too.</li>
           </ul>
 
