@@ -31,7 +31,8 @@ from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import NotifierError, channel
 from monaitoring.store import Store
 
-from .conftest import live_server
+from .conftest import live_server, raw_client
+from .helpers import signal_at
 
 APP_TOKEN = "app-token-0123456789"
 
@@ -1004,3 +1005,87 @@ async def test_the_overview_says_where_the_memory_alarm_is(app: FastAPI) -> None
         assert (await c.get("/api/overview")).json()["vitals"]["memory_limit_percent"] == 95
         m.config.detectors.resources.enabled = False  # no alarm, so no limit
         assert (await c.get("/api/overview")).json()["vitals"]["memory_limit_percent"] is None
+
+
+# -- a login by the proxy, mutes and large bodies ----------------------------------------
+
+
+def proxy_config(tmp_path: Path) -> Config:
+    return Config(
+        server=ServerConfig(state_dir=tmp_path),
+        auth=AuthConfig(trusted_proxies=["127.0.0.1"], identity_header="X-User"),
+    )
+
+
+async def test_identity_auth_works_behind_a_real_proxy_and_not_without_one(
+    tmp_path: Path,
+) -> None:
+    """Under real uvicorn, X-Forwarded-For used to replace the client address, so a Caddy-style
+    request got 401 while a local process with no X-Forwarded-For was authorised."""
+    async with live_server(proxy_config(tmp_path)) as live:
+        await live.monitor.emit(signal_at())
+        secret = live.token("proxy-secret")
+        ack = f"{live.url}/api/incidents/1/ack"
+        async with raw_client() as c:
+            behind_proxy = {
+                "X-User": "tomas",
+                "X-Monaitoring-Proxy-Secret": secret,
+                "X-Forwarded-For": "203.0.113.9",
+            }
+            r = await c.post(ack, headers=behind_proxy)
+            assert (r.status_code, r.json().get("ack_by")) == (200, "tomas")
+
+            # A local process (no proxy, no secret) cannot just claim an identity.
+            assert (await c.post(ack, headers={"X-User": "root"})).status_code == 401
+            wrong = {"X-User": "root", "X-Monaitoring-Proxy-Secret": "nope"}
+            assert (await c.post(ack, headers=wrong)).status_code == 401
+
+
+async def test_mutes_can_be_listed_and_cleared(tmp_path: Path) -> None:
+    from monaitoring.app import create_app
+
+    config = Config(server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]))
+    app = create_app(config, start_background=False, store=Store(":memory:"))
+    async with app.router.lifespan_context(app):
+        token = (tmp_path / "admin-token").read_text().strip()
+        tr = httpx.ASGITransport(app=app)
+        auth = {"Authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient(transport=tr, base_url="http://test") as c:
+            body = {"key": "probe:finance", "hours": 2}
+            assert (await c.post("/api/mutes", json=body)).status_code == 401
+            assert (await c.post("/api/mutes", json=body, headers=auth)).status_code == 200
+            assert [m["key"] for m in (await c.get("/api/mutes")).json()] == ["probe:finance"]
+            assert (await c.delete("/api/mutes/probe:finance")).status_code == 401
+            assert (await c.delete("/api/mutes/probe:finance", headers=auth)).status_code == 204
+            assert (await c.get("/api/mutes")).json() == []
+
+
+async def test_oversized_bodies_are_refused_before_authentication(tmp_path: Path) -> None:
+    config = Config(server=ServerConfig(state_dir=tmp_path))
+    async with live_server(config) as live, raw_client() as c:
+        big = b'{"subject": "x", "message": "' + b"a" * 2_000_000 + b'"}'
+        r = await c.post(f"{live.url}/api/events", content=big)
+        assert r.status_code == 413  # declared Content-Length: refused up front
+
+        # No Content-Length: the server must stop reading once the limit is crossed. It
+        # answers 413 and closes, so the client may see a reset before it reads the answer.
+        sent = 0
+
+        async def chunks():  # type: ignore[no-untyped-def]
+            nonlocal sent
+            for _ in range(100_000):  # 100 MB if the server were to keep reading
+                sent += 1
+                yield b"a" * 1024
+
+        try:
+            status = (await c.post(f"{live.url}/api/events", content=chunks())).status_code
+        except httpx.TransportError:
+            status = 413  # connection cut off by the server after it refused
+        assert status == 413
+        assert sent < 20_000, f"server kept reading: {sent} KB uploaded"
+
+        # Still healthy, nothing recorded, and normal requests reach the auth check.
+        assert (await c.get(f"{live.url}/api/health")).status_code == 200
+        assert (await c.get(f"{live.url}/api/incidents")).json() == []
+        small = await c.post(f"{live.url}/api/events", json={"subject": "x"})
+        assert small.status_code == 401

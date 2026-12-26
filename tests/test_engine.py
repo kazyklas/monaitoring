@@ -16,6 +16,8 @@ from monaitoring.models import (
 )
 from monaitoring.store import Store
 
+from .helpers import signal_at
+
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 FAIL, OK = SignalStatus.FAILING, SignalStatus.OK
 
@@ -524,3 +526,59 @@ def test_incident_mute_silences_that_incident_and_ends_with_it(
     assert not escalated.notify
     store.unmute_incident(opened.incident.id)
     assert not store.get_incident(opened.incident.id, at(20)).muted
+
+
+# -- bouncing services, quiet sources and mutes ------------------------------------------
+
+
+def test_a_bouncing_service_gets_at_most_four_pushes() -> None:
+    """Down 2 minutes, up 3 minutes, six times: used to be 7 pushes in 15 minutes."""
+    engine = Engine(Store(":memory:"), NotifyRules())
+    pushes: list[tuple[float, str]] = []
+    t = 0.0
+    for _cycle in range(6):
+        for e in engine.process(signal_at("jellyfin", FAIL, t)):
+            if e.notify:
+                pushes.append((t, e.kind.value))
+        for e in engine.process(signal_at("jellyfin", OK, t + 120)):
+            if e.notify:
+                pushes.append((t + 120, e.kind.value))
+        for k in range(1, 12):
+            now = T0 + timedelta(seconds=t + 120 + 15 * k)
+            pushes += [(t + 120 + 15 * k, e.kind.value) for e in engine.sweep(now) if e.notify]
+        t += 300
+    kinds = [k for _, k in pushes]
+    assert len(pushes) <= 4, kinds
+    assert kinds[0] == "opened" and "flapping" in kinds
+    assert kinds[-1] != "recovered"
+
+
+def test_a_quiet_push_source_closes_without_a_recovered_push() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules(), {"app:backup:": 3600})
+    [opened] = engine.process(
+        signal_at("nightly", FAIL, 0, "backup failed: disk full", "app:backup")
+    )
+    assert opened.notify
+    pushes = []
+    for k in range(0, 4 * 3600, 15):
+        pushes += [e for e in engine.sweep(T0 + timedelta(seconds=k)) if e.notify]
+    assert pushes == []  # nothing recovered; nobody was told it had
+    assert store.list_incidents()[0].state.value == "resolved"
+    [again] = engine.process(
+        signal_at("nightly", FAIL, 5 * 3600, "backup failed: disk full", "app:backup")
+    )
+    assert again.kind.value == "opened" and again.notify
+
+
+def test_muting_an_incident_does_not_silence_later_unrelated_failures() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    engine.process(signal_at("example.com", FAIL, 0, "fails", "dns", "dns"))
+    engine.process(signal_at("finance", FAIL, 30, "Name or service not known", "probe", "dns"))
+    store.mute_incident(1, T0 + timedelta(days=30))
+    engine.process(signal_at("example.com", OK, 60, source="dns"))
+    engine.process(signal_at("finance", OK, 60))
+    engine.sweep(T0 + timedelta(hours=2))  # incident resolves
+    [e] = engine.process(signal_at("finance", FAIL, 7 * 86400, "HTTP 500"))
+    assert e.notify

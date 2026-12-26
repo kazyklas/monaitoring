@@ -282,9 +282,9 @@ async def test_the_properties_are_read_over_a_real_bus(monkeypatch: pytest.Monke
 
 
 class FakeUnits:
-    def __init__(self) -> None:
+    def __init__(self, services: list[UnitInfo] | None = None) -> None:
         self.states: dict[str, str] = {}
-        self.services: list[UnitInfo] = []
+        self.services: list[UnitInfo] = services or []
 
     async def unit_state(self, unit: str) -> str | None:
         return self.states.get(unit)
@@ -378,3 +378,46 @@ async def test_restart_counter_reset_is_not_a_crash_loop() -> None:
     await det.check()
     units.services = [UnitInfo("app.service", "active", "running", 0)]  # unit was restarted by hand
     assert await det.check() == []
+
+
+# -- what is reported when monaitoring starts --------------------------------------------
+
+
+async def test_units_already_failed_at_startup_are_reported() -> None:
+    """The hook is missed when monaitoring is down or the token is not there yet (early boot)."""
+    from monaitoring.config import SystemdDetector as Settings
+    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
+
+    units = FakeUnits([UnitInfo("backup.service", "failed", "failed", 0)])
+    signals = await UnitScanDetector(units, Store(":memory:"), Settings()).check()
+    failed = [s for s in signals if s.status is FAIL]
+    assert [(s.source, s.subject) for s in failed] == [("systemd", "backup.service")]
+    assert failed[0].cause_marker == "unit:backup.service"
+
+
+async def test_ignored_units_are_not_reported() -> None:
+    from monaitoring.config import SystemdDetector as Settings
+    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
+
+    units = FakeUnits([UnitInfo("known-broken.service", "failed", "failed", 0)])
+    det = UnitScanDetector(units, Store(":memory:"), Settings(ignore_units=["known-*"]))
+    assert [s for s in await det.check() if s.status is FAIL] == []
+
+
+async def test_one_restart_is_not_a_crash_loop() -> None:
+    from monaitoring.config import SystemdDetector as Settings
+    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
+
+    units = FakeUnits([UnitInfo("jellyfin.service", "activating", "auto-restart", 1)])
+    det = UnitScanDetector(units, Store(":memory:"), Settings())
+    assert [s for s in await det.check() if s.status is FAIL] == []
+
+
+async def test_without_restart_counters_it_takes_three_polls_in_auto_restart() -> None:
+    from monaitoring.config import SystemdDetector as Settings
+    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
+
+    units = FakeUnits([UnitInfo("old.service", "activating", "auto-restart", None)])
+    det = UnitScanDetector(units, Store(":memory:"), Settings())
+    seen = [bool([s for s in await det.check() if s.status is FAIL]) for _ in range(3)]
+    assert seen == [False, False, True]

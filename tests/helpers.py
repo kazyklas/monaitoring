@@ -7,9 +7,13 @@ import shutil
 import socket
 import subprocess
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from monaitoring.models import Signal, SignalStatus
+
 OPENSSL = shutil.which("openssl")
+T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
 
 def openssl(folder: Path, *args: str) -> None:
@@ -37,3 +41,22 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+def signal_at(  # type: ignore[no-untyped-def]
+    subject="x",
+    status=SignalStatus.FAILING,
+    t=0.0,
+    message="HTTP 503",
+    source="probe",
+    marker=None,
+):
+    """A signal `t` seconds after `T0`."""
+    return Signal(
+        source=source,
+        subject=subject,
+        status=status,
+        message=message,
+        ts=T0 + timedelta(seconds=t),
+        cause_marker=marker,
+    )

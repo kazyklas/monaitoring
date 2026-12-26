@@ -184,7 +184,7 @@ def test_6_report_takes_address_and_port_from_the_config(
     assert _Capture.seen[0][0] == "/internal/unit-failed/a.service"
 
 
-def test_r2_10_every_unit_that_must_not_recurse_masks_the_top_level_dropin_by_name() -> None:
+def test_every_unit_that_must_not_recurse_masks_the_top_level_dropin_by_name() -> None:
     """Drop-ins sort by file name across directories, so a differently named 'reset' file
     only works by accident of sort order. The mask must have the SAME name as the top-level
     drop-in and point to /dev/null (systemd.unit(5)); install-service makes the link."""
@@ -867,3 +867,17 @@ def test_backup_and_restore_need_no_temporary_folder(
         patched.setattr(sys, "stdin", source)
         assert cli_run("restore", state, "-") == 0
     assert mark_of(state) == {"old"}
+
+
+# -- what the log may hold ---------------------------------------------------------------
+
+
+def test_logging_setup_silences_httpx_request_lines() -> None:
+    """httpx logs every request URL at INFO, which would put secrets in the journal."""
+    import logging
+
+    from monaitoring.cli import configure_logging
+
+    configure_logging()
+    for name in ("httpx", "httpcore"):
+        assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING

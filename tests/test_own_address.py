@@ -15,8 +15,9 @@ import yaml
 
 from monaitoring import listener
 from monaitoring.cli import main
-from monaitoring.config import Config, ServerAddress
+from monaitoring.config import Config, ServerAddress, ServerConfig
 from monaitoring.listener import ListenError, close, open_sockets, start_listening, urls
+from monaitoring.store import Store
 
 from .conftest import Handle, live_server, raw_client
 from .helpers import free_port
@@ -265,3 +266,33 @@ async def test_report_says_why_it_failed(tmp_path: Path, web_server: WebServer) 
 
 def server_in(tmp_path: Path) -> dict[str, object]:
     return {**PINNED, "state_dir": str(tmp_path / "state")}
+
+
+# -- public names in allowed_hosts and IPv6 loopback -------------------------------------
+
+
+async def test_public_allowed_hosts_do_not_lock_out_the_local_hook(tmp_path: Path) -> None:
+    config = Config(server=ServerConfig(state_dir=tmp_path, allowed_hosts=["mon.example.org"]))
+    async with live_server(config) as live:
+        hook = {"Authorization": f"Bearer {live.token('hook-token')}"}
+        async with raw_client() as c:
+            r = await c.post(f"{live.url}/internal/unit-failed/nginx.service", headers=hook)
+            assert r.status_code == 202
+            public = await c.get(f"{live.url}/api/health", headers={"Host": "mon.example.org"})
+            assert public.status_code == 200
+            evil = await c.get(f"{live.url}/api/health", headers={"Host": "rebind.example"})
+            assert evil.status_code == 400
+
+
+async def test_ipv6_loopback_host_header_is_accepted(tmp_path: Path) -> None:
+    from monaitoring.app import create_app
+
+    app = create_app(
+        Config(server=ServerConfig(state_dir=tmp_path, listen="::1")),
+        start_background=False,
+        store=Store(":memory:"),
+    )
+    async with app.router.lifespan_context(app):
+        tr = httpx.ASGITransport(app=app, client=("::1", 1))
+        async with httpx.AsyncClient(transport=tr, base_url="http://[::1]:9130") as c:
+            assert (await c.get("/api/health")).status_code == 200
