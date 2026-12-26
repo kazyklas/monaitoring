@@ -1,4 +1,4 @@
-"""M1: redaction, evidence folding, reply parsing, quote check, tiers, held pushes."""
+"""Redaction, evidence folding, reply parsing, quote check, tiers, held pushes."""
 
 import asyncio
 import json
