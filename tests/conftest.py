@@ -10,6 +10,7 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
+from monaitoring import app as app_module
 from monaitoring import connection, drives, gpu, listeners, sensors, settle, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
@@ -30,6 +31,15 @@ def _no_real_host_events(
     monkeypatch.setattr(settle, "PROC_DIR", empty)
     monkeypatch.setattr(settle, "CURRENT_SYSTEM", empty / "current-system")
     monkeypatch.setattr(settle, "NIX_PROFILES", empty)
+
+
+@pytest.fixture(autouse=True)
+def _no_evidence_by_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without an AI a new problem would read the system log and the values of the machine
+    that runs the tests. A test that ends at once would hang there: Python 3.12 waits for
+    ever for a program when the whole loop ends just as it is started (3.13 does not).
+    test_evidence_without_ai.py switches it on again."""
+    monkeypatch.setattr(app_module, "EVIDENCE_ALONE", 0)
 
 
 @pytest.fixture(autouse=True)

@@ -227,6 +227,7 @@ async def test_every_route_and_page_answers() -> None:
         url = f"/api/incidents/{first}"
         for method, action, ok, body in (
             ("POST", "investigate", 202, None),
+            ("POST", "evidence", 409, None),  # the demo has an AI
             ("POST", "messages", 202, {"text": "why?"}),
             ("POST", "ack", 200, None),
             ("POST", "mute", 200, {"hours": 1}),

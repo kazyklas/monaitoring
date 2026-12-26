@@ -863,6 +863,7 @@ class DemoMonitor(Monitor):
         self.upkeep = self._upkeep()
         self.probe_detector = None
         self._running = set()
+        self._gathering = set()
         self.answering = {}
         self._tasks = set()
         self._app_tokens = {}

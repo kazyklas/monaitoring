@@ -1,5 +1,5 @@
 import { Bell, BellOff, Check, CheckCheck, Loader2, Search, Send } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { ConfidenceMeter } from "@/components/charts";
 import { CopyLine } from "@/components/copy";
@@ -41,6 +41,7 @@ const PART_LABELS: Record<string, string> = {
   recent_changes: "Changes",
   network: "Network",
   resources: "Resources",
+  drives: "Drives",
   history: "History",
   same_time: "Same time",
   site_notes: "Site notes",
@@ -256,7 +257,11 @@ export function IncidentPage() {
             <AroundCard data={data} />
           </Part>
           <Part>
-            <EvidenceWithToolCalls data={data} />
+            <EvidenceWithToolCalls
+              data={data}
+              busy={busy != null}
+              onCollect={() => act("collect", () => api.post(`/api/incidents/${inc.id}/evidence`))}
+            />
           </Part>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
@@ -602,43 +607,110 @@ function looksLikeCommand(s: string): boolean {
 }
 
 /** A component, so that a crash while reading the tool calls stays in the evidence card. */
-function EvidenceWithToolCalls({ data }: { data: IncidentDetail }) {
+function EvidenceWithToolCalls({
+  data,
+  busy,
+  onCollect,
+}: {
+  data: IncidentDetail;
+  busy: boolean;
+  onCollect: () => void;
+}) {
   const calls = toolCallsText(data.diagnoses);
   const evidence = calls ? { ...data.evidence, tool_calls: calls } : data.evidence;
-  // Without an AI none is collected, and the diagnosis card has said that there is no AI.
-  if (!data.ai.enabled && !Object.keys(evidence).length) return null;
-  return <Evidence evidence={evidence} />;
+  return <Evidence data={data} evidence={evidence} busy={busy} onCollect={onCollect} />;
 }
 
 function stripTicks(s: string): string {
   return s.trim().replace(/^`+|`+$/g, "");
 }
 
+/** Parts that are a log, oldest line first: they open at the end. */
+const LOGS = new Set(["unit_logs", "containers", "host_errors"]);
+
 const ERROR_LINE = /\b(error|fail(ed|ure)?|fatal|panic|denied|refused|not known|timed? ?out|oom|killed|exception|traceback)\b/i;
 
-function Evidence({ evidence }: { evidence: Record<string, string> }) {
+function Evidence({
+  data,
+  evidence,
+  busy,
+  onCollect,
+}: {
+  data: IncidentDetail;
+  evidence: Record<string, string>;
+  busy: boolean;
+  onCollect: () => void;
+}) {
+  const ai = data.ai.enabled;
+  const { collecting, evidence_at: at } = data;
   const parts = Object.keys(evidence);
-  const preferred = ["unit_logs", "signals", "host_errors"].find((p) => p in evidence) ?? parts[0];
+  // Without an AI a person reads it, who looks for the end of a log first.
+  const first = ai ? ["unit_logs", "signals", "host_errors"] : ["unit_logs", "containers", "signals"];
+  const preferred = first.find((p) => p in evidence) ?? parts[0];
   const [tab, setTab] = useState<string>(preferred ?? "");
   const current = tab in evidence ? tab : preferred;
+  const box = useRef<HTMLPreElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!box.current) return;
+    const line = LOGS.has(current) ? end.current : null;
+    box.current.scrollTop = line ? line.offsetTop + line.offsetHeight + 8 - box.current.clientHeight : 0;
+  }, [current, at]); // not at each refresh: a person may have scrolled
+  const note = ai
+    ? "redacted; all that was collected for the AI"
+    : // An AI that was asked before it was taken out of the config got it.
+      data.diagnoses.length
+      ? "redacted"
+      : "collected on this computer, nothing was sent";
+  // With an AI, asking it collects. After the end, days later, the log says other things: what
+  // was read about the failure stays.
+  const button = !ai && !(data.incident.state === "resolved" && at) && (
+    <Button size="sm" disabled={busy || collecting} onClick={onCollect}>
+      {collecting ? <Loader2 className="animate-spin" /> : null}
+      {collecting ? "Collecting..." : at ? "Collect again" : "Collect now"}
+    </Button>
+  );
+  const spinner = (
+    <span className="flex items-center gap-2">
+      <Loader2 className="size-4 animate-spin" /> Collecting...
+    </span>
+  );
   if (!parts.length) {
     return (
       <Card>
         <CardHeader>
           <CardTitle>Evidence</CardTitle>
         </CardHeader>
-        <CardContent className="text-sm text-fg-2">
-          No evidence collected. It is collected when the AI is asked.
+        <CardContent className="flex flex-col items-start gap-2 text-sm break-words text-fg-2">
+          {collecting ? (
+            spinner
+          ) : ai ? (
+            "No evidence collected. It is collected when the AI is asked."
+          ) : (
+            <>
+              <p>Nothing was collected for this problem. Collect now reads the log and the state.</p>
+              <span className="text-fg">{button}</span>
+            </>
+          )}
         </CardContent>
       </Card>
     );
   }
   const lines = (evidence[current] ?? "").split("\n");
+  // The newest lines of a log are at its end. Another unit's log may come after it.
+  const second = lines.findIndex((ln, i) => i > 0 && ln.startsWith("## "));
+  const last = LOGS.has(current) ? (second < 0 ? lines.length : second) - 1 : -1;
   return (
     <Card>
       <CardHeader>
         <CardTitle>Evidence</CardTitle>
-        <span className="text-xs text-fg-2">redacted; all that was collected for the AI</span>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <span className="min-w-0 text-xs break-words text-fg-2">
+            {at && <span title={full(at)}>{clock(at)} · </span>}
+            {note}
+          </span>
+          {button || (collecting && <span className="text-xs text-fg-2">{spinner}</span>)}
+        </div>
       </CardHeader>
       <CardContent>
         <Tabs
@@ -646,10 +718,14 @@ function Evidence({ evidence }: { evidence: Record<string, string> }) {
           onChange={setTab}
           items={parts.map((p) => ({ value: p, label: PART_LABELS[p] ?? p }))}
         />
-        <pre className="num mt-2 max-h-[480px] overflow-auto rounded-xl border border-border bg-bg/50 p-3 text-xs leading-relaxed">
+        <pre
+          ref={box}
+          className="num relative mt-2 max-h-[480px] overflow-auto rounded-xl border border-border bg-bg/50 p-3 text-xs leading-relaxed"
+        >
           {lines.map((ln, i) => (
             <div
               key={i}
+              ref={i === last ? end : undefined}
               className={cn(
                 "px-1 whitespace-pre-wrap break-all",
                 ln.startsWith("## ") && "pt-1 font-semibold text-fg",

@@ -1756,14 +1756,24 @@ class Store:
     # -- evidence, diagnoses, messages ---------------------------------------------------
 
     def save_evidence(self, incident_id: int, parts: dict[str, str], when: datetime) -> None:
+        """In place of all that was there: a part that no longer exists does not stay from the
+        last time. Nothing for an incident that was deleted while it was collected."""
         with self._tx() as c:
+            if c.execute("SELECT 1 FROM incidents WHERE id=?", (incident_id,)).fetchone() is None:
+                return
+            c.execute("DELETE FROM evidence WHERE incident_id=?", (incident_id,))
             for part, content in parts.items():
                 c.execute(
-                    "INSERT INTO evidence VALUES (?,?,?,?,?) ON CONFLICT(incident_id, part)"
-                    " DO UPDATE SET content=excluded.content, bytes=excluded.bytes,"
-                    " collected_at=excluded.collected_at",
+                    "INSERT INTO evidence VALUES (?,?,?,?,?)",
                     (incident_id, part, content, len(content.encode()), _ts(when)),
                 )
+
+    def evidence_at(self, incident_id: int) -> datetime | None:
+        """When the stored evidence was collected."""
+        row = self._one(
+            "SELECT MAX(collected_at) AS at FROM evidence WHERE incident_id=?", (incident_id,)
+        )
+        return datetime.fromisoformat(row["at"]) if row and row["at"] else None
 
     def evidence_for(self, incident_id: int) -> dict[str, str]:
         rows = self._all(

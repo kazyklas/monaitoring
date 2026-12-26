@@ -126,7 +126,8 @@
 ##       and become a problem after 30 days or when the support is over. 0 days: never.
 
 ## 3. Which AI should explain problems?
-## Without one you get plain alerts. This one is a model server on this computer (Ollama).
+## Without one you get plain alerts, and the log of a problem on its page. This one is a
+## model server on this computer (Ollama).
 ## A hosted one receives a redacted copy of the logs around each problem.
 #models:
 #  default:
