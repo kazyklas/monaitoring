@@ -96,6 +96,11 @@ _URL_SECRETS: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple(
         ),
         ("telegram", "token", r"(?P<pre>api\.telegram\.org/(?:file/)?bot)(?!«)[^/\s\"'?]++"),
         ("/ping/", "token", r"(?P<pre>/ping/)[A-Za-z0-9._~-]{16,}+"),  # of jobs
+        (
+            "/a/",  # a link in a message, as a proxy in front writes it into its log
+            "link",
+            r"(?P<pre>/a/[0-9]{1,18}+\.(?:ack|mute8h)\.[0-9]{1,11}+\.)[A-Za-z0-9_-]{16,}+",
+        ),
         ("hc-ping", "webhook", r"(?P<pre>hc-ping\.com/)[A-Za-z0-9_-]{16,}+"),
         (
             "ntfy.sh",

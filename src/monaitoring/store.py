@@ -28,6 +28,7 @@ from .models import (
     HostEvent,
     Incident,
     IncidentState,
+    LinkPress,
     MessageRecord,
     MuteRecord,
     NotificationRecord,
@@ -415,6 +416,8 @@ MIGRATIONS: list[str] = [
 ]
 
 JOB_RUNS_KEPT = 30
+LINK_PRESSES = "links:"  # in `meta`, followed by the id of the incident
+LINK_PRESSES_KEPT = 20
 SAMPLE_BATCH = 2000  # rows of `host_samples` that one step of the clean-up may change
 PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
 PATTERNS_PER_SOURCE = 500
@@ -1157,6 +1160,24 @@ class Store:
         at = _ts(when or utcnow()) if by else None
         with self._tx() as c:
             c.execute("UPDATE incidents SET ack_by=?, ack_at=? WHERE id=?", (by, at, incident_id))
+
+    # -- links in messages --------------------------------------------------------------
+
+    def link_presses(self, incident_id: int) -> list[LinkPress]:
+        found = json.loads(self.meta(f"{LINK_PRESSES}{incident_id}") or "[]")
+        return [LinkPress.model_validate(p) for p in found]
+
+    def add_link_press(self, incident_id: int, press: LinkPress) -> None:
+        kept = [*self.link_presses(incident_id), press][-LINK_PRESSES_KEPT:]
+        # `end` is left out of answers of the API, but not of the database.
+        rows = [p.model_dump(mode="json") | {"end": p.end} for p in kept]
+        self.set_meta(f"{LINK_PRESSES}{incident_id}", json.dumps(rows))
+
+    def end_link_mute(self, incident_id: int) -> None:
+        """Unmute what a link muted. A mute from the dashboard stays."""
+        until = self.get_incident(incident_id).muted_until
+        if until and any(p.until == until for p in self.link_presses(incident_id)):
+            self.unmute_incident(incident_id)
 
     # -- reminders -----------------------------------------------------------------------
 
@@ -2676,6 +2697,11 @@ class Store:
                     "DELETE FROM incidents WHERE state='resolved' AND resolved_at<?",
                     (incident_cutoff,),
                 ).rowcount
+                c.execute(
+                    "DELETE FROM meta WHERE name LIKE ? AND CAST(substr(name, ?) AS INTEGER)"
+                    " NOT IN (SELECT id FROM incidents)",
+                    (f"{LINK_PRESSES}%", len(LINK_PRESSES) + 1),
+                )
             restart_cutoff = _ts(now - timedelta(days=RESTART_DAYS))
             c.execute("DELETE FROM unit_restarts WHERE hour<?", (restart_cutoff,))
             use_cutoff = (now - timedelta(days=AI_USE_DAYS)).astimezone(UTC).date().isoformat()

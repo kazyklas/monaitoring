@@ -34,7 +34,8 @@ once per problem, with a few reminders for a serious one that nobody acknowledge
   The model never gets a shell and never acts on the host.
 - **Notifies** PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack,
   Discord, Teams, Telegram, Pushover, Matrix, email, ntfy, Gotify, Apprise or a webhook,
-  through an outbox that retries for 24 h.
+  through an outbox that retries for 24 h. With ntfy, Telegram, Slack, Discord and email you
+  can say "seen" or "mute 8 h" from the message, without a login.
 - **Shows** a live dashboard on port 9130: services, what uses the memory and the processor, how
   memory, disks and temperatures went over the last days,
   incidents with their diagnosis and evidence, container images, a follow-up chat, and a list

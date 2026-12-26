@@ -96,13 +96,14 @@ MAX_CONFIG_BYTES = 16 * 1024 * 1024  # a larger one has certainly changed
 # Which keys of a `notify` entry each type uses, besides those of every type. A key that is
 # written and not listed is warned about, so that nobody thinks it does something.
 _EVERY_TYPE = {"type", "name", "min_severity", "base_url", "timeout_s"}
+_BUTTONS = {"action_links"}  # the channels of message_links.TYPES
 _TOKEN = {"token", "token_file"}
 _ADDRESS = {"url", "url_file"}
 _ON_CALL = {*_ADDRESS, "source"}
 NOTIFIER_KEYS: dict[str, set[str]] = {
     kind: _EVERY_TYPE | keys
     for kind, keys in {
-        "ntfy": {*_ADDRESS, *_TOKEN},
+        "ntfy": {*_ADDRESS, *_TOKEN, *_BUTTONS},
         "gotify": {*_ADDRESS, *_TOKEN},
         "webhook": {*_ADDRESS, *_TOKEN, "secret_file", "headers_file"},
         "apprise": {"urls"},
@@ -110,13 +111,14 @@ NOTIFIER_KEYS: dict[str, set[str]] = {
         "incidentio": {*_ON_CALL, *_TOKEN},
         "jsm": {*_ON_CALL, *_TOKEN},
         "splunk_oncall": _ON_CALL,
-        "slack": {*_ADDRESS, "source"},
-        "discord": {*_ADDRESS, "source"},
+        "slack": {*_ADDRESS, *_BUTTONS, "source"},
+        "discord": {*_ADDRESS, *_BUTTONS, "source"},
         "teams": {*_ADDRESS, "source"},
-        "telegram": {*_ADDRESS, *_TOKEN, "chat_id", "thread_id"},
+        "telegram": {*_ADDRESS, *_TOKEN, *_BUTTONS, "chat_id", "thread_id"},
         "pushover": {*_TOKEN, "user_key", "user_key_file", "device"},
         "matrix": {*_ADDRESS, *_TOKEN, "room_id"},
         "email": {
+            *_BUTTONS,
             "source",
             "smtp_host",
             "smtp_port",

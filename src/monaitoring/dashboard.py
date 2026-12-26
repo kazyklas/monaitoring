@@ -29,6 +29,7 @@ from .models import (
     DiagnosisRecord,
     Incident,
     IncidentState,
+    LinkPress,
     MessageRecord,
     NotificationRecord,
     ProbeRow,
@@ -283,6 +284,7 @@ class IncidentDetail(BaseModel):
     now: datetime  # the clock of the server, so that the page counts without its own
     ai: AiState
     job_outputs: list[JobOutput] = []  # of the failed runs
+    link_presses: list[LinkPress] = []  # what was done with links in messages
 
 
 def incident_row(store: Store, incident: Incident) -> IncidentRow:

@@ -160,10 +160,11 @@ async def test_no_secret_in_errors_log_or_settings(
     shown += repr(check_references(config))
     for hidden in (bearer, value, encoded):
         assert hidden not in shown
-    # Settings gets name, type and severity of a channel only.
+    # Settings gets name, type and severity of a channel, and about its buttons.
     from monaitoring.app import NotifierInfo
 
-    assert set(NotifierInfo.model_fields) == {"name", "type", "min_severity"}
+    allowed = {"name", "type", "min_severity", "buttons", "no_buttons"}
+    assert set(NotifierInfo.model_fields) == allowed
 
 
 @pytest.mark.parametrize("kind", get_args(NotifierType))
@@ -171,6 +172,7 @@ def test_a_key_that_a_type_does_not_use_is_warned_about(kind: str) -> None:
     every: dict[str, Any] = {
         "url": "https://hook.test/x",
         "url_file": "/x",
+        "action_links": True,
         "token": "t" * 20,
         "token_file": "/x",
         "secret_file": "/x",

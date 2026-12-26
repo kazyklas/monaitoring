@@ -212,7 +212,9 @@ async def test_settings_never_expose_secrets(app: FastAPI) -> None:
     assert "secret-path" not in anonymous and "hook.invalid" not in anonymous
     data = json.loads(text)
     assert "secret-path" not in text and "hook.invalid" not in text
-    assert data["notifiers"] == [{"name": "webhook", "type": "webhook", "min_severity": "minor"}]
+    [channel] = data["notifiers"]
+    assert channel.pop("buttons") is False and channel.pop("no_buttons")
+    assert channel == {"name": "webhook", "type": "webhook", "min_severity": "minor"}
     assert data["models"]["default"] == {
         "provider": "openai",
         "model": "qwen4",

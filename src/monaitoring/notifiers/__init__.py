@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import httpx
 
-from .. import __version__
+from .. import __version__, message_links
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
 from ..models import CHECKS_MARKER, Incident, Severity, UserState, is_outage, one_line, utcnow
@@ -107,7 +107,7 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-NTFY_MESSAGE_BYTES = 4096  # a longer one becomes an attached file, or is refused
+NTFY_MESSAGE_BYTES = 4095  # from 4096 on ntfy makes a file of it, or answers 500
 NTFY_PRIORITY = {"urgent": 5, "default": 3, "low": 2}
 GOTIFY_PRIORITY = {"urgent": 8, "default": 5, "low": 2}
 BASELINE_LISTED = 20  # units named in the start-up summary; the rest are counted
@@ -342,6 +342,15 @@ class NtfyNotifier:
         click = click_url(self.base_url, message)
         if click:
             body["click"] = click
+        if message.buttons:
+            # One touch: the app sends the POST itself. ntfy takes at most three actions.
+            actions: list[dict[str, Any]] = [
+                {"action": "http", "label": label, "url": url, "method": "POST", "clear": True}
+                for label, url in message.buttons
+            ]
+            if click:
+                actions.append({"action": "view", "label": "Open", "url": click})
+            body["actions"] = actions
         token = self.cfg.secret_token()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         resp = await self.client.post(
@@ -665,6 +674,8 @@ class Outbox:
         self.metrics: Metrics | None = None
         # Set by the monitor. Asked at each send: the address can become known later.
         self.public_url: Callable[[], str | None] = lambda: None
+        # Set by the monitor: signs the links in messages.
+        self.sign_link: Callable[[str], str | None] = lambda _: None
         # Set by the monitor. Error texts are stored and shown, so they are cleaned too.
         self.redact: Callable[[str], str] = str
         # Results of send attempts that the database did not take, by row id: None for sent,
@@ -1350,6 +1361,8 @@ class Outbox:
         )
         if short:
             message = _short(message)
+        else:
+            message = replace(message, buttons=self._buttons(notifier, message))
         try:
             await send_within(notifier, message)
         except (ValueError, TypeError) as exc:
@@ -1368,20 +1381,26 @@ class Outbox:
                 raise NotifierError(describe_error(exc), status=status, final=True) from exc
             if short:
                 raise
-            # 400, 413, 422...: it may be the text. Try the short form at once.
-            try:
-                await send_within(notifier, _short(message))
-            except Exception as second:
-                if is_refusal(second):
-                    raise exc from None  # the text was not the reason (a wrong chat or key)
-                raise
-            log.warning(
-                "notification %s via %s was refused (%s); sent a short form",
-                row.id,
-                row.notifier,
-                self.redact(describe_error(exc)),
-            )
-            return _short(message)
+            # 400, 413, 422...: it may be a button (Telegram takes no address without a dot
+            # in its name), or the text. Try without the buttons, then the short form, at once.
+            forms = [("without its buttons", replace(message, buttons=()))]
+            forms = forms if message.buttons else []
+            for how, form in [*forms, ("in a short form", _short(message))]:
+                try:
+                    await send_within(notifier, form)
+                except Exception as second:
+                    if not is_refusal(second):
+                        raise
+                    continue
+                log.warning(
+                    "notification %s via %s was refused (%s); sent it %s",
+                    row.id,
+                    row.notifier,
+                    self.redact(describe_error(exc)),
+                    how,
+                )
+                return form
+            raise exc from None  # the message was not the reason (a wrong chat or key)
         else:
             if short:
                 log.warning(
@@ -1391,7 +1410,10 @@ class Outbox:
                 )
             return message
         plain = replace(
-            message, title=one_line(message.title, 200), body=one_line(message.body, 500)
+            message,
+            title=one_line(message.title, 200),
+            body=one_line(message.body, 500),
+            buttons=(),
         )
         try:
             await send_within(notifier, plain)
@@ -1404,6 +1426,28 @@ class Outbox:
             error,
         )
         return plain
+
+    def _buttons(self, notifier: Notifier, message: Message) -> tuple[tuple[str, str], ...]:
+        """The buttons of this try. A message goes out without them rather than not at all."""
+        cfg: NotifierConfig | None = getattr(notifier, "cfg", None)
+        if cfg is None:
+            return ()
+        try:
+            return message_links.buttons(
+                kind=message.kind,
+                incident_id=message.incident_id,
+                payload=message.payload,
+                cfg=cfg,
+                rules=self.rules,
+                base=cfg.base_url or message.public_url,
+                incident=self.store.get_incident,
+                sign=self.sign_link,
+                now=utcnow(),
+            )
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return ()
 
     def _installation(self) -> str:
         """The random text of this database, made at the first message."""
@@ -1558,6 +1602,7 @@ def _short(message: Message) -> Message:
         message,
         title=one_line(message.title, 200),
         body=SHORT_BODY,
+        buttons=(),  # they may be why it was refused
         payload={k: v for k, v in message.payload.items() if k in keep},
     )
 

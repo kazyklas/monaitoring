@@ -32,6 +32,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
+from . import message_links
 from .config import AuthConfig
 from .files import read_secret_file
 from .limits import MAX_WRONG, WINDOW_S, WrongGuesses
@@ -43,6 +44,7 @@ Network = ipaddress.IPv4Network | ipaddress.IPv6Network
 RETRY_S = 15.0
 SESSION_S = 30 * 24 * 3600  # from the login; it is not extended
 _SESSION_PURPOSE = b"monaitoring session cookie, version 1"
+_LINK_PURPOSE = b"monaitoring message link, version 1"
 _CHECKED = "monaitoring.checked"  # one request is counted once, however often it is checked
 
 
@@ -91,6 +93,7 @@ class _Secret:
         self._meanwhile = meanwhile  # what does not work without it, for the log
         self._digest: bytes | None = None
         self._signing_key: bytes | None = None  # for the cookies of the admin token
+        self.link_key: bytes | None = None  # for the links in messages
         self._problem: str | None = None
         self.load()
 
@@ -118,6 +121,7 @@ class _Secret:
             log.info("%s can be used now", self.path)
         self._digest = _digest(token)
         self._signing_key = hmac.digest(token.encode(), _SESSION_PURPOSE, "sha256")
+        self.link_key = hmac.digest(token.encode(), _LINK_PURPOSE, "sha256")
 
     def sign(self, text: str) -> str | None:
         """The signature of `text`, or None while the file cannot be used."""
@@ -257,6 +261,11 @@ class Auth:
         text = f"v1.{ends}.{secrets.token_urlsafe(16)}"
         signature = self._admin.sign(text)
         return f"{text}.{signature}" if signature else None
+
+    def sign_link(self, text: str) -> str | None:
+        """For the links in messages (message_links.py); not the key of the cookies."""
+        key = self._admin.link_key
+        return message_links.signature(key, text) if key else None
 
     def session_ok(self, value: str) -> bool:
         if not value or len(value) > 200:

@@ -689,6 +689,8 @@ class Engine:
                 incident = self._set_title(incident, signal, numbers=True)
             if higher:
                 self.store.raise_severity(incident.id, signal.severity)
+                if signal.severity is Severity.CRITICAL:  # a link may never hide one of those
+                    self.store.end_link_mute(incident.id)
             updated = self.store.get_incident(incident.id, signal.ts)
             quiet = self._quiet(signal.severity, signal.ts)
             notify = not updated.muted and not quiet

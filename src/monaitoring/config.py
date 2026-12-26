@@ -780,6 +780,10 @@ class NotifierConfig(_Section):
     min_severity: Severity = Severity.MINOR
     # Like `server.public_url`, for this channel only. Wins over it.
     base_url: str | None = None
+    # ntfy, telegram, slack, discord and email: "Seen" and "Mute 8 h" in the message. Not set:
+    # yes, but no for a topic on ntfy.sh without a token. `notify_rules.action_links` false
+    # wins.
+    action_links: bool | None = None
     # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,
     # incident.io alert source token, JSM API key, Telegram bot token, Pushover app token,
     # Matrix access token, the bearer token of a webhook.
@@ -1041,6 +1045,8 @@ class NotifyRules(_Section):
     # Keep retrying a notification (backoff capped at 15 min), also after refusals, for this
     # long, then give up and report it in /api/health.
     delivery_ttl_s: int = Field(default=_DAY, ge=60, le=_MONTH)
+    # "Seen" and "Mute 8 h" in messages, without a login (message_links.py).
+    action_links: bool = True
     # When an open problem that nobody acknowledged is said again, counted from the last
     # message that said it is down. An empty list: never.
     remind_critical: list[RemindAfter] = Field(

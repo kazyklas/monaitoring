@@ -287,7 +287,7 @@ def _check_config(args: argparse.Namespace) -> int:
         for text in texts:
             print(f"monaitoring: {level}: {text}", file=sys.stderr)
     sys.stderr.flush()
-    _report_links(config)
+    _report_links(config, open_files=not args.no_files)
     sys.stdout.flush()
     failed = _send_tests(config) if args.send_test else 0
 
@@ -598,14 +598,23 @@ class _Warnings(logging.Handler):
         self.lines.append((level, record.getMessage()))
 
 
-def _report_links(config: Config) -> None:
+def _report_links(config: Config, *, open_files: bool = True) -> None:
     """Where the links in messages lead. What is wrong with an address is said by
     references.py."""
-    from .notifier_ids import notifier_names  # lazy: `report` must stay light
+    from .message_links import why_none  # lazy: `report` must stay light
+    from .notifier_ids import notifier_names
 
     if not config.notify:
         return
     names = notifier_names(config.notify)
+    for entry, name in zip(config.notify, names, strict=True):
+        if entry.type == "ntfy" and entry.url_file and not open_files:
+            continue  # whether it gets buttons depends on the address in the file
+        why = why_none(entry, config.notify_rules)
+        address = entry.base_url or config.server.public_url
+        if why is None and not address:
+            why = "the config names no address that people can open; set server.public_url"
+        print(f"{name}: " + (f"no buttons: {why}" if why else "buttons Seen and Mute 8 h"))
     own = [name for n, name in zip(config.notify, names, strict=True) if n.base_url]
     but = f" (except {', '.join(own)}: own base_url)" if own else ""
     if url := config.server.public_url:

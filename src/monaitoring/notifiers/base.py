@@ -43,6 +43,8 @@ class Message:
     # A random text of this database. With `outbox_id` it names a message for all its
     # tries, and no message of another installation (webhook-id).
     sender_id: str = ""
+    # (label, address) of each button (message_links.py). Made for this try, stored nowhere.
+    buttons: tuple[tuple[str, str], ...] = ()
 
 
 class Notifier(Protocol):

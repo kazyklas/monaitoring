@@ -437,6 +437,8 @@ export interface IncidentDetail {
   now: string;
   ai: AiState;
   job_outputs?: JobOutput[];
+  /** What was done with links in messages. */
+  link_presses?: { ts: string; action: "ack" | "mute8h"; until: string | null }[];
 }
 
 /** The output of the failed run of a job. */
@@ -571,10 +573,17 @@ export interface Settings {
   problems: ConfigProblem[];
   version: string;
   detectors: Record<string, Record<string, unknown>>;
-  notify_rules: Record<string, number | number[]>;
+  notify_rules: Record<string, boolean | number | number[]>;
   retention: Record<string, number | "forever">;
   probes: { name: string; severity: Severity; expect_status: number | null }[];
-  notifiers: { name: string; type: string; min_severity: Severity }[];
+  notifiers: {
+    name: string;
+    type: string;
+    min_severity: Severity;
+    /** "Seen" and "Mute 8 h" in its messages; `no_buttons` says why not. */
+    buttons?: boolean;
+    no_buttons?: string | null;
+  }[];
   links: DashboardLinks;
   failing: FailingNotifier[];
   checks?: BrokenCheck[];
