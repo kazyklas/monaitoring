@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from functools import partial
 from typing import Any, Literal
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 from pydantic import BaseModel
@@ -252,11 +252,15 @@ async def _anonymous_token(
 
 class _Registry:
     """Requests about one repository. The anonymous token is fetched on the first 401 and
-    reused, so a digest check and a paged tag list cost one token request."""
+    reused, so a digest check and a paged tag list cost one token request.
+
+    One redirect is followed (registry.k8s.io answers everything with one, others send blobs
+    to a storage host). The token does not go to another host."""
 
     def __init__(self, http: httpx.AsyncClient, ref: Ref, timeout_s: float) -> None:
         self.http = http
         self.ref = ref
+        self.host = httpx.URL(f"https://{ref.api_host}").netloc
         self.timeout_s = timeout_s
         self.token: str | None = None
         self.tried_token = False
@@ -272,13 +276,16 @@ class _Registry:
             )
             if self.token:
                 resp = await self._send(method, url, headers, max_bytes)
+        if resp.status_code in _REDIRECTS:
+            target = _redirect_target(url, resp.headers.get("location", ""))
+            resp = await self._send(method, target, headers, max_bytes)
         return resp
 
     async def _send(
         self, method: str, url: str, headers: dict[str, str], max_bytes: int
     ) -> httpx.Response:
         h = dict(headers)
-        if self.token:
+        if self.token and httpx.URL(url).netloc == self.host:
             h["Authorization"] = f"Bearer {self.token}"
         return await fetch(
             self.http,
@@ -330,7 +337,7 @@ async def list_tags(
     session: _Registry | None = None,
 ) -> tuple[list[str], bool]:
     """The tags of `ref`'s repository, following the registry's `Link: rel="next"` pages
-    (on the same host only), and whether the list was cut off before its end."""
+    (only on the host that answered), and whether the list was cut off before its end."""
     reg = session or _Registry(http, ref, timeout_s)
     url = f"https://{ref.api_host}/v2/{ref.repository}/tags/list?n={TAGS_PAGE_SIZE}"
     tags: list[str] = []
@@ -343,7 +350,7 @@ async def list_tags(
             page = data.get("tags") if isinstance(data, dict) else None
             tags += [t for t in page or [] if isinstance(t, str)]
             link = resp.headers.get("link", "")
-            next_url = _next_page(link, url, ref.api_host)
+            next_url = _next_page(link, resp.url)
             # There is a next page that is not read: not followed, or one too many.
             cut_off = _NEXT_LINK_RE.search(link) is not None
             if next_url is None:
@@ -395,16 +402,6 @@ async def image_created(
             return None  # an old kind of manifest without a config
         url = f"{base}/blobs/{digest}"
         resp = await reg.request("GET", url, {}, MAX_MANIFEST_BYTES)
-        if resp.status_code in _REDIRECTS:
-            # To a storage host, mostly. Not through the session: the token is the
-            # registry's. One redirect only.
-            resp = await fetch(
-                http,
-                "GET",
-                _redirect_target(url, resp.headers.get("location", "")),
-                deadline_s=timeout_s,
-                max_bytes=MAX_MANIFEST_BYTES,
-            )
         _raise_for(resp, "the image config is not on the registry")
         return _build_date(_json_object(resp).get("created"))
     except (DeadlineExceeded, ResponseTooLarge) as exc:
@@ -443,8 +440,8 @@ def _one_platform(entries: list[Any]) -> str | None:
 
 
 def _redirect_target(url: str, location: str) -> str:
-    """Where a registry sends us for a blob: `https` and a host name only, so it cannot
-    point us at an address of this network. The text of the error holds no address."""
+    """Where a registry sends us: `https` and a host name only, so it cannot point us at an
+    address of this network. The text of the error holds no address."""
     try:
         target = httpx.URL(urljoin(url, location))
     except (ValueError, httpx.InvalidURL):
@@ -469,14 +466,16 @@ def _build_date(text: object) -> datetime | None:
 TagList = tuple[list[str], bool] | RegistryError  # (names, cut off) or why there are none
 
 
-def _next_page(link: str, current: str, host: str) -> str | None:
+def _next_page(link: str, current: httpx.URL) -> str | None:
     match = _NEXT_LINK_RE.search(link)
     if not match:
         return None
-    url = urljoin(current, match.group(1))
-    parts = urlsplit(url)
+    try:
+        url = httpx.URL(urljoin(str(current), match.group(1)))
+    except (ValueError, httpx.InvalidURL):
+        return None
     # The token goes with the request: never follow a page link to another host or to http.
-    return url if parts.scheme == "https" and parts.netloc == host else None
+    return str(url) if (url.scheme, url.netloc) == ("https", current.netloc) else None
 
 
 def _raise_for(resp: httpx.Response, missing: str) -> None:
