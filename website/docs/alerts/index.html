@@ -115,7 +115,7 @@
             <li>Two website checks share an incident only if their container or unit fails too, or the outage is under 5 minutes old.</li>
             <li>Muting the log errors of a service does not mute its crash.</li>
             <li>Sometimes new log errors come before the crash. They are <code>minor</code>, so the crash sends a second message, "Worse".</li>
-            <li>Two services stay two incidents. When monaitoring is not sure, it sends two messages (<a href="/docs/troubleshooting/#two-alerts">how to help it</a>).</li>
+            <li>Two services stay two incidents. When monaitoring is not sure, it sends two messages (<a href="/docs/trouble-messages/#two-alerts">how to help it</a>).</li>
           </ul>
         </section>
 
@@ -249,7 +249,7 @@ heartbeat:
             <li>The message repeats every 6 hours. "monaitoring can save again" follows after 5 minutes without a new failure.</li>
             <li>A database locked by another program, such as a backup, is reported after 15 seconds.</li>
             <li>A damaged database needs your repair or deletion, then a restart.</li>
-            <li>If it cannot open the database at start, you get <a href="/docs/troubleshooting/#cannot-start">"monaitoring cannot start"</a>. It watches nothing, the dashboard does not answer, and it tries again every 15 seconds.</li>
+            <li>If it cannot open the database at start, you get <a href="/docs/trouble-start/#cannot-start">"monaitoring cannot start"</a>. It watches nothing, the dashboard does not answer, and it tries again every 15 seconds.</li>
           </ul>
           <p>Messages that are saved are not lost. monaitoring tries for 24 hours, so a notifier that is down delays a message. See <a href="/docs/notifiers/#delivery">When a message does not arrive</a>.</p>
         </section>

@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Trouble with starting · monaitoring</title>
+    <meta
+      name="description"
+      content="When monaitoring does not start or the dashboard does not open."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="trouble-start">Start and dashboard problems</h1>
+          <p>This page helps when monaitoring does not start, or when you cannot open the dashboard. <a href="/docs/troubleshooting/#doctor"><code>monaitoring doctor</code></a> often names the cause.</p>
+        </section>
+
+        <section>
+          <h2 id="does-not-start">monaitoring does not start</h2>
+          <p>Read <a href="/docs/troubleshooting/#read-log">the log</a> and find the line in the sections below.</p>
+
+          <h3 id="config-mistakes">A message about a line of the config file</h3>
+          <p>Open the file, go to that line, and do what the message says. Then run <code>monaitoring check-config PATH</code> again. Of the mistakes in the way the file is written (YAML), only the first one is shown. For example, a tab where spaces belong:</p>
+<div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3: this line starts with a tab. YAML only allows spaces. Put spaces there.
+
+  2 |  - name: ...
+  3 |  url: ...
+    | ^</pre></div>
+          <p>Or a wrong value:</p>
+<div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3, probes[0].url: this is not a full address. Write it with https:// (or http://) in front, for example https://nas.lan
+config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write only the number, without %, units or letters.</pre></div>
+          <p><code>probes[0]</code> is the first entry of the list <code>probes</code>. A misspelled key does not stop monaitoring, but your setting is not used:</p>
+<div class="code"><pre data-lang="text">monaitoring: warning: config.yaml, line 8, models.default.modle: unknown key, ignored. Did you mean "model"?</pre></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What it means</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"this looks like several values"</td><td><code>names: a.lan, b.lan</code> is one text.</td><td>Write <code>names: [a.lan, b.lan]</code>.</td></tr>
+              <tr><td>"this must be a list"</td><td>The lines below the key have no dash in front, or no space behind the dash.</td><td>Start each line with <code>- </code>. A name goes inside the entry: <code>- name: nextcloud</code>, not <code>nextcloud:</code>.</td></tr>
+              <tr id="config-limits"><td>"write a number of days ..." or "write at least ..."</td><td>A number is outside the allowed range. monaitoring does not start.</td><td>The message names the line and what to write. To keep all history, write <code>forever</code>. For an app that never closes on its own, write <code>expire_after_s: null</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <p>More on <a href="/docs/config/#cfg-values">how to write values</a>.</p>
+
+          <h3 id="exec-203">The service does not start: <code>status=203/EXEC</code></h3>
+          <p><code>systemctl status monaitoring</code> shows this when systemd cannot start the program. It happens after an <a href="/docs/systemd/#install-with-uv">install with <code>uv</code></a>: usually the user <code>monaitoring</code> may not read the program or its Python, or that Python is gone. Test it with <code>sudo -u monaitoring /usr/local/bin/monaitoring --version</code>. Then do what fits, and run <code>sudo systemctl restart monaitoring</code>.</p>
+          <ul>
+            <li><b>Python is in <code>/root</code>, or an upgrade of your system removed it:</b> run <a href="/docs/systemd/#install-with-uv">step 2 of the install</a> again. Add <code>--force</code> to its second command. Name your <a href="/docs/systemd/#install-extras">extras</a> again. Then run <a href="/docs/systemd/#systemd-update"><code>sudo /usr/local/bin/monaitoring install-service</code></a>.</li>
+            <li><b>A strict <code>umask</code> such as <code>077</code></b> closed <code>/opt/monaitoring</code> to other users: run <code>sudo chmod -R a+rX /opt/monaitoring</code>. Do this after an update too.</li>
+          </ul>
+
+          <h3 id="cannot-start">"monaitoring cannot start" (the log says "trying again every 15 s")</h3>
+          <p>monaitoring cannot open its database. It does not end: it tries every 15 seconds and starts when the problem is gone. It tells your notifiers once, and again every 6 hours. <b>Until then nothing is watched and the dashboard is closed.</b> The line in the log says which case it is:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"was made by a newer monaitoring"</td><td>You went back to an older version. Install the newer one again, or put back a copy of <code>monaitoring.db</code> from before the update.</td></tr>
+              <tr><td>"comes from a pre-release version"</td><td>A development version made the database. Delete it, or the whole state directory. The history is then gone.</td></tr>
+              <tr><td>"is damaged"</td><td>Put back a <a href="/docs/guides/#backup">backup</a>, or move <code>monaitoring.db</code> away. Without it monaitoring starts empty: the history of incidents is gone.</td></tr>
+              <tr><td>"is a file, not a folder" or "is a link to something that is not there"</td><td>Move the file away or correct the link, or set <code>server.state_dir</code> to another folder.</td></tr>
+              <tr><td>"it belongs to the user ..., and monaitoring runs as the user ...", "its rights do not allow to read and write it" or "cannot create ..."</td><td>Let the user of monaitoring read and write there, or choose another folder. Often one run with <code>sudo</code> left files of root: <code>sudo chown -R monaitoring: /var/lib/monaitoring</code>.</td></tr>
+              <tr><td>"the file system is read-only"</td><td>A system often does this to a disk after errors. Check the system log.</td></tr>
+              <tr><td>"it is a folder, not a file"</td><td>Move the folder away: the database belongs there.</td></tr>
+              <tr><td>"Free space on that disk", "Stop the other program that uses it" or "Check the disk and the system log"</td><td>Do that.</td></tr>
+              <tr><td>"Check that monaitoring may read and write the files in ..."</td><td>Look at the owner and the rights of the folder and its files.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="compose-errors">Compose stops before it starts the containers</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"required variable JOURNAL_GID is missing a value"</td><td>The file <code>.env</code> is not there, or you are in another folder. Do <a href="/docs/container/#install-container">step 3</a>. <code>podman-compose</code> says it as a <code>RuntimeError</code>.</td></tr>
+              <tr><td>"statfs /var/run/docker.sock: no such file or directory" (Podman)</td><td><code>CONTAINER_SOCKET</code> is not in <code>.env</code>. Do step 3 with the Podman commands.</td></tr>
+              <tr><td>"/run/dbus: no such file or directory" (Podman)</td><td>The system has no D-Bus, the channel to systemd. Install it: <code>sudo apt install dbus</code>.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="port-in-use">The log says "port ... is already in use"</h3>
+          <p>Another program uses the port, or monaitoring already runs. <code>sudo ss -ltnp</code> shows which. Stop it, or change <code>server.port</code> and restart monaitoring.</p>
+          <p>If it is only a warning about <code>127.0.0.1</code>, the dashboard works on the address in <code>listen</code>. But reports of failed units, <code>monaitoring health</code> and the <code>claude-code</code> tools do not, until the port is free and you restart.</p>
+
+          <h3 id="missing-address">The log says "this computer does not have the address ..."</h3>
+          <p>The address in <code>server.listen</code> is not there now: a VPN is not up yet, or the router gave another address. monaitoring watches as usual, and the dashboard answers when the address is back. If it never will be, correct <code>server.listen</code> and restart.</p>
+
+          <h3 id="init-config"><code>init</code> says "There is a config already"</h3>
+          <p><code>init</code> is for the first time only and never changes a config. Edit the file, or rename it to <code>config.yaml.old</code> and run <code>init</code> again. If an earlier <code>init</code> stopped after it wrote the config, run <code>sudo /usr/local/bin/monaitoring install-service</code>.</p>
+        </section>
+
+        <section>
+          <h2 id="while-running">monaitoring runs, but something is wrong</h2>
+
+          <h3 id="secret-file">The log says "cannot use .../admin-token" (or <code>hook-token</code>, <code>proxy-secret</code>)</h3>
+          <p>The file cannot be read or made: it is a folder, belongs to another user, or is not text. monaitoring runs, but that way in is closed. Give the file to the user that runs monaitoring, or move it away so that a new one is made. No restart is needed.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>File</th><th>What does not work until then</th></tr></thead>
+            <tbody>
+              <tr><td><code>admin-token</code></td><td>Nobody can use the admin token.</td></tr>
+              <tr><td><code>hook-token</code></td><td>Reports of failed units (<code>OnFailure=</code>) are refused.</td></tr>
+              <tr><td><code>proxy-secret</code></td><td>Logins through your proxy are refused.</td></tr>
+              <tr><td><code>notifier-key</code></td><td>A changed notifier is harder to recognise. Fix the file and restart.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cannot-save-anything">"monaitoring cannot save anything"</h3>
+          <p>monaitoring cannot write its database. <b>New problems are not recorded or sent until this is fixed.</b> <code>GET /api/health</code> and the log say why. After a fix, monaitoring notices within 15 seconds.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"database or disk is full"</td><td>Free space on that disk.</td></tr>
+              <tr><td>"readonly database"</td><td>Check the owner and rights of the state directory, and whether the disk was remounted read-only.</td></tr>
+              <tr><td>"moved or deleted"</td><td>Put the file back, or restart to begin a new one.</td></tr>
+              <tr><td>"malformed" or "not a database"</td><td>Stop monaitoring and put back a <a href="/docs/guides/#backup">backup</a>, or repair or delete <code>monaitoring.db</code>. Deleting it loses the history. Start monaitoring again.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="hangs">The log says "monaitoring hangs"</h3>
+          <p>The program stopped answering and systemd's <a href="/docs/systemd/#watchdog">watchdog</a> restarts it. The lines after it show where it hung. Report them as a bug.</p>
+        </section>
+
+        <section>
+          <h2 id="dashboard-trouble">The dashboard</h2>
+
+          <h3 id="refused-name">"monaitoring does not answer to the name ..."</h3>
+          <p>You used a name that monaitoring does not know, often the name of a reverse proxy. Add it to the config and restart: <code>server: {allowed_hosts: [monaitoring.example.org]}</code>. An IP address always works. Behind a proxy you may see only the proxy's error page. The log of monaitoring then names the refused name.</p>
+
+          <h3 id="asks-login">The dashboard asks for a login</h3>
+          <p>Your config has <code>auth.read: login</code>. Type the admin token (<a href="/docs/config/#login">where it is</a>).</p>
+          <ul>
+            <li><b>The token is wrong:</b> copy the whole line of the file.</li>
+            <li><b>The browser did not keep the login:</b> the dashboard is in a frame on another page (<a href="/docs/config/#frames">frames</a>), or cookies are off.</li>
+          </ul>
+
+          <h3 id="too-many-tokens">"Too many wrong tokens" or HTTP 429</h3>
+          <p>Your address sent 10 wrong admin tokens within a minute. Wait a minute and try again. If it happens again, look in the log for "wrong admin token from". Usually an old token in a script or a widget is the cause. Behind a proxy, see <a href="/docs/config/#wrong-tokens">wrong tokens</a>.</p>
+
+          <h3 id="actions-401">Actions return 401</h3>
+          <p>Without a proxy login: paste the admin token (the file <code>admin-token</code> in the state directory) under <b>Settings</b>. With a <a href="/docs/proxy/#proxy">proxy login</a>, the message says what is wrong:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"the proxy sent no user name in Remote-User" (your header name)</td><td>The proxy asks for no login, or does not pass the name on. Compare with the <a href="/docs/proxy/#proxy">examples</a>.</td></tr>
+              <tr><td>"the proxy sent ... instead of a user name", such as <code>{http.auth.user.id}</code> or <code>(null)</code></td><td>Your proxy has no login step that fills the name. Add one, as in the <a href="/docs/proxy/#proxy">examples</a>.</td></tr>
+              <tr><td>"the proxy sent more than one user name"</td><td>The proxy must replace the header, not add a second one.</td></tr>
+              <tr><td>"the proxy's address ... is not in auth.trusted_proxies"</td><td>Add that address and restart monaitoring.</td></tr>
+              <tr><td>"admin token required" or "Needs the admin token"</td><td>The proxy secret is missing or wrong, or <code>identity_header</code> is not set. The log says "proxy login refused" once. <a href="/docs/proxy/#proxy-secret">Give the proxy the secret</a> again and restart the proxy.</td></tr>
+              <tr><td>"Refused before monaitoring", or the browser asks for the password again and again</td><td>A saved admin token takes the place of the proxy's password. Remove it under Settings.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="resolve-409">Resolve returns 409</h3>
+          <p>The systemd unit is still <code>failed</code>. Fix it, run <code>systemctl reset-failed UNIT</code>, then press Resolve. Or mute the incident. For a <a href="/docs/disks/#timers">timer</a> that does not start its job, do what the message says, or mute it.</p>
+
+          <h3 id="dashboard-503">The dashboard answers 503</h3>
+          <p>The dashboard was not built. From source, run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code>. Packages and the container include it.</p>
+
+          <h3 id="part-not-shown">"This part could not be shown"</h3>
+          <p>Press <b>Reload</b>: the page may be older than the program. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
+
+          <h3 id="framed">Nothing is shown inside your start page (Homarr, Homepage, Home Assistant)</h3>
+          <p>The browser does not let another page show the dashboard in a frame. Write the address of that page into <a href="/docs/config/#cfg-server"><code>server.frame_ancestors</code></a> and restart monaitoring.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/trouble-start/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

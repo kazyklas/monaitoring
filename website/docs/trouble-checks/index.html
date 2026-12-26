@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Trouble with checks · monaitoring</title>
+    <meta
+      name="description"
+      content="When something is not watched or is reported wrongly."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="trouble-checks">Check problems</h1>
+          <p>This page helps when something is not watched, or is reported wrongly. <a href="/docs/dashboard/#watching">What is watched</a>, a card under Settings, says what monaitoring cannot see. Disks and hardware have <a href="/docs/trouble-disks/">their own page</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="systemd">Services and the system log</h2>
+
+          <h3 id="systemd-blind">"monaitoring cannot see systemd"</h3>
+          <p>systemd has not answered for 5 minutes, so failed units may be missed. The <code>OnFailure=</code> hook, if installed, still reports them. monaitoring keeps trying, and the incident closes by itself. Open unit incidents stay open until then.</p>
+          <ul>
+            <li>Check that D-Bus runs: <code>systemctl status dbus</code>. The log names the error: search it for "systemd D-Bus".</li>
+            <li><b>Container:</b> check that <code>/run/dbus</code> is mounted.</li>
+            <li><b>Container, "ConnectionResetError":</b> the computer does not know the user number of the container. Run once on the computer: <code>sudo systemd-sysusers --inline 'u monaitoring-container 9130'</code>. 9130 is the usual number; the log names yours.</li>
+            <li><b>Container, "AccessDenied":</b> Docker's AppArmor profile forbids D-Bus. Take the current <code>compose.yaml</code>, or add <code>--security-opt apparmor=unconfined</code> to <code>docker run</code>.</li>
+            <li>To not watch systemd, set <code>detectors.systemd.enabled: false</code>. The incident closes within an hour.</li>
+          </ul>
+
+          <h3 id="unit-problems">A mount, a socket, a path or a timer failed</h3>
+          <p>Fix the cause, then restart the unit. <code>journalctl -u UNIT -b</code> says the reason.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"... could not be mounted on ..."</td><td>For a local drive, check the cable and the file system. For a network drive, check the server. Then <code>sudo systemctl restart srv.mount</code>. If you took the drive out on purpose, remove its line from <code>/etc/fstab</code>, then run <code>sudo systemctl daemon-reload</code> and <code>sudo systemctl reset-failed srv.mount</code>.</td></tr>
+              <tr><td>"the automatic mount on ... failed"</td><td>Opening the folder mounts nothing. <code>sudo systemctl restart mnt-nas.automount</code></td></tr>
+              <tr><td>"the swap space ... could not be switched on"</td><td>Check that the device or file exists and was made with <code>mkswap</code>. <code>sudo systemctl restart dev-sdb2.swap</code></td></tr>
+              <tr><td>"the socket could not be opened", "systemd closed the socket" or "the socket failed"</td><td><code>sudo ss -lntup</code> shows who uses the port. If the service was started too often, fix it first. <code>sudo systemctl restart web.socket</code></td></tr>
+              <tr><td>"watching the path failed" or "systemd stopped watching the path"</td><td>Changes start nothing now. Fix the service that the path starts. <code>sudo systemctl restart in.path</code></td></tr>
+              <tr><td>"does not start its job any more", "is switched on but stopped", "never starts" or "has been running for ..."</td><td>This is a <a href="/docs/disks/#timers">timer</a>. See <code>systemctl list-timers --all</code>, and the table in the timers section.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="cannot-read-log">"monaitoring cannot read the system log"</h3>
+          <p>Reading the log failed 3 times in a row. Until it works, errors in the log and programs killed for lack of memory are not reported. The log of monaitoring names the error. The incident closes after 3 good reads.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"no answer in 15 s"</td><td>The drive is busy or the log is very large. See <code>journalctl --disk-usage</code> and <code>journalctl --verify</code>.</td></tr>
+              <tr><td>"No journal files were opened due to insufficient permissions"</td><td>The user of monaitoring must be in the group <code>systemd-journal</code>. The <a href="/docs/systemd/#install-systemd">systemd service</a> and the <a href="/docs/nixos/#install-nixos">NixOS module</a> do this. From source: <code>sudo usermod -aG systemd-journal "$USER"</code>, then log in again.</td></tr>
+              <tr><td>The same, in a container</td><td>Set <code>JOURNAL_GID</code> in <code>.env</code> to the group's number on the computer. The overview page and the log name it. A container without root cannot read the log (rootless Podman: <a href="/docs/claude/#claude-podman">keep-groups</a>).</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="rebuilds">Rebuilds are not noticed, only boots</h3>
+          <p>monaitoring must read <code>/run/current-system</code> and <code>/nix/var/nix/profiles</code>. In a container, mount <code>/nix/var/nix/profiles</code> read-only. <code>nixos-rebuild boot</code> is not noticed on purpose.</p>
+
+          <h3 id="cannot-check">"monaitoring cannot check ..."</h3>
+          <p>One of monaitoring's own <a href="/docs/alerts/#self-checks">checks</a> failed or gave no answer for 5 minutes. <b>So what it watches is not watched now.</b> The overview page and the log show the error. If it stays, report it as a bug.</p>
+        </section>
+
+        <section>
+          <h2 id="containers">Containers and images</h2>
+
+          <h3 id="containers-not-watched">Containers are not watched</h3>
+          <p>Look at <b>Containers</b> in <a href="/docs/dashboard/#watching">What is watched</a> under Settings.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"No Podman or Docker socket was found." (in the log: "no socket found")</td><td>The engine is not running, or its socket is elsewhere: set <code>detectors.containers.sockets</code>.</td></tr>
+              <tr><td>"monaitoring may not use the container socket." (in the log: "no permission")</td><td>Give the user of monaitoring the right to use the socket (NixOS: <code>extraGroups = [ "podman" ]</code>), or use a read-only socket proxy.</td></tr>
+              <tr><td>"... does not answer." (Docker or Podman)</td><td>Check that the engine runs. The log gives the reason. HTTP 403: a socket proxy needs <code>CONTAINERS=1</code>.</td></tr>
+              <tr><td>The log says "containers are not watched: no container API answers"</td><td>Your <code>config.yaml</code> names an address where nothing answers. Remove <code>detectors.containers.sockets</code>, or set it to <code>["/run/proxy/api.sock"]</code> (our compose file).</td></tr>
+            </tbody>
+          </table></div>
+          <p>monaitoring finds a new socket within about a minute. A new group membership needs a restart. With our compose file, check that the proxy runs (<code>sudo docker compose ps</code>). With Podman, <code>.env</code> needs <code>CONTAINER_SOCKET</code>.</p>
+
+          <h3 id="no-container-after-boot">A container did not come back after a reboot</h3>
+          <p>Start it, and give it a restart policy. You stopped it on purpose? Press <b>Resolve</b>, or remove the container.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Engine</th><th>Restart policy</th></tr></thead>
+            <tbody>
+              <tr><td>Docker</td><td><code>sudo docker update --restart unless-stopped NAME</code> (<a href="https://docs.docker.com/engine/containers/start-containers-automatically/">manual</a>). A container that you stopped stays stopped.</td></tr>
+              <tr><td>Compose</td><td>Add <code>restart: unless-stopped</code> to the service, then <code>docker compose up -d</code> (<a href="https://docs.docker.com/reference/compose-file/services/#restart">reference</a>).</td></tr>
+              <tr><td>Podman</td><td>Set <code>--restart=always</code>, and enable the service that starts containers after a boot: <code>sudo systemctl enable podman-restart.service</code>. For your own containers: <code>systemctl --user enable podman-restart.service</code> and <code>loginctl enable-linger</code>. It does not start <code>on-failure</code> ones. See the <a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html#restart-policy">manual</a> or a <a href="https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html">Quadlet unit</a>.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="docker-starts-again">Docker starts again after you stopped it</h3>
+          <p>With socket activation, any question to <code>docker.socket</code> starts Docker, also one from monaitoring. Stop both: <code>systemctl stop docker.socket docker.service</code>. Podman does the same with <code>podman.socket</code>.</p>
+
+          <h3 id="api-open">The log says "the container API on port ... also answers on ..."</h3>
+          <p><b>Others on your network can probably read the settings and passwords of your containers.</b> If it is the proxy of an earlier <code>compose.yaml</code>, see <a href="/docs/container/#install-container">Container</a>. For your own proxy, let it listen on <code>127.0.0.1</code> only, or better on a socket file. <code>docker-socket-proxy</code> ignores <code>LISTEN_IP</code>: set <code>BIND_CONFIG: "127.0.0.1:2375"</code>.</p>
+
+          <h3 id="images-refused">The Images page says "refused the image list (HTTP 403)"</h3>
+          <p>Your socket proxy must allow <code>GET /images/json</code>. With <code>docker-socket-proxy</code> set <code>IMAGES=1</code>. The proxy of our compose file allows it.</p>
+
+          <h3 id="images-unchecked">Every image shows "unchecked" or "unknown"</h3>
+          <p><b>unchecked:</b> set <code>images.registry_check: true</code>. 20 images are checked in each round (<code>images.interval_s</code>). <b>unknown:</b> the reason is under the status. A private image needs a login, which is not supported.</p>
+        </section>
+
+        <section>
+          <h2 id="websites">Websites and certificates</h2>
+
+          <h3 id="own-certificate">"the certificate is not signed by an authority that this computer trusts"</h3>
+          <p>A website, mail server or AI server uses a certificate of your own. Your browser may know its authority, but the computer with monaitoring does not. Copy the certificate <b>of the authority</b>, not of the website, to this computer as <code>home-ca.crt</code>. Install it and restart monaitoring.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>System</th><th>Commands</th></tr></thead>
+            <tbody>
+              <tr><td>Debian, Ubuntu</td><td><code>sudo cp home-ca.crt /usr/local/share/ca-certificates/</code><br><code>sudo update-ca-certificates</code></td></tr>
+              <tr><td>Fedora, RHEL, Alma, Rocky</td><td><code>sudo cp home-ca.crt /etc/pki/ca-trust/source/anchors/</code><br><code>sudo update-ca-trust</code></td></tr>
+              <tr><td>openSUSE</td><td><code>sudo cp home-ca.crt /etc/pki/trust/anchors/</code><br><code>sudo update-ca-certificates</code></td></tr>
+              <tr><td>Arch</td><td><code>sudo trust anchor --store home-ca.crt</code></td></tr>
+              <tr><td>NixOS</td><td><code>security.pki.certificateFiles = [ ./home-ca.crt ];</code> and a rebuild</td></tr>
+              <tr><td>Container</td><td>Install it on the computer as above. Then give the container the computer's list: the line with <code>ca-certificates.crt</code> in <code>compose.yaml</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li><b>"(self-signed certificate)":</b> a device signed its certificate itself. For a website check, add <code>tls: ignore</code> to its entry under <a href="/docs/config/#cfg-probes">probes</a>. To have it checked, install it instead.</li>
+            <li>Debian, Ubuntu and NixOS take such a certificate the same way. The other systems leave it out without a word, unless <code>openssl x509 -in FILE -noout -text</code> shows <code>CA:TRUE</code>.</li>
+            <li><b>A public website:</b> its server probably does not send the whole chain. Browsers often hide this. Use the file with the full chain (<code>fullchain.pem</code> with certbot).</li>
+            <li>With <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> set for the service, only those certificates count. Channels of type <code>apprise</code> use a list of their own.</li>
+          </ul>
+
+          <h3 id="old-certificate">"renewed, but ... still uses the old one"</h3>
+          <p>The server in the message did not load the new file. Reload or restart it, for example with <code>sudo systemctl reload nginx</code>. If it has its own copy of the certificate, copy the new file there first. monaitoring sees it within 5 minutes.</p>
+
+          <h3 id="page-text">"the page does not say ..." but your browser shows the text</h3>
+          <p>monaitoring reads the source of the page and runs no JavaScript. Choose a word that "View page source" shows, or check a health address of the app. Only the first 256 KiB are read. After a redirect to a login page, it reads that page.</p>
+
+          <h3 id="probe-blocked">A website check gets HTTP 403 or 429, but the page works for you</h3>
+          <p>A firewall or bot protection often blocks programs. Allow the user agent <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code> there, or check <a href="/docs/config/#cfg-probes">another address</a>, such as <code>/healthz</code>.</p>
+
+          <h3 id="probe-timeout">"no complete answer within 10 s"</h3>
+          <p>The address did not answer in time, redirects included. Open it with <code>curl -v</code> on the same computer. If the page is only slow, raise <code>detectors.probes.timeout_s</code>, or check a lighter address.</p>
+
+          <h3 id="check-failed">"the check itself failed"</h3>
+          <p>monaitoring could not finish this one check. The others go on. The log has the details. Report it as a bug.</p>
+
+          <h3 id="container-dns">DNS or website checks fail only in the container</h3>
+          <p>The container needs <code>network_mode: host</code>. Without it, it tests its own name lookup and cannot reach services on <code>127.0.0.1</code>.</p>
+
+          <h3 id="ping-not-allowed">Pings are not allowed</h3>
+          <p>Your kernel does not let monaitoring send pings, so <code>ping://</code> checks do nothing and raise no alarm. Allow pings (<a href="/docs/config/#ping-rights">how</a>), or check a port that the device has, such as <code>tcp://host:443</code>. A printer often has 631.</p>
+        </section>
+
+        <section>
+          <h2 id="internet-clock">Internet and clock</h2>
+
+          <h3 id="router-silent">"The router (192.168.1.1) does not answer."</h3>
+          <p>Your cable or Wi-Fi is fine, but the router says nothing. Check that it has power, then switch it off and on. If this happens often, the router may be broken. See <a href="/docs/checks/#internet">the other messages</a>.</p>
+
+          <h3 id="internet-wrong">It says there is no internet, but there is</h3>
+          <p>Something, such as a firewall, blocks port 443 of <code>1.1.1.1</code> and <code>9.9.9.9</code>. Name other addresses in <code>detectors.network.internet_addresses</code>, or set <code>internet: false</code>.</p>
+
+          <h3 id="clock-wrong">The clock is wrong</h3>
+          <p>Run <code>timedatectl status</code>. "System clock synchronized: no" means that no time server has set it. Run <code>sudo timedatectl set-ntp true</code> and check that UDP port 123 is not blocked. "yes" with a wrong time means that the time server is wrong: see <code>timedatectl show-timesync</code> or <code>chronyc sources</code>. A certificate that is "not valid yet" often means only a wrong clock.</p>
+        </section>
+
+        <section>
+          <h2 id="on-dashboard">What the dashboard shows</h2>
+
+          <h3 id="usage-empty">"What uses it" is empty or not complete</h3>
+          <p>The text in the box says why. In a container, add <code>/sys/fs/cgroup:/sys/fs/cgroup:ro</code> to the volumes in <code>compose.yaml</code> and run <code>sudo docker compose up -d --force-recreate</code>. A system without cgroup v2 cannot tell. Disk traffic per service needs <code>DefaultIOAccounting=yes</code> in <code>/etc/systemd/system.conf</code>.</p>
+
+          <h3 id="service-link">A service has no link, or the wrong scheme</h3>
+          <p>Links found by <code>discovery.caddy</code> or <code>discovery.traefik</code> go to a unit or container with the same name, and to the check of that address. For other names, or a wrong <code>http</code>/<code>https</code>, set <code>link:</code> on the probe or an entry in <code>links:</code>. It replaces the found links.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/trouble-checks/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

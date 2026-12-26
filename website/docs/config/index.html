@@ -248,7 +248,7 @@ bantime = 1h</pre></div>
           </p>
           <p>
             With <code>https</code>, the certificate must come from an authority that this computer trusts.
-            <a href="/docs/troubleshooting/#own-certificate">A certificate of your own</a> works as soon as you install its authority on this computer.
+            <a href="/docs/trouble-checks/#own-certificate">A certificate of your own</a> works as soon as you install its authority on this computer.
             For a device that signed its own certificate, such as a router or a printer, you can set <code>tls: ignore</code>.
             Then this check accepts any certificate, also an expired one or one for another name, also after a redirect to
             another host. The website is left out of the <a href="/docs/alerts/#one-certificate">certificate check</a>: you are not warned
@@ -555,7 +555,7 @@ links:
               <tr><td><code>device</code></td><td>none</td><td>pushover: send only to these devices (comma-separated).</td></tr>
               <tr><td><code>room_id</code></td><td>none</td><td>matrix: <code>!id:server</code> of a room the account has joined. Required.</td></tr>
               <tr><td><code>smtp_host</code></td><td>none</td><td>email: the SMTP server. Required with <code>from_address</code> and <code>to</code>.</td></tr>
-              <tr><td><code>smtp_security</code></td><td><code>starttls</code></td><td>email: <code>starttls</code>, <code>tls</code> (implicit TLS) or <code>none</code>. Certificates are verified (<a href="/docs/troubleshooting/#own-certificate">your own ones</a> too). <code>none</code> refuses a password.</td></tr>
+              <tr><td><code>smtp_security</code></td><td><code>starttls</code></td><td>email: <code>starttls</code>, <code>tls</code> (implicit TLS) or <code>none</code>. Certificates are verified (<a href="/docs/trouble-checks/#own-certificate">your own ones</a> too). <code>none</code> refuses a password.</td></tr>
               <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
               <tr><td><code>username</code>, <code>password</code> / <code>password_file</code></td><td>none</td><td>email: SMTP login (optional).</td></tr>
               <tr><td><code>from_address</code>, <code>to</code></td><td>none, <code>[]</code></td><td>email: sender and up to 50 recipients.</td></tr>

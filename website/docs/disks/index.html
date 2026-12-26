@@ -87,7 +87,7 @@
               <tr><td>Full boot partition</td><td>the same on <code>/boot</code> and <code>/efi</code>. The next system update may fail.</td><td>minor</td></tr>
               <tr><td>No file entries left (inodes)</td><td>more than <code>disk_percent</code> of them used. Nothing new can be saved, although there is room. Not on ZFS, btrfs or vfat.</td><td>major (boot: minor), after <code>disk_for_s</code></td></tr>
               <tr><td>Read-only</td><td>the system made the disk read-only after an error. A disk that you mounted read-only is never a problem. An XFS disk that shut down is not seen this way.</td><td>critical</td></tr>
-              <tr><td>No answer, or an error</td><td>the disk gives no answer for 60 s, often a network drive whose server is off, or it cannot be read. <a href="/docs/troubleshooting/#disks-no-answer">What to do</a></td><td>major</td></tr>
+              <tr><td>No answer, or an error</td><td>the disk gives no answer for 60 s, often a network drive whose server is off, or it cannot be read. <a href="/docs/trouble-disks/#disks-no-answer">What to do</a></td><td>major</td></tr>
             </tbody>
           </table></div>
 
@@ -153,7 +153,7 @@
           <p>A drive often dies in steps: a sector cannot be read, then it reports bad sectors, then the disk turns read-only. All of this is <b>one problem</b>. You get at most two messages, such as <code>drive sdc: could not read or write a sector</code> and later <code>Worse: …: the drive says that it is failing</code>.</p>
           <ul>
             <li><b>Another drive is another problem.</b> But two disks that <a href="#disk-missing">disappear</a> within 5 minutes are one, because one cable or controller is the usual reason.</li>
-            <li>A <b>full disk</b> is always a problem of its own. So is a file system on several drives, unless the <a href="/docs/troubleshooting/#two-alerts">grouping rules</a> join it.</li>
+            <li>A <b>full disk</b> is always a problem of its own. So is a file system on several drives, unless the <a href="/docs/trouble-messages/#two-alerts">grouping rules</a> join it.</li>
             <li><b>"Recovered"</b> comes when nothing about the drive fails any more. Errors in the log and new bad sectors end without it.</li>
           </ul>
         </section>

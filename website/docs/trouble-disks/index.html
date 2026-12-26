@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Trouble with disks and hardware · monaitoring</title>
+    <meta
+      name="description"
+      content="RAID, drives, disks, heat, graphics card and UPS."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="trouble-disks">Disks and hardware problems</h1>
+          <p>This page says what to do about a disk, a drive, heat, a graphics card or a UPS. <b>If data may be lost, save it first.</b></p>
+        </section>
+
+        <section>
+          <h2 id="data-at-risk">RAID and drives</h2>
+
+          <h3 id="raid-degraded">My RAID is degraded, what now?</h3>
+          <p>The data is still there, but the next failure can lose it. monaitoring puts the kernel errors and the failed drive's <a href="/docs/disks/#drives">health</a> into one incident. Do these steps in this order. If the message says that the array or pool <b>does not work</b>, read the paragraph after the steps first.</p>
+          <ol>
+            <li><b>Save the data.</b> Copy what you cannot lose to another computer or drive, before you touch the array.</li>
+            <li><b>Find the drive.</b> Linux RAID: <code>cat /proc/mdstat</code> and <code>sudo mdadm --detail /dev/md0</code> (<a href="https://man7.org/linux/man-pages/man8/mdadm.8.html">mdadm</a>). ZFS: <code>sudo zpool status tank</code> (<a href="https://openzfs.github.io/openzfs-docs/man/master/8/zpool-status.8.html">manual</a>). Btrfs: <code>sudo btrfs filesystem show</code> and <code>sudo btrfs device stats /srv</code> (<a href="https://btrfs.readthedocs.io/en/latest/btrfs-device.html">manual</a>). The serial number finds the drive in the case: <code>sudo smartctl -i /dev/sdb</code> (<a href="https://manpages.debian.org/smartctl.8">manual</a>).</li>
+            <li><b>Replace it</b> with a drive that is at least as large. Linux RAID: <code>sudo mdadm /dev/md0 --fail /dev/sdb1 --remove /dev/sdb1</code>, change the drive, make the same partitions, then <code>sudo mdadm /dev/md0 --add /dev/sdb1</code>. ZFS: <code>sudo zpool replace tank OLD NEW</code> (<a href="https://openzfs.github.io/openzfs-docs/man/master/8/zpool-replace.8.html">manual</a>). Btrfs: <code>sudo btrfs replace start 2 /dev/sdc /srv</code>, where 2 is the number of the old drive (<a href="https://btrfs.readthedocs.io/en/latest/btrfs-replace.html">manual</a>).</li>
+            <li><b>Watch the rebuild.</b> The incident's title shows the progress of Linux RAID. ZFS: <code>zpool status</code>. Btrfs: <code>sudo btrfs replace status /srv</code>. Remove no drive until it is done.</li>
+          </ol>
+          <p><b>An array that does not work:</b> too many drives are gone at once. Often only a cable, a plug or a controller is at fault, so the data can come back.</p>
+          <p>Stop the programs that use it and write nothing to its drives. <b>Never create the array again with <code>mdadm --create</code>.</b> Switch off, check the cables, start and look again. See <a href="https://archive.kernel.org/oldwiki/raid.wiki.kernel.org/index.php/RAID_Recovery.html">RAID recovery</a>. For ZFS, <code>zpool status</code> names a page with the next step.</p>
+
+          <h3 id="filesystem-errors">Errors of a file system</h3>
+          <ol>
+            <li>Save what you need.</li>
+            <li>Check the drive: <code>sudo smartctl -a /dev/sdb</code>.</li>
+            <li>Check the file system while it is <b>not mounted</b>. ext4: <code>sudo e2fsck -f /dev/sdb1</code> (<a href="https://man7.org/linux/man-pages/man8/e2fsck.8.html">manual</a>). XFS: <code>sudo xfs_repair /dev/sdb1</code> (<a href="https://man7.org/linux/man-pages/man8/xfs_repair.8.html">manual</a>). For the file system of <code>/</code>, start a rescue system first.</li>
+          </ol>
+          <p>Btrfs checks itself while mounted: <code>sudo btrfs scrub start -B /srv</code> (<a href="https://btrfs.readthedocs.io/en/latest/btrfs-scrub.html">manual</a>).</p>
+
+          <h3 id="drive-failing">My drive is failing, what now?</h3>
+          <ol>
+            <li><b>Save the data.</b> Copy what you need to another drive now, the most important files first. A failing drive can stop at any moment, so do not wait until a full backup has finished.</li>
+            <li><b>Order a new drive</b>, the same size or larger. The message gives the model and the end of the serial number, which are on the drive's label.</li>
+            <li><b>Replace it.</b> Switch off, swap the drive and put your data back. monaitoring closes the incident a day after the old drive is gone, or press <b>Resolve</b>.</li>
+          </ol>
+          <p><b>"Worn"</b> is not "failing": an SSD can be written only so often. At 90 % of that (<code>detectors.drives.wear_percent</code>), it still works, but plan a new one. <b>"Needs a look"</b> means something is wrong that is not yet the end. Examples are heat (give the drive more air) and new bad sectors (check your backup).</p>
+        </section>
+
+        <section>
+          <h2 id="disk-problems">Disks and folders</h2>
+
+          <h3 id="disk-is-missing">A disk is missing</h3>
+          <ol>
+            <li>Run <code>lsblk -f</code>. If the drive is not listed, check the cable and the power, then restart the computer.</li>
+            <li>If it is listed, run <code>sudo mount /srv/photos</code> (your folder). Unlock an encrypted disk first. For ZFS: <code>sudo zpool status</code>, then <code>sudo zpool import</code>.</li>
+            <li>If that fails, read the system log: <code>sudo journalctl -k</code>.</li>
+            <li>Before you mount again, look into the folder below. Files that programs wrote there are hidden once the disk is back.</li>
+            <li>If you removed the drive on purpose, press <b>Resolve</b>, or remove its line from <code>/etc/fstab</code> (<a href="/docs/disks/#disk-missing">all rules</a>).</li>
+          </ol>
+
+          <h3 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h3>
+          <p><b>Does not answer:</b> there was no answer for 60 seconds. Usually it is a network drive whose server is off. Everything else keeps running, and the incident closes when the drive answers.</p>
+          <p><b>Cannot be read:</b> the system answered with an error. Check these:</p>
+          <ul>
+            <li>The path in <code>detectors.resources.disks</code> is right and the drive is mounted.</li>
+            <li>In a container, the path is also passed in as a volume.</li>
+            <li>The user <code>monaitoring</code> may enter the folders above the path. The systemd service has its own <code>/tmp</code>, so paths below <code>/tmp</code> are not there.</li>
+          </ul>
+          <p>A disk that is not mounted shows the disk below its empty folder. monaitoring knows that one belongs there only if it is <a href="/docs/disks/#disk-missing">expected</a>. If you remove a path from the list, restart monaitoring. With some FUSE drives, <code>systemctl stop</code> can take long until the drive answers, or you run <code>umount -f</code> as root.</p>
+
+          <h3 id="disk-not-listed">A disk is not in the list</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>The disk</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>A network drive (NFS, SMB, sshfs)</td><td>Name it next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code> in <code>detectors.resources</code>. Without <code>auto</code>, only the named ones are watched.</td></tr>
+              <tr><td>A removable or USB drive that is not in <code>/etc/fstab</code></td><td>Add it there, or name it in the same way.</td></tr>
+              <tr><td>Mounted below <code>/run</code>, <code>/tmp</code>, <code>/dev</code>, <code>/snap</code> or a container folder, or a loop device or automount</td><td>Name it in the same way.</td></tr>
+              <tr><td>The same disk under another name</td><td>Each disk appears once.</td></tr>
+              <tr><td>Hidden by the service (<code>ProtectHome=yes</code>)</td><td>Set <code>ProtectHome=read-only</code>, as the shipped unit does, and restart.</td></tr>
+              <tr><td>In a container</td><td>See <a href="/docs/container/#container-disks">disks of the computer</a>.</td></tr>
+              <tr><td>It matches <code>disks_ignore</code>, or there are more than 64 disks</td><td>The log names the disks that were left out.</td></tr>
+            </tbody>
+          </table></div>
+        </section>
+
+        <section>
+          <h2 id="hardware">Heat, graphics card and UPS</h2>
+
+          <h3 id="hot-no-message">The processor is hot and there was no message</h3>
+          <p>That is usually right: a processor that works hard is hot. monaitoring warns when it is near its limit although it has little to do. For a slow-down in a long job (Intel and Raspberry Pi), you are told once, and again only after 30 days without one.</p>
+          <p>To be warned at a number, set <a href="/docs/config/#cfg-detectors"><code>detectors.sensors.limits</code></a>, for example <code>{"k10temp/Tctl": 90}</code>. See <a href="/docs/hardware/#temperatures">temperatures and fans</a>.</p>
+
+          <h3 id="slow-graphics-card">The graphics card slows itself down</h3>
+          <ol>
+            <li><b>Too hot:</b> clean out the dust, check that all fans turn, and give the card room for air. A closed cupboard gets hot. A normal shown temperature means the card's memory is too hot: the same steps help.</li>
+            <li><b>Too little power:</b> switch off and check that every power plug of the card sits firmly. If they do, the power supply may be too small.</li>
+            <li><b>A fan stands still:</b> look for a cable or dust in it. If it still does not turn under load, have the fan or the card replaced.</li>
+          </ol>
+          <p>A card that always runs like this is not broken. <code>gpu_slowdown: false</code> in <a href="/docs/config/#cfg-detectors"><code>detectors.resources</code></a> switches the message off.</p>
+
+          <h3 id="no-graphics-card">The graphics card is not shown</h3>
+          <p>AMD and Intel cards need only their driver. Intel graphics inside the processor is not shown. These steps are for NVIDIA:</p>
+          <ol>
+            <li>Look at <b>Graphics card</b> in <a href="/docs/dashboard/#watching">What is watched</a> under Settings. It says what is wrong.</li>
+            <li>Run <code>nvidia-smi</code>. If it fails too, restart the computer or install the driver again.</li>
+            <li>If it works, run <code>sudo systemctl restart monaitoring</code>. The service sees a card or driver that came later only after a restart. After a boot, <code>nvidia-persistenced</code> makes the card's files early.</li>
+            <li>After an update of the systemd service, run <code>sudo /usr/local/bin/monaitoring install-service</code> again. If you changed the unit yourself, add the <code>BindPaths</code> and <code>DeviceAllow</code> lines of <a href="/docs/security/#security">the security page</a>.</li>
+            <li>In a container, <a href="/docs/container/#install-container">give the card to the container</a>.</li>
+          </ol>
+
+          <h3 id="ups-not-found">My UPS is not found</h3>
+          <p>On the computer with the UPS, run <code>upsc -l</code> (NUT) or <code>apcaccess status</code> (apcupsd). If nothing comes, set up NUT or apcupsd first.</p>
+          <p>If the UPS is on another computer, write its address in <code>detectors.power.nut</code> or <code>detectors.power.apcupsd</code>. Let that program listen on the network (<code>LISTEN</code> in <code>upsd.conf</code>, <code>NISIP</code> in <code>apcupsd.conf</code>). Open port 3493 or 3551 in its firewall. A Synology must <a href="/docs/hardware/#ups">also allow this computer</a>.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/trouble-disks/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

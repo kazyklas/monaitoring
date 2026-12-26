@@ -39,6 +39,11 @@ window.DOCS_NAV = [
   ]],
   ["Help", [
     ["/docs/troubleshooting/", "Troubleshooting"],
+    ["/docs/trouble-start/", "Start and dashboard problems"],
+    ["/docs/trouble-messages/", "Message problems"],
+    ["/docs/trouble-checks/", "Check problems"],
+    ["/docs/trouble-disks/", "Disk and hardware problems"],
+    ["/docs/trouble-ai/", "AI problems"],
     ["/docs/security/", "Security model"],
     ["/docs/contributing/", "Contributing"]
   ]]
