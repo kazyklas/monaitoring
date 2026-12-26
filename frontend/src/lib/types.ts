@@ -28,7 +28,7 @@ export interface Incident {
 
 export interface HostEvent {
   id: number;
-  /** "boot", "rebuild" or "pause" */
+  /** "boot", "rebuild", "pause" or "quiet_hours" */
   kind: string;
   ts: string;
   /** "host boot", "NixOS rebuild to generation 42", ...; for a pause the reason */
@@ -37,13 +37,15 @@ export interface HostEvent {
   until: string | null;
 }
 
-/** GET /api/settle: notifications are held (pause, boot or rebuild) until `until`. */
+/** GET /api/settle: notifications are held (pause, boot, rebuild or quiet hours) until `until`. */
 export interface SettleStatus {
   enabled: boolean;
   active: boolean;
   until: string | null;
   cause: HostEvent | null;
   notify_critical: boolean;
+  /** Quiet hours go on after `until`: only critical problems are sent up to then. */
+  quiet_until?: string | null;
   /** Only `monaitoring demo`: everything on the page is made up. */
   demo?: boolean;
 }

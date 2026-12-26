@@ -489,7 +489,10 @@ AI_COUNTS = (
 
 PAUSE_MAX = timedelta(days=1)  # the longest pause that can be started
 PAUSE_OWED = "pause_owed"  # meta: the pause whose summary is still to be made
-PAUSE_HELD = "pause_held"  # meta: what that summary must look at
+PAUSE_HELD = "pause_held"  # meta: what that summary, or the one of quiet hours, must look at
+NIGHT_OWED = "night_owed"  # meta: "start end" of quiet hours whose summary is still to be made
+NIGHT_RECOVERED = "night_recovered"  # meta: "Recovered" that waits for the end of quiet hours
+NIGHT_RECOVERED_KEPT = 500
 
 
 def is_storage_error(exc: BaseException) -> bool:
@@ -1535,9 +1538,30 @@ class Store:
             self.set_meta(PAUSE_HELD, json.dumps({"held": sorted(held), "worse": sorted(worse)}))
 
     def pause_told(self) -> None:
+        """The summary of what a pause or quiet hours held is made."""
         with self.one_write():
             self.set_meta(PAUSE_OWED, "")
             self.set_meta(PAUSE_HELD, "")
+            self.set_meta(NIGHT_OWED, "")
+
+    def night_owed(self) -> tuple[datetime, datetime] | None:
+        """(start, end) of quiet hours that held something and have no summary yet."""
+        raw = self.meta(NIGHT_OWED)
+        if not raw:
+            return None
+        since, until = raw.split(" ")
+        return datetime.fromisoformat(since), datetime.fromisoformat(until)
+
+    def set_night_owed(self, since: datetime, until: datetime) -> None:
+        if not self.meta(NIGHT_OWED):
+            self.set_meta(NIGHT_OWED, f"{_ts(since)} {_ts(until)}")
+
+    def night_recovered(self) -> list[int]:
+        return [int(i) for i in (self.meta(NIGHT_RECOVERED) or "").split()]
+
+    def set_night_recovered(self, ids: list[int]) -> None:
+        if ids != self.night_recovered():
+            self.set_meta(NIGHT_RECOVERED, " ".join(str(i) for i in ids[-NIGHT_RECOVERED_KEPT:]))
 
     def host_event(self, event_id: int) -> HostEvent | None:
         row = self._one("SELECT * FROM host_events WHERE id=?", (event_id,))

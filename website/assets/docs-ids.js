@@ -258,6 +258,7 @@ window.DOCS_IDS = {
   "proxy-traefik-dropin": "/docs/proxy/",
   "proxy-traefik-env": "/docs/proxy/",
   "proxy-traefik-file": "/docs/proxy/",
+  "quiet-hours": "/docs/alerts/",
   "raid": "/docs/disks/",
   "raid-degraded": "/docs/trouble-disks/",
   "read-after-stop": "/docs/checks/",

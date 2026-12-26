@@ -1,4 +1,5 @@
-"""In the container image: the time zone of the computer, for the whole process.
+"""The local time of the computer: the next and the last time of a wall clock time, and in the
+container image the time zone of the computer for the whole process.
 
 The image is in UTC. systemd knows the zone of the computer (over `/run/dbus`, which
 compose.yaml mounts), so every time in a message and `digest.at` mean the clock on the wall.
@@ -12,6 +13,8 @@ import os
 import time
 import zoneinfo
 from collections.abc import Awaitable, Callable
+from datetime import date, datetime, timedelta
+from datetime import time as wall_time
 
 from .clock import Timedate, read_timedate
 from .host import in_image
@@ -19,6 +22,30 @@ from .host import in_image
 log = logging.getLogger(__name__)
 
 AGAIN_S = 3600.0  # not often: each question starts timedated on the computer
+
+
+def _on(day: date, at: str) -> datetime:
+    """`at` (HH:MM) on that day, on the wall clock. A time that the day does not have (the
+    clocks go forward) is the one an hour later; a time it has twice is the first."""
+    hour, minute = (int(x) for x in at.split(":"))
+    # From the plain date and time: an offset kept from another day would be an hour off.
+    return datetime.combine(day, wall_time(hour, minute)).astimezone()
+
+
+def next_run(now: datetime, at: str) -> datetime:
+    """The next local time `at` (HH:MM) after `now` (aware)."""
+    day = now.astimezone().date()
+    while (run := _on(day, at)) <= now:
+        day += timedelta(days=1)
+    return run
+
+
+def last_run(now: datetime, at: str) -> datetime:
+    """The newest local time `at` that is not after `now`."""
+    day = now.astimezone().date()
+    while (run := _on(day, at)) > now:
+        day -= timedelta(days=1)
+    return run
 
 
 class HostZone:

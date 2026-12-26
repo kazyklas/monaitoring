@@ -199,6 +199,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                     "Open monaitoring to see what to do about each.",
                 ]
                 return summary, "\n".join(lines), urgent
+            if event.settle is not None and event.settle.kind == "quiet_hours":
+                return _quiet_summary(event, redact, width, affected, urgent)
             if event.settle is not None and event.note:
                 others = [one_line(redact(t), 200) for t in event.titles if t != event.note]
                 body = "This message waited until the computer had started."
@@ -265,6 +267,26 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
             if event.diagnosis:
                 return title, _diagnosis_body(event, affected), urgent
             return title, _plain_body(inc, affected), urgent
+
+
+def _quiet_summary(
+    event: Event, redact: Callable[[str], str], width: int, affected: str, priority: str
+) -> tuple[str, str, str]:
+    """What the quiet hours held: with the explanation when there is only one problem."""
+    assert event.settle is not None
+    since, until = event.settle.ts, event.settle.until
+    n = len(event.incident_ids)
+    title = (
+        f"Quiet since {since.astimezone():%H:%M}: "
+        f"{n} problem{'s are' if n != 1 else ' is'} still open"
+    )
+    lines = _title_lines([one_line(redact(t), 200) for t in event.titles], width)
+    if n == 1 and event.diagnosis:
+        lines.append(_diagnosis_body(event, affected))
+    if until is not None:
+        lines.append(f"Quiet hours ended at {until.astimezone():%H:%M}.")
+    lines.append("Open monaitoring to see what to do about " + ("it." if n == 1 else "each."))
+    return title, "\n".join(lines), priority
 
 
 def _plain_body(incident: Incident, affected: str) -> str:
@@ -762,7 +784,7 @@ class Outbox:
         for notifier in self.notifiers.values():
             if inc.severity.rank < notifier.min_severity.rank:
                 continue
-            if notifier.pages and event.kind.value not in PAGE_KINDS:
+            if notifier.pages and (event.chat_only or event.kind.value not in PAGE_KINDS):
                 continue
             if not notifier.pages and not event.notify:
                 continue
@@ -817,10 +839,14 @@ class Outbox:
             if not i.muted and i.severity.rank >= notifier.min_severity.rank
         ]
 
-    def remind(self, now: datetime) -> None:
+    def remind(self, now: datetime, *, critical_only: bool = False) -> None:
         """Say the open problems again whose time has come (reminder.py), all in one
         message for each chat channel and webhook. On-call tools repeat by themselves.
-        Called by the sweep."""
+        Called by the sweep. `critical_only` in quiet hours: the others stay due."""
+
+        def at_night(c: Reminding) -> bool:
+            return c.incident.severity is Severity.CRITICAL and not c.incident.ack_by
+
         self.sync()
         last = self.store.last_reminder_at()
         # `abs`: after the clock was set back, the old time must not hold them for long.
@@ -831,6 +857,8 @@ class Outbox:
         done: dict[int, datetime] = {}
         started = False
         for c in self.store.reminding(now):
+            if critical_only and not at_night(c):
+                continue
             soon = [t for t in times_left(c, self.rules) if t <= now + MERGE]
             if not soon or c.incident.id in held or not self._may_remind(c, now):
                 continue
@@ -849,6 +877,7 @@ class Outbox:
                 c
                 for _, created_at, listed in waiting
                 for c in self._unchanged([i for i in listed if i not in done], created_at, now)
+                if not critical_only or at_night(c)
             ]
             told = self.store.listed_since(name, now - GAP)
             names = [c for c in self._hears(notifier, due + older) if c.incident.id not in told]

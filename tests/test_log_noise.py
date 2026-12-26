@@ -82,6 +82,12 @@ class Settling:
     def holding(self, now: datetime) -> bool:
         return self.on
 
+    def settling_for(self, severity: object, now: datetime) -> bool:
+        return self.on
+
+    def night(self, now: datetime) -> None:
+        return None
+
     def paused(self, now: datetime) -> None:
         return None
 

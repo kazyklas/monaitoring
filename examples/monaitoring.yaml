@@ -282,6 +282,9 @@
 ##  Hide the part of e-mail addresses before the "@" (unset: only with a hosted model):
 #  #emails: true
 
+## At night only critical problems are sent; one message at the end lists what is still open.
+#notify_rules: {quiet_hours: "22:00-07:00"}
+
 ## Say an open problem again when nobody acknowledged it (these are the defaults; []: never).
 ## action_links: "Seen" and "Mute 8 h" in messages, which work without a login.
 #notify_rules: {remind_critical: [1h, 6h, 1d, 3d, 7d], remind_major: [1d, 7d], action_links: true}

@@ -16,6 +16,10 @@ Watchers are pluggable (`HostWatcher`); non-NixOS hosts get boot detection only.
 A pause is one more such event, only that a person starts it and says how long it lasts
 (`settle.enabled` does not switch it off). It holds critical problems too, but only for the
 first 4 hours: a pause that goes on must not keep quiet about them.
+
+Quiet hours (`notify_rules.quiet_hours`) are one more such time, one that comes back every day
+and is read from the clock. They hold everything below critical; unlike the others they do
+not make the AI wait (`settling` leaves them out).
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from pydantic import AwareDatetime, BaseModel
 
 from . import host
 from .config import SettleConfig
+from .hostzone import last_run, next_run
 from .models import HostEvent, Severity
 from .store import Store, is_storage_error
 
@@ -189,6 +194,8 @@ class SettleStatus(BaseModel):
     until: AwareDatetime | None = None
     cause: HostEvent | None = None
     notify_critical: bool = False
+    # Quiet hours go on after `until`: below critical nothing is sent up to then.
+    quiet_until: AwareDatetime | None = None
     demo: bool = False  # only `monaitoring demo`: the frame says that nothing here is real
 
 
@@ -198,8 +205,14 @@ class Settle:
     one."""
 
     def __init__(
-        self, cfg: SettleConfig, store: Store, watchers: list[HostWatcher] | None = None
+        self,
+        cfg: SettleConfig,
+        store: Store,
+        watchers: list[HostWatcher] | None = None,
+        *,
+        quiet_hours: str | None = None,
     ) -> None:
+        self.quiet_hours = quiet_hours
         self.cfg = cfg
         self.store = store
         self.watchers: list[HostWatcher] = (
@@ -280,14 +293,34 @@ class Settle:
         """Have the checks had their time since monaitoring started or woke up?"""
         return self._ready_at is None or now >= self._ready_at
 
-    def holding(self, now: datetime) -> bool:
-        """Are messages held now: a quiet time, a pause, or the summary of a pause that
-        waits for the checks?"""
-        if self.status(now).active:
-            return True
-        return not self.ready(now) and self.store.owed_pause() is not None
+    def night(self, now: datetime) -> tuple[datetime, datetime] | None:
+        """(start, end) of the quiet hours that `now` is in, else None."""
+        if not self.quiet_hours:
+            return None
+        start, end = self.quiet_hours.split("-")
+        since = last_run(now, start)
+        if last_run(now, end) >= since:
+            return None
+        return since, next_run(now, end)
 
-    def status(self, now: datetime) -> SettleStatus:
+    def _waits_for_checks(self, now: datetime) -> bool:
+        """A summary is owed and nobody has looked yet what is still broken. Not in quiet
+        hours, where no summary is made anyway."""
+        if self.ready(now) or self.night(now) is not None:
+            return False
+        return self.store.owed_pause() is not None or self.store.night_owed() is not None
+
+    def settling(self, now: datetime) -> bool:
+        """A quiet time after a boot or rebuild, a pause, or a summary that waits for the
+        checks. Quiet hours alone are not."""
+        return self._period(now)[0] is not None or self._waits_for_checks(now)
+
+    def holding(self, now: datetime) -> bool:
+        """Is the summary of what was held still to wait?"""
+        return self.settling(now) or self.night(now) is not None
+
+    def _period(self, now: datetime) -> tuple[datetime | None, HostEvent | None]:
+        """(end, cause) of the boot, rebuild or pause that holds now."""
         until: datetime | None = None
         cause: HostEvent | None = None
         if self.enabled:
@@ -301,25 +334,47 @@ class Settle:
         if pause is not None and pause.until is not None:
             until = max(until or pause.until, pause.until)
             cause = pause
+        return until, cause
+
+    def status(self, now: datetime) -> SettleStatus:
+        until, cause = self._period(now)
+        night, quiet_until = self.night(now), None
+        if night is not None:
+            since, end = night
+            if until is None:
+                until = end
+                cause = HostEvent(
+                    id=0, kind="quiet_hours", ts=since, detail="quiet hours", until=end
+                )
+            elif end > until:
+                quiet_until = end
         return SettleStatus(
             enabled=self.enabled,
             active=until is not None,
             until=until,
             cause=cause,
             notify_critical=self.cfg.notify_critical,
+            quiet_until=quiet_until,
         )
 
     def active(self, now: datetime) -> bool:
         return self.status(now).active
 
-    def quiet_for(self, severity: Severity, now: datetime) -> bool:
-        """Hold notifications for an incident of this severity now?"""
+    def settling_for(self, severity: Severity, now: datetime) -> bool:
+        """Is an incident of this severity held by a boot, rebuild or pause? Then the AI
+        waits too."""
         pause = self.paused(now)
         if pause is not None:  # `notify_critical` is about boots and rebuilds only
             return not (severity is Severity.CRITICAL and now - pause.ts >= CRITICAL_AFTER)
         if self.cfg.notify_critical and severity is Severity.CRITICAL:
-            return not self.ready(now) and self.store.owed_pause() is not None
-        return self.holding(now)
+            return self._waits_for_checks(now)
+        return self.settling(now)
+
+    def quiet_for(self, severity: Severity, now: datetime) -> bool:
+        """Hold notifications for an incident of this severity now?"""
+        if self.settling_for(severity, now):
+            return True
+        return severity is not Severity.CRITICAL and self.night(now) is not None
 
     def cause_of(self, at: datetime) -> HostEvent | None:
         """The pause that was running at `at`, else the newest boot or rebuild that `at`

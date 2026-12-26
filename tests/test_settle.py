@@ -2,6 +2,8 @@
 
 import json
 import os
+import time
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -591,3 +593,244 @@ async def test_mute_forever_for_a_service_key_and_clear_it(tmp_path: Path) -> No
         async with raw_client(base_url=live.url) as c:
             r = await c.post("/api/mutes", json={"key": "probe:x", "forever": True})
             assert r.status_code == 401
+
+
+# -- quiet hours ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
+    """The wall clock of the computer is UTC, unless the test says another zone."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    try:
+        yield monkeypatch
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def clock(hour: int, minute: int = 0, day: int = 22) -> datetime:
+    return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
+
+
+def night_engine(store: Store, *found: Found) -> tuple[Engine, Settle]:
+    """A new start of monaitoring over `store`, with quiet hours from 22:00 to 07:00."""
+    settle = Settle(
+        SettleConfig(enabled=bool(found)), store, [Once(*found)], quiet_hours="22:00-07:00"
+    )
+    return Engine(store, NotifyRules(), settle=settle), settle
+
+
+def report(
+    subject: str, when: datetime, status: SignalStatus = F, severity: str = "major", **kw: Any
+) -> Signal:
+    return Signal(
+        source=kw.pop("source", "probe"),
+        subject=subject,
+        status=status,
+        message="down",
+        ts=when,
+        severity=Severity(severity),
+        **kw,
+    )
+
+
+def told(events: list[Event]) -> list[tuple[str, str]]:
+    """What a chat channel hears."""
+    return [(e.kind.value, ",".join(e.subjects or e.incident.affected)) for e in events if e.notify]
+
+
+def test_quiet_hours_hold_everything_below_critical_but_not_the_ai(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    engine, settle = night_engine(Store(":memory:"))  # settle.enabled is false here
+    night = clock(23)
+    for name, severity, extra in [
+        ("web", "major", {}),
+        ("someone", "major", {"source": "logins"}),
+        ("UPS", "major", {"cause_marker": "power:ups"}),
+        ("noise", "info", {}),
+    ]:
+        [event] = engine.process(report(name, night, severity=severity, **extra))
+        assert not event.notify and not event.quiet, name  # the AI is asked at once
+    [event] = engine.process(report("db", night, severity="critical"))
+    assert event.notify
+    status = settle.status(night)
+    assert status.cause is not None and status.cause.kind == "quiet_hours"
+    assert status.until == clock(7, day=23)
+    assert not settle.active(clock(7, day=23))
+
+
+def test_at_the_end_one_message_names_what_is_still_open(zone: pytest.MonkeyPatch) -> None:
+    store = Store(":memory:")
+    engine, _ = night_engine(store)
+    [web] = engine.process(report("web", clock(23)))
+    engine.process(report("mail", clock(23)))
+    engine.process(report("mail", clock(23, 5), OK))
+    run = store.start_diagnosis(web.incident.id, 1, "openai", "m", clock(23))
+    store.finish_diagnosis(run, status="done", duration_ms=1, result={"summary": "Full."})
+    assert told(engine.sweep(clock(6, 59, day=23))) == []
+    [summary] = engine.sweep(clock(7, day=23))
+    title, body, _ = render(summary)
+    assert title == "Quiet since 22:00: 1 problem is still open"
+    assert "web" in body and "Full." in body and "mail" not in body
+    assert engine.sweep(clock(7, 1, day=23)) == []
+    # A night in which everything came back says nothing.
+    engine.process(report("mail", clock(23, day=23)))
+    engine.process(report("mail", clock(23, 5, day=23), OK))
+    assert told(engine.sweep(clock(7, day=24))) == []
+
+
+def test_a_critical_problem_held_by_a_pause_goes_out_when_the_pause_ends(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    store = Store(":memory:")
+    engine, settle = night_engine(store)
+    settle.pause(clock(21, 30), 60, "")
+    engine.process(report("db", clock(21, 40), severity="critical"))
+    engine.process(report("web", clock(21, 40)))
+    assert told(engine.sweep(clock(22, 29))) == []
+    assert told(engine.sweep(clock(22, 31))) == [("opened", "db")]
+    assert told(engine.sweep(clock(7, day=23))) == [("baseline", "web")]
+
+
+def test_the_ai_is_asked_when_the_quiet_time_after_a_boot_ends_at_night(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    engine, _ = night_engine(Store(":memory:"), boot_at(clock(3)))
+    engine.settle.poll(clock(3))  # type: ignore[union-attr]
+    [event] = engine.process(report("web", clock(3, 1)))
+    assert event.quiet and not event.notify
+    assert engine.sweep(clock(3, 10)) == []
+    [ask] = engine.sweep(clock(3, 16))
+    assert not ask.notify and ask.incident_ids == (event.incident.id,)
+
+
+def test_recovered_waits_for_the_morning_unless_the_problem_is_critical(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    store = Store(":memory:")
+    engine, _ = night_engine(store)
+    engine.process(report("web", clock(20)))
+    engine.process(report("db", clock(20), severity="critical"))
+    engine.process(report("web", clock(3, day=23), OK))
+    engine.process(report("db", clock(3, day=23), OK))
+    events = engine.sweep(clock(3, 10, day=23))
+    assert told(events) == [("recovered", "db")]
+    # On-call tools resolve now, or they wake somebody about what is over.
+    assert [e.incident.affected for e in events if e.page_only] == [["web"]]
+    engine.sweep(clock(4, day=23))  # closed for good: not lost by that
+    assert store.list_incidents([IncidentState.RESOLVED])
+    [late] = engine.sweep(clock(7, day=23))
+    assert late.kind is EventKind.RECOVERED and late.chat_only and late.notify
+    assert engine.sweep(clock(7, 1, day=23)) == []
+
+
+def test_what_fails_again_after_a_quiet_recovery_is_in_the_morning_message(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    store = Store(":memory:")
+    engine, _ = night_engine(store)
+    engine.process(report("web", clock(21, 50)))
+    engine.process(report("web", clock(22, 10), OK))
+    assert [e.page_only for e in engine.sweep(clock(22, 15))] == [True]
+    assert told(engine.process(report("web", clock(22, 20)))) == []
+    [summary] = engine.sweep(clock(7, day=23))  # pages it again (app._settled)
+    assert summary.kind is EventKind.BASELINE and summary.incident.affected == ["web"]
+
+
+def test_a_held_problem_that_gets_critical_is_told_as_a_new_one(zone: pytest.MonkeyPatch) -> None:
+    engine, _ = night_engine(Store(":memory:"))
+    engine.process(report("old", clock(20)))
+    engine.process(report("new", clock(23)))
+    [new] = engine.process(report("new", clock(23, 10), severity="critical"))
+    [old] = engine.process(report("old", clock(23, 10), severity="critical"))
+    assert (new.kind, new.notify) == (EventKind.OPENED, True)
+    assert (old.kind, old.notify) == (EventKind.ESCALATED, True)
+
+
+def test_a_restart_and_a_sleep_over_the_end_lose_and_repeat_nothing(
+    tmp_path: Path, zone: pytest.MonkeyPatch
+) -> None:
+    store = Store(tmp_path / "m.db")
+    engine, _ = night_engine(store)
+    engine.process(report("seen", clock(20), severity="minor"))
+    engine.process(report("web", clock(23)))
+    engine.process(report("seen", clock(23)))  # worse, and only the database knows
+    engine, settle = night_engine(store)  # restarted
+    settle.poll(clock(1, day=23))
+    assert engine.sweep(clock(1, day=23)) == []
+    settle.poll(clock(9, day=23))  # the computer slept
+    assert engine.sweep(clock(9, day=23)) == []  # the checks first
+    settle.poll(clock(9, 1, day=23))
+    settle.poll(clock(9, 2, day=23))
+    [summary] = engine.sweep(clock(9, 2, day=23))
+    assert sorted(summary.subjects) == ["seen", "web"]
+    engine, _ = night_engine(store)
+    assert engine.sweep(clock(9, 3, day=23)) == []
+
+
+@pytest.mark.parametrize(
+    ("evening", "offset"),
+    # the night in which the clocks go back, and the one in which they go forward
+    [(datetime(2026, 10, 24, tzinfo=UTC), 6), (datetime(2026, 3, 28, tzinfo=UTC), 5)],
+)
+def test_quiet_hours_end_at_seven_on_the_wall_when_the_clock_changes(
+    zone: pytest.MonkeyPatch, evening: datetime, offset: int
+) -> None:
+    zone.setenv("TZ", "Europe/Prague")
+    time.tzset()
+    engine, _ = night_engine(Store(":memory:"))
+    engine.process(report("web", evening + timedelta(hours=23)))
+    seven = evening + timedelta(days=1, hours=offset)  # 07:00 in Prague
+    assert engine.sweep(seven - timedelta(seconds=1)) == []
+    assert told(engine.sweep(seven)) == [("baseline", "web")]
+
+
+def test_a_problem_that_comes_and_goes_at_night_says_nothing(zone: pytest.MonkeyPatch) -> None:
+    engine, _ = night_engine(Store(":memory:"))
+    events: list[Event] = []
+    for minute in range(0, 40, 10):
+        events += engine.process(report("web", clock(23, minute)))
+        events += engine.process(report("web", clock(23, minute + 3), OK))
+        events += engine.sweep(clock(23, minute + 9))
+    events += engine.sweep(clock(7, day=23))
+    assert told(events) == []
+
+
+async def test_at_night_only_critical_reminders_go_out_and_a_new_channel_waits(
+    tmp_path: Path, zone: pytest.MonkeyPatch
+) -> None:
+    fake = Recorder()
+    m = _monitor(tmp_path, fake)
+    m.settle.quiet_hours = "22:00-07:00"
+    m.engine.rules.remind_critical = m.engine.rules.remind_major = [3600]
+    m._lists_from = 0
+    for name, severity in (("web", "major"), ("db", "critical")):
+        m.engine.process(report(name, clock(21), severity=severity))
+    web, db = sorted(m.store.list_incidents(), key=lambda i: i.id)
+    m.store.set_told([web.id, db.id], clock(21, 30))
+
+    def reminded() -> list[list[int]]:
+        return [listed for _, _, listed in m.store.pending_reminders("webhook")]
+
+    m.tell_new_notifiers(clock(23))
+    assert reminded() == [[db.id]]
+    # A new diagnosis of the smaller problem stays on the page.
+    m._announce_improved_from(web.id, None, {"summary": "x"}, now=clock(23))
+    assert m.store.held_notifications(clock(23)) == []
+    listed: list[datetime] = []
+    zone.setattr(m.outbox, "tell_unheard", listed.append)
+    m.tell_new_notifiers(clock(3, day=23))
+    assert listed == []
+    m.tell_new_notifiers(clock(7, day=23))
+    assert listed == [clock(7, day=23)] and web.id in sum(reminded(), [])
+
+
+def test_the_banner_names_quiet_hours_that_outlast_a_pause(zone: pytest.MonkeyPatch) -> None:
+    _, settle = night_engine(Store(":memory:"))
+    settle.pause(clock(21, 30), 60, "")
+    status = settle.status(clock(22, 10))
+    assert status.cause is not None and status.cause.kind == "pause"
+    assert status.quiet_until == clock(7, day=23)

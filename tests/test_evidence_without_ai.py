@@ -169,7 +169,7 @@ async def test_a_reopened_problem_replaces_all_of_what_was_collected(tmp_path: P
 async def test_what_was_broken_before_is_read_with_the_summary(tmp_path: Path) -> None:
     async with running(tmp_path) as r:
         m = r.monitor
-        m.settle.quiet_for = lambda severity, now: True  # type: ignore[method-assign]
+        m.settle.settling_for = lambda severity, now: True  # type: ignore[method-assign]
         await m.emit(down())
         assert not m._gathering
         incident = m.store.get_incident(1)

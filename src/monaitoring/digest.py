@@ -3,42 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from .detectors.tls import CertStatus, describe, time_left
 from .disks import judge, words
 from .host import Vitals
+from .hostzone import last_run, next_run
 from .models import HostEvent, Incident, IncidentState, Severity
 from .notifiers.reminder import span
 from .settle import describe as describe_host_event
 from .store import Store
 
 LISTED = 10
-
-
-def _on(day: date, at: str) -> datetime:
-    """`at` (HH:MM) on that day, on the wall clock. A time that the day does not have (the
-    clocks go forward) is the one an hour later; a time it has twice is the first."""
-    hour, minute = (int(x) for x in at.split(":"))
-    # From the plain date and time: an offset kept from another day would be an hour off.
-    return datetime.combine(day, time(hour, minute)).astimezone()
-
-
-def next_run(now: datetime, at: str) -> datetime:
-    """The next local time `at` (HH:MM) after `now` (aware)."""
-    day = now.astimezone().date()
-    while (run := _on(day, at)) <= now:
-        day += timedelta(days=1)
-    return run
-
-
-def last_run(now: datetime, at: str) -> datetime:
-    """The newest local time `at` that is not after `now`."""
-    day = now.astimezone().date()
-    while (run := _on(day, at)) > now:
-        day -= timedelta(days=1)
-    return run
+__all__ = ["build", "last_run", "next_run"]
 
 
 def _restarted(restarts: dict[str, int]) -> str:
