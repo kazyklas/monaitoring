@@ -15,6 +15,7 @@ import { IncidentItem } from "@/components/incident-list";
 import { OpenLinkButton } from "@/components/links";
 import { JobsCard } from "@/components/jobs";
 import { StatusMark } from "@/components/status";
+import { UpsCard } from "@/components/ups";
 import { UsageList } from "@/components/usage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -48,6 +49,9 @@ export function OverviewPage() {
       </Part>
       <Part>
         <Hero data={data} />
+      </Part>
+      <Part>
+        <UpsCard ups={data.ups ?? []} />
       </Part>
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-5">

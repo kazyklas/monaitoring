@@ -82,6 +82,32 @@ def split_address(entry: str) -> tuple[str, int]:
     return str(ipaddress.ip_address(host)), port
 
 
+_HOST_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}")
+
+
+def ups_address(entry: str, port: int) -> tuple[str, int]:
+    """`nas.test`, `192.0.2.5:3493` or `[2001:db8::1]:3493`: (host, port). Raises ValueError."""
+    host = entry.strip()
+    if host.startswith("["):
+        host, sep, rest = host[1:].partition("]")
+        if not sep or (rest and not rest.startswith(":")):
+            raise ValueError("not an address")
+        if rest:
+            port = int(rest[1:])
+        host = str(ipaddress.ip_address(host))
+    elif host.count(":") > 1:
+        host = str(ipaddress.ip_address(host))
+    else:
+        host, sep, number = host.partition(":")
+        if sep:
+            port = int(number)
+        if not _HOST_NAME.fullmatch(host) or host in ("auto", "true", "false"):
+            raise ValueError("not an address")
+    if not 0 < port < 65536:
+        raise ValueError("not an address")
+    return host, port
+
+
 class _Section(BaseModel):
     # Never echo input values in validation errors: they can be tokens.
     # `.nan` and `.inf` are numbers to YAML, and would slip through or switch a check off.
@@ -750,6 +776,36 @@ class LoginsDetector(_Section):
     known: Annotated[list[str], Words] = Field(default_factory=list, max_length=1000)
 
 
+NUT_PORT = 3493
+APCUPSD_PORT = 3551
+
+
+class PowerDetector(_Section):
+    """A UPS that NUT (upsd) or apcupsd knows. Only reads."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=30, ge=5, le=300)  # 10 s while on battery
+    # "auto": 127.0.0.1 with the usual port, quiet when nobody is there. false: not asked.
+    # Else addresses (host or host:port).
+    nut: Annotated[Literal["auto", False] | list[str], Words] = "auto"
+    apcupsd: Annotated[Literal["auto", False] | list[str], Words] = "auto"
+
+    @field_validator("nut", "apcupsd")
+    @classmethod
+    def _addresses(cls, value: Literal["auto", False] | list[str]) -> Any:
+        if isinstance(value, list):
+            if len(value) > 8:
+                raise ValueError("at most 8 addresses")
+            for entry in value:
+                try:
+                    ups_address(entry, 1)
+                except ValueError:
+                    raise ValueError(
+                        "not an address: write a name or address, or host:port"
+                    ) from None
+        return value
+
+
 class DetectorsConfig(_Section):
     probes: ProbesDetector = Field(default_factory=ProbesDetector)
     dns: DnsDetector = Field(default_factory=DnsDetector)
@@ -766,6 +822,7 @@ class DetectorsConfig(_Section):
     containers: ContainersDetector = Field(default_factory=ContainersDetector)
     upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
     logins: LoginsDetector = Field(default_factory=LoginsDetector)
+    power: PowerDetector = Field(default_factory=PowerDetector)
 
 
 class ProxyDiscovery(_Section):

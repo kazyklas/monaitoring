@@ -61,6 +61,7 @@ from .models import (
     INTERNET_KEY,
     LOGIN_SOURCE,
     OUTAGE_MARKER,
+    POWER_MARKER,
     HostEvent,
     Incident,
     IncidentState,
@@ -251,9 +252,15 @@ class Engine:
         # also when their first problem was told before.
         self._worse: set[int] = set()
 
-    def _quiet(self, severity: Severity, now: datetime) -> bool:
+    def _quiet(self, signal: Signal) -> bool:
         # `info` is never held for the summary of a settle period: it is not news.
+        severity, now = signal.severity, signal.ts
         if severity is Severity.INFO or self.settle is None:
+            return False
+        # A boot or a rebuild explains no login and no power failure, which must be told
+        # before the battery is empty. Only a pause, which a person started, holds them.
+        power = (signal.cause_marker or "").startswith(POWER_MARKER)
+        if (power or signal.source == LOGIN_SOURCE) and not self.settle.paused(now):
             return False
         return self.settle.quiet_for(severity, now)
 
@@ -340,9 +347,7 @@ class Engine:
             )
             if incident is not None and self._unrelated(incident, signal):
                 incident = None
-        quiet = self._quiet(signal.severity, now)
-        if signal.source == LOGIN_SOURCE and self.settle and self.settle.paused(now) is None:
-            quiet = False  # a boot or a rebuild explains no login
+        quiet = self._quiet(signal)
         recovered = None
         joinable = False
         if incident is None:
@@ -736,7 +741,7 @@ class Engine:
                 if signal.severity is Severity.CRITICAL:  # a link may never hide one of those
                     self.store.end_link_mute(incident.id)
             updated = self.store.get_incident(incident.id, signal.ts)
-            quiet = self._quiet(signal.severity, signal.ts)
+            quiet = self._quiet(signal)
             notify = not updated.muted and not quiet
             if notify:
                 self.store.set_user_state(incident.id, UserState.DOWN)
@@ -773,7 +778,7 @@ class Engine:
         self.store.promote(incident.id, signal.severity, now)
         self._set_title(incident, signal)  # what is wrong now, not the known noise
         muted = self.store.is_muted(incident.id, now)
-        quiet = self._quiet(signal.severity, now)
+        quiet = self._quiet(signal)
         notify = not muted and not quiet
         # Not told yet: the summary or the end of a mute will.
         self.store.set_user_state(incident.id, UserState.DOWN if notify else None)

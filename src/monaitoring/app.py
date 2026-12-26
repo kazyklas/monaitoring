@@ -85,6 +85,7 @@ from .detectors.logins import TTL_S as LOGINS_TTL_S
 from .detectors.logins import LoginsDetector, switched_off
 from .detectors.network import META_NAME as CONNECTION_META
 from .detectors.network import NetworkDetector
+from .detectors.power import PowerDetector, UpsView
 from .detectors.pressure import PressureDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
 from .detectors.sensors import SensorsDetector
@@ -152,7 +153,7 @@ from .models import (
     Signal,
     SignalStatus,
     UserState,
-    is_login,
+    asks_no_model,
     is_outage,
     one_line,
     utcnow,
@@ -246,6 +247,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     UnitRecoveryDetector,
     UnitScanDetector,
     TimersDetector,
+    PowerDetector,
     UpkeepDetector,
     LoginsDetector,
     JobsDetector,
@@ -467,6 +469,7 @@ class Monitor:
         self.drives: DrivesDetector | None = None
         self.sensors: SensorsDetector | None = None
         self.upkeep: UpkeepDetector | None = None
+        self.power: PowerDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
         self._certificate_look = asyncio.Lock()
@@ -507,6 +510,7 @@ class Monitor:
             jobs=self.jobs,
             history=self.history,
             upkeep=self.upkeep_lines,
+            power=self.power_lines,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -999,6 +1003,9 @@ class Monitor:
                 log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
 
+        if det.power.enabled and (det.power.nut or det.power.apcupsd):
+            self.power = PowerDetector(det.power, self.store, boot=boot_id(), redact=self.redact)
+            self.detectors.append(self.power)
         if det.upkeep.enabled:
             self.upkeep = UpkeepDetector(
                 det.upkeep,
@@ -1014,6 +1021,13 @@ class Monitor:
             self.detectors.append(self.upkeep)
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
+
+    def ups_views(self) -> list[UpsView]:
+        return [] if self.power is None else self.power.views()
+
+    def power_lines(self) -> list[str]:
+        """For the AI: how the UPS is."""
+        return [] if self.power is None else self.power.lines()
 
     def upkeep_lines(self) -> list[str]:
         """For the AI: a wrong clock and a needed restart."""
@@ -1507,6 +1521,10 @@ class Monitor:
         # `subject` stay as they are: they are the identity of the problem.
         redact = self.redaction()
         details = redact.data(signal.details)
+        if signal.key == INTERNET_KEY and signal.status is SignalStatus.FAILING:
+            if self.power is not None and self.power.on_battery:
+                more = "The UPS runs on battery, so the router probably has no power either."
+                details["more"] = f"{details.get('more', '')} {more}".strip()
         if signal.status is SignalStatus.FAILING and signal.key in self._configured:
             details = details | {CONFIGURED: True}
         signal = signal.model_copy(
@@ -1712,8 +1730,7 @@ class Monitor:
         starts = (
             event.kind in (EventKind.OPENED, EventKind.REOPENED)
             and event.incident.severity is not Severity.INFO
-            and not is_outage(event.incident)
-            and not is_login(event.incident)  # who it was, no model can know
+            and not asks_no_model(event.incident)
         )
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
@@ -1759,7 +1776,7 @@ class Monitor:
             except KeyError:
                 continue
             self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
-            if is_outage(incident) or is_login(incident):
+            if asks_no_model(incident):
                 continue
             if not self.diagnoser.enabled:
                 if incident.severity is not Severity.INFO:
@@ -1821,7 +1838,7 @@ class Monitor:
 
     def _collect_by_itself(self, incident: Incident) -> None:
         """For a setup without an AI: collect and save, within the limit."""
-        if incident.muted or is_outage(incident) or incident.id in self._gathering:
+        if incident.muted or asks_no_model(incident) or incident.id in self._gathering:
             return
         now = self._clock()
         while self._gathered and now - self._gathered[0] >= EVIDENCE_ALONE_WINDOW_S:
@@ -2010,7 +2027,7 @@ class Monitor:
                 abs(incident.opened_at - began) <= together.WITHIN
                 and incident.state in ACTIVE
                 and incident.severity is not Severity.INFO
-                and not is_outage(incident)
+                and not asks_no_model(incident)
                 and not self.store.diagnoses_for(incident.id)
             ):
                 found.append((other, incident))
@@ -3023,6 +3040,7 @@ def build_app(
             host=monitor.host_name(),
             restart=monitor.upkeep.restart_line(monitor.now()) if monitor.upkeep else "",
             support=monitor.upkeep.support_line(monitor.now()) if monitor.upkeep else "",
+            ups=monitor.ups_views(),
             checked=_checked(monitor),
         )
 

@@ -39,6 +39,7 @@ from prometheus_client.process_collector import ProcessCollector
 from prometheus_client.registry import Collector
 
 from . import __version__
+from .detectors.power import UpsView
 from .models import FanInfo, GpuInfo, SensorInfo, utcnow
 from .notifier_ids import notifier_names
 
@@ -67,6 +68,7 @@ EVENT_KINDS = (
 DELIVERY_OUTCOMES = ("sent", "retry", "dropped")
 MAX_DRIVE_SERIES = 64
 MAX_GPU_SERIES = 16
+MAX_UPS_SERIES = 16
 TOKEN_KINDS = ("input", "cache_write", "cache_read", "output")
 
 DETECTOR_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60)
@@ -95,6 +97,35 @@ def _temperatures(sensors: list[SensorInfo], fans: list[FanInfo]) -> Iterator[Ga
             speed.add_metric([fan.key], fan.rpm)
     yield temperature
     yield speed
+
+
+def _ups(units: list[UpsView]) -> Iterator[Metric]:
+    """Only what is known just now: a UPS without contact has no series."""
+    values: list[tuple[str, str, Callable[[UpsView], float | None]]] = [
+        ("on_battery", "1 while the UPS runs on battery, else 0.", lambda u: u.on_battery),
+        (
+            "battery_charge_ratio",
+            "How full the battery of the UPS is, 0 to 1.",
+            lambda u: None if u.charge is None else u.charge / 100,
+        ),
+        (
+            "runtime_seconds",
+            "How long the battery lasts at this load, as the UPS estimates it.",
+            lambda u: u.runtime_s,
+        ),
+        (
+            "load_ratio",
+            "Load of the UPS; 1 is all it can give.",
+            lambda u: None if u.load is None else u.load / 100,
+        ),
+    ]
+    for suffix, help_text, value in values:
+        family = GaugeMetricFamily(f"monaitoring_ups_{suffix}", help_text, labels=["ups"])
+        for unit in units:
+            if (number := value(unit)) is not None:
+                family.add_metric([unit.name], float(number))
+        if family.samples:
+            yield family
 
 
 def _graphics(cards: list[GpuInfo]) -> Iterator[Metric]:
@@ -473,6 +504,9 @@ class StateCollector(Collector):
             yield job_state
             yield success
             yield duration
+
+        if units := m.ups_views()[:MAX_UPS_SERIES]:
+            yield from _ups(units)
 
         if m.vitals is not None and (cards := m.vitals.gpus[:MAX_GPU_SERIES]):
             yield from _graphics(cards)

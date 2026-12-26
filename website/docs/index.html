@@ -102,6 +102,7 @@
           <li><a href="#disks">Disks</a></li>
           <li><a href="#temperatures">Temperatures and fans</a></li>
           <li><a href="#upkeep">Clock, restart, end of support</a></li>
+          <li><a href="#ups">Battery backup (UPS)</a></li>
           <li><a href="#graphics-card">Graphics cards</a></li>
           <li><a href="#internet">When the internet is gone</a></li>
           <li><a href="#raid">RAID and file systems</a></li>
@@ -1295,6 +1296,11 @@ links:
               <tr><td><code>clock</code></td><td><code>true</code></td><td>Check the clock.</td></tr>
               <tr><td><code>restart_after_days</code></td><td><code>30</code></td><td>A needed restart is a problem after this many days. <code>0</code>: never; the Overview and the summary still show it. 0 to 3650.</td></tr>
               <tr><td><code>support_end</code></td><td><code>true</code></td><td>Warn about the end of security updates.</td></tr>
+              <tr><td colspan="3"><b>detectors.power</b> (see <a href="#ups">Battery backup (UPS)</a>)</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the UPS.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between looks. <code>5s</code> to <code>5m</code>. While a UPS runs on battery it is 10 seconds.</td></tr>
+              <tr><td><code>nut</code></td><td><code>auto</code></td><td>Where NUT (<code>upsd</code>) is. <code>auto</code>: <code>127.0.0.1:3493</code>, and quiet when nobody is there. <code>false</code>: not asked. Else one address or a list of up to 8, such as <code>["nas.lan", "192.0.2.5:3493"]</code>. An IPv6 address with a port needs brackets.</td></tr>
+              <tr><td><code>apcupsd</code></td><td><code>auto</code></td><td>The same for <code>apcupsd</code>, usual port 3551.</td></tr>
               <tr><td colspan="3"><b>detectors.pressure</b> (see <a href="#pressure">What is pressure?</a>)</td></tr>
               <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between checks (5s to 5m).</td></tr>
               <tr><td><code>memory_percent</code></td><td><code>10</code></td><td>Memory pressure that is a problem. All <code>_percent</code> values of this section are above 0 and at most 100.</td></tr>
@@ -1599,6 +1605,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>upkeep</code></td><td>the clock is wrong or not synchronized any more, a restart has been needed for 30 days, or the security updates have ended (see <a href="#upkeep">Clock, restart and end of support</a>)</td><td>the clock is right, after the restart, after an upgrade</td></tr>
               <tr><td><code>logins</code></td><td>somebody logged in over SSH from a network that was not seen before (off unless you switch it on, see <a href="#logins">Logins over SSH</a>)</td><td>a day after the message, without "Recovered"</td></tr>
+              <tr><td><code>power</code></td><td>a <a href="#ups">UPS</a> runs on battery (2 looks in a row) or is almost empty, asks for a new battery, is overloaded, or does not answer for 5 minutes</td><td>the power is back; the UPS no longer says it; the load is under 85 % (or under 90 % for 10 minutes); it answers again</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left (minor), under 3 days (major) or has expired (critical), or is rejected (major). One certificate is <a href="#one-certificate">one incident</a>, however many websites use it</td><td>renewed on every website</td></tr>
               <tr><td><code>network</code>: internet</td><td>nothing outside answered at 3 looks in a row, for 45 s or more (critical). One incident, with the first broken step (see <a href="#internet">When the internet is gone</a>)</td><td>2 good looks in a row</td></tr>
@@ -1928,6 +1935,30 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <p>From 60 days before, the Overview and the daily summary say <code>Fedora 43 gets no security updates after 8 December 2027 (in 58 days)</code>. After that day there is one <b>minor</b> problem. Set <code>support_end: false</code> to switch this off.</p>
           <p><b>In the container</b> monaitoring can check the clock (without the question to systemd when the system bus is not mounted) and see a needed restart from the package logs (<code>/var/log</code> is mounted). Some package logs do not name a time zone. The container takes it from the computer (<a href="#install-container">container</a>). When it is not known, only what was installed at least 14 hours after the start of the computer counts there. It cannot see the end of support, because <code>/etc/os-release</code> there belongs to the image.</p>
           <p>To switch everything off: <code>detectors.upkeep.enabled: false</code>.</p>
+
+          <h3 id="ups">Battery backup (UPS)</h3>
+          <p>A UPS is a battery that takes over when the power fails. monaitoring tells you when that happens, when the power is back, and when the battery is worn out. It only reads. To shut the computer down in time stays the job of NUT (<a href="https://networkupstools.org/documentation.html">upsmon</a>) or <a href="http://www.apcupsd.org/manual/manual.html">apcupsd</a>.</p>
+          <p><b>A UPS on this computer</b> needs no setting: when <a href="https://networkupstools.org/">NUT</a> (<code>upsd</code>) or <a href="http://www.apcupsd.org/">apcupsd</a> knows it, monaitoring asks there every 30 seconds, without a password. When neither of them runs, it stays quiet and looks again every 10 minutes.</p>
+          <p><b>A UPS on a NAS</b> (Synology, TrueNAS and others have NUT built in): write its address.</p>
+          <pre><code>detectors:
+  power:
+    nut: nas.lan        # or 192.0.2.5, or a list of addresses</code></pre>
+          <p>A Synology answers only the computers that you allow: <b>Control Panel &gt; Hardware &amp; Power &gt; UPS</b>, switch on the network UPS server, then add this computer under <b>Permitted DiskStation Devices</b>. A container that has a network of its own needs the address too. With our <code>compose.yaml</code> it does not.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What happens</th><th>Message</th></tr></thead>
+            <tbody>
+              <tr><td>The power fails: the UPS says it runs on battery at 2 looks in a row (the second one is 10 seconds after the first)</td><td><b>major</b>, with the charge and the minutes left, if the UPS knows them</td></tr>
+              <tr><td>The power is back</td><td>"Recovered: UPS: on line again", with the length. It comes a few minutes later, like every "Recovered"</td></tr>
+              <tr><td>The battery is almost empty, the UPS orders a shutdown, or less than 5 minutes are left on battery</td><td><b>critical</b>, at the first look</td></tr>
+              <tr><td>The UPS says its battery must be replaced (2 looks)</td><td>minor</td></tr>
+              <tr><td>The UPS says it is overloaded (2 looks), or its load is 90 % or more for 5 minutes</td><td>minor</td></tr>
+              <tr><td>A UPS that answered before does not answer for 5 minutes, or NUT has lost contact to it. The same for an address that you wrote and that never answers or refuses</td><td>minor, "UPS connection"</td></tr>
+            </tbody>
+          </table></div>
+          <p>With more than one UPS, each message carries its name. A calibration of the battery is not a power failure.</p>
+          <p>The message about a power failure waits neither for the AI nor for the end of a <a href="#settle">boot or rebuild</a>. Only a <a href="#pause">pause</a> that you started holds it. Put the router and the modem on the UPS too, or no message can leave.</p>
+          <p>When the battery did not last until the power was back, the report of the <a href="#crashes">restart without a shutdown</a> says when the power had failed and how full the battery was.</p>
+          <p>For a UPS that is gone for good, press <b>Resolve</b> on its "UPS connection" problem. If you wrote its address in the config, remove it there too.</p>
 
           <h3 id="raid">RAID and file systems</h3>
           <p>If one drive of a RAID (several drives that hold the same data) fails, everything keeps working and nobody notices, until the next one fails and the data is gone. monaitoring looks every 60 s at what Linux says about this. It only reads small files in <code>/sys</code> and <code>/proc</code>: no root, no <code>mdadm</code>, <code>zpool</code> or <code>btrfs</code>, and in a container no extra mount. A container that does not see the disks of the computer (without <code>/host</code>) names a file system by its device, such as <code>sdb1</code>.</p>
@@ -2312,6 +2343,7 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
 
           <h2 id="settle">After a boot or rebuild</h2>
           <p>You can also ask for quiet yourself, with a <a href="#pause">pause</a>.</p>
+          <p>A power failure that the <a href="#ups">UPS</a> reports is not held: it is told at once.</p>
           <p>Right after a boot, services take minutes to start, and <code>nixos-rebuild switch</code> restarts every changed unit. Both turn the dashboard red without anything for you to do. monaitoring notices these <i>host events</i> and holds back while the host settles:</p>
           <ul>
             <li><b>What counts.</b> A <b>boot</b>: the kernel's boot time (<code>btime</code> in <code>/proc/stat</code>) and boot id. A restart of monaitoring itself is not a boot: on a host that has been up for days, starting monaitoring starts no quiet period (units that were already failed are still summed up in one start-up message, as before). A <b>NixOS rebuild</b>: a change of the <code>/run/current-system</code> link, checked every 15 seconds with one <code>readlink</code>. <code>nixos-rebuild switch</code> names the new generation from <code>/nix/var/nix/profiles</code>; <code>nixos-rebuild test</code> moves the link without a new generation and counts too. <code>nixos-rebuild boot</code> restarts nothing and does not count, nor does a switch that activates the same system again. Other distributions get boot detection only.</li>
@@ -2376,7 +2408,7 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
           <h3 id="ai-many">One question about many problems</h3>
           <p>When a disk, the network or the power fails, many things break in the same minute. They often have one cause. So monaitoring asks about them together.</p>
           <ul>
-            <li><b>When.</b> When it is a problem's turn to be asked about, and at least 5 problems (this one included) opened within 5 minutes before or after this one, are still failing and were not asked about. How long ago that was does not matter. Nothing waits for more problems to come, so the first one or two often get an explanation of their own. With fewer than 5, each gets its own question. <code>info</code> problems and "no internet" are never part of it.</li>
+            <li><b>When.</b> When it is a problem's turn to be asked about, and at least 5 problems (this one included) opened within 5 minutes before or after this one, are still failing and were not asked about. How long ago that was does not matter. Nothing waits for more problems to come, so the first one or two often get an explanation of their own. With fewer than 5, each gets its own question. <code>info</code> problems, "no internet" and a power failure of the <a href="#ups">UPS</a> are never part of it.</li>
             <li><b>What the model gets.</b> A list with the number, time and title of each (at most 200), the facts about the whole computer once (for example changes, network, host errors), and the details of the 3 oldest. A <a href="#ai-size">small model</a> may get only the first lines of the list. A problem that is not in the list is not part of the answer.</li>
             <li><b>What it answers.</b> The common cause, and which of the problems it explains. The answer is used when it explains at least 2 of the listed problems, and not when every quote in it is made up.</li>
             <li><b>After the answer.</b> Each explained problem shows it, with "Together with N other problems" and a link to the first one. The others go on as before. They may be part of one more common question. After the answer "no common cause", each listed one is asked about alone. After a question that failed, all of them are.</li>
@@ -3383,6 +3415,10 @@ scrape_configs:
               <tr><td><code>monaitoring_network_internet_up</code></td><td>gauge</td><td></td><td>1 if something <a href="#internet">outside</a> answers, 0 while nothing does. Absent while unknown, switched off, or while it has never answered.</td></tr>
               <tr><td><code>monaitoring_host_clock_offset_seconds</code></td><td>gauge</td><td></td><td>How far the <a href="#clock">clock</a> is off; positive: it is ahead. Absent while unknown.</td></tr>
               <tr><td><code>monaitoring_host_restart_needed</code></td><td>gauge</td><td></td><td>1 if a <a href="#restart-needed">restart is needed</a>, else 0. Absent while unknown.</td></tr>
+              <tr><td><code>monaitoring_ups_on_battery</code></td><td>gauge</td><td><code>ups</code> (its name)</td><td>1 while the <a href="#ups">UPS</a> runs on battery, else 0. All four UPS series are absent while there is no contact. At most 16 UPSes.</td></tr>
+              <tr><td><code>monaitoring_ups_battery_charge_ratio</code></td><td>gauge</td><td><code>ups</code></td><td>How full its battery is, 0 to 1.</td></tr>
+              <tr><td><code>monaitoring_ups_runtime_seconds</code></td><td>gauge</td><td><code>ups</code></td><td>How long the battery lasts, as the UPS estimates it.</td></tr>
+              <tr><td><code>monaitoring_ups_load_ratio</code></td><td>gauge</td><td><code>ups</code></td><td>Its load; 1 is all it can give.</td></tr>
               <tr><td><code>monaitoring_drive_temperature_celsius</code></td><td>gauge</td><td><code>drive</code> (its name)</td><td>Temperature of a <a href="#drives">drive</a>. Unknown values are left out; a drive that is gone loses its series. At most 64 drives.</td></tr>
               <tr><td><code>monaitoring_drive_wear_ratio</code></td><td>gauge</td><td><code>drive</code></td><td>Share of the planned life of an SSD that is used up, 0 to 1 and sometimes more.</td></tr>
               <tr><td><code>monaitoring_drive_bad_sectors</code></td><td>gauge</td><td><code>drive</code></td><td>Bad sectors of a SATA drive. The number can fall.</td></tr>
@@ -4020,6 +4056,8 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <p>Look at <b>Settings</b> or run <code>monaitoring check-config</code>: both say for each channel why not. Messages about several problems, about a <a href="#logins">login</a> and "Recovered" never have them. <a href="#message-buttons">Answer from the phone</a> says which messages do.</p>
           <h4 id="login-was-me">I got a message about a login that was me</h4>
           <p>You logged in from a network that was new, for example on a phone or in a hotel. There is nothing to do: that network is known now for that user. If it happens often, see "Addresses that change" under <a href="#logins">Logins over SSH</a>.</p>
+          <h4 id="ups-not-found">My UPS is not found</h4>
+          <p>Ask the program yourself: <code>upsc -l</code> for NUT, <code>apcaccess status</code> for apcupsd (on the computer where the UPS is plugged in). If that shows nothing, set up NUT or apcupsd first. If it works there but the UPS is on another computer, write its address in <code>detectors.power.nut</code> or <code>.apcupsd</code>, let that program listen on the network (<code>LISTEN</code> in <code>upsd.conf</code>, <code>NISIP</code> in <code>apcupsd.conf</code>), and open the port (3493 or 3551) in its firewall. A Synology must also allow this computer (<a href="#ups">how</a>).</p>
           <h4 id="clock-wrong">The clock is wrong</h4>
           <p>Run <code>timedatectl status</code>. "System clock synchronized: no" means no time server has set it: run <code>sudo timedatectl set-ntp true</code>, and check that UDP port 123 is not blocked. If it says "yes" and the clock is still wrong, the time server is wrong: see which one is used with <code>timedatectl show-timesync</code> or <code>chronyc sources</code>. Certificates that are "not valid yet" are often only a wrong clock.</p>
           <h4 id="internet-wrong">It says there is no internet, but there is</h4>

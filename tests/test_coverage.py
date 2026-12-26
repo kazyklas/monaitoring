@@ -350,7 +350,8 @@ async def test_certificates_are_suggested(tmp_path: Path) -> None:
 async def test_the_api(tmp_path: Path) -> None:
     async with live_server(make_config(tmp_path)) as live, raw_client(base_url=live.url) as c:
         got = (await c.get("/api/coverage")).json()
-        assert [a["id"] for a in got["areas"]] == list(AREAS)
+        # No UPS here, so its area is not there.
+        assert [a["id"] for a in got["areas"]] == [i for i in AREAS if i != "power"]
         url = "/api/coverage/suggestions/websites/hide"
         assert (await c.post(url)).status_code == 401
         admin = {"Authorization": f"Bearer {live.token('admin-token')}"}

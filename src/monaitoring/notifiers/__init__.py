@@ -33,6 +33,7 @@ from ..models import (
     UserState,
     is_login,
     is_outage,
+    is_power_failure,
     one_line,
     utcnow,
 )
@@ -232,6 +233,9 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                 return "Internet is back", event.outage, "low"
             since = inc.recovered_at - inc.down_since if inc.recovered_at else None
             mins = max(1, round(since.total_seconds() / 60)) if since else 1
+            if is_power_failure(inc):
+                # The title is about the battery as it was: still low while it charges again.
+                title = f"{affected}: on line again"
             return f"Recovered: {title}", f"Recovered after {mins} min", "low"
         case EventKind.ESCALATED:
             return (

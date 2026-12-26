@@ -22,6 +22,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from . import __version__
+from .detectors.power import UpsView
 from .host import Vitals
 from .jobs import JobOutput
 from .logsources import is_covered
@@ -244,6 +245,7 @@ class Overview(BaseModel):
     hints: list[str] = []  # what is left to set up (no config, no access to the log or D-Bus)
     restart: str = ""  # why a restart is needed and since when
     support: str = ""  # when the security updates of this system end, from 60 days before
+    ups: list[UpsView] = []  # every UPS that is known
 
 
 class OpenCount(BaseModel):
@@ -488,6 +490,7 @@ def overview(
     host: str | None = None,
     restart: str = "",
     support: str = "",
+    ups: list[UpsView] | None = None,
     checked: Checked | None = None,
 ) -> Overview:
     rows = [incident_row(store, i) for i in store.list_incidents(ACTIVE, limit=100, info=False)]
@@ -512,6 +515,7 @@ def overview(
         incidents=rows,
         services=services(store, now, probes, dns_names, links, checked=checked),
         vitals=vitals,
+        ups=ups or [],
         diagnosis_enabled=diagnosis_enabled,
         failing=failing or [],
         checks=checks or [],
