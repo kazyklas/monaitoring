@@ -80,7 +80,7 @@
             <a class="glass" href="#get-started"><b>Get started →</b><span>One command asks four questions and sets it up.</span></a>
             <a class="glass" href="/docs/guides/"><b>Guides →</b><span>First alert, update, back up, remove: step by step.</span></a>
             <a class="glass" href="#quickstart"><b>Quick start →</b><span>Running in five minutes, with an example config.</span></a>
-            <a class="glass" href="/docs/install/#install"><b>Install →</b><span>NixOS, container, systemd service or from source.</span></a>
+            <a class="glass" href="/docs/install/#install"><b>Install →</b><span>Package, container, NixOS or from source.</span></a>
             <a class="glass" href="/docs/config/#configuration"><b>Configuration →</b><span>Every key, its default, and what it does.</span></a>
             <a class="glass" href="/docs/ai/#ai"><b>AI diagnosis →</b><span>Evidence, tiers, tools and providers.</span></a>
             <a class="glass" href="/docs/troubleshooting/"><b>Troubleshooting →</b><span>When something does not work.</span></a>
@@ -96,7 +96,7 @@
             Nothing is written before you say yes at the end.
           </p>
           <p>
-            <b>Before the first tagged release there is no package yet</b>, so the two install commands below do not work.
+            <b>Before the first tagged release there is no package yet</b>, so the install commands below do not work.
             Until then, use a copy of the source (needs <code>git</code>, <code>uv</code> and Node 22):
           </p>
           <div class="code">
@@ -107,16 +107,23 @@ uv sync
 uv run monaitoring init --config config.yaml    # the four questions
 uv run monaitoring run --config config.yaml     # start it</pre>
           </div>
-          <p>From the first tagged release, on a computer with systemd (first get <a href="/docs/systemd/#install-systemd">uv</a>):</p>
+          <p>From the first tagged release, on Debian, Ubuntu and Raspberry Pi OS (64-bit):</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
-<pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
-sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
-  UV_TOOL_BIN_DIR=/usr/local/bin \
-  /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring
-
-sudo /usr/local/bin/monaitoring init</pre>
+<pre data-lang="sh">cd /tmp
+wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring_$(dpkg --print-architecture).deb
+sudo apt install ./monaitoring.deb
+sudo monaitoring init</pre>
           </div>
+          <p>On Fedora, RHEL 9 and its clones:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">cd /tmp
+curl -fLo monaitoring.rpm https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring.$(uname -m).rpm
+sudo dnf install ./monaitoring.rpm
+sudo monaitoring init</pre>
+          </div>
+          <p>On another system with systemd, <a href="/docs/systemd/#install-with-uv">install it with <code>uv</code></a>, then run <code>init</code>.</p>
           <p>It asks:</p>
           <ol>
             <li><b>Where should problems be sent?</b> ntfy (a free phone app, no account), Telegram, Discord, Slack, email, or nowhere for now. It sends a test message at once and asks if it arrived.</li>
@@ -185,12 +192,13 @@ Did it arrive? [Y/n]</pre>
           <h2 id="requirements">Requirements</h2>
           <ul>
             <li>Linux with <b>systemd</b> (the systemd, journal and OOM detectors use D-Bus and journald; the others work anywhere).</li>
-            <li><b>Python 3.12+</b> for the package, or Docker or Podman for the container (run as root, on <code>amd64</code> or <code>arm64</code>), or NixOS for the module. Tested with 3.12 to 3.15. For the <a href="/docs/systemd/#install-systemd">systemd service</a> you do not have to install Python: <code>uv</code> brings its own (3.14, about 100 MB). Your system's Python is not used, so an upgrade of the distribution cannot break the service.</li>
+            <li><b>One of these:</b> 64-bit Debian, Ubuntu, Raspberry Pi OS, Fedora or RHEL 9 for the <a href="/docs/systemd/#install-package">package</a>; Docker or Podman for the container (run as root, on <code>amd64</code> or <code>arm64</code>); NixOS for the module; or another system with systemd, with <a href="/docs/systemd/#install-with-uv"><code>uv</code></a>.</li>
+            <li>You do not have to install Python. The package and <code>uv</code> bring their own (3.14), so an upgrade of the distribution cannot break the service. From source you need Python 3.12 or newer (tested with 3.12 to 3.15).</li>
             <li>Optional: a model server for diagnoses: <a href="https://ollama.com">Ollama</a>, llama.cpp, vLLM, LM Studio or any OpenAI-compatible endpoint, or an Anthropic API key, or the Claude Code CLI.</li>
             <li>Optional: somewhere to receive pushes: an ntfy topic, a Gotify server, any Apprise URL, or a webhook.</li>
             <li>Optional: <b>udisks2</b>, to hear when a drive is about to die (<a href="/docs/disks/#drives">Drives</a>). Many systems have it already. On NixOS: <code>services.udisks2.enable = true;</code>. NVMe drives need UDisks 2.10 or newer.</li>
             <li>To see why the computer crashed, the log must be kept over a restart. Run <code>journalctl --list-boots</code>: more than one line after a restart means it is kept. If not, set <code>Storage=persistent</code> in <code>/etc/systemd/journald.conf</code> (or a file in <code>journald.conf.d</code>) and restart <code>systemd-journald</code>. Raspberry Pi OS keeps the log only in memory.</li>
-            <li><b>git</b> only for the <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; for the Python package, install it from your distribution.</li>
+            <li><b>git</b> only for the <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a> (<code>nixos:</code>). The Nix package and the container image include it; else install it from your distribution.</li>
             <li>Node 22 only if you build the dashboard yourself (from source).</li>
             <li>Disk space: the <a href="/docs/dashboard/#history">history of the values</a> takes about 6 MB for 40 values and 30 days (10 MB when the names of your sensors are long). With 60 values and a year it is about 25 MB or more. Logs and incidents come on top.</li>
           </ul>
@@ -266,7 +274,7 @@ uv run monaitoring run --config config.yaml</pre>
             <li><a href="/docs/install/">Install methods</a>: Which way to install monaitoring, also from source.</li>
             <li><a href="/docs/nixos/">NixOS</a>: Install with the NixOS module.</li>
             <li><a href="/docs/container/">Container</a>: Install with Docker or Podman.</li>
-            <li><a href="/docs/systemd/">systemd service</a>: Install the Python package as a systemd service.</li>
+            <li><a href="/docs/systemd/">systemd service</a>: Install the package (<code>.deb</code>, <code>.rpm</code>), or use <code>uv</code>.</li>
             <li><a href="/docs/config/">Configuration file</a>: Every setting of the configuration file and its default.</li>
           </ul>
           <h3>What is watched</h3>

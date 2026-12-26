@@ -14,6 +14,8 @@ description: |
 homepage: https://github.com/kazyklas/monaitoring
 license: Apache-2.0
 umask: 0o022
+# The health of drives comes from UDisks. Only named, so that nothing extra is installed.
+suggests: [udisks2]
 contents:
   # RPM removes only the folders that a package names; the tree below does not name these.
   - dst: /usr/lib/monaitoring

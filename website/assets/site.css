@@ -879,7 +879,7 @@ td code {
   font: 12px var(--font-mono);
   color: #8592ad;
 }
-.code-head span {
+.code-head > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -893,6 +893,7 @@ td code {
 }
 .copy {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   height: 28px;
@@ -958,9 +959,9 @@ td code {
 }
 .tablist {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 6px;
-  overflow-x: auto;
   border-bottom: 1px solid var(--border);
 }
 .tablist button {

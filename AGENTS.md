@@ -314,7 +314,7 @@ To release:
 1. In a pull request, run `uv version 0.2.0` (it changes `pyproject.toml` and `uv.lock`). A
    test version is `0.2.0rc1`, not `0.2.0-rc1`: PyPI knows only the first form. For the first
    release, also change "from the first tagged release" and similar in the README, the docs
-   and the landing page.
+   and the landing page, and make the package the first install tab there.
 2. Merge it. Then tag that commit of `main`: `git tag v0.2.0 && git push origin v0.2.0`.
 3. Approve the `pypi` job when GitHub asks.
 

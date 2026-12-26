@@ -68,14 +68,17 @@
 
         <section>
           <h1 id="install-systemd">systemd service</h1>
-          <p>Install a package, or use <a href="#install-with-uv"><code>uv</code></a> on other systems.</p>
+          <p>
+            Install a package, or use <a href="#install-with-uv"><code>uv</code></a> on other systems. To hear when a
+            <a href="/docs/disks/#drives">drive is about to die</a>, also install <code>udisks2</code> from your distribution.
+          </p>
         </section>
 
         <section>
           <h2 id="install-package">Install the package</h2>
           <p>
             <b>There is no package before the first tagged release.</b> The package is for 64-bit computers and needs
-            about 140 MB of disk space.
+            about 170 MB of disk space.
           </p>
           <p>Debian, Ubuntu and Raspberry Pi OS:</p>
           <div class="code">
@@ -209,7 +212,6 @@ sudo systemctl restart monaitoring</pre>
             <a href="/docs/troubleshooting/#no-graphics-card">troubleshooting</a>.
           </p>
 
-          <p>To hear when a drive is about to die, also install <code>udisks2</code> from your distribution (<a href="/docs/disks/#drives">Drives</a>). The service needs no extra right for it.</p>
         </section>
 
         <section>

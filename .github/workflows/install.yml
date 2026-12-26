@@ -1,5 +1,6 @@
-# The systemd install of the docs (with uv, and with the .deb or .rpm), on real systems. It depends on servers of others (images,
-# distribution packages, uv and its Python), so it is not a required check.
+# The systemd install of the docs (with uv, and with the .deb or .rpm), on real systems. It
+# depends on servers of others (images, distribution packages, uv and its Python), so it is not
+# a required check.
 name: install
 on:
   pull_request:
