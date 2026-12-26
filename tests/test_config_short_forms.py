@@ -104,6 +104,7 @@ ITEMS: dict[str, Any] = {
     "patterns": "disk, full",
     "sockets": "/run/a.sock",
     "ignore": "a*",
+    "known": "192.0.2.0/24",
     "fans": "nct6798/fan2",
     "urls": "json://nas.lan/?to=a,b",
     "to": "a@nas.lan",

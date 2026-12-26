@@ -89,6 +89,8 @@ export function IncidentPage() {
   if (!data) return <p className="text-fg-2">Loading...</p>;
   const inc = data.incident;
   const active = inc.state === "open" || inc.state === "diagnosed";
+  // A login happened: nothing about it is down.
+  const login = inc.fingerprint?.startsWith("logins|");
   const latest = [...data.diagnoses].reverse().find((d) => d.status === "done" && d.result);
   const running = data.investigating || data.diagnoses.some((d) => d.status === "running");
   const ai = data.ai;
@@ -155,7 +157,7 @@ export function IncidentPage() {
         <div className="flex flex-wrap gap-x-4 text-xs text-fg-2">
           <span title={full(inc.opened_at)}>opened {clock(inc.opened_at)}</span>
           <span>
-            {inc.severity === "info" ? "seen for" : active ? "down for" : "lasted"}{" "}
+            {inc.severity === "info" ? "seen for" : !active ? "lasted" : login ? "open for" : "down for"}{" "}
             <span className="num">{duration(inc.down_since, inc.recovered_at ?? inc.resolved_at)}</span>
           </span>
           {inc.recovered_at && <span>recovered {clock(inc.recovered_at)}</span>}

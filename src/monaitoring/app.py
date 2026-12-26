@@ -81,6 +81,8 @@ from .detectors.http_probe import HttpProbeDetector, is_web
 from .detectors.jobs import JobsDetector
 from .detectors.journal import JournalDetector
 from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
+from .detectors.logins import TTL_S as LOGINS_TTL_S
+from .detectors.logins import LoginsDetector, switched_off
 from .detectors.network import META_NAME as CONNECTION_META
 from .detectors.network import NetworkDetector
 from .detectors.pressure import PressureDetector
@@ -137,6 +139,7 @@ from .models import (
     CHECKS_MARKER,
     FOREVER,
     INTERNET_KEY,
+    LOGIN_SOURCE,
     OTHER_UNITS,
     FanInfo,
     HostEvent,
@@ -149,6 +152,7 @@ from .models import (
     Signal,
     SignalStatus,
     UserState,
+    is_login,
     is_outage,
     one_line,
     utcnow,
@@ -243,6 +247,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     UnitScanDetector,
     TimersDetector,
     UpkeepDetector,
+    LoginsDetector,
     JobsDetector,
 )
 CONFIGURED = "configured"  # in the details of a report
@@ -903,6 +908,20 @@ class Monitor:
                     position=self.log_position,
                 )
             )
+        if det.logins.enabled:
+            self.engine.ttl[f"{LOGIN_SOURCE}:"] = LOGINS_TTL_S
+            self.detectors.append(
+                LoginsDetector(
+                    det.logins,
+                    self.journal,
+                    self.store,
+                    redact=self.redact,
+                    health=self.log_reads,
+                    position=self.log_position,
+                )
+            )
+        elif self.missing_config is None:  # defaults for a lost folder switch nothing off
+            switched_off(self.store)
         if det.pressure.enabled:
             self.detectors.append(
                 PressureDetector(det.pressure, self.store, containers=self.containers)
@@ -935,7 +954,9 @@ class Monitor:
         # "Cannot read the system log" is reported again on every check while true. If nothing
         # reads any more (journalctl gone, the detectors switched off), it closes quietly.
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
-        reads_log = any(d.enabled for d in (det.journal, det.resources, det.storage, det.crashes))
+        reads_log = any(
+            d.enabled for d in (det.journal, det.resources, det.storage, det.crashes, det.logins)
+        )
         if reads_log and self.journal.available:
             self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
@@ -1692,6 +1713,7 @@ class Monitor:
             event.kind in (EventKind.OPENED, EventKind.REOPENED)
             and event.incident.severity is not Severity.INFO
             and not is_outage(event.incident)
+            and not is_login(event.incident)  # who it was, no model can know
         )
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
@@ -1737,7 +1759,7 @@ class Monitor:
             except KeyError:
                 continue
             self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
-            if is_outage(incident):
+            if is_outage(incident) or is_login(incident):
                 continue
             if not self.diagnoser.enabled:
                 if incident.severity is not Severity.INFO:

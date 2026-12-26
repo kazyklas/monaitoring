@@ -33,6 +33,7 @@ from . import together
 from .aiuse import DailyLimit, daily_limit, day_of, left_out_text, next_day
 from .config import Config, DiagnosisConfig, ModelConfig, ProviderConfig
 from .context_window import LOG_CHARS, PROSE_CHARS, SPARE_TOKENS, TOOL_CHARS, Window
+from .detectors.logins import without_addresses
 from .evidence import LEFT_OUT_MARK, Fitted, bundle_text, fit
 from .models import Incident, Severity, utcnow
 from .providers import (
@@ -622,13 +623,16 @@ class Diagnoser:
             takes_tools = False
         if not takes_tools:
             return None
-        return self.toolbox.session(
+        session = self.toolbox.session(
             cfg.max_tool_calls,
             incident_id=incident_id,
             write=write,
             nixos_only=nixos_only,
             tier=tier,
         )
+        if incident_id is not None:
+            session.scrub = without_addresses(self.store.signals_for(incident_id))
+        return session
 
     def pull_request_for(self, incident_id: int) -> str | None:
         """The request already opened for an incident, by any tier: the repository's record,

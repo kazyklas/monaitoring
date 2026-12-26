@@ -741,6 +741,15 @@ class UpkeepDetector(_Section):
     support_end: bool = True
 
 
+class LoginsDetector(_Section):
+    """A login over SSH from a network that was not seen before (detectors/logins.py)."""
+
+    enabled: bool = False
+    interval_s: float = Field(default=60, ge=10, le=_HOUR)
+    # Addresses or networks that are always fine, besides the private ones.
+    known: Annotated[list[str], Words] = Field(default_factory=list, max_length=1000)
+
+
 class DetectorsConfig(_Section):
     probes: ProbesDetector = Field(default_factory=ProbesDetector)
     dns: DnsDetector = Field(default_factory=DnsDetector)
@@ -756,6 +765,7 @@ class DetectorsConfig(_Section):
     journal: JournalDetector = Field(default_factory=JournalDetector)
     containers: ContainersDetector = Field(default_factory=ContainersDetector)
     upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
+    logins: LoginsDetector = Field(default_factory=LoginsDetector)
 
 
 class ProxyDiscovery(_Section):

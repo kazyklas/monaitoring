@@ -40,6 +40,7 @@ from .detectors.http_probe import (
     page_text_of,
     status_ok,
 )
+from .detectors.logins import without_addresses
 from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
@@ -549,6 +550,7 @@ class Collector:
             "same_time": self._async(lambda: self._same_time(incident)),
         }
         redact = self.redactor()
+        scrub = without_addresses(signals)  # of a login, the model gets the network only
         parts: dict[str, str] = {}
         for name in PARTS:
             try:
@@ -562,6 +564,8 @@ class Collector:
                 text = f"(could not collect: {type(exc).__name__})"
             if text:
                 text = redact(text)  # before the cut: a cut secret no longer looks like one
+                if scrub:
+                    text = scrub(text)
                 # The owner wrote the site notes, in lines as long as they like.
                 parts[name] = text if name == "site_notes" else cut_lines(text)
         return parts

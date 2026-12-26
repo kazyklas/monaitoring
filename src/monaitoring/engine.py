@@ -59,6 +59,7 @@ from .disks import FULL_MARKER
 from .models import (
     CERT_MARKER,
     INTERNET_KEY,
+    LOGIN_SOURCE,
     OUTAGE_MARKER,
     HostEvent,
     Incident,
@@ -69,6 +70,7 @@ from .models import (
     UserState,
     has_earlier_note,
     incident_title,
+    is_login,
     is_outage,
     normalise_message,
     one_line,
@@ -279,6 +281,14 @@ class Engine:
             out.append(event)
         return out
 
+    def _login_text(self, incident: Incident) -> str:
+        """What a login says besides its title, for a message that is sent later: who, when,
+        from which address and what to do. Other problems need none."""
+        if not is_login(incident):
+            return ""
+        said = [r.details.get("more") for r in self.store.signals_for(incident.id)]
+        return next((str(text) for text in reversed(said) if text), "")
+
     def process(self, signal: Signal) -> list[Event]:
         if signal.status is not SignalStatus.FAILING:
             return self._ok(signal)
@@ -331,6 +341,8 @@ class Engine:
             if incident is not None and self._unrelated(incident, signal):
                 incident = None
         quiet = self._quiet(signal.severity, now)
+        if signal.source == LOGIN_SOURCE and self.settle and self.settle.paused(now) is None:
+            quiet = False  # a boot or a rebuild explains no login
         recovered = None
         joinable = False
         if incident is None:
@@ -946,7 +958,8 @@ class Engine:
             self.store.set_user_state(incident.id, UserState.DOWN)
             self._worse.discard(incident.id)
             worse.discard(incident.id)
-            out.append(Event(kind, self.store.get_incident(incident.id, now), notify=True))
+            updated = self.store.get_incident(incident.id, now)
+            out.append(Event(kind, updated, notify=True, more=self._login_text(updated)))
         if out:
             self.store.set_pause_held(held, worse)
         return out
@@ -966,7 +979,11 @@ class Engine:
             ):
                 if exact and key != prefix:
                     continue
-                if waits_for_summary(self.store.get_incident(incident_id, now)):
+                incident = self.store.get_incident(incident_id, now)
+                if waits_for_summary(incident):
+                    continue
+                # A login that a pause holds must not be closed before anybody heard of it.
+                if is_login(incident) and incident.user_state is None and not incident.muted:
                     continue
                 note = f"no reports for {ttl} s, closed without a recovery"
                 out += self.close_without_recovery(incident_id, key, subject, note, now)
@@ -1086,7 +1103,9 @@ class Engine:
             if self.store.is_muted(incident.id, now):
                 continue
             self.store.set_user_state(incident.id, UserState.DOWN)
-            out.append(Event(EventKind.OPENED, self.store.get_incident(incident.id, now), True))
+            updated = self.store.get_incident(incident.id, now)
+            more = self._login_text(updated)
+            out.append(Event(EventKind.OPENED, updated, True, more=more))
         return out
 
     def _holddown(self, incident: Incident, now: datetime) -> float:

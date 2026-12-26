@@ -26,7 +26,16 @@ import httpx
 from .. import __version__, message_links
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
-from ..models import CHECKS_MARKER, Incident, Severity, UserState, is_outage, one_line, utcnow
+from ..models import (
+    CHECKS_MARKER,
+    Incident,
+    Severity,
+    UserState,
+    is_login,
+    is_outage,
+    one_line,
+    utcnow,
+)
 from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
 from ..store import (
@@ -256,6 +265,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
 def _plain_body(incident: Incident, affected: str) -> str:
     """The body of a problem without a diagnosis. A check of monaitoring itself says what to
     do, as there is nothing on the host to look at."""
+    if is_login(incident):  # the title says who and from where, the text follows
+        return str(incident.severity)
     body = f"{incident.severity} · affected: {affected}"
     if incident.cause_marker == CHECKS_MARKER:
         body += ". Look at the log of monaitoring. If it stays, report it as a bug."
@@ -854,7 +865,7 @@ class Outbox:
         """Not while muted or going up and down, and not about a lost internet connection:
         nothing outside can be told while it lasts, and after it there is nothing to say."""
         incident = c.incident
-        if incident.muted or is_outage(incident):
+        if incident.muted or is_outage(incident) or is_login(incident):
             return False
         window = self.rules.flap_window_s
         return not (incident.flapping and self.store.reopen_count(incident.id, now, window))

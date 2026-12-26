@@ -787,6 +787,23 @@ def _crashes(m: Monitor) -> dict[str, Any]:
     return _is("watching", "restarts, crashed programs, kernel and hardware errors")
 
 
+def _logins(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.logins.enabled:
+        return _off("detectors.logins.enabled")
+    if _failed(m, "logins"):
+        return _broken()
+    found = _detector(m, "logins")
+    if found is None or not found.checked:
+        return _is("starting")
+    if not found.journal.available:
+        reason = "The system log cannot be read, so a login goes unnoticed."
+        return _is("missing", reason=reason, fix="Let monaitoring read the system log.")
+    if until := found.learning_until(m.now()):
+        day = until.astimezone()
+        return _is("watching", f"learning until {day.day} {day:%B}")
+    return _is("watching", "logins over SSH from a new network")
+
+
 def _pressure(m: Monitor) -> dict[str, Any]:
     cfg = m.config.detectors.pressure
     if not cfg.enabled:
@@ -928,6 +945,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any]]]] = {
     "storage": ("RAID and file systems", "#raid", False, _storage),
     "drives": ("Drive health", "#drives", False, _drives),
     "crashes": ("Crashes and hardware errors", "#crashes", False, _crashes),
+    "logins": ("Logins over SSH", "#logins", False, _logins),
     "sensors": ("Temperatures", "#temperatures", False, _sensors),
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
@@ -947,6 +965,7 @@ DETECTOR_AREAS = {
     "resources": ("disks", "memory", "gpu"),
     "storage": ("storage",),
     "crashes": ("crashes",),
+    "logins": ("logins",),
     "pressure": ("pressure",),
     "drives": ("drives",),
     "sensors": ("sensors",),

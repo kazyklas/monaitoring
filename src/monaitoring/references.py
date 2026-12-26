@@ -18,6 +18,7 @@ import codecs
 import difflib
 import grp
 import importlib.util
+import ipaddress
 import logging
 import os
 import pwd
@@ -911,6 +912,18 @@ class _Check:
                 f"there is no rule of this name, so nothing is switched off. {hint}",
             )
 
+    def login_networks(self) -> None:
+        for i, word in enumerate(self.config.detectors.logins.known):
+            try:
+                ipaddress.ip_network(word, strict=False)
+            except ValueError:
+                self.add(
+                    "warning",
+                    ("detectors", "logins", "known", i),
+                    "this is not an address or a network, so it is ignored. Write for example "
+                    "192.0.2.0/24.",
+                )
+
     def hints(self) -> None:
         config = self.config
         for i, job in enumerate(config.jobs):
@@ -989,6 +1002,7 @@ def check_references(
         check.links,
         check.probes,
         check.crash_rules,
+        check.login_networks,
         check.windows,
     ]  # these need no file
     if files:

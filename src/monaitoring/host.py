@@ -52,7 +52,7 @@ _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
 _MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+")
 _RECORD_MATCH_RE = re.compile(
     r"\+|_PID=1|MESSAGE_ID=[0-9a-f]{32}|UNIT=(?:shutdown|multi-user)\.target|JOB_TYPE=stop"
-    r"|_SYSTEMD_UNIT=systemd-logind\.service"
+    r"|_SYSTEMD_UNIT=systemd-logind\.service|_UID=0|SYSLOG_IDENTIFIER=sshd(?:-session)?"
 )
 _BOOT_RE = re.compile(r"-1|[0-9a-f]{32}")
 MATCH_FIELDS = frozenset(
@@ -465,6 +465,7 @@ class Journal:
         matches: tuple[str, ...] = (),
         boot: str | None = None,
         lines: int = 2000,
+        grep: str | None = None,
     ) -> list[dict[str, str]]:
         """Only these fields of the entries, oldest first, with `ts` and `_BOOT_ID`. The
         other fields are never read: a core dump entry holds passwords."""
@@ -489,6 +490,10 @@ class Journal:
             if not _BOOT_RE.fullmatch(boot):
                 raise ValueError("invalid boot")
             argv.append(f"--boot={boot}")
+        if grep is not None:
+            if not 0 < len(grep) <= 2000 or "\n" in grep:
+                raise ValueError("invalid pattern")
+            argv += ["--case-sensitive=true", f"--grep={grep}"]
         for match in matches:
             if not _RECORD_MATCH_RE.fullmatch(match):
                 raise ValueError("invalid match")
