@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
+from functools import partial
 from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
@@ -40,7 +41,14 @@ import httpx
 from pydantic import BaseModel
 
 from .config import ImagesConfig
-from .containers import LOOK_AGAIN_S, ContainerInfo, Engines, Listing, valid_name
+from .containers import (
+    LOOK_AGAIN_S,
+    ContainerClient,
+    ContainerInfo,
+    Engines,
+    Listing,
+    valid_name,
+)
 from .fetch import DeadlineExceeded, ResponseTooLarge, fetch
 from .models import utcnow
 from .store import Store
@@ -726,6 +734,95 @@ class ImageRow(BaseModel):
     versions_error: str | None
 
 
+DISK_AGAIN = timedelta(hours=1)  # how old the answer may be when somebody looks
+SMALL = 1024**3  # less than this is not worth a command
+
+
+class DiskUse(BaseModel):
+    """What one engine's images take, and how to free what no container uses. A number is
+    None when the engine does not say it, or when it is too small to matter."""
+
+    engine: str  # "Docker" or "Podman"
+    own_user: bool = False  # a normal user's engine: its commands need no sudo
+    counting: bool = False
+    refused: bool = False  # a socket proxy does not allow the question
+    images_bytes: int | None = None
+    unused_bytes: int | None = None
+    build_cache_bytes: int | None = None
+    prune_images: str | None = None
+    prune_cache: str | None = None
+
+
+def _count(value: object) -> int | None:
+    """A size or a count of the API, where -1 says "not calculated"."""
+    return value if isinstance(value, int) and value >= 0 else None
+
+
+def _unused(images: list[Any]) -> int | None:
+    """What `image prune -a` frees: each unused image without what it shares with others
+    (Docker's own formula). Layers that only unused images share are not in it, so it is
+    never too high. `podman system df` also counts layers that a used image needs, so its
+    number is higher."""
+    # Podman has a row for every tag of an image.
+    rows: dict[object, list[dict[str, Any]]] = {}
+    for n, row in enumerate(images):
+        if isinstance(row, dict):
+            rows.setdefault(row.get("Id") or n, []).append(row)
+    unused = 0
+    for same in rows.values():
+        used = [_count(r.get("Containers")) for r in same]
+        if any(used):
+            continue
+        size, shared = _count(same[0].get("Size")), _count(same[0].get("SharedSize"))
+        if None in used or size is None or shared is None:
+            return None
+        unused += max(size - shared, 0)
+    return unused
+
+
+def unused_images(data: dict[str, Any]) -> tuple[int | None, int | None]:
+    """(all, unused) bytes of the images of one `/system/df` answer. Docker says both since
+    API 1.52. Podman has the same form for a request without a version, but no sum of the
+    unused; before 1.52 there are only the lists."""
+    summed = data.get("ImageUsage")
+    if isinstance(summed, dict):
+        total = _count(summed.get("TotalSize", 0))
+        if "Reclaimable" not in summed and isinstance(items := summed.get("Items"), list):
+            return total, _unused(items)
+        return total, _count(summed.get("Reclaimable", 0))  # Docker leaves a 0 out
+    images = data.get("Images")
+    if not isinstance(images, list):
+        return None, None
+    return _count(data.get("LayersSize")), _unused(images)
+
+
+def build_cache(data: dict[str, Any]) -> int | None:
+    """The bytes of the build cache that no build is using."""
+    summed = data.get("BuildCacheUsage")
+    if isinstance(summed, dict) and "Reclaimable" in summed:
+        return _count(summed["Reclaimable"])
+    rows = data.get("BuildCache")
+    if not isinstance(rows, list):
+        return 0 if isinstance(summed, dict) else None
+    free = [r for r in rows if isinstance(r, dict) and not r.get("InUse") and not r.get("Shared")]
+    return sum(_count(r.get("Size")) or 0 for r in free)
+
+
+def disk_use(engine: str, own_user: bool, data: dict[str, Any]) -> DiskUse:
+    out = DiskUse(engine=engine, own_user=own_user)
+    command = engine.lower() if own_user else f"sudo {engine.lower()}"
+    total, unused = unused_images(data)
+    if total is not None and unused is not None and unused >= SMALL:
+        out.images_bytes, out.unused_bytes = total, unused
+        out.prune_images = f"{command} image prune -a"
+    cache = build_cache(data)
+    if cache is not None and cache >= SMALL:
+        # Without `-a` only a part of what was counted goes.
+        out.build_cache_bytes = cache
+        out.prune_cache = f"{command} builder prune -a"
+    return out
+
+
 class ImagesReport(BaseModel):
     enabled: bool
     available: bool  # a container socket answered
@@ -738,6 +835,7 @@ class ImagesReport(BaseModel):
     newer_major_count: int  # images with a newer major (0 without images.majors)
     majors: bool
     images: list[ImageRow]
+    disk: list[DiskUse] = []  # one for each engine that has something to say
 
 
 @dataclass(frozen=True)
@@ -818,6 +916,12 @@ class Images:
         self.rows: list[LocalImage] = []
         self.error: str | None = None
         self.refreshed_at: datetime | None = None
+        # By engine (the key of its listing): the engines of the last list, the answers
+        # about their disk use, when they came, and the questions under way.
+        self.engines: dict[str, ContainerClient] = {}
+        self.disk: dict[str, DiskUse] = {}
+        self._disk_at: dict[str, datetime] = {}
+        self._counting: dict[str, asyncio.Task[None]] = {}
         self.checks: dict[str, Check] = {
             key: Check(*values) for key, values in store.image_checks().items()
         }
@@ -834,6 +938,9 @@ class Images:
         except (httpx.HTTPError, ValueError) as exc:
             self.error = f"container API unreachable ({type(exc).__name__})"
             return
+        self.engines = {x.key: x.client for x in listings if x.containers is not None}
+        self.disk = {k: v for k, v in self.disk.items() if k in self.engines}
+        self._disk_at = {k: v for k, v in self._disk_at.items() if k in self.engines}
         done = await asyncio.gather(*(self._read(x) for x in listings))
         errors = [text for _rows, text in done if text]
         found = [
@@ -880,6 +987,66 @@ class Images:
                 if isinstance(image, str):
                     configured[c.id] = image
         return build_rows(raw, containers, configured), ""
+
+    def count_disk_use(self) -> None:
+        """Somebody looks at the page: ask each engine whose answer is old, in the background.
+        The wall clock, so that the hours of a sleep count."""
+        now = utcnow()
+        for key, client in self.engines.items():
+            at = self._disk_at.get(key)
+            if key in self._counting or (at is not None and abs(now - at) < DISK_AGAIN):
+                continue
+            if client.engine not in ("Docker", "Podman"):
+                continue
+            self._disk_at[key] = now  # also when a bug of ours ends the question
+            task = asyncio.create_task(self._count_one(key, client))
+            self._counting[key] = task
+            task.add_done_callback(partial(self._counted, key))
+
+    async def _count_one(self, key: str, client: ContainerClient) -> None:
+        own_user = client.entry.startswith("/run/user/")
+        answer: DiskUse | None = None
+        try:
+            answer = disk_use(client.engine, own_user, await client.image_disk_use())
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 403:
+                answer = DiskUse(engine=client.engine, own_user=own_user, refused=True)
+            else:
+                log.debug("images: no disk use (HTTP %s)", exc.response.status_code)
+        except (httpx.HTTPError, ValueError) as exc:
+            log.debug("images: no disk use (%s)", type(exc).__name__)
+        if answer is None:
+            self.disk.pop(key, None)  # no number is better than an old or a wrong one
+        else:
+            self.disk[key] = answer
+
+    def _counted(self, key: str, task: asyncio.Task[None]) -> None:
+        del self._counting[key]
+        if task.cancelled():
+            return
+        if exc := task.exception():
+            log.error("images: counting the disk use failed", exc_info=exc)
+        if self.on_change is not None:
+            self.on_change()
+
+    async def aclose(self) -> None:
+        tasks = list(self._counting.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _disk_report(self) -> list[DiskUse]:
+        out = []
+        for key in dict.fromkeys([*self.disk, *self._counting]):
+            found = self.disk.get(key)
+            if found is None:
+                client = self.engines.get(key)
+                if client is not None:
+                    own_user = client.entry.startswith("/run/user/")
+                    out.append(DiskUse(engine=client.engine, own_user=own_user, counting=True))
+            elif found.refused or found.prune_images or found.prune_cache:
+                out.append(found)
+        return out
 
     def due(self, now: datetime) -> list[Ref]:
         """Tags to ask the registry about now; images in use first."""
@@ -1102,6 +1269,7 @@ class Images:
             newer_major_count=major_count,
             majors=majors,
             images=rows,
+            disk=self._disk_report(),
         )
 
 

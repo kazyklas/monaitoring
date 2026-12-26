@@ -2766,6 +2766,8 @@ def create_app(
                 source.close()
             await monitor.usage.aclose()
             await monitor.gpu_reader.aclose()
+            if monitor.images is not None:
+                await monitor.images.aclose()
             if monitor.containers is not None:
                 await monitor.containers.aclose()
             if monitor._images_client is not None:
@@ -3100,10 +3102,13 @@ def build_app(
         return monitor.drive_views()
 
     @app.get("/api/images")
-    async def list_images(monitor: MonitorDep) -> ImagesReport:
-        """Container images, the containers using them, and whether their tags moved on."""
+    async def list_images(monitor: MonitorDep, disk: bool = False) -> ImagesReport:
+        """Container images, the containers using them, and whether their tags moved on.
+        With `disk` (the Images page), the engines are also asked what can be freed."""
         if monitor.images is None:
             return disabled_report()
+        if disk:
+            monitor.images.count_disk_use()
         return monitor.images.report()
 
     @app.get("/api/settings")
