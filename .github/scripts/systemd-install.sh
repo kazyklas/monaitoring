@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the documented systemd install (website/docs/index.html, the <pre id="install-...">
+# Runs the documented systemd install (website/docs/systemd/index.html, the <pre id="install-...">
 # blocks) in a container where systemd is PID 1, as a normal user with sudo: as root, two of
 # the mistakes of #111 would stay hidden. Only the package name is replaced by the wheel.
 # Usage: systemd-install.sh IMAGE WHEEL, from anywhere. Needs rootful podman and python3.
@@ -14,11 +14,11 @@ work=$(mktemp -d)
 step="preparing the container"
 
 # The blocks of the docs, each as a script of its own.
-python3 -I - "$root/website/docs/index.html" "$work" "/tmp/$(basename "$wheel")" <<'PY'
+python3 -I - "$root/website/docs/systemd/index.html" "$work" "/tmp/$(basename "$wheel")" <<'PY'
 import html, pathlib, re, sys
 
 docs, work, wheel = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2]), sys.argv[3]
-guides = pathlib.Path(sys.argv[1]).parent.joinpath("guides/index.html").read_text()
+guides = pathlib.Path(sys.argv[1]).parent.parent.joinpath("guides/index.html").read_text()
 for block in ("uv", "monaitoring", "service", "test", "hook", "update", "remove",
               "remove-program", "remove-data", "backup", "restore"):
     page, name = (guides, f"systemd-{block}") if block in ("backup", "restore") else (docs, f"install-{block}")

@@ -27,6 +27,7 @@ from monaitoring.config import Config
 from monaitoring.security import OPEN
 
 from .conftest import Live, live_server, raw_client
+from .docs_pages import docs_text
 
 COOKIE = "monaitoring_9130"
 PROXY_SECRET = "s" * 40
@@ -396,7 +397,7 @@ def test_ipv6_is_counted_per_network_and_memory_is_bounded() -> None:
 
 
 def test_the_fail2ban_pattern_of_the_docs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    docs = (ROOT / "website/docs/index.html").read_text()
+    docs = docs_text()
     found = re.search(r"failregex = (.+)", docs)
     assert found, "the docs have no failregex line"
     pattern = found[1].strip().replace("&lt;HOST&gt;", r"(?P<host>\S+)")

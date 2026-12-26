@@ -20,7 +20,8 @@ from monaitoring.references import NOTIFIER_KEYS, check_references
 from monaitoring.store import Store
 from tests.test_notifiers import T0, cfg, opened, outbox
 
-DOCS = Path(__file__).parents[1] / "website" / "docs" / "index.html"
+from .docs_pages import docs_text
+
 KEY = b"k" * 32
 
 
@@ -241,7 +242,7 @@ class _Tables(HTMLParser):
 
 async def test_the_docs_list_every_field_and_event() -> None:
     parser = _Tables()
-    parser.feed(DOCS.read_text(encoding="utf-8"))
+    parser.feed(docs_text())
     rows = {name: [r for r in table if r] for name, table in parser.tables.items()}
     assert {r[0] for r in rows["webhook-events"]} == WEBHOOK_EVENTS
 

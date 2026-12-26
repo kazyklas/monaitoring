@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Jobs and backups · monaitoring</title>
+    <meta
+      name="description"
+      content="Know when a backup or another job fails or does not run."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="jobs">Jobs and backups</h1>
+          <p>A backup that fails is easy to see. A backup that does not run at all says nothing. For each job you name, monaitoring tells you when its last run <b>failed</b>, when it <b>did not run</b> in time, and when it takes <b>too long</b>. On the computer where monaitoring runs, one line in root's crontab (<code>sudo crontab -e</code>) is enough. Put <code>monaitoring job</code> in front of the command you have:</p>
+<div class="code"><pre data-lang="sh">0 2 * * *  /usr/local/bin/monaitoring job "nightly backup" --every 1d -- restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
+          <p>No config is needed. The first run makes the job known. On NixOS the program is <code>/run/current-system/sw/bin/monaitoring</code>. In a crontab, write a <code>%</code> as <code>\%</code>.</p>
+        </section>
+
+        <section>
+          <h2 id="jobs-how">What happens</h2>
+          <ul>
+            <li><b>The command comes first.</b> It runs as it would without us, and its output and exit code are unchanged. If monaitoring is off, slow or refuses, one line on stderr says so and the command runs all the same. The report of the end is tried up to 3 times within 30 seconds.</li>
+            <li><b>Failed:</b> an exit code other than 0 is reported at once. A command that was killed by a signal is 128 plus its number. A program that is not there is 127, one that may not be run is 126. The next good run closes the problem.</li>
+            <li><b>Did not run:</b> there was no good run for <code>--every</code> plus <code>--grace</code>. The grace is a quarter of <code>--every</code>, at least 5 minutes and at most 12 hours, unless you set it. A new job counts from when monaitoring got to know it. <code>1d</code> is 24 hours. Without <code>--every</code> only failures are noticed.</li>
+            <li><b>Too long:</b> with <code>--max-runtime 6h</code>, a run that goes on for longer is reported. Without it, a run that never ends shows up when the job is late.</li>
+            <li><b>The computer was off or asleep</b>, or monaitoring did not run for more than 5 minutes: a time limit that fell into that time moves once, to its end plus <code>--every</code> plus the grace. The message names that time. A job that stopped for good is still reported.</li>
+            <li>A job that failed or is late is one incident. It is checked every 30 seconds, and a report is judged at once. You cannot resolve it by hand while the job is still in that state.</li>
+          </ul>
+          <p>The name may hold English letters, digits, spaces and <code>. _ -</code>, at most 64. There can be at most 200 jobs. The options are <code>--every</code> (1 minute to 366 days), <code>--grace</code> (5 minutes to 366 days), <code>--max-runtime</code> (1 minute to 366 days) and <code>--severity</code> (<code>info</code>, <code>minor</code>, <code>major</code>, which is the default, or <code>critical</code>). A later run with another value changes it. A run that leaves one out keeps what is stored.</p>
+          <p>The last 50 lines and at most 10 kB of the output (normal and error output together) are sent, with the <a href="/docs/security/#security">usual secrets</a> removed. The command line itself is never sent, because it can hold passwords.</p>
+          <p>The wrapper needs the hook token in <code>/var/lib/monaitoring/hook-token</code>, which only root and the service's user can read. So it works in root's crontab. A job of another user uses <a href="#jobs-ping">an address of its own</a>. If you changed the port, add <code>--url http://127.0.0.1:PORT</code>.</p>
+        </section>
+
+        <section>
+          <h2 id="jobs-ping">An address for a job, for scripts, other computers and containers</h2>
+          <p>A tool that can call a web address needs no program from monaitoring. Name the job in the config and give it a token (<code>monaitoring gen-token</code>), then restart monaitoring:</p>
+<div class="code"><pre data-lang="yaml">jobs:
+  - name: nightly backup
+    every: 1d
+    token_file: /etc/monaitoring/backup-token   # monaitoring gen-token > this file</pre></div>
+          <p>The file must be readable by the service (<code>sudo chown root:monaitoring</code> and <code>chmod 0640</code>). The job then answers on these addresses (GET, HEAD or POST), in the way healthchecks.io does:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Address</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>/ping/TOKEN</code></td><td>A run was good.</td></tr>
+              <tr><td><code>/ping/TOKEN/start</code></td><td>A run started.</td></tr>
+              <tr><td><code>/ping/TOKEN/fail</code></td><td>A run failed.</td></tr>
+              <tr><td><code>/ping/TOKEN/0</code> to <code>/255</code></td><td>The exit code: 0 is good, anything else failed.</td></tr>
+              <tr><td><code>/ping/TOKEN/log</code></td><td>Output only. The state does not change.</td></tr>
+            </tbody>
+          </table></div>
+          <p>A POST body is the output of the run. The last 10 kB are kept, a body above 1 MB is refused (413). The answer is <code>OK</code>. One job takes at most 60 calls a minute (429 above that). A wrong token answers 404, and after 10 of them in a minute 429; the right ones still count. The optional <code>?rid=</code> joins a start and an end. The token can only report about its own job.</p>
+<div class="code"><pre data-lang="sh">curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/start
+/usr/local/bin/backup.sh; code=$?
+curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/$code</pre></div>
+          <p>A job in the config wins over a wrapper job of the same name, and <code>monaitoring job</code> can report for it; the numbers of the config count.</p>
+          <p><b>From another computer</b>, monaitoring must listen on the network: see <a href="/docs/config/#home-network">open the dashboard to your home network</a>, and use that address instead of <code>127.0.0.1</code>. The call is plain <code>http</code>, so use it in your own network or behind a <a href="/docs/proxy/#proxy">proxy with HTTPS</a>. A proxy with a password must let <code>/ping/</code> through. <b>With the container install</b>, a job on the host cannot run <code>monaitoring job</code> inside the container, so use the address with <code>curl</code>.</p>
+        </section>
+
+        <section>
+          <h2 id="jobs-examples">Examples</h2>
+          <p>restic, rsync, the database dump (with a command that fails in place of <code>pg_dump</code>), borgmatic with its <code>healthchecks</code> hook and the <code>curl</code> calls were run, with test folders and another port. The systemd unit was only checked by <code>systemd-analyze</code>. Proxmox Backup, another computer and the container were not run.</p>
+          <p><b>restic.</b> restic exits with 3 when it could not read some files. That counts as failed.</p>
+<div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "restic backup" --every 1d -- restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
+          <p><b>borgmatic.</b> Define the job in the config as above, then point the hook at its address:</p>
+<div class="code"><pre data-lang="yaml" data-check="part">healthchecks:
+    ping_url: http://127.0.0.1:9130/ping/TOKEN</pre></div>
+          <p>borgmatic keeps the address in its config, so make that file readable for root only.</p>
+          <p><b>rsync.</b> rsync exits with 24 when files vanished while it copied. If that is fine for you, turn 24 into 0 in a small script.</p>
+<div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "photo copy" --every 1d -- rsync -a --delete /srv/photos/ /mnt/backup/photos/</pre></div>
+          <p><b>A database dump.</b> In a pipe, only the exit code of the last program counts. Use <code>bash -o pipefail</code>, or a dump that failed looks good:</p>
+<div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "database dump" --every 1d -- bash -o pipefail -c 'pg_dump mydb | gzip > /mnt/backup/mydb.sql.gz'</pre></div>
+          <p><b>A systemd service.</b> Put the wrapper into <code>ExecStart=</code>. When the job fails, its service fails too: that is one incident with both names, not two.</p>
+<div class="code"><pre data-lang="ini">[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/monaitoring job "nightly backup" --every 1d -- /usr/bin/restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
+          <p>With a job from the config you can also leave <code>ExecStart=</code> alone and add <code>ExecStartPost=-curl -fsS -m 10 http://127.0.0.1:9130/ping/TOKEN</code> (runs after a good run of a <code>Type=oneshot</code> unit). A failed run then shows up as late.</p>
+          <p><b>Proxmox Backup.</b> For a <code>proxmox-backup-client</code> run from cron, wrap it like restic and give it its password with <code>PBS_PASSWORD_FILE</code> (see the Proxmox documentation). Jobs that the Proxmox server runs by itself (verify, prune, sync) report through Proxmox's own notifications.</p>
+        </section>
+
+        <section>
+          <h2 id="jobs-limits">What this does not do</h2>
+          <p>monaitoring does not look into the backup. It only hears that the program ended well. <b>Restore a file from your backup from time to time</b>, so that you know it works. To stop watching a job, use <b>Forget this job</b> on the dashboard, or for a job of the config remove it there and restart.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/jobs/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

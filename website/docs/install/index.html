@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Install methods · monaitoring</title>
+    <meta
+      name="description"
+      content="Which way to install monaitoring, also from source."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="install">Install methods</h1>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>How</th><th>Command</th><th>Available</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><a href="/docs/nixos/#install-nixos">NixOS</a></td><td>the flake's <code>nixosModules.default</code></td><td>now</td></tr>
+                <tr><td><a href="/docs/container/#install-container">Container</a></td><td><code>sudo docker compose up -d</code> (or <code>sudo podman compose up -d</code>)</td><td>image <code>ghcr.io/kazyklas/monaitoring</code> from the first tagged release</td></tr>
+                <tr><td><a href="/docs/systemd/#install-systemd">Python package</a></td><td><code>uv tool install monaitoring</code>, then <code>monaitoring install-service</code></td><td>from the first tagged release</td></tr>
+                <tr><td><a href="/docs/#quickstart">Only the demo</a></td><td><code>uvx monaitoring demo</code></td><td>from the first tagged release; before that, <code>uv run monaitoring demo</code> in a checkout</td></tr>
+                <tr><td><a href="#install-source">From source</a></td><td><code>uv sync &amp;&amp; uv run monaitoring run</code></td><td>now</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section>
+          <h2 id="install-source">From source</h2>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring
+cd frontend && npm ci && npm run build && cd ..   # dashboard -> src/monaitoring/web/
+uv sync
+uv run monaitoring run --config examples/monaitoring.yaml --state-dir ./state</pre>
+          </div>
+          <p>
+            To send alerts, copy the example, fill in the blocks at the top and send a test message, as in the
+            <a href="/docs/#quickstart">quick start</a>.
+          </p>
+          <p>
+            Without a dashboard build, <code>/</code> answers 503 with a hint; the API works either way. If the start waits and
+            says "pre-release version", delete the state directory (<code>./state</code> in the commands above): until the
+            first release its format can change.
+          </p>
+          <p>To check what you run: <code>uv run monaitoring <a href="/docs/troubleshooting/#doctor">doctor</a> --config PATH</code>.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/install/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

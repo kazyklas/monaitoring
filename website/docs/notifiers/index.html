@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Notifiers · monaitoring</title>
+    <meta
+      name="description"
+      content="Send messages to your phone, chat, mail or on-call tool."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="notifiers">Notifiers</h1>
+          <p>Several notifiers at once, each with its own <code>min_severity</code>: <code>minor</code> by default, <code>major</code> for the on-call tools (an explicit value always wins). All are built in except Apprise.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Integration</th><th><code>type</code></th><th>What it gets</th></tr></thead>
+            <tbody>
+              <tr><td>PagerDuty</td><td><code>pagerduty</code></td><td>Events API v2: one alert per incident, triggered and resolved.</td></tr>
+              <tr><td>incident.io</td><td><code>incidentio</code></td><td>HTTP alert source: firing and resolved, one alert per incident.</td></tr>
+              <tr><td>Jira Service Management (Opsgenie's successor)</td><td><code>jsm</code></td><td>Ops alert API: created and closed by alias.</td></tr>
+              <tr><td>Splunk On-Call (VictorOps)</td><td><code>splunk_oncall</code></td><td>REST endpoint: CRITICAL / WARNING, then RECOVERY.</td></tr>
+              <tr><td>Slack</td><td><code>slack</code></td><td>Incoming webhook, Block Kit message with a button to the incident.</td></tr>
+              <tr><td>Discord</td><td><code>discord</code></td><td>Webhook, one coloured embed, mentions switched off.</td></tr>
+              <tr><td>Microsoft Teams</td><td><code>teams</code></td><td>Workflows webhook, Adaptive Card.</td></tr>
+              <tr><td>Telegram</td><td><code>telegram</code></td><td>Bot API <code>sendMessage</code>, HTML, optional forum topic.</td></tr>
+              <tr><td>Pushover</td><td><code>pushover</code></td><td>Messages API, priority from the incident.</td></tr>
+              <tr><td>Matrix</td><td><code>matrix</code></td><td>Client-server API, <code>m.notice</code> in one room.</td></tr>
+              <tr><td>Email</td><td><code>email</code></td><td>SMTP with STARTTLS or TLS, one thread per incident.</td></tr>
+              <tr><td>ntfy</td><td><code>ntfy</code></td><td>JSON publish, priority and click link. A text of 4,096 bytes or more is cut, else ntfy would send it as a file.</td></tr>
+              <tr><td>Gotify</td><td><code>gotify</code></td><td><code>POST /message</code>, priority and click link.</td></tr>
+              <tr><td>Apprise</td><td><code>apprise</code></td><td>100+ other services by URL (<code>pip install monaitoring[apprise]</code>, or <a href="/docs/systemd/#install-extras">for the systemd service</a>).</td></tr>
+              <tr><td>Webhook</td><td><code>webhook</code></td><td>Every event as JSON, in order, with the full incident, to any program. It can carry a token, a signature and your own headers: <a href="#webhook">What a webhook receives</a>.</td></tr>
+            </tbody>
+          </table></div>
+<div class="code"><pre data-lang="yaml">notify:
+  - type: pagerduty
+    token_file: /etc/monaitoring/pagerduty-key  # Events API v2 integration (routing) key
+    # min_severity: major                       # the default for on-call tools; minor pages all
+    # url: https://events.eu.pagerduty.com/v2/enqueue    # EU service region
+  - type: incidentio
+    url: https://api.incident.io/v2/alert_events/http/01H...
+    token_file: /etc/monaitoring/incidentio-token
+  - type: jsm
+    token_file: /etc/monaitoring/jsm-key        # API key of a JSM "API" integration
+    # url: https://api.opsgenie.com             # Opsgenie, until its end of support
+  - type: splunk_oncall
+    url_file: /etc/monaitoring/victorops-url    # .../alert/&lt;api key&gt;/&lt;routing key&gt;
+  - type: slack
+    url_file: /etc/monaitoring/slack-webhook    # https://hooks.slack.com/services/...
+  - type: discord
+    url_file: /etc/monaitoring/discord-webhook  # https://discord.com/api/webhooks/...
+  - type: teams
+    url_file: /etc/monaitoring/teams-workflow   # "Send webhook alerts to a channel" workflow
+  - type: telegram                              # `monaitoring init` finds the chat number for you
+    token_file: /etc/monaitoring/telegram-bot   # from @BotFather
+    chat_id: -1001234567890                       # or "@channelname"
+    # thread_id: 42                             # a forum topic
+  - type: pushover
+    token_file: /etc/monaitoring/pushover-app
+    user_key_file: /etc/monaitoring/pushover-user
+  - type: matrix
+    url: https://matrix.example.org
+    token_file: /etc/monaitoring/matrix-token
+    room_id: "!AbCdEf:example.org"
+  - type: email
+    smtp_host: smtp.example.org
+    smtp_security: starttls                     # starttls (port 587), tls (465), none (25)
+    username: monaitoring@example.org
+    password_file: /etc/monaitoring/smtp-password
+    from_address: monaitoring@example.org
+    to: [ops@example.org]
+  - type: ntfy
+    url: https://ntfy.example.org/my-topic
+    token_file: /etc/monaitoring/ntfy-token     # or token: tk_..., for deny-all servers
+  - type: gotify
+    url: https://gotify.example.org
+    token_file: /etc/monaitoring/gotify-token   # an application token (sent as a header)
+  - type: apprise                               # pip install monaitoring[apprise]
+    urls: ["rocket://user:pass@chat.example.org/room", "mailto://user:pass@example.org"]
+  - type: webhook
+    url: https://n8n.example.org/webhook/abc
+    secret_file: /etc/monaitoring/webhook-signing-key   # signs every message</pre></div>
+        </section>
+
+        <section>
+          <h2 id="webhook">What a webhook receives</h2>
+          <p>
+            A <code>webhook</code> channel sends one <code>POST</code> with a JSON body for every event, in order. The body is
+            a promise: later versions only add fields, so read the fields you need and ignore the rest.
+          </p>
+          <div class="table-wrap"><table id="webhook-fields">
+            <thead><tr><th>Field</th><th>Type</th><th>Example</th><th>Meaning, and when it is <code>null</code></th></tr></thead>
+            <tbody>
+              <tr><td><code>version</code></td><td>number</td><td><code>1</code></td><td>The version of this format. Never <code>null</code>.</td></tr>
+              <tr><td><code>event</code></td><td>string</td><td><code>"opened"</code></td><td>What happened: see the list below. Never <code>null</code>.</td></tr>
+              <tr><td><code>title</code></td><td>string</td><td><code>"nginx.service failed"</code></td><td>One line for a person. Never <code>null</code>.</td></tr>
+              <tr><td><code>body</code></td><td>string</td><td><code>"major · affected: nginx.service"</code></td><td>The text of the message. Never <code>null</code>.</td></tr>
+              <tr><td><code>priority</code></td><td>string</td><td><code>"default"</code></td><td><code>urgent</code>, <code>default</code> or <code>low</code>. Never <code>null</code>.</td></tr>
+              <tr><td><code>incident</code></td><td>object</td><td><code>{"id": 7, "severity": "major", …}</code></td><td>The details. Never <code>null</code>; empty for a test. What is in it depends on the event, see below.</td></tr>
+              <tr><td><code>url</code></td><td>string or null</td><td><code>"https://mon.example.org/incidents/7"</code></td><td>The <a href="#message-links">link to the dashboard</a>. <code>null</code> when there is no address.</td></tr>
+              <tr><td><code>pull_request_url</code></td><td>string or null</td><td><code>"https://github.com/me/nixos/pull/3"</code></td><td>The pull request that the AI opened. <code>null</code> when there is none.</td></tr>
+            </tbody>
+          </table></div>
+          <p>The values of <code>event</code>:</p>
+          <div class="table-wrap"><table id="webhook-events">
+            <thead><tr><th><code>event</code></th><th>When it comes, and what <code>incident</code> holds</th></tr></thead>
+            <tbody>
+              <tr><td><code>opened</code></td><td>A new problem. The incident. Also "monaitoring cannot write the database".</td></tr>
+              <tr><td><code>reopened</code></td><td>A problem that had recovered is back. The incident.</td></tr>
+              <tr><td><code>escalated</code></td><td>A problem became worse. The incident.</td></tr>
+              <tr><td><code>flapping</code></td><td>A problem keeps failing and recovering, so it stays quiet from now on. The incident.</td></tr>
+              <tr><td><code>recovered</code></td><td>A problem is over. The incident. Also "the database can be written again".</td></tr>
+              <tr><td><code>improved</code></td><td>A second look by the AI found a different cause. The incident with the new <code>diagnosis</code>.</td></tr>
+              <tr><td><code>baseline</code></td><td>One summary of what was already broken at the start of monaitoring or after a boot. The first of these incidents, and <code>covers</code> with the numbers of all of them.</td></tr>
+              <tr><td><code>open_problems</code></td><td>The list of what is open, for a <a href="#new-notifier">new webhook</a>. The worst <code>severity</code> and <code>incidents</code>, each with <code>id</code>, <code>title</code> and <code>severity</code>.</td></tr>
+              <tr><td><code>reminder</code></td><td>A serious problem is still open and nobody has acknowledged it (<a href="/docs/alerts/#reminders">reminders</a>). The same two fields as <code>open_problems</code>.</td></tr>
+              <tr><td><code>channel_failing</code></td><td>Another notifier does not work. Its name as <code>notifier</code>, and <code>since</code>.</td></tr>
+              <tr><td><code>digest</code></td><td>The daily digest. <code>digest_id</code> and the data of the digest.</td></tr>
+              <tr><td><code>test</code></td><td>You pressed <b>Send test</b>, or ran <code>check-config --send-test</code>. An empty object.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            An incident has among others <code>id</code>, <code>title</code>, <code>severity</code>, <code>state</code>,
+            <code>opened_at</code>, <code>down_since</code> and <code>affected</code>, and <code>diagnosis</code>
+            (<code>null</code> without one). For a <a href="/docs/disks/#disk-missing">missing disk</a>, <code>more</code> says what to do
+            and what needs the disk. For "cannot write the database" it holds only <code>title</code>,
+            <code>severity</code>, <code>opened_at</code> and <code>affected</code>.
+          </p>
+          <p>
+            <b>Proving who sends.</b> A receiver on the network cannot know where a message comes from, unless the message
+            carries proof. There are three ways, and you can use them together. A change of these keys counts as a changed
+            notifier, so the channel gets the <a href="#new-notifier">list of open problems</a> once.
+          </p>
+          <ul>
+            <li><code>token</code> or <code>token_file</code>: sent as <code>Authorization: Bearer &lt;token&gt;</code>. It
+              replaces a user name and password in the address.</li>
+            <li><code>secret_file</code>: every message is signed as <a href="https://www.standardwebhooks.com/">Standard
+              Webhooks</a> says, so ready-made libraries can check it. Make the key with
+              <code>echo "whsec_$(openssl rand -base64 32)"</code>, put it into the file and give the same text to your
+              receiver.</li>
+            <li><code>headers_file</code>: more headers, one <code>Name: value</code> per line, for a receiver that wants for
+              example <code>X-Api-Key</code>. Empty lines and lines that start with <code>#</code> are left out. Names have
+              letters, digits and <code>-</code>. <code>Host</code>, <code>Content-Length</code>, <code>Content-Type</code>,
+              <code>Transfer-Encoding</code> and <code>webhook-…</code> cannot be set, and <code>Authorization</code> cannot be
+              set when there is a <code>token</code>.</li>
+          </ul>
+          <p>
+            All files are read at every send, so you can change them without a restart. If one cannot be read or is wrong,
+            nothing is sent without it: the message waits, the notifier counts as <a href="#notifiers">not working</a>, and
+            <code>monaitoring check-config</code> says what is wrong. Every message also has the header
+            <code>User-Agent: monaitoring/&lt;version&gt;</code>. Redirects are not followed.
+          </p>
+          <p>
+            A signed message has three headers: <code>webhook-id</code>, <code>webhook-timestamp</code> (seconds since 1970,
+            of this try) and <code>webhook-signature</code>: <code>v1,</code> and the base64 of HMAC-SHA256 over
+            <code>&lt;id&gt;.&lt;timestamp&gt;.&lt;body&gt;</code>. The <code>id</code> stays the same when a message is sent
+            again, so your program can skip a message it has seen. The text of a reminder or a list can be newer at the next
+            try. A test and "monaitoring cannot write the database" have a new <code>id</code> each time.
+          </p>
+          <p><b>Check it on the raw bytes of the body, before you parse the JSON.</b> Python:</p>
+<div class="code"><pre data-lang="python">import base64, hashlib, hmac, time
+
+def from_monaitoring(headers, body: bytes, key_text: str) -> bool:
+    key = base64.b64decode(key_text.strip().removeprefix("whsec_"))
+    msg_id, stamp = headers["webhook-id"], headers["webhook-timestamp"]
+    if abs(time.time() - int(stamp)) > 300:  # an old message, sent again by somebody
+        return False
+    signed = f"{msg_id}.{stamp}.".encode() + body
+    good = b"v1," + base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest())
+    return any(hmac.compare_digest(good, p.encode()) for p in headers["webhook-signature"].split())</pre></div>
+          <p>Node (header names in small letters, as <code>node:http</code> gives them; <code>body</code> is a Buffer):</p>
+<div class="code"><pre data-lang="javascript">const crypto = require("node:crypto");
+
+function fromMonaitoring(headers, body, keyText) {
+  const key = Buffer.from(keyText.trim().replace(/^whsec_/, ""), "base64");
+  const id = headers["webhook-id"], stamp = headers["webhook-timestamp"];
+  if (Math.abs(Date.now() / 1000 - Number(stamp)) > 300) return false;
+  const hash = crypto.createHmac("sha256", key).update(`${id}.${stamp}.`).update(body);
+  const good = Buffer.from("v1," + hash.digest("base64"));
+  return (headers["webhook-signature"] || "").split(" ").map((p) => Buffer.from(p))
+    .some((p) => p.length === good.length && crypto.timingSafeEqual(p, good));
+}</pre></div>
+        </section>
+
+        <section>
+          <h2 id="message-links">Links to the dashboard in messages</h2>
+          <p>Every message can carry a link to the dashboard. Set the address once:</p>
+<div class="code"><pre data-lang="yaml">server:
+  public_url: https://monaitoring.example.org</pre></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Message</th><th>The link opens</th></tr></thead>
+            <tbody>
+              <tr><td>About one incident (new, down again, worse, flapping, new diagnosis, recovered, resolved)</td><td>that incident</td></tr>
+              <tr><td>About several (the summary after a start, the list for a new notifier)</td><td>the list of incidents</td></tr>
+              <tr><td>Daily digest</td><td>the digest page</td></tr>
+              <tr><td>A notifier is not working</td><td>Settings</td></tr>
+              <tr><td>Test message, "cannot write the database"</td><td>the start page</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Without <code>public_url</code>, monaitoring looks into your reverse proxy (<a href="/docs/dashboard/#discovery">discovery</a>
+            with Caddy or Traefik). It uses an address only when exactly one route leads to its own port on this computer,
+            the dashboard answers to that name (<a href="/docs/config/#cfg-server"><code>allowed_hosts</code></a>), and the route is
+            about nothing but the host. In Traefik the whole rule is <code>Host(`name`)</code>, with no middleware other
+            than a login, headers, compression or a rate limit. In Caddy the host is the only matcher on the way, and
+            nothing rewrites or redirects the request before it reaches monaitoring.
+            With two such addresses, or none, messages have no link: a link that does not open is worse than none. It does
+            not guess from the name of the computer.
+          </p>
+          <p>
+            <b>Settings</b> shows which address the links use and where it comes from. When you open the dashboard under an
+            address that other devices can use and the config has none, Settings offers the two lines to copy.
+            <code>monaitoring check-config</code> says what the config sets, and its <code>--send-test</code> message
+            carries the same link as the one from the button <b>Send test</b>. While monaitoring cannot start, the dashboard is not there,
+            so that message has no link to it.
+          </p>
+          <p>
+            When the AI opened a <a href="/docs/nixos-repo/#nixos-repo">pull request</a>, the message with that diagnosis ends with
+            <code>Proposed fix: https://…</code>. The text of the pull request has no link to your dashboard, because the
+            repository may be public.
+          </p>
+          <p>
+            <b>On-call tools page, chat channels inform.</b> PagerDuty, incident.io, JSM and Splunk On-Call get one alert
+            per incident, keyed by <code>monaitoring:&lt;host&gt;:&lt;incident id&gt;:&lt;opened at&gt;</code>. It is
+            triggered when the incident opens, comes back, gets worse, starts flapping or gets a new diagnosis (same key, so
+            the alert is updated, not paged twice), and resolved when the incident recovers, is resolved by hand in the
+            dashboard, recovers while muted, or is closed without a recovery because a push-style source went silent past
+            <code>expire_after_s</code> (chat hears nothing about that). On-call tools never get the daily digest or the start-up summary of units
+            that were already failed (each of those still pages if it fails again). Severity maps to PagerDuty <code>critical</code> / <code>error</code> /
+            <code>warning</code>, JSM <code>P1</code> / <code>P2</code> / <code>P3</code> and Splunk On-Call
+            <code>CRITICAL</code> (critical, major) / <code>WARNING</code> (minor). <code>source</code> sets the host name in
+            the key and the alert (default: the machine's host name), so two monitors can share one service. Chat, push and email get the same
+            messages as ntfy, digest included; email follows up in the thread of an incident's first message.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="message-buttons">Answer from the phone</h2>
+          <p>
+            A message that says something is down can carry two answers: <b>Seen</b> and <b>Mute 8 h</b>. They need no
+            login and no key.
+          </p>
+          <ul>
+            <li><b>Seen</b> is the same as <b>Acknowledge</b> on the dashboard: there are no <a href="/docs/alerts/#reminders">reminders</a> for 7 days.</li>
+            <li><b>Mute 8 h</b> keeps quiet about this one problem for 8 hours. A problem that is already muted for longer stays muted for longer. A <code>critical</code> problem gets no <b>Mute</b>. When a problem that was muted this way becomes <code>critical</code>, the mute ends and you get the message.</li>
+          </ul>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Channel</th><th>What you see</th></tr></thead>
+            <tbody>
+              <tr><td>ntfy</td><td>Buttons <b>Seen</b>, <b>Mute 8 h</b> and <b>Open</b>. One touch is enough.</td></tr>
+              <tr><td>Telegram, Teams</td><td>Two buttons under the message. They open a small page with one more button.</td></tr>
+              <tr><td>Slack, Discord, e-mail, Gotify, Pushover, Matrix</td><td>Two links in the text. They open the same small page.</td></tr>
+              <tr><td>Apprise</td><td>The same two links, only with <code>action_links: true</code> in the entry.</td></tr>
+              <tr><td>webhook, on-call tools</td><td>Nothing.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Opening a link changes nothing, because mail programs, chat apps and virus scanners open links by themselves.
+            Only the button on the page does something. The page then says what is true now. Times are in the time of the computer that monaitoring runs on.
+          </p>
+          <p>
+            You get them on a message about one problem: it is new, it is down again, it got worse, the cause is new, or it
+            is a reminder about this one problem. Messages about several problems, "Recovered", the daily summary and tests
+            have none. A problem that somebody acknowledged has no <b>Seen</b>. A link works for 24 hours, and one
+            <b>Mute</b> link mutes only once.
+          </p>
+          <p>
+            <b>They need an address that your phone can open</b> (<a href="#message-links">public_url</a>). Without one there
+            are none. If your <a href="/docs/proxy/#proxy">reverse proxy</a> asks for its own login, the ntfy buttons cannot pass it and
+            the links ask you to log in first. You can let the proxy pass the paths that start with <code>/a/</code> without
+            a login.
+          </p>
+          <p>
+            To switch them off, set <code>notify_rules.action_links: false</code> (all channels) or
+            <code>action_links: false</code> in one channel. A topic on <code>ntfy.sh</code> without a token has none,
+            because everybody who guesses its name can read it; write <code>action_links: true</code> in that entry if you
+            want them anyway. Settings and <code>monaitoring check-config</code> say for each channel whether it gets them,
+            and why not.
+          </p>
+          <p>The history of the problem then says <b>from a link in a message</b>.</p>
+          <p>
+            A service may refuse a message because of its buttons. Telegram, for example, takes no button for an address
+            whose name has no dot, such as <code>http://myhost:9130</code>. The message then goes again at once without
+            them, and the log says so.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="new-notifier">A new notifier</h2>
+          <p>
+            A notifier is new when it sends to a place that the last run did not send to: you added it, replaced another one,
+            or corrected its address. It hears what is broken right now, and that also shows that it works. The same goes for
+            any change of its settings, except <code>name</code>, <code>min_severity</code>, <code>timeout_s</code> and
+            <code>base_url</code>. Moving or renaming an entry sends nothing.
+          </p>
+          <ul>
+            <li><b>Chat, push, email and webhooks</b> get one message, "3 problems are open right now", with a line for each:
+              the worst first, at most 20, then "and 5 more". It is built again before every try, so it is still true when the
+              notifier was down for hours. If everything has recovered by then, nothing is sent. It ends with "You get this list
+              because this channel is new, or its settings changed. Details are in the dashboard."</li>
+            <li><b>On-call tools</b> get the normal alert for each open problem instead.</li>
+            <li>Only problems that reach the notifier's <code>min_severity</code> and are not muted count. A muted one is listed
+              when its mute ends. When nothing is open, nothing is sent.</li>
+            <li>It comes about a minute after the start, so that the checks can first find what is over by now, and after the
+              <a href="/docs/alerts/#settle">quiet period</a> of a boot or rebuild.</li>
+            <li>A chat channel or webhook hears no "Recovered" or new diagnosis for a problem it was never told is down.
+              An on-call tool always gets its resolve.</li>
+            <li>A message that was already waiting for this notifier arrives anyway, and that problem is not listed again.</li>
+            <li>If the list is refused for good, or given up after <code>notify_rules.delivery_ttl_s</code> (24 h), the next one comes 24 hours later at the earliest.
+              <b>Send test</b> or a corrected address does not wait for that.</li>
+          </ul>
+          <p>
+            Updating monaitoring by itself sends nothing.
+          </p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/notifiers/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

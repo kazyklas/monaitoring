@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>AI diagnosis · monaitoring</title>
+    <meta
+      name="description"
+      content="What the AI gets, what it may do and what it answers."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="ai">AI diagnosis</h1>
+          <p>With <code>models.default</code> set, every new incident gets a diagnosis (for a paid model up to a <a href="/docs/ai-models/#ai-cost">daily limit</a>): what broke, the probable cause, a confidence, the log lines that support it, a suggested fix and commands to verify it.</p>
+          <ul>
+            <li><b>Evidence first.</b> Before any model runs, monaitoring collects a fixed bundle: your site notes, the signals, for a <a href="/docs/jobs/#jobs">job</a> its numbers, last runs and output, unit state and dependencies (D-Bus), the unit's journal from 30 min before the failure and host-wide errors around it (repeated lines folded, a line over 400 characters cut in the middle; for a log line from <a href="/docs/checks/#read-after-stop">before a restart</a>, around the time of that line), <a href="#ai-trend">how the values went before the problem</a>, probe history, network (the default routes for IPv4 and IPv6, and the resolvers), resources and <a href="#ai-usage">who uses them</a>, <a href="#changes">what was changed</a> in the last 24 h, past incidents of the same kind, <a href="#ai-together">the other problems that began at the same time</a> and, with a linked NixOS repository, how the affected services are configured. The dashboard shows the whole bundle. A model with little room gets <a href="/docs/ai-models/#ai-size">a part of it</a>.</li>
+            <li id="ai-trend"><b>How it went before.</b> From the <a href="/docs/dashboard/#history">history</a> the model is told in words, in under 1,000 characters, how memory, processor, swap, the disks and sensors of the incident, pressure above 10 % and the disk that grew most looked 24 hours before, 1 hour before and when the problem began. "Now" in that text is the start of the problem, also when you ask again days later. It says that memory or a disk grows only when that is clear: a straight line through the last 6 hours (memory) or 7 days (disk) fits well (R² of 0.9 or more), with at least 20 values over at least a third of that time, more than noise, and no single jump. For a disk it adds in how many days it is full, when that is at most 90 days. With less than an hour of values there is no such part. A small model that has too little room leaves it out first.</li>
+            <li id="ai-website"><b>A website that is down.</b> monaitoring looks up which service answers it, and collects that service's state and log too. See <a href="#ai-behind">behind a website</a>.</li>
+            <li><b>Redacted.</b> Values from <code>redact.files</code> and anything shaped like a token, password, password-in-URL or private key are replaced before the bundle is stored or sent.</li>
+            <li><b>Checked.</b> Every quote must appear in the evidence; each one that does not lowers the confidence by 0.15, and the dashboard marks it. No quotes at all caps it at 0.3.</li>
+            <li id="ai-together"><b>Many problems at once.</b> When 5 or more problems that began together wait for the AI, monaitoring asks <a href="#ai-many">one question about all of them</a>. A problem that is asked about alone names up to 10 others that began within 5 minutes before or after it (with more, the last line says how many more), so the model can see a connection.</li>
+            <li><b>One push.</b> The "opened" push waits up to <code>diagnosis.notify_wait_s</code> (90 s, at most a day) for the diagnosis and carries it. If the model fails, the plain alert goes out at once; if it is slow, after the wait. News about the incident (it recovers, gets worse or comes back) also sends the plain alert at once, so order is kept. Seeing the same failure again does not. What joins the incident during the wait is named in the alert.</li>
+            <li><b>The wait survives a restart.</b> The waiting alert is saved in the database. If monaitoring is stopped or killed, or the power fails, the plain alert is sent right after the next start. The diagnosis that was running is not finished.</li>
+            <li><b>Resolve or mute while it waits</b> and the alert is not sent. If the mute ends and the problem is still there, you hear about it then.</li>
+            <li><b>Tier 2</b> (<code>models.escalation</code>, off by default) runs when tier 1 is unsure (<code>min_confidence</code>), the incident is critical, the same problem came back within 24 h, or someone presses <i>Investigate deeper</i>. It has a daily budget. If it finds a different cause while you are still being told the thing is down, you get one "New diagnosis" push.</li>
+            <li><b>Follow-up chat.</b> Ask questions on the incident page; the answers use the same evidence and the tools of the tier that diagnosed.</li>
+            <li><b>Never acts.</b> The model only reads; suggested fixes are text for a person. Logs are fenced as data in the prompt, and a log line cannot close that fence. The one opt-in exception never touches the host either: with a <a href="/docs/nixos-repo/#nixos-repo">linked NixOS repository</a>, either tier may open a pull request for you to review.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="ai-language">In your language, in simple words</h2>
+          <p>The AI writes in English, for people who know Linux. Two lines in the config change that. They take effect after a restart.</p>
+<div class="code"><pre data-lang="yaml">diagnosis:
+  language: Czech   # default: English
+  level: simple     # or expert, the default</pre></div>
+          <p>The message with the defaults, three lines of it:</p>
+<div class="code"><pre data-lang="text">Bank sync fails because DNS lookups fail
+Cause: The router returns malformed EDNS0 replies
+Fix: Use a public resolver instead of the router</pre></div>
+          <p>The same with <code>language: Czech</code> and <code>level: simple</code>:</p>
+<div class="code"><pre data-lang="text">Teď je potřeba něco udělat: nestahují se údaje z banky.
+Cause: Router posílá chybné odpovědi, takže počítač nenajde adresu banky.
+Fix: Nastavte v počítači jiný server, který překládá jména na adresy (DNS).</pre></div>
+          <ul>
+            <li><b>What is translated.</b> Only the sentences that the AI writes: what broke, the cause, the related change, the steps of the fix, and the answers to your follow-up questions. The dashboard and the rest of a message stay English, such as <code>Cause:</code> and the severity.</li>
+            <li><b>What is never translated.</b> Quoted log lines, commands (also those to verify the fix), file paths and names of services. The check of the quotes needs the exact text.</li>
+            <li><b><code>level: simple</code></b> asks for short sentences and explained abbreviations. The summary begins with whether you must do something now. Each step says what its command does, and warns before a command that can delete data or stop something else. This is what the AI is asked to do. monaitoring does not check it, so read a command before you run it.</li>
+            <li><b>Which AI.</b> Every question gets the two settings: the first AI, the second one, <a href="#ai-many">the question about many problems</a> and the follow-up questions. A pull request to a <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a> stays English. <a href="/docs/ai-models/#eval"><code>monaitoring eval</code></a> always asks in English.</li>
+            <li><b>Try it first.</b> Small models write other languages worse than English. Ask one question on the page of a problem and read the answer.</li>
+            <li><b>Cost.</b> Most other languages need more tokens than English. In our test with three made-up problems, question and answer together took up to 1.9 times as many in Czech and up to 2.3 times as many in Japanese. If answers are <a href="/docs/ai-models/#ai-size">cut off</a>, raise <code>max_tokens</code> or give the model a larger context.</li>
+            <li><b>Old answers</b> stay as they were written.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="ai-many">One question about many problems</h2>
+          <p>When a disk, the network or the power fails, many things break in the same minute. They often have one cause. So monaitoring asks about them together.</p>
+          <ul>
+            <li><b>When.</b> When it is a problem's turn to be asked about, and at least 5 problems (this one included) opened within 5 minutes before or after this one, are still failing and were not asked about. How long ago that was does not matter. Nothing waits for more problems to come, so the first one or two often get an explanation of their own. With fewer than 5, each gets its own question. <code>info</code> problems, "no internet" and a power failure of the <a href="/docs/hardware/#ups">UPS</a> are never part of it.</li>
+            <li><b>What the model gets.</b> A list with the number, time and title of each (at most 200), the facts about the whole computer once (for example changes, network, host errors), and the details of the 3 oldest. A <a href="/docs/ai-models/#ai-size">small model</a> may get only the first lines of the list. A problem that is not in the list is not part of the answer.</li>
+            <li><b>What it answers.</b> The common cause, and which of the problems it explains. The answer is used when it explains at least 2 of the listed problems, and not when every quote in it is made up.</li>
+            <li><b>After the answer.</b> Each explained problem shows it, with "Together with N other problems" and a link to the first one. The others go on as before. They may be part of one more common question. After the answer "no common cause", each listed one is asked about alone. After a question that failed, all of them are.</li>
+            <li><b>Messages.</b> The first explained problem whose alert still waits gets the explanation: "23 problems have probably one cause: …". The other waiting alerts go out at once with the line "Probably the same cause as "&lt;title&gt;"." On-call tools get one page per problem, as always. If all alerts are out already, you get one "New diagnosis" message.</li>
+            <li><b>Cost.</b> It is <b>one run</b> of the <a href="/docs/ai-models/#ai-cost">daily limit</a>. Tier 2, if set up, runs at most once by itself for the whole group, about the first problem.</li>
+            <li><b>No tools.</b> The common question uses no <a href="#tools">tools</a>, so it also opens no pull request.</li>
+            <li><b>Ask now</b> and <b>Investigate deeper</b> are still about one problem. Their answer replaces the common one on its page. While a common question runs, its problems cannot be asked about.</li>
+            <li><b>After a boot.</b> Problems that were held back during the <a href="/docs/alerts/#settle">quiet period</a> are put together when it ends, for example after a power failure. You get the usual summary first, and then one "New diagnosis" message with the common cause.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="ai-usage">Who uses the memory, the processor and the disk</h2>
+          <p>"96 % of the memory is used" does not say who is guilty. So the evidence of every incident also names the services and containers. monaitoring reads this from the <b>control groups</b> of Linux (cgroup v2, <code>/sys/fs/cgroup</code>), needs no root, and reads only when somebody asks.</p>
+          <ul>
+            <li><b>Memory.</b> The 8 services and containers with most memory, the biggest first. The file cache does not count, because the computer takes it back when it needs it. It is written next to the number, as in <code>+ 3.1 GiB file cache</code>. So a file server does not look guilty when it is not. The service or container of the incident is always listed, also when it is small.</li>
+            <li><b>Processor.</b> The 5 busiest, measured over 1 second, as in <code>1.3 of 16 processors</code>.</li>
+            <li><b>Swap and disk traffic.</b> The first 3, only when one of them has more than 100 MiB in swap, or reads and writes more than 1 MiB/s. Disk traffic per service is only known where the system counts it (<code>DefaultIOAccounting=yes</code> in systemd).</li>
+            <li><b>A full disk.</b> For an incident about a watched disk: what takes its space, as the tool <code>disk_usage</code> finds it (the first 15 lines).</li>
+            <li><b>The graphics card.</b> Which programs use its memory, and their service or container, where <code>nvidia-smi</code> answers.</li>
+            <li><b>A program killed for lack of memory.</b> The message says which service or container it belonged to and why, for example <code>the kernel killed python3 of wiki.service, which had reached its own limit</code> or <code>..., the computer had no memory left</code>. This needs Linux 4.19 or newer. The evidence has the state and log of that service, and the kernel's list of processes added up by program name, such as <code>python3 (12 processes): 3,410 MiB</code> (memory that processes share is counted for each). On the dashboard the incident still has the name of the program, so mutes still fit.</li>
+          </ul>
+          <p>Only names and numbers are read. monaitoring never reads the command line of a process (only the name of a program for the graphics card), because a command line can hold a password. If monaitoring cannot see the groups of the computer, the evidence says why and what to do.</p>
+        </section>
+
+        <section>
+          <h2 id="ai-behind">Behind a website</h2>
+          <p>A failed check only says that a page is broken. The reason is usually in the program behind it. So for a website check (and for a certificate or DNS problem of a website that is checked) monaitoring adds more to the evidence:</p>
+          <ul>
+            <li><b>The service behind it.</b> Its state, its log and, for a container, its details. monaitoring finds it by <code>unit</code> or <code>container</code> in the <a href="/docs/config/#cfg-probes">config</a>, by the port a container publishes, by the port a systemd service listens on, or by the name. For a public address it follows the route of the <a href="/docs/dashboard/#discovery">reverse proxy</a> to the service behind it.</li>
+            <li><b>What was found.</b> One line in the probe history, such as <code>served by: wiki.service (listens on 127.0.0.1:8080; last seen 2026-11-27 14:03)</code>. If nothing is found it says <code>served by: not found</code>, so that the model knows.</li>
+            <li><b>A service that is down.</b> It no longer listens. So monaitoring looks at the listening ports at the start and every 5 minutes, and remembers what it saw for 30 days (at most 500 ports).</li>
+            <li><b>The proxy.</b> After a 502, 503 or 504 through a proxy, or when a connection through the proxy fails: the state of the proxy and at most 40 lines of its log. First come errors that name the website, then up to 10 other errors, then other lines that name it. The proxy is what listens on port 80 or 443 of this computer.</li>
+            <li><b>What the page says.</b> If the last check got a wrong status or a wrong text (not for <code>method: HEAD</code>, a port or a ping), monaitoring opens the page once more (at most 10 s and 16 KiB, or 256 KiB to look for your text again; at most 3 pages). The first 500 characters of the text go into the evidence, without tags and scripts and with secrets removed. A page that is not text is not read. With <code>diagnosis.http_check: off</code> no page is opened.</li>
+            <li><b>Certificates.</b> Who issued it, up to 5 names it is for, and the last 30 log lines of the service that renews it (<code>certbot</code>, <code>acme-*</code>, <code>lego</code> or <code>dehydrated</code>), if there is one. Caddy and Traefik renew certificates themselves: then it is what the proxy's log says about this certificate in the last 7 days. A certificate that no known authority signed gives no issuer and no names.</li>
+            <li><b>Neighbours.</b> For a Compose service, the state of the other containers of its project (at most 20).</li>
+          </ul>
+          <p>All of this takes at most 15 seconds of extra time. What does not come in time is marked as not collected. Services are found by their ports only on Linux 5.7 or newer with cgroup v2, and in the monaitoring container only with the <code>/sys/fs/cgroup</code> line of the <a href="/docs/container/#container-about">compose file</a>. Without it containers are still found by their published ports.</p>
+        </section>
+
+        <section>
+          <h2 id="changes">What was changed</h2>
+          <p>The AI is told which packages were installed, updated or removed, and when NixOS was switched, in the last 24 hours. Each update is one line, with the old and the new version where the system records them. A big update names the first 40 packages with versions, then only names, and ends with "and N more". Times are local, with the offset.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>System</th><th>Where the history comes from</th><th>What is missing</th></tr></thead>
+            <tbody>
+              <tr><td>Debian, Ubuntu</td><td><code>/var/log/apt/history.log</code></td><td></td></tr>
+              <tr><td>Arch</td><td><code>/var/log/pacman.log</code></td><td></td></tr>
+              <tr><td>RHEL 8 and 9, Alma, Rocky (dnf 4)</td><td><code>/var/log/dnf.rpm.log</code></td><td></td></tr>
+              <tr><td>Fedora (dnf 5)</td><td><code>/var/log/dnf5.log</code></td><td></td></tr>
+              <tr><td>openSUSE, SLES, run as root</td><td><code>/var/log/zypp/history</code></td><td>The old version, if the history does not have the earlier installation.</td></tr>
+              <tr><td>openSUSE, SLES, as a normal service</td><td>the RPM database (<code>rpm -qa</code>), as only root may read the zypp history</td><td>Removed packages and old versions.</td></tr>
+              <tr><td>NixOS</td><td>the system generations in <code>/nix/var/nix/profiles</code></td><td>Which packages changed.</td></tr>
+              <tr><td>Silverblue, CoreOS, Bazzite (rpm-ostree)</td><td>not read yet</td><td>Updates of the system.</td></tr>
+              <tr><td>Snap, Flatpak</td><td>not read yet</td><td>Their updates.</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li>The RPM database is only asked when none of the dnf or zypp files can be read. monaitoring waits at most 10 s for it.</li>
+            <li>Rotated files (for example <code>history.log.1.gz</code>) are read when they were written to in the time window: at most 3 per log, plain, <code>.gz</code> or <code>.xz</code>. A broken file is skipped. At most 16 MB of one file are read (unpacked); if that is not enough, the evidence says so.</li>
+            <li>An empty list is never shown. The evidence says which case it is: no updates (and where monaitoring looked), a history that cannot be read (and why), or a system with no history that monaitoring can read.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="tools">Read-only tools</h2>
+          <p>Tier 2 (and follow-ups) can look further than the bundle with ten tools. The model never gets a shell: each tool is one fixed operation, and monaitoring checks every argument in code.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>unit_status</code></td><td>State of one systemd unit over D-Bus (ActiveState, Result, restarts, exit code, ExecStart). Only units on this host.</td></tr>
+              <tr><td><code>unit_logs</code></td><td>Journal of one unit, newest lines last, repeated lines folded.</td></tr>
+              <tr><td><code>search_logs</code></td><td>Search the whole journal for a case-insensitive regular expression, optionally limited to one unit. The matches are in time order, newest last. The newest 200 are kept (of at most 1,000 read); the result says how many older ones were left out.</td></tr>
+              <tr><td><code>http_check</code></td><td>GET a URL and report status, latency and the start of the body. For a watched website with <code>tls: ignore</code> it accepts any certificate too. Only <a href="#ai-reach">addresses of what is watched or of this problem</a>; never follows a redirect. Reads at most 8 KiB of the body and takes at most 10 s.</td></tr>
+              <tr><td><code>dns_check</code></td><td>Resolve a name through the system resolver, the configured nameservers directly, and public resolvers; reports malformed replies. Only <a href="#ai-reach">names that are already known</a>.</td></tr>
+              <tr><td><code>container_info</code></td><td>State (exit code, OOM kill, health, restarts) and recent logs of one Podman or Docker container.</td></tr>
+              <tr><td><code>recent_changes</code></td><td><a href="#changes">What was changed</a>: NixOS generation switches and package history (up to 7 days).</td></tr>
+              <tr><td><code>resource_snapshot</code></td><td>Current CPU, load, memory, disk and GPU usage.</td></tr>
+              <tr><td><code>top_usage</code></td><td>The first 15 services and containers by <code>memory</code> (without file cache; the default), <code>cpu</code>, <code>io</code> (disk traffic) or <code>swap</code>.</td></tr>
+              <tr><td><code>disk_usage</code></td><td>The 20 biggest folders of one watched disk, at most two levels deep, each with its size. It stays on that disk (with its mounted Btrfs subvolumes, without snapshots), follows no symbolic link, opens no file, and counts the space really taken (a file with several names once). Next to it stands how much of the disk is in use, so that a gap is seen. It stops after 10 s, names the folders that it did not finish, and says "at least". Every top folder gets its share of the time. Folders that it may not read are counted and up to 5 are named. Also the system log, images, containers and volumes of Docker or Podman, and the number of NixOS generations, when they are on that disk. One walk at a time; the answer is kept for 5 minutes. monaitoring runs without root, so it cannot read folders that only their owner may read (most home folders), and a container sees only what is mounted into it (what Docker or Podman take is told there too). To see everything: <code>sudo du -xh --max-depth=2 PATH | sort -h | tail</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <p>
+            Results are redacted and size-limited, and quotes from them pass the quote check like evidence does. A run is
+            limited to <code>max_tool_calls</code> (15) and <code>timeout_s</code> (300 s for tier 2). Every call, with its arguments and
+            result, is stored with the diagnosis and shown in the incident's <b>Tool calls</b> tab. An OpenAI-compatible
+            server that rejects function calling automatically gets one pass instead (see
+            <a href="/docs/ai-models/#openai-servers">what happens when a server refuses</a>). With a
+            <a href="/docs/nixos-repo/#nixos-repo">linked NixOS repository</a>, three more tools read it (<code>nixos_list_files</code>,
+            <code>nixos_read_file</code>, <code>nixos_search</code>), and with pull requests on, the tiers in
+            <code>nixos.pr_tiers</code> get a fourth, <code>nixos_propose_fix</code>. Tier 1 on <code>tools: auto</code>
+            then gets these four tools and no others.
+          </p>
+          <p>
+            <code>tools: auto</code> (the default) turns tools on for tier 2 and off for tier 1, where small local models do
+            better with one pass; set <code>tools: true</code> on <code>models.default</code> to give tier 1 the tools too.
+            <code>tools: false</code> always means no tools; config validation warns if that leaves a tier in
+            <code>nixos.pr_tiers</code> unable to propose. Follow-up questions use the tools of the tier that diagnosed.
+          </p>
+
+          <h3 id="ai-reach">What the AI may open and look up</h3>
+          <p>A log line can be written by a stranger, and a model may do what it says. A web request or a name lookup could then carry your data out, or start something on a local port that asks for no login. So monaitoring checks both in code, for every provider, <code>claude-code</code> too.</p>
+          <p><b><code>http_check</code></b> opens an address only if it is one of these:</p>
+          <ul>
+            <li>A watched website (a <code>probes</code> entry or one found in your reverse proxy): the same scheme, host and port, with the path of the probe or a health path: <code>/</code>, <code>/health</code>, <code>/healthz</code>, <code>/ready</code>, <code>/readyz</code>, <code>/livez</code>, <code>/api/health</code>, <code>/ping</code>, <code>/status</code>. A query (the part after <code>?</code>) is allowed only exactly as the probe has it, or left out.</li>
+            <li>A port that a container of this problem's service publishes, with a health path.</li>
+            <li>The address behind your reverse proxy of a website of this problem, with a health path.</li>
+          </ul>
+          <p><code>localhost</code>, <code>127.0.0.1</code> and <code>::1</code> count as the same host; the host that is watched is the one that is asked. Unusual spellings, such as <code>127.1</code>, are refused. monaitoring's own port on this machine is never opened. A refusal names up to 15 allowed addresses, without their queries.</p>
+          <p><code>diagnosis.http_check: loopback</code> also allows every port and path on loopback (<code>localhost</code>, <code>127.x.x.x</code>, <code>::1</code>). <code>off</code> takes the tool away. Set <code>loopback</code> if the AI should check a local service that nothing watches. Better: add a <code>probes</code> entry for it.</p>
+          <p><b><code>dns_check</code></b> looks up a name only if one of these is true:</p>
+          <ul>
+            <li>monaitoring asks for it anyway: the host of a watched website, <code>detectors.dns.names</code>, a watched certificate, the server of a configured model or notifier (not of <code>apprise</code>), or <code>server.public_url</code>.</li>
+            <li>The model was given it: it stands as a whole in the evidence it got, in the result of an earlier tool call, or in a question you typed in the chat.</li>
+          </ul>
+          <p>Parts do not count: <code>a.b.example.org</code> in a log does not allow <code>b.example.org</code>. What the model wrote itself does not count either: its answers, an earlier diagnosis, and what it put into a tool call, also when a result repeats it. Any other name is refused before a resolver is asked. Capital letters and a dot at the end make no difference, and the name is asked in small letters.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/ai/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

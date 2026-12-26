@@ -31,6 +31,8 @@ from monaitoring.providers import OpenAIProvider
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
 
+from .docs_pages import docs_text
+
 CASES = load_cases()
 
 
@@ -402,8 +404,7 @@ def test_more_than_one_case_can_be_named(
 
 
 def test_the_docs_name_real_cases() -> None:
-    page = Path(__file__).parents[1] / "website/docs/index.html"
-    named = set(re.findall(r"--case ([a-z][a-z-]+)", page.read_text(encoding="utf-8")))
+    named = set(re.findall(r"--case ([a-z][a-z-]+)", docs_text()))
     assert named and named <= {case.name for case in load_cases()}
 
 

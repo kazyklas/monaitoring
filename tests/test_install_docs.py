@@ -21,9 +21,12 @@ import yaml
 from monaitoring.cli import main
 from monaitoring.config import SettleConfig
 
+from .docs_pages import docs_text
+
 ROOT = Path(__file__).parent.parent
 GUIDES = "website/docs/guides/index.html"
-PAGES = ["README.md", "website/index.html", "website/docs/index.html", GUIDES]
+DOCS = "website/docs/"  # all pages of the docs, as one
+PAGES = ["README.md", "website/index.html", DOCS, GUIDES]
 VARIABLES = (
     "UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python",
     # Beside the Python, never around it: uv takes a folder inside UV_TOOL_DIR for a tool.
@@ -33,7 +36,7 @@ VARIABLES = (
 
 
 def lines(page: str) -> list[str]:
-    text = html.unescape((ROOT / page).read_text())
+    text = html.unescape(docs_text() if page == DOCS else (ROOT / page).read_text())
     # On NixOS monaitoring is in the PATH of sudo too.
     text = re.sub(r'<pre id="nixos-.*?</pre>', "", text, flags=re.DOTALL)
     text = re.sub(r"<pre[^>]*>|</pre>", "\n", text)
@@ -91,7 +94,8 @@ def test_sudo_gets_the_full_path(page: str) -> None:
     ["uv", "monaitoring", "service", "test", "hook", "update", "remove", "remove-program"],
 )
 def test_the_blocks_that_ci_runs_are_there(name: str) -> None:
-    assert f'<pre id="install-{name}"' in (ROOT / "website/docs/index.html").read_text()
+    # The page that .github/scripts/systemd-install.sh reads.
+    assert f'<pre id="install-{name}"' in (ROOT / "website/docs/systemd/index.html").read_text()
 
 
 @pytest.mark.parametrize(
@@ -105,16 +109,6 @@ def test_the_blocks_that_ci_runs_are_there(name: str) -> None:
 )
 def test_the_blocks_of_the_guides_that_ci_runs_are_there(block: str) -> None:
     assert f'<pre id="{block}"' in (ROOT / GUIDES).read_text()
-
-
-def test_every_link_of_the_guides_and_to_them_has_its_anchor() -> None:
-    pages = {
-        "/docs/": (ROOT / "website/docs/index.html").read_text(),
-        "/docs/guides/": (ROOT / GUIDES).read_text(),
-    }
-    for where, text in pages.items():
-        for target, anchor in re.findall(r'href="(/docs/(?:guides/)?)?#([\w-]+)"', text):
-            assert f'id="{anchor}"' in pages[target or where], f"{where}: {target}#{anchor}"
 
 
 def section(anchor: str) -> str:
@@ -136,7 +130,7 @@ def block(text: str, anchor: str) -> str:
 
 
 def test_the_first_alert_checks_with_the_commands_of_the_docs_before_the_restart() -> None:
-    docs = (ROOT / "website/docs/index.html").read_text()
+    docs = docs_text()
     found = steps("first-alert")
     assert len(found) <= 10
     test, restart = found[4], found[5]
@@ -221,7 +215,7 @@ def test_the_lines_that_the_guides_promise_are_the_ones_that_are_printed(
 def test_the_claude_login_is_said_to_be_left_out() -> None:
     lead = re.search(r"<p>(.*?)</p>", section("backup"), re.S)
     assert lead and "Claude login" in " ".join(lead[1].split()).split(". Keep")[0]
-    docs = (ROOT / "website/docs/index.html").read_text()
+    docs = docs_text()
     row = next(line for line in docs.splitlines() if "<code>monaitoring backup FILE" in line)
     assert "Claude login" in row
 
@@ -229,7 +223,7 @@ def test_the_claude_login_is_said_to_be_left_out() -> None:
 def test_the_guides_point_to_the_demo_at_the_top() -> None:
     top = (ROOT / GUIDES).read_text().split('<h2 id="first-alert">')[0]
     assert 'href="/docs/#demo"' in top
-    assert 'id="demo"' in (ROOT / "website/docs/index.html").read_text()
+    assert 'id="demo"' in docs_text()
 
 
 def test_the_first_alert_says_how_long_it_stays_quiet_after_a_rebuild() -> None:

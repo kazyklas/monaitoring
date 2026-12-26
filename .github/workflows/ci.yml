@@ -41,6 +41,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: .github/scripts/tests.sh # pytest, in parts at the same time
+      # Links, ids, settings, examples, API, commands and the length of the docs.
+      - run: uv run python scripts/check_docs.py
 
   dashboard:
     runs-on: ubuntu-latest

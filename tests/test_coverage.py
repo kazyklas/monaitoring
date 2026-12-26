@@ -107,15 +107,6 @@ async def test_a_bare_host(tmp_path: Path, bare: None) -> None:
         assert a.docs.startswith("#"), a.id
 
 
-async def test_the_docs_anchors_exist() -> None:
-    page = (Path(__file__).parents[1] / "website/docs/index.html").read_text()
-    from monaitoring.coverage import SUGGESTIONS
-
-    anchors = [docs for _, docs, _, _ in AREAS.values()] + [s.docs for s in SUGGESTIONS.values()]
-    for anchor in anchors:
-        assert f'id="{anchor.removeprefix("#")}"' in page, anchor
-
-
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may use every socket")
 async def test_a_container_socket_that_may_not_be_used(tmp_path: Path) -> None:
     path = tmp_path / "engine.sock"

@@ -156,6 +156,11 @@ pre {
     box-decoration-break: clone;
   }
 }
+/* A list item that is one long message breaks on every screen. */
+li > code:only-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .skip {
   position: absolute;
@@ -1119,6 +1124,18 @@ td code {
   overflow-y: auto;
   padding: 14px;
   font-size: 14px;
+  display: flex;
+  flex-direction: column;
+}
+/* The search field stays; the list and the results scroll under it. */
+.docs-side > * {
+  flex: none;
+}
+.docs-side > div,
+.docs-side > .docs-results {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 .docs-search {
   width: 100%;
@@ -1162,8 +1179,53 @@ td code {
   color: var(--text);
   box-shadow: var(--glow);
 }
-.docs-side li[hidden] {
-  display: none;
+.docs-side ul ul a {
+  font-size: 13px;
+  padding: 4px 10px 4px 20px;
+  overflow-wrap: anywhere;
+}
+.docs-side ul ul a.h3 {
+  padding-left: 32px;
+}
+.docs-side a.current {
+  color: var(--text);
+  font-weight: 600;
+}
+.docs-status {
+  margin: 0 8px 8px;
+  color: var(--text-2);
+}
+.docs-status:empty {
+  margin: 0;
+}
+.docs-results li {
+  border-top: 1px solid var(--border);
+}
+.docs-results a {
+  overflow-wrap: anywhere;
+}
+.docs-results b,
+.docs-results small,
+.docs-results span {
+  display: block;
+}
+.docs-results b {
+  color: var(--text);
+}
+.docs-results small {
+  font-size: 12px;
+  font-style: italic;
+}
+.docs-pager {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+.docs-pager a[rel="next"] {
+  margin-left: auto;
 }
 .docs-toggle {
   display: none;
@@ -1191,6 +1253,16 @@ td code {
 }
 .docs-content section:first-child h2 {
   border-top: 0;
+}
+/* A page of many short questions: smaller headings without lines. */
+.docs-content.compact h2 {
+  font-size: 18px;
+  border-top: 0;
+  padding-top: 0;
+  margin: 0 0 10px;
+}
+.docs-content.compact > section {
+  padding: 8px 0;
 }
 .docs-content h3 {
   font-size: 20px;

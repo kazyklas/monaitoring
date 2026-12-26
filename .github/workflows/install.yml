@@ -8,7 +8,8 @@ on:
       - src/monaitoring/service_install.py
       - src/monaitoring/cli.py
       - examples/monaitoring.yaml
-      - website/docs/index.html
+      - website/docs/systemd/index.html
+      - website/docs/guides/index.html
       - pyproject.toml
       - uv.lock
       - .github/workflows/install.yml

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>NixOS · monaitoring</title>
+    <meta
+      name="description"
+      content="Install with the NixOS module."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1>NixOS</h1>
+        </section>
+
+        <section>
+          <h2 id="install-nixos">NixOS</h2>
+          <p>Want to be asked? <code>nix run github:kazyklas/monaitoring -- init</code> asks <a href="/docs/#get-started">four questions</a> and prints the block for <code>configuration.nix</code>; it writes nothing.</p>
+          <div class="code">
+            <div class="code-head"><span>flake.nix / configuration.nix</span></div>
+<pre data-lang="nix"># flake.nix
+inputs.monaitoring.url = "github:kazyklas/monaitoring";
+
+# configuration.nix
+imports = [ inputs.monaitoring.nixosModules.default ];
+services.monaitoring = {
+  enable = true;                     # enough to start: it watches this host and sends nothing
+  settings = {
+    # 1. Where should alerts go? The file holds your topic URL (monaitoring gen-token --topic).
+    # notify = [ { type = "ntfy"; url_file = "/run/agenix/ntfy-url"; } ];
+    # 2. What should be checked?
+    # discovery.caddy = { enabled = true; paths.llama = "/health"; };
+    # detectors.network.vpn_interfaces = [ "tailscale0" ];
+    # 3. Which AI should explain problems?
+    # models.default = { provider = "openai"; url = "http://127.0.0.1:8081/v1"; model = "qwen4"; };
+  };
+  # extraGroups = [ "podman" ];        # to read the container API socket
+  # path = [ pkgs.claude-code ];       # for the claude-code provider
+  # The repository this host is built from, as context for the model.
+  # nixosRepo = { enable = true; url = "https://github.com/me/nixos-config"; path = "hosts/myhost"; };
+  # environmentFile = "/run/agenix/monaitoring-env";  # OPENAI_API_KEY=... for api_key_env
+};</pre>
+          </div>
+          <p>
+            Fill in what you want, then run <code>nixos-rebuild switch</code>. The build checks the config made from
+            <code>settings</code> (<code>check-config --no-files</code>): a mistake that would keep monaitoring from
+            loading it fails the build. Everything else, such as an unknown key or an ntfy address without a topic,
+            is only printed. A <code>configFile</code> is not checked,
+            and neither is anything when the computer that builds cannot run programs of the computer it builds for.
+            After the switch, check the files and send a test message:
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo /run/current-system/sw/bin/monaitoring check-config --send-test \
+  "$(systemctl cat monaitoring | grep -oP '(?<= run --config ).*')"</pre>
+          </div>
+          <p>
+            This shell does not have the variables of <code>environmentFile</code>: a model with
+            <code>api_key_env</code> then fails here, although the service has its key. You can also send the test
+            message in the dashboard: open
+            <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>, paste the admin token
+            (<code>sudo cat /var/lib/monaitoring/admin-token</code>) under <b>Settings</b> and press <b>Send test</b>.
+            To open the dashboard from another computer, see <a href="/docs/config/#home-network">home network</a>.
+          </p>
+          <p>
+            The module creates the <code>monaitoring</code> user (in <code>systemd-journal</code>), the hardened service,
+            the <code>monaitoring-report@</code> unit and the <code>OnFailure=</code> drop-in for every service, with the
+            masks for monaitoring's own units. <code>nix flake check</code> runs a VM test that fails a unit and expects
+            the incident.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Option</th><th>Default</th><th>Description</th></tr></thead>
+              <tbody>
+                <tr><td><code>enable</code></td><td><code>false</code></td><td>Run monaitoring on this host.</td></tr>
+                <tr><td><code>package</code></td><td>the flake's package</td><td>The monaitoring package (the dashboard is built in).</td></tr>
+                <tr><td><code>settings</code></td><td><code>{ }</code></td><td>The configuration as a Nix attribute set, written to YAML. <code>server.state_dir</code> is fixed to <code>/var/lib/monaitoring</code>.</td></tr>
+                <tr><td><code>configFile</code></td><td><code>null</code></td><td>A config file outside the Nix store (agenix, sops-nix), used instead of <code>settings</code>. Must be readable by the <code>monaitoring</code> group.</td></tr>
+                <tr><td><code>environmentFile</code></td><td><code>null</code></td><td>An environment file outside the Nix store (agenix, sops-nix) for the service, e.g. <code>OPENAI_API_KEY=...</code> for a provider with <code>api_key_env</code>.</td></tr>
+                <tr><td><code>reportFailures</code></td><td><code>true</code></td><td>Add <code>OnFailure=monaitoring-report@%n.service</code> to every service. Without it the D-Bus scan still catches failures within 30 s.</td></tr>
+                <tr><td><code>extraGroups</code></td><td><code>[ ]</code></td><td>Extra groups for the service, for example <code>podman</code> to read a container socket.</td></tr>
+                <tr><td><code>path</code></td><td><code>[ ]</code></td><td>Extra programs on the service's PATH, for example <code>pkgs.claude-code</code>. A <a href="/docs/hardware/#graphics-card">graphics card</a> needs nothing here: the service may use the card's device files, and <code>nvidia-smi</code> is found in <code>/run/current-system/sw/bin</code>.</td></tr>
+                <tr><td><code>claudeCredentialsFile</code></td><td><code>null</code></td><td>Your own Claude login (<code>~/.claude/.credentials.json</code>), copied in for the <code>claude-code</code> provider with nothing else to wire: root copies it to <code>/var/lib/monaitoring/claude-seed.json</code> at boot and when it changes, the module sets <code>config_dir</code> and <code>credentials_seed_file</code> on every claude-code provider in <code>settings</code>, and puts <code>pkgs.claude-code</code> on the PATH. A string, never copied to the Nix store. See <a href="/docs/ai-models/#claude-subscription">Claude subscription</a>.</td></tr>
+                <tr><td><code>claudeCredentialsOwner</code></td><td>derived from the path</td><td>The user whose login <code>claudeCredentialsFile</code> is: <code>&lt;user&gt;</code> for <code>/home/&lt;user&gt;/...</code>, <code>root</code> for <code>/root/...</code>; required for any other path. The copy is refused if the file has another owner, and the file is read as this user, never as root.</td></tr>
+                <tr><td><code>claudeConfigDir</code></td><td><code>null</code> (<code>/var/lib/monaitoring/claude</code> with <code>claudeCredentialsFile</code>)</td><td>The service's own Claude Code config folder: created 0700 for <code>monaitoring</code>, made writable, and set as <code>config_dir</code> on claude-code providers that have none. Not under <code>/home</code>, <code>/root</code> or <code>/run/user</code>.</td></tr>
+                <tr><td><code>claudePackage</code></td><td><code>pkgs.claude-code</code></td><td>The CLI put on the PATH when Claude is configured, unless <code>path</code> has one or a provider sets <code>command</code>. Unfree: allow it with <code>nixpkgs.config.allowUnfreePredicate</code>. <code>null</code> adds nothing.</td></tr>
+                <tr><td><code>nixosRepo.enable</code></td><td><code>false</code></td><td>Link the NixOS configuration repository this host is built from (writes the <code>nixos:</code> section; git comes with the package). With <code>configFile</code>, put the <code>nixos:</code> section in that file instead. See <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a>.</td></tr>
+                <tr><td><code>nixosRepo.url</code></td><td>required</td><td><code>https://</code> (GitHub, GitLab or Gitea/Forgejo for pull requests) or <code>file://</code>. No credentials in the URL.</td></tr>
+                <tr><td><code>nixosRepo.branch</code></td><td><code>null</code></td><td>The branch this host is built from; default: the remote's default branch.</td></tr>
+                <tr><td><code>nixosRepo.path</code></td><td><code>null</code></td><td>Where this host's configuration lives, e.g. <code>hosts/myhost</code> (a hint for the model).</td></tr>
+                <tr><td><code>nixosRepo.tokenFile</code></td><td><code>null</code></td><td>Token for a private repository and pull requests. Passed with <code>LoadCredential</code>, so the file may be root-only (agenix).</td></tr>
+                <tr><td><code>nixosRepo.pullRequests</code></td><td><code>false</code></td><td>Let the models open pull requests (merge requests on GitLab) with a proposed fix, one per incident. Needs <code>tokenFile</code>.</td></tr>
+                <tr><td><code>nixosRepo.pullRequestTiers</code></td><td><code>[ 1 2 ]</code></td><td>Which tiers may open them (<code>pr_tiers</code>); <code>[ 2 ]</code> keeps them to tier 2.</td></tr>
+                <tr><td><code>nixosRepo.forge</code></td><td><code>null</code></td><td><code>github</code>, <code>gitlab</code> or <code>gitea</code> (Forgejo too). Default: detected from the URL's host.</td></tr>
+                <tr><td><code>nixosRepo.apiUrl</code></td><td><code>null</code></td><td>The forge's API root, for a self-hosted instance where it is not the usual one.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p>
+              <code>settings</code> lands in the world-readable Nix store, and an ntfy topic URL is a secret. Use
+              <code>token_file</code> / <code>url_file</code> / <code>api_key_file</code>, <code>api_key_env</code> with
+              <code>environmentFile</code>, or write the whole config with agenix or sops-nix and set
+              <code>services.monaitoring.configFile</code>.
+            </p>
+          </div>
+
+          <p>To check the installation: <code>sudo /run/current-system/sw/bin/monaitoring <a href="/docs/troubleshooting/#doctor">doctor</a></code>.</p>
+
+          <p>For <a href="/docs/disks/#drives">drive health</a>, set <code>services.udisks2.enable = true;</code> in your configuration.</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/nixos/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

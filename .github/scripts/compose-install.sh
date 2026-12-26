@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the documented container install (website/docs/index.html, the <pre id="container-...">
+# Runs the documented container install (website/docs/container/index.html, the <pre id="container-...">
 # blocks) as they are, then checks what a user expects from it: a failed unit, a crashed
 # container and a line in the log each open an incident, a container stopped by hand does not. After that the mistakes that used to
 # end without a word: no config, a log kept only in memory, a wrong JOURNAL_GID, a user that
@@ -25,7 +25,7 @@ journal_moved=
 zone_before=
 step="reading the docs"
 
-python3 -I - "$root/website/docs/index.html" "$work" "$root" "$engine" <<'PY'
+python3 -I - "$root/website/docs/container/index.html" "$work" "$root" "$engine" <<'PY'
 import html, pathlib, re, sys
 
 docs, work, root = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2]), sys.argv[3]
@@ -33,7 +33,7 @@ engine = sys.argv[4]
 names = ["get", f"{engine}-setup", f"{engine}-start", "health", f"{engine}-test"]
 if engine == "docker":
     names.append("docker-configure")
-guides = pathlib.Path(sys.argv[1]).parent.joinpath("guides/index.html").read_text()
+guides = pathlib.Path(sys.argv[1]).parent.parent.joinpath("guides/index.html").read_text()
 names += [f"{engine}-{n}" for n in ("backup", "restore", "update", "remove", "remove-data")]
 for name in names:
     found = re.search(rf'<pre id="container-{name}"[^>]*>(.*?)</pre>', docs + guides, re.DOTALL)
