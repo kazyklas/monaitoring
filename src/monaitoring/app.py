@@ -174,7 +174,7 @@ from .redact import RedactorCache
 from .references import References
 from .restart import RestartReader
 from .scrub import scrub_history, scrub_live
-from .security import ReadGate, SecurityHeaders
+from .security import HeadLikeGet, ReadGate, SecurityHeaders
 from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
 from .sensors import SensorReader
 from .settle import Settle, SettleStatus, boot_id, boot_time
@@ -2813,7 +2813,8 @@ def build_app(
         docs_url=None,
         redoc_url=None,
     )
-    app.add_middleware(ReadGate)  # added first: inside the other two
+    app.add_middleware(ReadGate)  # added first: inside the others
+    app.add_middleware(HeadLikeGet)
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(HostMiddleware, server=server)
     app.add_middleware(PingPaths)  # added last: outside the others

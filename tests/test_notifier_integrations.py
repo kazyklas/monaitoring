@@ -365,6 +365,7 @@ async def test_slack_sends_block_kit_with_a_button() -> None:
     assert "&lt;finance&gt;" in body["blocks"][1]["text"]["text"]  # mrkdwn escaped
     assert body["blocks"][3]["elements"][0]["url"] == "https://m.x/incidents/1"
     assert body["text"]  # the fallback that phone notifications show
+    assert body["unfurl_links"] is body["unfurl_media"] is False  # Slack opens no address
 
 
 async def test_slack_url_file_is_read_at_send_time_and_errors_are_scrubbed(

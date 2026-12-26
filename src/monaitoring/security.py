@@ -20,6 +20,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .limits import LINK_TOKEN_KEY
 
 LOGIN_REQUIRED = "login required"  # the dashboard shows its login page on this
+STREAM = "/api/stream"
 
 # The routes that answer without a login, each with the reason.
 OPEN = {
@@ -71,6 +72,21 @@ class SecurityHeaders:
             await send(message)
 
         await self.app(scope, receive, with_headers)
+
+
+class HeadLikeGet:
+    """Answers HEAD like GET. Many watchers outside ask that way, and FastAPI's 405 would tell
+    them that monaitoring is down."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Not the live stream: it never ends.
+        if scope["type"] == "http" and scope["method"] == "HEAD" and scope["path"] != STREAM:
+            # A copy: the server leaves out the body because it still sees HEAD.
+            scope = {**scope, "method": "GET"}
+        await self.app(scope, receive, send)
 
 
 def _route_of(scope: Scope) -> str | None:

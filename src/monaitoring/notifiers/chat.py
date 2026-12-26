@@ -125,7 +125,13 @@ class SlackNotifier(_Chat):
                     ],
                 }
             )
-        body = {"text": truncate(f"{message.title}: {message.body}", 3000), "blocks": blocks}
+        body = {
+            "text": truncate(f"{message.title}: {message.body}", 3000),
+            "blocks": blocks,
+            # Else Slack opens every address in the text at once, also one from a log line.
+            "unfurl_links": False,
+            "unfurl_media": False,
+        }
         resp = await self.client.post(self.url(), json=body, timeout=self.cfg.timeout_s)
         # Slack answers errors in plain text: invalid_payload, channel_not_found, no_service.
         check_response(resp, detail=safe_detail(resp.text, self.cfg.secrets(), 60))
