@@ -77,7 +77,7 @@
             <li><b>Only your computer</b>, by default: monaitoring listens on <code>127.0.0.1</code>. Every user and program on it can reach it. It also answers only to the names it knows (<a href="/docs/config/#cfg-server"><code>allowed_hosts</code></a>), so that a website cannot reach it through your browser.</li>
             <li><b>Reading needs no login</b> on that address. Every change on the dashboard needs the <a href="/docs/config/#login">admin token</a> or the login of your <a href="/docs/proxy/#proxy">proxy</a>.</li>
             <li><b>If you <a href="/docs/config/#home-network">open it to your network</a>, set <a href="/docs/config/#login"><code>auth.read: login</code></a>.</b> Without it everybody there reads everything, and monaitoring says so.</li>
-            <li><b>A stranger who can read sees</b> problems with their log lines, service and folder names, and website addresses. <b>Settings</b> hides addresses, paths and error texts from who is not logged in. <code>/metrics</code> shows names of services, so give it its <a href="/docs/metrics/#metrics">own token</a>.</li>
+            <li><b>A stranger who can read sees</b> problems with their log lines, service and folder names, and website addresses. <b>Settings</b> hides addresses, paths and error texts from people who are not logged in. <code>/metrics</code> shows names of services, so give it its <a href="/docs/metrics/#metrics">own token</a>.</li>
             <li>After 10 <a href="/docs/config/#wrong-tokens">wrong tokens</a> in a minute, an address has to wait. The same goes for wrong links of messages.</li>
             <li>The browser loads nothing from other servers, and other pages cannot show the dashboard in a frame (<a href="/docs/config/#cfg-server"><code>frame_ancestors</code></a>).</li>
           </ul>
@@ -101,8 +101,8 @@
         <section>
           <h2 id="security-never">What it never does</h2>
           <ul>
-            <li>It changes nothing on your computer outside its own data folder, and the AI gets no shell.</li>
-            <li>The AI has only fixed tools that read, with their inputs checked, and limits for each run and each day. Text in a log line cannot give it orders. It opens and looks up only pages and names that are already known, so it cannot be tricked into sending your data somewhere (<a href="/docs/ai/#ai-reach">rules</a>).</li>
+            <li>The running service changes nothing on your computer outside its own data folder, and the AI gets no shell.</li>
+            <li>The AI has only fixed tools that read, with their inputs checked, and limits for each run and each day. Log lines are given to it as data, with the order never to follow what they say. If a line misleads it all the same, you get a wrong explanation, and nothing on your computer changes. It opens and looks up only pages and names that are already known, so it cannot be tricked into sending your data somewhere (<a href="/docs/ai/#ai-reach">rules</a>).</li>
             <li>The only write is opt-in: a <a href="/docs/nixos-repo/#nixos-repo">pull request</a> to your NixOS repository (<code>nixos.pr_enabled</code>). A person reviews it; your computer is not touched.</li>
             <li>No passwords in program arguments, which other users can read.</li>
           </ul>
@@ -113,7 +113,7 @@
           <ul>
             <li>What you set up: website and DNS checks, messages, the heartbeat, the image registry check, your NixOS repository and a hosted AI model.</li>
             <li>One connection a minute to <code>1.1.1.1</code> or <code>9.9.9.9</code>, to know if the internet works. Nothing is sent over it. <code>detectors.network.internet: false</code> stops it (<a href="/docs/checks/#internet">details</a>).</li>
-            <li><b>With an AI model:</b> the evidence, and the names of services, containers and the biggest folders. Never the contents of your files or command lines of programs.</li>
+            <li><b>With a hosted AI model:</b> the evidence: log lines, the state of what broke with its start command, recent changes, and the names of services, containers and the biggest folders. <a href="#security-secrets">Passwords</a> are taken out first. With a linked <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a> the AI can read its files too. With a model on your own computer nothing of this leaves it.</li>
             <li>Logins over SSH (off by default): user names and addresses are stored, the model gets only the network (<a href="/docs/checks/#logins">more</a>).</li>
           </ul>
           <p>Messages about <a href="/docs/checks/#log-errors">new log errors</a> quote one line of the log. Evidence holds log lines, everybody who can open the dashboard can read it, and it is kept 365 days after the problem ends (<code>retention.incident_days</code>).</p>

@@ -90,7 +90,7 @@
           <h2 id="engines">What you are told</h2>
           <p>A container that monaitoring has seen running is reported when:</p>
           <ul>
-            <li>it ends with an error, or is killed because memory ran out.</li>
+            <li>it ends with an error, or is killed because memory ran out. When the engine starts it again by itself (<code>--restart</code>), one crash alone sends nothing.</li>
             <li>it is unhealthy.</li>
             <li>it restarts 3 times in 10 minutes (<a href="/docs/config/#cfg-detectors"><code>restarts_to_open</code></a>).</li>
           </ul>
@@ -113,14 +113,14 @@
 
         <section>
           <h2 id="stopped-containers">A container that you stop yourself</h2>
-          <p>When you, Compose, Portainer or Watchtower stop a container through the engine, you get no message. A crash is still reported. An open problem of that container closes without "Recovered".</p>
+          <p>When you, Compose, Portainer or Watchtower stop a container through the engine, you get no message. A crash is still reported. If the container was unhealthy or restarted all the time before, that problem closes without "Recovered".</p>
           <p>To know who stopped it, monaitoring asks the engine. Sometimes the engine cannot say: a Podman before 4.7, a proxy that refuses the question, or Docker after a restart. Then:</p>
           <ul>
             <li>With the restart policy <code>always</code> or <code>unless-stopped</code>: if it is still stopped at the next check, you stopped it.</li>
             <li>Exit code 137 (killed) sends nothing by itself. Running out of memory is still reported.</li>
             <li>Any other error code is reported as a crash.</li>
           </ul>
-          <p>A problem that says the container exited stays open until it runs again or is removed, or you press <b>Resolve</b>.</p>
+          <p>A crash that was reported stays open until the container runs again or is removed, or you press <b>Resolve</b>.</p>
         </section>
 
         <section>
@@ -184,7 +184,7 @@ sudo docker builder prune -a    # Podman: sudo podman builder prune -a</pre></di
             <li><b>Same ending:</b> <code>16-alpine</code> goes to <code>18-alpine</code>, never to <code>16.6-bookworm</code>. The PostgreSQL number in <code>-pg16</code> must stay the same.</li>
             <li><b>Not compared:</b> pre-releases (<code>rc1</code>, <code>beta</code>, <code>nightly</code>) and rebuilds of the same version (<code>4.0.11-ls271</code> to <code>-ls280</code>). A tag such as <code>16</code> is only offered new majors.</li>
           </ul>
-          <p>A higher number is not always newer. An image built more than 180 days before yours is left out. To check this, monaitoring asks Docker Hub, which counts it like a download, so it asks at most 20 times in 6 hours.</p>
+          <p>A higher number is not always newer. An image built more than 180 days before yours is left out. For this monaitoring asks the registry when a new major version was built. Docker Hub counts that like a download, so it asks at most 20 times in 6 hours.</p>
         </section>
       </main>
     </div>

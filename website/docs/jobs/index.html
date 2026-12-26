@@ -71,7 +71,7 @@
           <p>A backup that does not run at all says nothing. monaitoring tells you when a job <b>failed</b>, <b>did not run</b> in time, or takes <b>too long</b>.</p>
           <p>On the computer where monaitoring runs, put <code>monaitoring job</code> in front of your command in root's crontab (<code>sudo crontab -e</code>):</p>
 <div class="code"><pre data-lang="sh">0 2 * * *  /usr/local/bin/monaitoring job "nightly backup" --every 1d -- restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>
-          <p>You need no config. The job appears on the dashboard after its first run. On NixOS the program is <code>/run/current-system/sw/bin/monaitoring</code>. In a crontab, write <code>%</code> as <code>\%</code>.</p>
+          <p>You need no config. The job appears on the dashboard after its first run. With the <a href="/docs/systemd/#install-package">package</a> the program is <code>/usr/bin/monaitoring</code>, on NixOS <code>/run/current-system/sw/bin/monaitoring</code>. In a crontab, write <code>%</code> as <code>\%</code>.</p>
         </section>
 
         <section>
@@ -80,7 +80,7 @@
             <li><b>Failed:</b> the command ended with an error (an exit code other than 0). The next good run closes the problem.</li>
             <li><b>Did not run:</b> no good run within <code>--every</code> and a little extra time, the grace. Without <code>--every</code> only failures are noticed. A new job counts from when monaitoring first heard of it.</li>
             <li><b>Too long:</b> a run takes longer than <code>--max-runtime</code>. Without it, a run that never ends shows up when the job is late.</li>
-            <li><b>Your computer was off or asleep</b>, or monaitoring did not run for more than 5 minutes: a limit that passed in that time moves once. So a start raises no false alarm, and a job that stopped for good is still reported.</li>
+            <li><b>Your computer was off or asleep</b> when the job had to run, or monaitoring did not run for more than 5 minutes: the job gets <code>--every</code> and the grace once more. So a start raises no false alarm, and a job that stopped for good is still reported.</li>
           </ul>
           <p>Your command runs as it would without monaitoring, with the same output and exit code. If monaitoring is off, you get one line on the screen and the command runs all the same.</p>
           <p>The last 50 lines of output (at most 10 kB) are sent, with <a href="/docs/security/#security">usual secrets</a> removed. The command line itself is never sent, because it can hold passwords. You cannot resolve a job's problem by hand while it lasts.</p>

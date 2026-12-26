@@ -71,7 +71,7 @@
           <p>The dashboard is the web page of monaitoring. It shows what is wrong on your computer, why, and what to do.</p>
           <ul>
             <li><b>Open it</b> at <code>http://127.0.0.1:9130/</code>, on the computer that runs monaitoring.</li>
-            <li><b>Who can read it:</b> everybody who reaches that address, unless you set <a href="/docs/config/#login"><code>auth.read: login</code></a>. <b>Settings</b> shows addresses, paths and error texts only to who is logged in.</li>
+            <li><b>Who can read it:</b> everybody who reaches that address, unless you set <a href="/docs/config/#login"><code>auth.read: login</code></a>. <b>Settings</b> shows addresses, paths and error texts only to people who are logged in.</li>
             <li><b>Who can change something there:</b> only with the <a href="/docs/config/#login">admin token</a>, a secret text in a file on the server, or through your <a href="/docs/proxy/#proxy">proxy</a>. Type the token once under <b>Settings</b>; the browser keeps it.</li>
             <li><b>From other computers:</b> read <a href="/docs/security/#security">Security</a> first, then <a href="/docs/proxy/#proxy">put a proxy in front</a>.</li>
           </ul>
@@ -88,9 +88,9 @@
           <h2 id="tiles">The first page</h2>
           <p>The banner on top says whether something is wrong.</p>
           <ul>
-            <li><b>Green:</b> no open incident (one problem that monaitoring records), and no box above.</li>
-            <li><b>Yellow:</b> no open incident, but a box above says that a check or a message channel does not work, or that something is left to set up.</li>
-            <li><b>Red:</b> open incidents. The browser tab shows their number.</li>
+            <li><b>Green:</b> no incident is open (an incident is one problem that monaitoring has noted), and monaitoring itself works.</li>
+            <li><b>Yellow:</b> no incident is open, but a box above says that a check or a message channel does not work, or that something is left to set up.</li>
+            <li><b>Red:</b> incidents are open. The browser tab shows their number.</li>
           </ul>
           <p>Below it, under <b>Services</b>, are the tiles. There is a tile for:</p>
           <ul>
@@ -123,7 +123,7 @@
             <thead><tr><th>State</th><th>What it means</th></tr></thead>
             <tbody>
               <tr><td><b>Watching</b></td><td>The last check of it worked.</td></tr>
-              <tr><td><b>Set up</b></td><td>For AI explanations and messages: set up, and nothing has failed since the start. <b>Send test</b> tries the messages.</td></tr>
+              <tr><td><b>Set up</b></td><td>For AI explanations, messages and the heartbeat: set up, and no failure is known. <b>Send test</b> tries the messages.</td></tr>
               <tr><td><b>Starting</b></td><td>No check has had a result yet.</td></tr>
               <tr><td><b>Not working</b></td><td>The check fails at the moment.</td></tr>
               <tr><td><b>No access</b></td><td>It is there, but monaitoring may not read it.</td></tr>
@@ -143,7 +143,7 @@
           <p>Open a problem to see the explanation, commands to copy (to fix it and to check it), the <b>Evidence</b> and a timeline.</p>
           <ul>
             <li><b>Acknowledge:</b> you have seen it, so <a href="/docs/alerts/#reminders">reminders stop</a>.</li>
-            <li><b>Resolve:</b> close it. There is no undo; what still fails opens again.</li>
+            <li><b>Resolve:</b> close it. There is no undo. What still fails comes back as a new problem.</li>
             <li><b>Mute 24 h</b> or <b>Mute forever:</b> no messages about it. <b>Unmute</b> takes it back.</li>
           </ul>
           <p>You can also mute or resolve several problems at once on <b>Incidents</b>. That page shows 200; <b>Show older</b> adds more.</p>
@@ -183,12 +183,12 @@
   caddy: { enabled: true, paths: { llama: /health } }     # admin API on 127.0.0.1:2019
   # traefik: { enabled: true, api_url: http://127.0.0.1:8080 }</pre></div>
           <ul>
-            <li>It checks the service behind the route, under the first part of the host name. Any answer below 500 counts as up.</li>
+            <li>It checks the service behind each route directly. Any answer below 500 counts as up. The name of the tile is the first part of the host name: <code>jellyfin</code> for <code>jellyfin.example.org</code>.</li>
             <li>If a service answers <code>/</code> with 500 or more, name another path in <code>paths</code>. Your own website check of the same address wins.</li>
             <li>The certificate check (<a href="/docs/config/#cfg-detectors"><code>detectors.tls</code></a>) also looks at the public names. The route to monaitoring itself gives the <a href="/docs/notifiers/#message-links">link in messages</a>.</li>
             <li>The proxy is read at the start and every 5 minutes. If it cannot be read, the last result is kept.</li>
           </ul>
-          <p><b>A stopped service can vanish from the routes</b> (Traefik does this). Its problem stays open until it had no report for 24 hours, then closes without "Recovered". To stop checking a host at once, add it to <code>ignore</code> and restart.</p>
+          <p><b>A stopped service can vanish from the routes</b> (Traefik does this). Its problem then stays open for 24 hours and closes without "Recovered". To stop checking a host at once, add it to <code>ignore</code> and restart.</p>
 
           <h3 id="links">Links to your services</h3>
           <p>A tile has an open button when monaitoring knows where you open the service. Discovery finds the public address of each route. It is only shown, never checked.</p>

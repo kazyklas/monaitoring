@@ -150,7 +150,7 @@ curl -X POST http://127.0.0.1:9130/api/events \
   -d '{"subject": "bank-sync", "status": "ok"}'</pre>
           </div>
           <ul>
-            <li>The problem is named after the app (<code>app:finance</code>). Its severity is at most <code>max_severity</code>. <code>info</code> is shown and sent to no channel by default.</li>
+            <li>The problem is named after <code>subject</code>, and its source is <code>app:finance</code>. Its severity is at most <code>max_severity</code>. <code>info</code> is shown and sent to no channel by default.</li>
             <li><code>status</code> is <code>failing</code> (default) or <code>ok</code>. <code>subject</code> has 1 to 200 characters, <code>message</code> at most 2,000, and <code>details</code> is a JSON object of at most 8 KB.</li>
             <li>The title is one line made from the message. For a Python traceback it is the last line, such as <code>ValueError: boom</code>. The full text is on the page of the problem.</li>
             <li>Too many events answer <code>429</code> with <code>Retry-After</code>.</li>

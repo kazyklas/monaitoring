@@ -156,6 +156,9 @@ scrape_configs:
 <div class="code"><pre data-lang="yaml" data-check="part">groups:
   - name: monaitoring
     rules:
+      - alert: MonaitoringDown                 # monaitoring itself does not answer
+        expr: up{job="monaitoring"} == 0
+        for: 5m
       - alert: MonaitoringNotifierNotWorking   # for example a wrong key
         expr: monaitoring_notifier_failing == 1
       - alert: MonaitoringNotificationsLost    # given up, after 24 h of retries
