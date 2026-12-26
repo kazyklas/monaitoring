@@ -133,6 +133,7 @@ services.monaitoring = {
             <li>In <code>config.yaml</code>, set <code>command: /usr/local/bin/claude</code> and <code>credentials_seed_file: /run/secrets/claude-credentials</code> on the provider.</li>
           </ol>
           <p>The secret does not follow your login. After you log in again, make it again and restart the container. With rootless Podman and <code>userns_mode: "keep-id:uid=9130,gid=9130"</code>, you can mount your login file read-only instead.</p>
+          <p><b>Rootless Podman and the system log:</b> a number in <code>group_add</code> does not give the group <code>systemd-journal</code>, so monaitoring cannot read the log. If your user is in that group, use <code>group_add: [keep-groups]</code>.</p>
         </section>
       </main>
     </div>
