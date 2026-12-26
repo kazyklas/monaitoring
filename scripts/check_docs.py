@@ -38,6 +38,7 @@ SITE = "https://gray-glacier-0e522ec03.6.azurestaticapps.net"
 # list items over 80 words. The numbers below are the pages that were longer when the docs were
 # split. They may only get smaller: write the new number, or remove the line.
 MAX_WORDS = 2000
+README_WORDS = 850  # all of README.md, with its commands: a summary, the details are in the docs
 LONG_PAGES: dict[str, int] = {
     "/docs/ai/": 3130,
     "/docs/ai-models/": 4312,
@@ -568,7 +569,11 @@ class Check:
     # -- length ----------------------------------------------------------------------------
 
     def length(self) -> None:
-        for url, page in self.pages.items():
+        readme = self.root / "README.md"
+        if (words := len(readme.read_text(encoding="utf-8").split())) > README_WORDS:
+            self.fault(readme, 1, f"{words} words, at most {README_WORDS}: make it shorter")
+        start = {"/": page for page in self.others if page.path.name == "index.html"}
+        for url, page in (self.pages | start).items():
             sentences = [
                 line
                 for text, line in page.paragraphs

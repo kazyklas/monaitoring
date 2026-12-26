@@ -67,9 +67,9 @@
             <span class="pill pill-ok"><span class="dot pulse"></span>Open source · Apache-2.0</span>
             <h1>Your servers tell you <span class="grad">what broke, and why.</span></h1>
             <p class="lead">
-              monaitoring watches your Linux hosts, detects failures, explains each one with AI from the host's own
-              logs and state, and notifies you <b>once per problem</b>, with a few reminders for a serious one that nobody acknowledged. Self-hosted, local models first, and it never
-              touches your system.
+              monaitoring watches a Linux computer. When something breaks, it tells you <b>once</b>, says why, and shows
+              the log lines that prove it. It runs on your own machine, works with a local AI or without one, and never
+              changes your system.
             </p>
             <div class="hero-cta">
               <a class="btn btn-primary" href="#install"
@@ -122,18 +122,19 @@
             <span class="eyebrow">Features</span>
             <h2>Monitoring that ends with an answer, not a graph</h2>
             <p>
-              Most monitoring tells you something is red. monaitoring tells you what failed, the likely cause, the log
-              lines that prove it, and the commands to fix and verify it. It is useful without an AI too: the page of a
-              problem shows the end of the log, the state and what was changed lately.
+              Most monitoring tells you that something is red. monaitoring tells you what failed, the likely cause, and
+              the commands to fix it. Without an AI you still get the end of the log, the state and what was changed
+              lately.
             </p>
           </div>
           <div class="grid grid-3">
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#search" /></svg></span>
-              <h3>Detects failures out of the box</h3>
+              <h3>Finds problems by itself</h3>
               <p>
-                Fifteen detectors switch on by themselves: failed and crash-looping services, failed mounts, sockets and timers, timers that no longer start their job, journal error bursts (only new errors send a message; container logs are judged by their own level, so health checks stay quiet), probes (websites, ports and pings),
-                the internet connection (one message that says whether it is the cable, the router or the provider), DNS, containers of Docker and Podman (also one that did not come back after a reboot) and the engines themselves, every disk (full, out of file entries, switched to read-only, not answering, or not mounted any more), RAID, ZFS and Btrfs that lost a drive, errors of file systems, drives that are about to die, a computer whose cooling fails, a power failure and a worn battery of your UPS (NUT or apcupsd), memory, swap and system pressure, graphics cards (NVIDIA, AMD and Intel Arc: heat, slowing down, a stuck fan, or an NVIDIA card that stops working), OOM kills, restarts without a shutdown, crashed programs and errors of the kernel and hardware, certificates, the network, and a clock that is wrong, a restart that is needed and the end of security updates. Switch one more on to hear of logins over SSH from a new network.
+                Services, containers, disks, drives about to die, memory, heat, graphics cards, the internet connection, the
+                clock, crashes, the battery of a UPS: these checks start by themselves. You only add the websites that you want
+                to watch. <a href="/docs/checks/">Everything that is watched</a>
               </p>
             </article>
             <article class="card glass">
@@ -146,103 +147,95 @@
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#sparkles" /></svg></span>
-              <h3>AI diagnosis from real evidence</h3>
+              <h3>Explains it with real evidence</h3>
               <p>
-                Before any model runs, monaitoring collects the unit's logs, its dependencies, probe history, resources
-                and recent changes. For a broken website it finds the service behind it and reads its log. Each diagnosis quotes that evidence, and monaitoring checks every quote.
-                It can explain in your language, and in simple words.
-                <code>monaitoring eval</code> shows how good your model is.
+                Before an AI is asked, monaitoring collects the log of the service, its state and what was changed lately. The
+                answer says what broke, why, and which commands fix it. Every log line that it quotes is checked. It can answer
+                in your language.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#bell" /></svg></span>
-              <h3>One push per problem</h3>
+              <h3>One message per problem</h3>
               <p>
-                One incident for a broken service (its container, unit, log and website together), one for a certificate that many websites use, one for all that a dying drive does, flapping detected,
-                and a "recovered" that waits until it is true. A serious problem that nobody acknowledged is said again, rarely. No alert storms.
-                Working on the machine? One button pauses the messages, and the pause ends by itself.
+                A broken service, its container and its website are one problem, not three. "Recovered" comes only when it is
+                true. A serious problem that nobody acknowledged is said again, rarely. While you work on the computer, one
+                button holds the messages back.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#clock" /></svg></span>
-              <h3>Quiet after reboots and rebuilds</h3>
+              <h3>Quiet after a restart</h3>
               <p>
-                After a boot (15 min) or a NixOS rebuild (5 min) incidents still open, but nothing is sent. Then one
-                summary lists what is still broken, each incident tagged with the boot or rebuild. Mute a known problem
-                for a day or for good.
-                <a href="/docs/#settle">How it works</a>
+                For 15 minutes after a boot, and for 5 minutes after a NixOS rebuild, messages wait. Then one message lists
+                what is still broken. <a href="/docs/alerts/#settle">How it works</a>
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#cpu" /></svg></span>
               <h3>Local models first</h3>
               <p>
-                Any OpenAI-compatible server: Ollama, llama.cpp, vLLM, LM Studio. Escalate only when the local model is unsure,
-                to your Claude subscription (no API access needed: a <code>claude setup-token</code> token, or your own login
-                copied in: on NixOS one option, <code>claudeCredentialsFile</code>), the Anthropic API, OpenAI, OpenRouter or any OpenAI-compatible API, with fallbacks tried in order.
+                Any server that speaks the OpenAI protocol: Ollama, llama.cpp, vLLM, LM Studio. If you want, a stronger model is
+                asked when the local one is not sure: with your Claude subscription, or the API of Anthropic, OpenAI or
+                OpenRouter.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#shield" /></svg></span>
               <h3>Read-only, by design</h3>
               <p>
-                The model never gets a shell. Tier 2 gets ten read-only tools, such as who uses the memory and what fills a disk, and monaitoring checks every argument in code. Secrets
-                are redacted before anything is stored or sent.
+                The AI never gets a shell. A stronger model can use ten read-only tools, and monaitoring checks every argument.
+                Passwords and keys that it recognises are removed before anything is stored or sent.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#grid" /></svg></span>
               <h3>A live dashboard</h3>
               <p>
-                Services with 24 h uptime and a link to open each one, open incidents and vitals, updated live over SSE, with the services that use most memory and processor. It keeps how memory, processor, disks and temperatures went, so you (and the AI) see what grew before a problem. Each incident shows the
-                diagnosis first, then the evidence, tool calls, timeline and a follow-up chat. It also lists what is not watched, why, and what to do.
+                Every service with its last 24 hours, the open problems with their cause, and what uses the memory. It also lists
+                what is not watched, why, and what to do about it. Open a problem to see the log, or ask the AI a question.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#route" /></svg></span>
-              <h3>Finds your services</h3>
+              <h3>Finds your websites</h3>
               <p>
-                Reads your Caddy or Traefik routes and probes every upstream, without a hand-written list. The public
-                host names get a TLS expiry check for free, and each service gets a link to open it.
+                Switch it on, and monaitoring reads the routes of Caddy or Traefik and checks every service behind them. The
+                public names also get a check of their certificate.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#message" /></svg></span>
-              <h3>Notifies where you are</h3>
+              <h3>Reaches you where you are</h3>
               <p>
-                PagerDuty, incident.io, Jira Service Management, Splunk On-Call, Slack, Discord, Teams, Telegram,
-                Pushover, Matrix, email, ntfy, Gotify and webhooks built in, Apprise for 100+ more. One setting puts a link to the dashboard into every message. In ntfy, Telegram, Slack, Discord and email you can answer "seen" or "mute 8 h" right from it. On-call alerts resolve
-                themselves on recovery; a database outbox retries a failed push for up to 24 hours, and a channel that stays broken is shown.
-                <a href="#integrations">All integrations</a>
+                ntfy, Telegram, Slack, Discord, Teams, email, PagerDuty and more. In ntfy, Telegram, Slack, Discord and email you
+                can answer "Seen" or "Mute 8 h" right in the message. A message that cannot be sent is tried again for up to 24
+                hours. <a href="#integrations">All integrations</a>
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#heart" /></svg></span>
-              <h3>Digest, heartbeat &amp; metrics</h3>
+              <h3>Summary, heartbeat &amp; metrics</h3>
               <p>
-                A morning summary of the last 24 h, a ping to an outside dead-man's switch that stops when
-                one of monaitoring's own checks does, and opt-in
-                <a href="/docs/#metrics">Prometheus / OpenTelemetry metrics</a> on <code>/metrics</code> for the stack
-                you already run.
+                Each needs a few lines in the settings: a summary every morning, a signal to a service outside that tells you
+                when monaitoring itself is gone, and <a href="/docs/metrics/">numbers for Prometheus</a>.
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#box" /></svg></span>
               <h3>Knows your container images</h3>
               <p>
-                Every Podman or Docker image with the containers that use it, and the ones still running an image older
-                than their tag, and how much disk space unused images take. Opt in, and the registry tells you when a tag has a newer image, and when a pinned
-                version has a newer one (<code>16.4</code> &rarr; <code>16.6</code>, or a new major). Nothing is pulled. <a href="/docs/#images">Images</a>
+                Which containers still run an older image, and how much space unused images take. Switch it on, and you also see
+                newer versions (<code>16.4</code> &rarr; <code>16.6</code>). Nothing is downloaded.
+                <a href="/docs/containers/#images">Images</a>
               </p>
             </article>
             <article class="card glass">
               <span class="card-ic"><svg class="icon"><use href="/assets/icons.svg#code" /></svg></span>
               <h3>Knows your NixOS config</h3>
               <p>
-                Link the repository your host is built from, and the model reads how the failing service is actually
-                configured. Opt in, and any model, a small local one included, opens a pull request on GitHub, GitLab,
-                Gitea or Forgejo with the fix for you to review: one per incident, a new branch, never your main branch,
-                never the host.
+                Link the repository that your computer is built from, and the AI reads how the broken service is set up. Switch it
+                on, and it opens a pull request with a fix. You read it and decide. It never changes your main branch.
               </p>
             </article>
           </div>
@@ -256,14 +249,14 @@
             <span class="eyebrow">An alert that explains itself</span>
             <h2 style="font-size: clamp(28px, 4vw, 40px); margin-bottom: 14px">From "it's down" to "here's why" in one push</h2>
             <p style="color: var(--text-2); font-size: 17px">
-              The "opened" push waits up to 90 seconds for the diagnosis and carries it. If the model is slow, you get
-              the plain alert, so the diagnosis never holds you up.
+              The message waits up to 90 seconds for the explanation. If the AI is slower, you get the message without
+              it.
             </p>
             <ul class="checks">
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Evidence first.</b> The same fixed bundle every time, shown in the dashboard. A small model gets the most telling part.</span></li>
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Quotes are checked.</b> Each quote that is not in the evidence lowers the confidence, and the dashboard marks it.</span></li>
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Escalates when unsure.</b> Tier 2 runs on low confidence, critical incidents or repeats, within a daily budget. If one provider is down or out of quota, the next one in its fallback list answers.</span></li>
-              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Never acts.</b> The suggested fixes are text for a person to read. Nothing runs on its own.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Evidence first.</b> What the AI gets to read is collected by plain code, and you can read it too.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Quotes are checked.</b> A quote that is not in the log is marked on the dashboard and lowers the confidence.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Escalates when unsure.</b> A second, stronger model is asked when the first is not sure, or when the problem is critical or comes back. A daily limit keeps the cost low.</span></li>
+              <li><svg class="icon"><use href="/assets/icons.svg#check-circle" /></svg><span><b>Never acts.</b> The commands are text for you to read. Nothing runs on its own.</span></li>
             </ul>
           </div>
           <div>
@@ -300,28 +293,27 @@ php-fpm[2210]: SQLSTATE[08006] connection to server failed</div>
           <div class="section-head">
             <span class="eyebrow">How it works</span>
             <h2>Detect, collect, diagnose, notify</h2>
-            <p>One small Python service with one SQLite file, which <code>monaitoring backup</code> saves while it runs. No agents to deploy, no time-series database, no cloud account needed.</p>
+            <p>One small service and one database file. No other server, no cloud account.</p>
           </div>
           <div class="grid grid-4 steps">
             <div class="step glass">
               <h3>Detect</h3>
               <p>
-                Detectors poll systemd over D-Bus, the journal, probes, DNS, containers and resources. An
-                <code>OnFailure=</code> hook reports a failed unit the moment it fails. A service that restarts
-                itself is only counted, and you hear about it when it keeps happening.
+                Plain code looks at services, the log, websites, containers and disks. A service that restarts itself
+                is only counted: you hear about it when it keeps happening.
               </p>
             </div>
             <div class="step glass">
               <h3>Collect</h3>
-              <p>A fixed evidence bundle: site notes, signals, unit state, journal, probe history, network, resources and which services use them, and recent changes. Secrets are redacted.</p>
+              <p>The end of the log, the state of the service, what its website answered, what uses the memory, and what was changed lately.</p>
             </div>
             <div class="step glass">
               <h3>Diagnose</h3>
-              <p>A local model gives what broke, the cause, a confidence, quotes, a fix and verify commands. Tier 2 can look further with read-only tools.</p>
+              <p>The AI says what broke, the cause, how sure it is, and which commands fix it. A stronger model can look further.</p>
             </div>
             <div class="step glass">
               <h3>Notify</h3>
-              <p>One push per incident, through a retrying outbox, to chat, phone or email, or a page in PagerDuty or incident.io that resolves itself. Acknowledge, mute, resolve or ask follow-up questions in the dashboard.</p>
+              <p>One message to your phone, chat or email, or an alert in PagerDuty that closes itself. On the dashboard you can acknowledge it, mute it, or ask the AI more.</p>
             </div>
           </div>
         </div>
