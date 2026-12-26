@@ -26,6 +26,7 @@ from monaitoring.setup_guide import _typed_url
 from monaitoring.store import Store
 
 from .conftest import live_server
+from .helpers import free_port
 from .test_evidence_websites import collect
 
 VALUE = "v" * 24  # what a token would be
@@ -72,12 +73,6 @@ async def check(*probes: dict[str, Any], **options: Any) -> dict[str, Any]:
             **{"failures_to_open": 1, **options},
         )
         return {s.subject: s for s in await detector.check()}
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def test_the_forms_of_the_addresses() -> None:

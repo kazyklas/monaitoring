@@ -24,6 +24,8 @@ from monaitoring.models import Incident, IncidentState, Signal, SignalStatus, ut
 from monaitoring.selfwatch import CANNOT, Selfwatch, check_limit, supervise
 from monaitoring.store import OutboxRow, Store
 
+from .helpers import Clock
+
 
 def only_network(tmp_path: Path, **extra: object) -> Config:
     """A config with one detector, so that a test knows every check that runs."""
@@ -83,14 +85,6 @@ async def test_an_address_that_is_none_does_not_end_the_heartbeat(tmp_path: Path
 
 
 # -- the rules of "broken" ---------------------------------------------------------------
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def watch_with_clock() -> tuple[Selfwatch, Clock]:

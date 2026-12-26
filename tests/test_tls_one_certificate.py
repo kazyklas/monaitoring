@@ -1,7 +1,6 @@
 """One certificate is one problem, however many websites use it (issue #46)."""
 
 import asyncio
-import shutil
 import ssl
 import subprocess
 from collections.abc import AsyncIterator
@@ -23,13 +22,9 @@ from monaitoring.detectors.tls import CertStatus, TlsDetector
 from monaitoring.models import IncidentState, Severity, Signal, utcnow
 from monaitoring.store import Store
 
-OPENSSL = shutil.which("openssl")
+from .helpers import OPENSSL, openssl
+
 needs_openssl = pytest.mark.skipif(OPENSSL is None, reason="needs the openssl program")
-
-
-def openssl(folder: Path, *args: str) -> None:
-    assert OPENSSL is not None
-    subprocess.run([OPENSSL, *args], cwd=folder, check=True, capture_output=True, timeout=60)
 
 
 def authority(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:

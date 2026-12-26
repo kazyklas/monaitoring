@@ -3,7 +3,6 @@
 import asyncio
 import os
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -19,12 +18,7 @@ from monaitoring.config import Config, parse_config
 from monaitoring.models import Severity, UserState, utcnow
 from monaitoring.store import Store
 
-
-def free_port() -> int:
-    """For the real program: it takes its port before it opens the database."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+from .helpers import free_port
 
 
 def config_for(state: Path) -> Config:

@@ -26,6 +26,8 @@ from monaitoring.notifiers import (
 from monaitoring.notifiers.thread import OneThread
 from monaitoring.store import Store
 
+from .helpers import until
+
 DEAD = "https://dead.test/x"
 GOOD = "https://good.test/x"
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
@@ -69,12 +71,6 @@ def fill(store: Store, box: Outbox, n: int, ts=T0) -> list[Event]:  # type: igno
     for event in events:
         box.enqueue(event, ts)
     return events
-
-
-async def until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(30):  # only so that a broken test ends
-        while not condition():  # noqa: ASYNC110 (what is waited for has no event)
-            await asyncio.sleep(0.01)
 
 
 @asynccontextmanager

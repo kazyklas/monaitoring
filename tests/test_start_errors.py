@@ -4,7 +4,6 @@ Each case runs the real program."""
 import http.server
 import os
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +20,8 @@ from monaitoring.auth import load_or_create_token
 from monaitoring.cli import SYSTEM_STATE_DIR, _can_use, _own_folder
 from monaitoring.config import Config, ServerOptions, parse_config, server_options
 from monaitoring.store import MIGRATIONS, Store
+
+from .helpers import free_port
 
 # Ctrl+C as at a terminal, also when the tests run in the background (there it is ignored).
 CTRL_C_WORKS = "import signal\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
@@ -45,12 +46,6 @@ images: {enabled: false}
 """
 
 needs_rights = pytest.mark.skipif(os.geteuid() == 0, reason="root may read and write everything")
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def environment(**extra: str) -> dict[str, str]:

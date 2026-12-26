@@ -1,6 +1,5 @@
 """What a certificate says about itself (for the evidence, issue #68)."""
 
-import shutil
 import ssl
 import subprocess
 from pathlib import Path
@@ -11,12 +10,7 @@ from monaitoring import trust
 from monaitoring.detectors import tls
 from monaitoring.websites import certificate_lines, renewal_unit
 
-OPENSSL = shutil.which("openssl")
-
-
-def run(folder: Path, *args: str) -> None:
-    assert OPENSSL is not None
-    subprocess.run([OPENSSL, *args], cwd=folder, check=True, capture_output=True, timeout=60)
+from .helpers import OPENSSL, openssl
 
 
 @pytest.mark.skipif(OPENSSL is None, reason="needs the openssl program")
@@ -27,7 +21,7 @@ async def test_a_rejected_certificate_still_says_who_it_is(
     import asyncio
 
     new = ("-newkey", "rsa:2048", "-nodes", "-sha256")
-    run(
+    openssl(
         tmp_path,
         "req",
         "-x509",
@@ -42,7 +36,7 @@ async def test_a_rejected_certificate_still_says_who_it_is(
         "/O=Test Authority/CN=R1",
     )
     san = "DNS:other.test" if wrong == "name" else "DNS:localhost"
-    run(tmp_path, "req", *new, "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=leaf")
+    openssl(tmp_path, "req", *new, "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=leaf")
     (tmp_path / "ext").write_text(f"subjectAltName={san}\n")
     until = (
         ("-days", "9")
@@ -50,7 +44,7 @@ async def test_a_rejected_certificate_still_says_who_it_is(
         else ("-not_before", "20200101000000Z", "-not_after", "20200201000000Z")
     )
     try:
-        run(
+        openssl(
             tmp_path,
             "x509",
             "-req",

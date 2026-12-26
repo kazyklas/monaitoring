@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
 import ssl
-import subprocess
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,13 +19,9 @@ from monaitoring.notifiers import build_notifiers, send_test
 from monaitoring.providers import build_provider
 from monaitoring.store import Store
 
-OPENSSL = shutil.which("openssl")
+from .helpers import OPENSSL, openssl
+
 UNKNOWN = "the certificate is not signed by an authority that this computer trusts"
-
-
-def openssl(folder: Path, *args: str) -> None:
-    assert OPENSSL is not None
-    subprocess.run([OPENSSL, *args], cwd=folder, check=True, capture_output=True, timeout=60)
 
 
 @pytest.fixture(scope="module")

@@ -65,6 +65,7 @@ from monaitoring.store import Store
 from monaitoring.tools import KnownUnits, ToolError
 
 from .conftest import live_server, raw_client
+from .helpers import Clock
 
 FAIL, OK = SignalStatus.FAILING, SignalStatus.OK
 
@@ -1342,13 +1343,6 @@ class FakeBus:
         return Message.new_method_return(msg, "a(ssssssouso)", [rows])
 
 
-class Clock:
-    now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def fake_units(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, socket_there: bool = True
 ) -> tuple[FakeSystemd, DbusUnits, Clock]:
@@ -1725,14 +1719,6 @@ async def test_a_slow_disk_does_not_stop_the_event_loop(
     disks.let_go()
     assert "/" in [d.path for d in v.disks]
     assert max(gaps) < 1.5
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def disk_watch(*paths: str) -> tuple[ResourcesDet, Clock, Engine]:

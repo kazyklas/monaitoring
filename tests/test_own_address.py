@@ -19,15 +19,10 @@ from monaitoring.config import Config, ServerAddress
 from monaitoring.listener import ListenError, close, open_sockets, start_listening, urls
 
 from .conftest import Handle, live_server, raw_client
+from .helpers import free_port
 
 ENTRY_POINT = Path(sys.executable).parent / "monaitoring"
 PINNED = {"allowed_hosts": ["mon.example.org"]}
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def write_config(tmp_path: Path, **server: object) -> Path:

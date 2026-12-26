@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +21,8 @@ from monaitoring.notifier_ids import known_notifiers
 from monaitoring.notifiers import Outbox, build_notifiers, render
 from monaitoring.notifiers.smtp import EmailNotifier
 from monaitoring.store import MIGRATIONS, Store
+
+from .helpers import until
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -769,12 +771,6 @@ async def monaitoring(tmp_path: Path, config: Config) -> AsyncIterator[None]:
     app = create_app(config, store=Store(tmp_path / "monaitoring.db"))
     async with app.router.lifespan_context(app):
         yield
-
-
-async def until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(30):  # only so that a broken test ends
-        while not condition():  # noqa: ASYNC110 (what is waited for has no event)
-            await asyncio.sleep(0.01)
 
 
 async def test_a_stop_waits_for_the_message_that_is_on_its_way(
