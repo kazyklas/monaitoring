@@ -11,7 +11,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from monaitoring import app as app_module
-from monaitoring import connection, drives, gpu, listeners, sensors, settle, ups, volumes
+from monaitoring import connection, drives, gpu, listeners, sensors, settle, tailscale, ups, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -100,6 +100,14 @@ def _no_real_ups(monkeypatch: pytest.MonkeyPatch) -> None:
         return ups.Answer(failure=ups.ABSENT)
 
     monkeypatch.setattr(ups, "ask", nobody)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_tailscale(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Tailscale of the machine that runs the tests is not theirs to ask (test_vpn.py
+    makes its own). A test that starts the program as a process of its own switches the
+    detector off in its config."""
+    monkeypatch.setattr(tailscale, "SOCKET", "/nonexistent/tailscaled.sock")
 
 
 class FakeClient(ContainerClient):

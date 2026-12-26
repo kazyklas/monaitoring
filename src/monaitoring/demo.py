@@ -981,11 +981,11 @@ class DemoMonitor(Monitor):
             "messages": "2 channels: phone, mail",
             "upkeep": "the clock, a needed restart",
             "power": "rack",
+            "vpn": "Tailscale, wg0",
             "jobs": "3 jobs",
         }
         # What is not set up says the same words as on a real computer.
         other = {
-            "vpn": AREAS["vpn"][3](self) or {},
             "heartbeat": AREAS["heartbeat"][3](self) or {},
         }
         areas = [

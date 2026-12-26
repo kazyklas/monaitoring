@@ -105,6 +105,7 @@ from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
 from .detectors.upkeep import UpkeepDetector
+from .detectors.vpn import VpnDetector
 from .diagnosis import Diagnoser, DiagnosisResult, GroupAnswer
 from .discovery import AddressSource, Discovery, dashboard_address
 from .disks import DiskList, DiskReader
@@ -248,6 +249,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     UnitScanDetector,
     TimersDetector,
     PowerDetector,
+    VpnDetector,
     UpkeepDetector,
     LoginsDetector,
     JobsDetector,
@@ -1013,6 +1015,18 @@ class Monitor:
         if det.power.enabled and (det.power.nut or det.power.apcupsd):
             self.power = PowerDetector(det.power, self.store, boot=boot_id(), redact=self.redact)
             self.detectors.append(self.power)
+        if det.vpn.enabled:
+            network = det.network
+            self.detectors.append(
+                VpnDetector(
+                    det.vpn,
+                    self.store,
+                    self._close_quietly,
+                    elsewhere=network.vpn_interfaces if network.enabled else [],
+                    outside=outside,
+                    redact=self.redact,
+                )
+            )
         if det.upkeep.enabled:
             self.upkeep = UpkeepDetector(
                 det.upkeep,

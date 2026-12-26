@@ -29,7 +29,7 @@ PINNED = {"allowed_hosts": ["mon.example.org"]}
 def write_config(tmp_path: Path, **server: object) -> Path:
     path = tmp_path / "config.yaml"
     off = {"systemd": {"enabled": False}, "resources": {"enabled": False}}
-    for name in ("pressure", "network", "journal", "containers", "tls", "probes", "dns"):
+    for name in ("pressure", "network", "vpn", "journal", "containers", "tls", "probes", "dns"):
         off[name] = {"enabled": False}
     server.setdefault("state_dir", str(tmp_path / "state"))
     path.write_text(yaml.safe_dump({"server": server, "detectors": off}))
