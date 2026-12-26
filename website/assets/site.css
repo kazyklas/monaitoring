@@ -858,6 +858,34 @@ th {
 td code {
   white-space: nowrap;
 }
+/* A table that does not fit on a phone (site.js): a block for each row, its first cell is the title. */
+.as-list :is(table, tbody, tr, td) {
+  display: block;
+}
+.as-list thead {
+  display: none;
+}
+.as-list tr {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.as-list tr:last-child {
+  border-bottom: 0;
+}
+.as-list td {
+  padding: 2px 0;
+  border: 0;
+}
+.as-list td:first-child {
+  font-weight: 600;
+}
+.as-list td[data-head]::before {
+  content: attr(data-head) ": ";
+  color: var(--text-2);
+}
+.as-list td code {
+  white-space: normal;
+}
 
 /* ---------- Code blocks ---------- */
 .code {

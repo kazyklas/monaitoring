@@ -134,6 +134,31 @@
     });
   });
 
+  // ---- Tables ----
+  // A table that is wider than a phone is shown as a list: a block for each row, with the
+  // heading of the column in front of every cell but the first.
+  const phone = matchMedia("(max-width: 640px)");
+  const widths = new WeakMap();
+  const fit = (wrap) => {
+    const width = wrap.clientWidth;
+    if (widths.get(wrap) === width) return; // only its height changed
+    widths.set(wrap, width);
+    wrap.classList.remove("as-list");
+    wrap.classList.toggle("as-list", phone.matches && wrap.scrollWidth > width);
+  };
+  // Also when the phone is turned, or a closed part with a table is opened.
+  const resized = new ResizeObserver((changes) => changes.forEach(({ target }) => fit(target)));
+  document.querySelectorAll(".table-wrap").forEach((wrap) => {
+    const heads = [...wrap.querySelectorAll("th")].map((th) => th.textContent);
+    wrap.querySelectorAll("tbody tr").forEach((tr) => {
+      [...tr.cells].slice(1).forEach((td, i) => {
+        if (heads[i + 1]) td.dataset.head = heads[i + 1];
+      });
+    });
+    fit(wrap);
+    resized.observe(wrap);
+  });
+
   // ---- Docs: the list on the left, heading anchors, search, before and after ----
   const side = document.querySelector(".docs-side");
   const content = document.querySelector(".docs-content");

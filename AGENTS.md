@@ -302,6 +302,8 @@ what it does, how to turn it on, what you will see. Why it was built that way be
   `check_docs.py`; the numbers may only get smaller.
 - A YAML example must load without a warning. One that is only a part of a file, or belongs
   to another program, gets `data-check="part"` on its `<pre>`.
+- **A table** needs a `<thead>` with short headings. On a phone, `site.js` shows a table that is
+  too wide as a list: a block for each row, with the heading in front of each cell but the first.
 
 ## Release
 

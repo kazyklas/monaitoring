@@ -68,71 +68,104 @@
 
         <section>
           <h1>Containers and images</h1>
+          <p>monaitoring watches your Docker and Podman containers and tells you when one breaks. It can also tell you when an image is old.</p>
         </section>
 
         <section>
-          <h2 id="engines">Docker and Podman on one computer</h2>
+          <h2 id="container-access">Give it access</h2>
+          <p>The check is on by default. monaitoring talks to the engine (Docker or Podman) through its socket, a file that programs use to control it. It only reads.</p>
+          <p><b>The socket is dangerous.</b> Whoever may use the socket of Docker, or of Podman run by root, can take over the whole computer. Mounting it read-only does not change that. The safe way is a read-only socket proxy: a small program that passes on only questions that read.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>You run monaitoring</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>With our <a href="/docs/container/#install-container">compose file</a></td><td>Nothing, the proxy is in it. With Podman set <code>CONTAINER_SOCKET</code> in <code>.env</code>.</td></tr>
+              <tr><td>With NixOS or the systemd service</td><td>Point <code>detectors.containers.sockets</code> at a proxy. Or give its user the group of the socket (NixOS: <code>extraGroups = [ "podman" ]</code>), which gives full control.</td></tr>
+              <tr><td>With your own <code>docker-socket-proxy</code></td><td>Set <code>CONTAINERS=1</code> and <code>EVENTS=1</code>. For images also <code>IMAGES=1</code>, for disk space <code>SYSTEM=1</code>. Let it listen on <code>127.0.0.1</code> only, or on a socket file.</td></tr>
+            </tbody>
+          </table></div>
+          <p><b>Settings</b> shows which engines were found, how many containers each has, and what to do about a socket that it may not use. See also <a href="/docs/troubleshooting/#troubleshooting">Troubleshooting</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="engines">What you are told</h2>
+          <p>A container that monaitoring has seen running is reported when:</p>
           <ul>
-            <li><b>Every engine is watched.</b> All entries of <code>detectors.containers.sockets</code> that work are used, and they are asked at the same time. One that hangs or is down does not hide the others. Docker or Podman may start after monaitoring: no restart is needed. A host without a container engine stays quiet.</li>
-            <li><b>The same engine twice</b> counts once: a link such as the one of <code>podman-docker</code>, or a proxy and the socket behind it. monaitoring sees the second case by the containers. Two entries of the same kind without containers count once when they have exactly the same images. Without containers and images they can show twice; that is harmless.</li>
-            <li><b>Same name in two engines.</b> A container keeps its name. If an engine earlier in the list has a container of that name, the later one is called <code>web (podman)</code> (a second Podman: <code>web (podman 2)</code>). You see that name in incidents and on the Images page, and you can use it in <code>ignore</code>.</li>
-            <li><b>Settings</b> shows which engines were found and how many containers each has. A socket that is there but may not be used is shown with what to do.</li>
-            <li><b>An engine that stops.</b> Once it has answered, 3 failed checks in a row open one incident, such as "Docker does not answer". With the default <code>interval_s</code> of 60 s that is 2 to 3 minutes after it stopped, so a short restart for an update stays silent. Meanwhile nothing is said about its containers: an open alert about one of them stays open, also after a reboot. The other engines are checked as always. If an engine hangs, the alert can take one check longer. <b>What is watched</b> shows containers as failing until the engine answers.</li>
-            <li><b>You removed the engine on purpose?</b> Press Resolve. Once its socket is gone, it is not watched any more and the incident does not come back. Alerts about its containers end with it.</li>
-            <li><b>An engine that does not start after a reboot.</b> If it ran containers before and has not answered 5 minutes after the start, one critical alert says so: "Docker did not start again after the computer was started: 3 containers ran there (db, mail, web)". It names at most five. Start the engine, and its containers are checked as after any reboot. Removed it on purpose (for example a move from Docker to Podman)? Press Resolve: you get this notice once. An engine that had no containers stays silent.</li>
-            <li><b>A slow engine</b> does not hold up the others. After one engine has answered, a slower one is not waited for long; its answer is used at the next check. Details of containers (restart counts, exit reason) are read for about 5 seconds per engine in each check, failing and stopped ones first, the rest at the next check.</li>
-            <li><b>After such an outage</b>, containers that ran before and do not run now are reported together, in one incident, even if they ended without an error. monaitoring waits one check first, so the engine has time to start them.</li>
-            <li><b>monaitoring remembers what ran</b> (the names, up to 500 for each engine, in its database). A container that crashed while monaitoring was restarted is still reported. A name is forgotten after two checks in a row that did not see it running. A container with an open alert is forgotten only when its own engine answers and no longer lists it.</li>
-            <li><b>After the computer was started again</b>, a remembered container that is there but does not run 5 minutes after the start is reported as "did not come back after the computer was started again", with the reason when the engine knows one. All of them are one incident, and its first line names them (at most five, then "and N more"). A container that is no longer in the list is not reported: it was temporary (<code>--rm</code>), or a systemd service makes it, and the service is watched. See <a href="/docs/troubleshooting/#no-container-after-boot">My container did not come back</a>.</li>
-            <li>A container that was already stopped when monaitoring first saw it is not reported: only one it saw running. monaitoring only sends GET requests, and a read-only socket proxy is the safe way to give it access.</li>
-            <li><b>After an update</b> you may see more containers than before. A container that was already stopped stays quiet. One that is unhealthy, or restarts over and over, is reported.</li>
+            <li>it ends with an error, or is killed because memory ran out. When the engine starts it again by itself (<code>--restart</code>), one crash alone sends nothing.</li>
+            <li>it is unhealthy.</li>
+            <li>it restarts 3 times in 10 minutes (<a href="/docs/config/#cfg-detectors"><code>restarts_to_open</code></a>).</li>
           </ul>
+          <p>A container that was already stopped when monaitoring first saw it is not reported. To leave one out, name it in <code>detectors.containers.ignore</code>.</p>
+          <h3>When the engine stops</h3>
+          <ul>
+            <li>After 3 failed checks in a row you get one message, such as "Docker does not answer". That is 2 to 3 minutes, so a short restart for an update stays silent.</li>
+            <li><b>While the engine is down, nothing is said about its containers.</b> Containers that ran before and do not run afterwards are reported together.</li>
+            <li>You removed the engine on purpose? Press <b>Resolve</b>.</li>
+          </ul>
+          <h3>After the computer was started again</h3>
+          <ul>
+            <li>A container that ran before and does not run 5 minutes after the start is reported: "did not come back after the computer was started again". See <a href="/docs/troubleshooting/#no-container-after-boot">My container did not come back</a>.</li>
+            <li>A container that is no longer in the list is not reported. It was temporary (<code>--rm</code>), or a systemd service makes it, and the service is watched.</li>
+            <li>An engine with containers that does not start again sends one urgent message: "Docker did not start again after the computer was started". Start it, or press <b>Resolve</b>.</li>
+          </ul>
+          <h3>Docker and Podman together</h3>
+          <p>Both are watched, also one that starts later. If both have a container <code>web</code>, the one of the later socket is called <code>web (podman)</code> or <code>web (docker)</code>. Use that name in <code>ignore</code>.</p>
         </section>
 
         <section>
           <h2 id="stopped-containers">A container that you stop yourself</h2>
-          <p>When you, or a tool such as Compose, Portainer or Watchtower, stop a container through Docker or Podman, you get no message, whatever exit code it ends with. A container that crashed is still reported. For each stopped container monaitoring saw running, it asks the engine once who ended it:</p>
+          <p>When you, Compose, Portainer or Watchtower stop a container through the engine, you get no message. A crash is still reported. If the container was unhealthy or restarted all the time before, that problem closes without "Recovered".</p>
+          <p>To know who stopped it, monaitoring asks the engine. Sometimes the engine cannot say: a Podman before 4.7, a proxy that refuses the question, or Docker after a restart. Then:</p>
           <ul>
-            <li><b>Podman 4.7 or newer</b> says whether it was stopped or killed through Podman. It says so also after <code>podman kill --signal=HUP</code> (to reload), so monaitoring then reads Podman's events too: without a signal since the last start it was a stop. With one, the exit code decides: 0, 130, 137 and 143 are a stop, any other code is a crash.</li>
-            <li><b>Docker</b> keeps a list of events. <code>docker stop</code> and <code>docker kill</code> are in it, a crash is not. It keeps only the last 256 events of all containers, and none after Docker was restarted.</li>
-            <li><b>A signal that did not end it</b>, such as <code>docker kill --signal=HUP</code> to reload, is not a stop.</li>
-          </ul>
-          <p>Sometimes nobody can say: an older Podman, a socket proxy that refuses the question, or events that are gone. Then:</p>
-          <ul>
-            <li>With the restart policy <code>always</code> or <code>unless-stopped</code>, a container that is still stopped at the next check was stopped on purpose.</li>
-            <li>Exit code 137 (killed) alone is not reported. A kill for lack of memory is still reported, by the engine or by the memory check.</li>
+            <li>With the restart policy <code>always</code> or <code>unless-stopped</code>: if it is still stopped at the next check, you stopped it.</li>
+            <li>Exit code 137 (killed) sends nothing by itself. Running out of memory is still reported.</li>
             <li>Any other error code is reported as a crash.</li>
           </ul>
-          <p>Good to know:</p>
-          <ul>
-            <li>A crashed container with <code>always</code> or <code>unless-stopped</code> is started again by the engine. So it is reported only if it is still stopped at the next check. A crash loop is reported by its restarts. This wait happens once: something else that keeps starting a container that dies at once is reported at the second check.</li>
-            <li>If the engine does not answer the question, monaitoring asks again at the next check. After 3 checks without an answer it treats it as "nobody can say". While the engine stays silent, only one container per check asks.</li>
-            <li>If the engine confirms that you stopped a container, its open incident (crash loop, unhealthy) closes without "Recovered", and its history says "stopped on purpose". When you start it again and it fails, that is a new problem. Without that confirmation the rules above apply.</li>
-            <li>An incident that already says that the container exited stays open until the container runs again or is removed, or you press <b>Resolve</b>. Only a clear answer that it was stopped on purpose closes it.</li>
-          </ul>
+          <p>A crash that was reported stays open until the container runs again or is removed, or you press <b>Resolve</b>.</p>
         </section>
 
         <section>
           <h2 id="images">Container images</h2>
+          <p>The <b>Images</b> page lists every image on the computer and the containers that use it. It is off until you turn it on:</p>
 <div class="code"><pre data-lang="yaml">images:
-  enabled: true          # off by default
-  registry_check: true   # opt-in: ask the registries whether a tag has a newer image
+  enabled: true
+  registry_check: true   # ask the registries for newer images
   ignore: ["localhost/*"]</pre></div>
-          <p>
-            With <code>images.enabled</code>, the <b>Images</b> page lists every Podman or Docker image on the host with its
-            tag, image ID, age, size and the containers that use it, read every 5 min over the same sockets as the
-            containers detector (GET requests only). With two engines each has its own rows, marked with the engine. Two things are flagged:
-          </p>
+          <p><b>An old image sends no message.</b> Look at the page or the card on the first page. monaitoring downloads and changes nothing.</p>
           <ul>
-            <li><b>Recreate needed</b>: a container still runs an older image than its tag now points to (pulled again, never recreated). No network needed.</li>
-            <li><b>Update available</b>, with <code>images.registry_check</code>: the registry has a different image for the tag. One HEAD request for the tag's manifest (Docker Hub, GHCR, Quay, MCR and other registries with anonymous pull tokens), compared with the image's local repo digests. Nothing is pulled. Each tag is checked at most every 12 h, a failed check is retried after 1 h, at most 20 checks run per pass, 1 s apart, and the results survive a restart. Docker Hub does not count HEAD requests against its pull limit. A newer major also needs a few other requests, <a href="#images-versions">described below</a>.</li>
-            <li><b>Newer version</b>, with <code>images.registry_check</code>: a version tag never moves, so <code>postgres:16.4</code> is up to date by digest forever. For a version tag, monaitoring also reads the repository's tag list (once per repository per pass; pages followed on the same host only) and shows the newest version in the same major (<code>16.6</code>) and, separately, in a higher major (<code>17.2</code>, usually a migration; <code>images.majors: false</code> hides it). <a href="#images-versions">Which names are understood</a> is below.</li>
+            <li><b>Recreate needed:</b> a container still runs an older image than its tag now has. Create the container again. No internet is needed.</li>
+            <li><b>Newer image</b> (with <code>registry_check</code>): the registry (the server that stores images) has another image for the same tag.</li>
+            <li><b>Newer version</b> (with <code>registry_check</code>): a tag such as <code>postgres:16.4</code> never changes, so monaitoring looks for newer version names. A new major version (17 after 16) is shown apart, because it may need extra work. <code>images.majors: false</code> hides it.</li>
           </ul>
-          <p id="images-disk">
-            The page also says how much disk space belongs to images that no container uses, and the command that frees it.
-            It asks each engine when you open the page, at most once an hour, and shows nothing below 1 GiB.
-            monaitoring deletes nothing.
-          </p>
+          <p><code>registry_check</code> is the only part that talks to the internet. A tag is asked every 12 hours, after a failed try again in 1 hour. Private images show as <b>Unknown</b>.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Status on the page</th><th>Means</th></tr></thead>
+            <tbody>
+              <tr><td><b>Up to date</b> (<code>up_to_date</code>)</td><td>The registry has the same image for this tag.</td></tr>
+              <tr><td><b>Newer image</b> (<code>update_available</code>)</td><td>The registry has another image for this tag.</td></tr>
+              <tr><td><b>Pinned</b> (<code>pinned</code>)</td><td>You named one exact image (<code>@sha256:...</code>).</td></tr>
+              <tr><td><b>Local</b> (<code>local</code>)</td><td>Built here, or from a registry on this computer.</td></tr>
+              <tr><td><b>Not checked</b> (<code>unchecked</code>)</td><td>The registry check is off, or has not reached it yet.</td></tr>
+              <tr><td><b>Unknown</b> (<code>unknown</code>)</td><td>The check failed. The reason is shown.</td></tr>
+            </tbody>
+          </table></div>
+          <p>The column <b>Newer version</b> says:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Text</th><th>Means</th></tr></thead>
+            <tbody>
+              <tr><td>A version number</td><td>A newer one exists.</td></tr>
+              <tr><td><b>newest</b></td><td>There is no newer version of this kind. With <code>images.majors: false</code>: <b>newest in its major</b>.</td></tr>
+              <tr><td><b>cannot tell</b></td><td>The tag names no version, such as <code>latest</code>.</td></tr>
+              <tr><td><b>Version list:</b> ...</td><td>The list could not be read to its end, or the age of a new major is not known. The line says which.</td></tr>
+              <tr><td><b>-</b></td><td>Nothing was asked, or not yet.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="images-disk">Free disk space</h3>
+          <p>From 1 GiB of images that no container uses, the page shows how much they take and the command that frees it. A build cache of that size gets its own command. monaitoring deletes nothing.</p>
+<div class="code"><pre data-lang="sh">sudo docker image prune -a      # Podman: sudo podman image prune -a
+sudo docker builder prune -a    # Podman: sudo podman builder prune -a</pre></div>
+          <p><b>The first command removes every image that no container uses.</b> They are downloaded again when you need them, but one that you built yourself has to be built again.</p>
+
           <h3 id="images-versions">Which version names are understood</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Name</th><th>Examples</th></tr></thead>
@@ -140,52 +173,18 @@
               <tr><td>A number with up to four parts, with or without <code>v</code></td><td><code>16</code>, <code>v1.65.1</code>, <code>1.41.3.9314</code></td></tr>
               <tr><td>Something after the number</td><td><code>16-alpine3.20</code>, <code>4.0.11-ls271</code>, <code>10.9.11ubu2404-ls30</code></td></tr>
               <tr><td>One or two words in front, each followed by <code>-</code>, <code>_</code> or <code>.</code></td><td><code>release-2.5.0</code>, <code>alpine-3.20</code>, <code>version-v2.1.0</code>, <code>amd64-version-4.0.17.2952</code></td></tr>
-              <tr><td>A commit after the number</td><td><code>1.41.3.9314-a0bfb8370-ls250</code> (Plex), <code>v1.2.3-5-g1a2b3c4</code></td></tr>
-              <tr><td>A date: year 2000 to 2099, with a real month and day</td><td><code>2025-01-20</code>, <code>20250120</code>, <code>RELEASE.2025-01-20T14-49-07Z</code> (MinIO)</td></tr>
+              <tr><td>A commit after the number</td><td><code>1.41.3.9314-a0bfb8370-ls250</code>, <code>v1.2.3-5-g1a2b3c4</code></td></tr>
+              <tr><td>A date (year 2000 to 2099)</td><td><code>2025-01-20</code>, <code>20250120</code>, <code>RELEASE.2025-01-20T14-49-07Z</code></td></tr>
             </tbody>
           </table></div>
-          <p>Only names of the same kind are compared. These must be the same:</p>
+          <p>Only names of the same kind are compared:</p>
           <ul>
-            <li><b>The words in front</b>, with upper and lower case as written. A name that begins with <code>sha</code>, <code>commit</code>, <code>git</code>, <code>pr</code>, <code>mr</code>, <code>pull</code> or <code>branch</code> is no version.</li>
-            <li><b>The number of parts.</b> <code>3.12-slim</code> goes to <code>3.14-slim</code>, not to <code>3.13.1-slim</code>. One exception is a new major that only has shorter names: Jellyfin went from <code>10.11.11</code> to <code>12.0</code>. The highest of them is shown when the list has the short form of your version too (<code>10.11</code>).</li>
-            <li><b>The ending.</b> <code>16-alpine</code> goes to <code>18-alpine</code>, never to <code>16-alpine3.20</code> or <code>16.6-bookworm</code>. Numbers and commits in the ending may differ. The PostgreSQL version in an ending such as <code>-pg16</code> may not: a database does not open with another one.</li>
-            <li><b>The form of a date.</b> A later date is always "newer", never a new major.</li>
+            <li><b>Same words in front.</b> Names that begin with <code>sha</code>, <code>commit</code>, <code>git</code>, <code>pr</code>, <code>mr</code>, <code>pull</code> or <code>branch</code> are no versions.</li>
+            <li><b>Same number of parts:</b> <code>3.12-slim</code> goes to <code>3.14-slim</code>, not to <code>3.13.1-slim</code>. A new major with shorter names, such as <code>10.11.11</code> to <code>12.0</code>, is shown if the list also has <code>10.11</code>.</li>
+            <li><b>Same ending:</b> <code>16-alpine</code> goes to <code>18-alpine</code>, never to <code>16.6-bookworm</code>. The PostgreSQL number in <code>-pg16</code> must stay the same.</li>
+            <li><b>Not compared:</b> pre-releases (<code>rc1</code>, <code>beta</code>, <code>nightly</code>) and rebuilds of the same version (<code>4.0.11-ls271</code> to <code>-ls280</code>). A tag such as <code>16</code> is only offered new majors.</li>
           </ul>
-          <p>
-            A major-only tag such as <code>16</code> gets new majors only: it follows its own minors through the digest check. Only the number counts, so a rebuild of the same version (<code>4.0.11-ls271</code> to <code>4.0.11-ls280</code>) is not shown. Pre-releases (<code>rc1</code>, <code>beta</code>, <code>nightly</code> and the like) are no version, and neither is a year followed by something that is no day (<code>2025-04</code>).
-          </p>
-          <p><b>A new major must not be an old image.</b> Some projects changed the way they count, so an image from years ago can have a higher number than today's: qBittorrent has a <code>20.04.1</code> from 2021. Before a new major is shown, monaitoring compares when its image was built with when your image was built. If it was built more than 180 days before yours, it is left out and the next lower major is tried, at most three. The limit is that long because a project often goes on to repair its old version while the new one stays as it is. The newer version in your own major is not compared.</p>
-          <ul>
-            <li><b>What is asked.</b> Up to three questions for one major: the manifest of the tag, the manifest of one platform, and the image's config (which the registry may hand out from another host; the token that the registry gave is not sent there). The image itself is not pulled.</li>
-            <li><b>The pull limit.</b> Docker Hub counts a manifest question like a pull. So the answer is kept for 30 days, and at most 20 manifest questions are asked in 6 hours. While a date waits for this limit, that major is not shown and the page says so.</li>
-            <li><b>No useful date.</b> Some images have none, or one before 2013. Then the major is shown. When the registry does not answer, the major is shown too, and the line below it says that it may be an old image. The next check asks again.</li>
-          </ul>
-          <p>The column <b>Newer version</b> then says one of these:</p>
-          <ul>
-            <li><b>A version number</b>: a newer one exists.</li>
-            <li><b>newest</b>: the tag list was read to its end and holds no newer version of this kind. A higher number whose image was built more than 180 days before yours does not count. With <code>images.majors: false</code> it says <b>newest in its major</b>.</li>
-            <li><b>cannot tell</b>: the tag names no version (<code>latest</code>, <code>stable</code>, a commit), or names it in a way that is not in the table. monaitoring only sees when the registry has another image for it.</li>
-            <li><b>Version list: ...</b>: the list could not be read, with the reason. It is tried again in about an hour. At most 60 pages are read (up to 60,000 names), and a next page on another host is not followed. Then the page says so and shows what it found. Look on the registry's page for newer ones. The same line says when the build date of a newer major is not known.</li>
-            <li><b>-</b>: nothing was asked, or not yet: the registry check is off, the image was built here, or it is pinned by digest only.</li>
-          </ul>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Status</th><th>Means</th></tr></thead>
-            <tbody>
-              <tr><td><code>up_to_date</code></td><td>the registry's digest is one of the image's local digests for that repository (multi-arch: Docker keeps the index digest, Podman the index and the platform one; either matches)</td></tr>
-              <tr><td><code>update_available</code></td><td>"Newer image": the registry has another image for the tag (for a tag-and-digest pin, <code>nginx:1.27@sha256:...</code>: the tag has moved off the pinned digest)</td></tr>
-              <tr><td><code>pinned</code></td><td>referenced by digest (<code>image@sha256:...</code>); with a tag as well, the tag still points to the pinned digest</td></tr>
-              <tr><td><code>local</code></td><td>built or loaded here (Podman's <code>localhost/...</code>), or from a registry on this host: nothing to compare with</td></tr>
-              <tr><td><code>unchecked</code></td><td>the registry check is off, or has not reached this tag yet</td></tr>
-              <tr><td><code>unknown</code></td><td>the check failed (private image, rate limit, unreachable registry); the reason is shown</td></tr>
-            </tbody>
-          </table></div>
-          <p>
-            Neither status opens an incident: an outdated image is not an outage. They show on the Images page (with filters for newer images, newer versions, recreate needed and in use), in a card on
-            the overview, through <code>GET /api/images</code> (<code>newer</code>, <code>newer_major</code>, <code>versioned</code> and <code>versions_error</code> per image; <code>versioned</code> is <code>null</code> when that was not asked) and as the
-            metrics <code>monaitoring_images</code>, <code>monaitoring_images_newer_version</code> and
-            <code>monaitoring_containers_recreate_needed</code>. A socket proxy must allow the image list
-            (<code>docker-socket-proxy</code>: <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>, and <code>EVENTS=1</code>, which is on by default, for <a href="#stopped-containers">stopped containers</a>; the compose file's proxy allows all of it). <a href="#images-disk">The disk space of unused images</a> and the disk use of Docker and Podman in <code>disk_usage</code> need <code>GET /system/df</code> too (<code>docker-socket-proxy</code>: <code>SYSTEM=1</code>). Private registries show as <code>unknown</code> for now.
-          </p>
+          <p>A higher number is not always newer. An image built more than 180 days before yours is left out. For this monaitoring asks the registry when a new major version was built. Docker Hub counts that like a download, so it asks at most 20 times in 6 hours.</p>
         </section>
       </main>
     </div>
