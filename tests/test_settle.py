@@ -815,6 +815,12 @@ async def test_at_night_only_critical_reminders_go_out_and_a_new_channel_waits(
     def reminded() -> list[list[int]]:
         return [listed for _, _, listed in m.store.pending_reminders("webhook")]
 
+    # "A channel is not working" is no reason to wake anybody either.
+    broken = m.outbox._state("pagerduty")
+    for minute in (0, 3, 6):
+        broken.note(clock(22, minute), "no answer")
+    m.outbox._warn(broken, clock(22, 30), final=False)
+    assert not m.store.has_channel_warning("pagerduty", clock(21))
     m.tell_new_notifiers(clock(23))
     assert reminded() == [[db.id]]
     # A new diagnosis of the smaller problem stays on the page.

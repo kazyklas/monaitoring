@@ -1097,7 +1097,9 @@ class Engine:
             if not over or incident.user_state is not UserState.RECOVERED or incident.muted:
                 continue
             since = incident.recovered_at
-            if since and (now - since).total_seconds() < self._holddown(incident, now):
+            if since is None:
+                continue  # failed again, and was then resolved by hand
+            if (now - since).total_seconds() < self._holddown(incident, now):
                 later.append(incident_id)
                 continue
             out.append(

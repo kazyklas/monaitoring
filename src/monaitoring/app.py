@@ -387,6 +387,7 @@ class Monitor:
         self.outbox.redact = self.redact
         self.outbox.gate = self.still_down
         self.outbox.offline = self.offline
+        self.outbox.hush = lambda now: self.settle.night(now) is not None
         self.outbox.public_url = self.public_url
         self.outbox.sign_link = self.auth.sign_link
         # `told`: whom the start already warned that the database cannot be written.

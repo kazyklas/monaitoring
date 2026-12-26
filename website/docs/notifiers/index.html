@@ -174,7 +174,7 @@
               <tr><td><code>flapping</code></td><td>A problem keeps failing and recovering, so it stays quiet from now on. The incident.</td></tr>
               <tr><td><code>recovered</code></td><td>A problem is over. The incident. Also "monaitoring can save again".</td></tr>
               <tr><td><code>improved</code></td><td>A second look by the AI found a different cause. The incident with the new <code>diagnosis</code>.</td></tr>
-              <tr><td><code>baseline</code></td><td>One summary of what was already broken at the start, after a boot or rebuild, or at the end of a pause. The first of these incidents, and <code>covers</code> with the numbers of all of them.</td></tr>
+              <tr><td><code>baseline</code></td><td>One summary of what was already broken at the start, after a boot or rebuild, or at the end of a pause or of quiet hours. The first of these incidents, and <code>covers</code> with the numbers of all of them.</td></tr>
               <tr><td><code>open_problems</code></td><td>The list of what is open, for a <a href="#new-notifier">new webhook</a>. The worst <code>severity</code> and <code>incidents</code>, each with <code>id</code>, <code>title</code> and <code>severity</code>.</td></tr>
               <tr><td><code>reminder</code></td><td>A serious problem is still open and nobody has acknowledged it (<a href="/docs/alerts/#reminders">reminders</a>). The same two fields as <code>open_problems</code>.</td></tr>
               <tr><td><code>channel_failing</code></td><td>Another notifier does not work. Its name as <code>notifier</code>, and <code>since</code>.</td></tr>

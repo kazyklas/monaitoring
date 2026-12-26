@@ -744,6 +744,8 @@ class Outbox:
         self.gate: Callable[[int], Awaitable[str]] | None = None
         # Set by the monitor: nothing outside answers just now, and that is told already.
         self.offline: Callable[[], bool] = lambda: False
+        # Set by the monitor: quiet hours, when no warning about a channel goes out.
+        self.hush: Callable[[datetime], bool] = lambda _: False
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -1171,8 +1173,8 @@ class Outbox:
         works some minutes before the other one is tried again."""
         if state.since is None or not state.failing(now):
             return
-        if self.offline():
-            return  # the internet is gone: the next failed try decides again
+        if self.offline() or self.hush(now):
+            return  # the internet is gone, or it is night: the next failed try decides again
         others = [
             name
             for name, notifier in self.notifiers.items()

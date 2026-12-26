@@ -115,12 +115,12 @@ export function SettleBanner() {
         <span title={full(data.cause.ts)}>
           {data.cause.detail} at {clock(data.cause.ts)}.
         </span>{" "}
-        Incidents open as usual; notifications and diagnosis resume at{" "}
+        Incidents open as usual; {data.quiet_until ? "diagnosis resumes" : "notifications and diagnosis resume"} at{" "}
         <span className="num font-medium text-fg" title={full(data.until)}>
           {clock(data.until)}
         </span>
-        {data.notify_critical ? " (critical incidents are sent now)" : ""}. What is still failing then
-        is sent in one summary.
+        {data.notify_critical ? " (critical incidents are sent now)" : ""}.
+        {data.quiet_until ? "" : " What is still failing then is sent in one summary."}
       </span>
     </div>
     {after}
