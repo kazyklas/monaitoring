@@ -567,8 +567,13 @@ _ZED_UNITS = ("zfs-zed.service", "zed.service")
 
 
 def parse_zed(entry: dict[str, str]) -> tuple[str, str, str] | None:
-    """(pool, drive, state) of an event line of the ZFS event daemon. The unit is set by
-    journald, so another program cannot name a drive with a line of its own."""
-    if entry["unit"] not in _ZED_UNITS or not (found := _ZED.search(entry["message"])):
+    """(pool, drive, state) of an event line of the ZFS event daemon. journald sets the unit
+    and the user, so another program cannot name a drive with a line of its own."""
+    # Every line comes from a process that ends at once. Often journald is too late to see its
+    # unit, but the kernel always says whose process it was.
+    without_unit = not entry["unit"] and entry["identifier"] == "zed" and entry["uid"] == "0"
+    if not (entry["unit"] in _ZED_UNITS or without_unit):
+        return None
+    if not (found := _ZED.search(entry["message"])):
         return None
     return found[1], found[2], found[3]

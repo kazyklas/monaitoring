@@ -113,6 +113,7 @@ def kernel_line(message: str, unit: str = "", transport: str = "kernel") -> dict
         "container": "",
         "user_unit": "",
         "owner_uid": "",
+        "uid": "",
     }
 
 
@@ -488,6 +489,23 @@ async def test_the_event_daemon_names_the_drive(box: Box) -> None:
     box.zfs("tank", "DEGRADED")
     await again.check()
     assert "sdb1" not in again.failing()[0].message
+
+
+async def test_a_line_that_journald_knows_no_unit_of_must_be_from_root(box: Box) -> None:
+    # The daemon starts a new `logger` for every event, which is often gone too early.
+    box.zfs("tank", "DEGRADED")
+    host = Host(box)
+
+    async def message(uid: str, identifier: str = "zed") -> str:
+        line = kernel_line("class=statechange pool='tank' vdev=sdb1 vdev_state=REMOVED")
+        who = {"transport": "syslog", "uid": uid, "identifier": identifier}
+        host.journal.lines = [line | who]
+        await host.check()
+        return host.failing()[0].message
+
+    for uid, identifier in (("1000", "zed"), ("", "zed"), ("0", "backup")):
+        assert "sdb1" not in await message(uid, identifier)
+    assert "drive sdb1 is removed" in await message("0")
 
 
 async def test_an_old_line_of_the_event_daemon_names_nothing(box: Box) -> None:
