@@ -458,6 +458,8 @@ Observed in the code; follow them.
 - Put tests next to their topic (`test_detectors.py`, `test_notifiers.py`, `test_api.py`,
   `test_config.py`, `test_cli.py`, `test_store.py`, ...). A bug fix comes with a test that
   fails without it.
+- A test that runs for more than 3 minutes ends the run and shows where every thread stands
+  (`faulthandler_timeout` in `pyproject.toml`), so that a hang in CI has a name.
 
 ### Frontend
 
