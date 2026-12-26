@@ -9,7 +9,10 @@ import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+from monaitoring.app import Monitor
+from monaitoring.detectors.systemd import UnitInfo
 from monaitoring.models import Signal, SignalStatus
 
 OPENSSL = shutil.which("openssl")
@@ -60,3 +63,41 @@ def signal_at(  # type: ignore[no-untyped-def]
         ts=T0 + timedelta(seconds=t),
         cause_marker=marker,
     )
+
+
+class FailedUnits:
+    """Mutable stand-in for D-Bus: `failed` is the set of units currently in `failed`."""
+
+    def __init__(self, *failed: str) -> None:
+        self.failed: set[str] = set(failed)
+        self.looping: dict[str, int] = {}  # unit -> NRestarts
+
+    async def unit_state(self, unit: str) -> str | None:
+        return "failed" if unit in self.failed else "active"
+
+    async def list_units(self) -> list[UnitInfo]:
+        units = [UnitInfo(n, "failed", "failed", 0) for n in sorted(self.failed)]
+        units += [UnitInfo(n, "active", "running", r) for n, r in self.looping.items()]
+        return units
+
+
+def baseline_signal(
+    unit: str, t: float = 0.0, status: SignalStatus = SignalStatus.FAILING
+) -> Signal:
+    return Signal(
+        source="systemd",
+        subject=unit,
+        status=status,
+        message="unit was already failed when monaitoring started",
+        ts=T0 + timedelta(seconds=t),
+        baseline=status is SignalStatus.FAILING,
+    )
+
+
+def unit_signal(unit: str, t: float, status: SignalStatus = SignalStatus.FAILING) -> Signal:
+    return Signal(source="systemd", subject=unit, status=status, ts=T0 + timedelta(seconds=t))
+
+
+def systemd_detectors(m: Monitor) -> list[Any]:
+    """Only the systemd ones: the others (journal, disks, network) read this real host."""
+    return [d for d in m.detectors if d.name.startswith("systemd")]

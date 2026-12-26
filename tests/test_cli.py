@@ -9,11 +9,13 @@ import re
 import resource
 import sqlite3
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,7 @@ import yaml
 from monaitoring import __version__, backup, cli, storage_alarm
 from monaitoring.app import READ_ONLY_DISKS, SEEN_DISKS
 from monaitoring.cli import main
-from monaitoring.config import Config
+from monaitoring.config import Config, ServerConfig
 from monaitoring.detectors import drives, gpu, power, storage
 from monaitoring.redact import Redactor
 from monaitoring.store import MIGRATIONS, Store
@@ -881,3 +883,117 @@ def test_logging_setup_silences_httpx_request_lines() -> None:
     configure_logging()
     for name in ("httpx", "httpcore"):
         assert logging.getLogger(name).getEffectiveLevel() >= logging.WARNING
+
+
+# -- report: the command of the OnFailure hook, and python -m ----------------------------
+
+
+ENTRY_POINT = Path(sys.executable).parent / "monaitoring"  # the installed console script
+
+
+@contextmanager
+def capture_on(port: int) -> Iterator[str]:
+    _Capture.seen.clear()
+    _Capture.status = 202
+    server = http.server.HTTPServer(("127.0.0.1", port), _Capture)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def unreadable_config(tmp_path: Path) -> Path:
+    if os.geteuid() == 0:
+        pytest.skip("root can read any file")
+    path = tmp_path / "config.yaml"
+    path.write_text("server:\n  port: 9130\n")
+    path.chmod(0)
+    return path
+
+
+def test_report_with_an_unreadable_config_warns_and_uses_the_default_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from monaitoring import cli
+
+    config = unreadable_config(tmp_path)
+    token = tmp_path / "tok"
+    token.write_text("hook-token\n")
+    monkeypatch.delenv("MONAITORING_URL", raising=False)
+    with capture_on(0) as url:
+        monkeypatch.setattr(cli, "DEFAULT_URL", url)
+        with pytest.raises(SystemExit) as exc:
+            cli.main(
+                ["report", "nginx.service", "--config", str(config), "--token-file", str(token)]
+            )
+    assert exc.value.code == 0
+    assert _Capture.seen == [("/internal/unit-failed/nginx.service", "Bearer hook-token")]
+    err = capsys.readouterr().err
+    assert "cannot read" in err and "PermissionError" in err and url in err
+
+
+def test_real_entry_point_with_an_unreadable_config_still_reports(tmp_path: Path) -> None:
+    """The same on the installed `monaitoring` script."""
+    config = unreadable_config(tmp_path)
+    token = tmp_path / "tok"
+    token.write_text("hook-token\n")
+    env = {k: v for k, v in os.environ.items() if k != "MONAITORING_URL"}
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(capture_on(9130))  # stands in for the default address
+        except OSError:
+            pytest.skip("port 9130 is in use")
+        r = subprocess.run(
+            [str(ENTRY_POINT), "report", "nginx.service", "--config", str(config)]
+            + ["--token-file", str(token)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+    assert r.returncode == 0, r.stderr
+    assert "cannot read" in r.stderr
+    assert _Capture.seen == [("/internal/unit-failed/nginx.service", "Bearer hook-token")]
+
+
+async def test_real_entry_point_ignores_an_invalid_apps_section(tmp_path: Path) -> None:
+    """`report` needs server.listen and server.port only: a bad app token elsewhere in the
+    config must not break the hook."""
+    state = tmp_path / "state"
+    state.mkdir()
+    async with live_server(Config(server=ServerConfig(state_dir=state))) as live:
+        port = live.url.rsplit(":", 1)[1]
+        config = tmp_path / "config.yaml"
+        config.write_text(
+            f"server:\n  listen: 0.0.0.0\n  port: {port}\n"
+            "apps:\n  - name: finance\n    token: short\n"
+        )
+        config.chmod(0o640)
+        token = state / "hook-token"
+        env = {k: v for k, v in os.environ.items() if k != "MONAITORING_URL"}
+        proc = await asyncio.create_subprocess_exec(
+            str(ENTRY_POINT),
+            "report",
+            "nginx.service",
+            "--config",
+            str(config),
+            "--token-file",
+            str(token),
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        _, err = await asyncio.wait_for(proc.communicate(), 30)
+        assert proc.returncode == 0, err.decode()
+        [incident] = live.monitor.store.list_incidents()
+        assert incident.affected == ["nginx.service"]
+
+
+def test_python_dash_m_monaitoring_works() -> None:
+    for module in ("monaitoring", "monaitoring.cli"):
+        r = subprocess.run(
+            [sys.executable, "-m", module, "gen-token"], capture_output=True, text=True, timeout=30
+        )
+        assert r.returncode == 0, (module, r.stderr)
+        assert len(r.stdout.strip()) >= 32, module

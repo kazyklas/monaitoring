@@ -22,7 +22,7 @@ from monaitoring.notifiers import Outbox, build_notifiers, render
 from monaitoring.notifiers.smtp import EmailNotifier
 from monaitoring.store import MIGRATIONS, Store
 
-from .helpers import signal_at, until
+from .helpers import baseline_signal, signal_at, unit_signal, until
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -983,3 +983,56 @@ async def test_failure_logs_do_not_contain_the_secret_url(caplog) -> None:  # ty
     with caplog.at_level(logging.DEBUG):
         await box.deliver_pending(T0)
     assert "failed" in caplog.text and "SUPERSECRET" not in caplog.text
+
+
+# -- the summary of units that were already failed ---------------------------------------
+
+
+async def test_a_newer_push_for_the_first_unit_does_not_swallow_the_summary() -> None:
+    """ntfy keeps only the latest message per incident, and the summary is filed under the
+    first baseline incident. It covers the others too, so it must not be superseded."""
+    from monaitoring.notifiers import Outbox, build_notifiers
+
+    titles: list[str] = []
+    up = {"v": False}
+
+    def ntfy(request: httpx.Request) -> httpx.Response:
+        if up["v"]:
+            titles.append(json.loads(request.read())["title"])
+        return httpx.Response(200 if up["v"] else 503)
+
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    cfg = NotifierConfig(type="ntfy", url="https://ntfy.example/t")  # type: ignore[arg-type]
+    box = Outbox(
+        store,
+        build_notifiers([cfg], httpx.AsyncClient(transport=httpx.MockTransport(ntfy))),
+        NotifyRules(),
+    )
+    for unit in ("a.service", "b.service"):
+        engine.process(baseline_signal(unit))
+    now = T0 + timedelta(seconds=15)
+    for event in engine.sweep(now):
+        box.enqueue(event, now)
+    await box.deliver_pending(now)  # ntfy is down
+    engine.process(unit_signal("a.service", 30, SignalStatus.OK))
+    later = T0 + timedelta(seconds=30 + 180)
+    for event in engine.sweep(later):
+        box.enqueue(event, later)  # "Recovered: a.service" for the same incident
+    up["v"] = True
+    for k in range(0, 3600, 60):
+        await box.deliver_pending(later + timedelta(seconds=k))
+    assert titles[0] == "2 units were already failed when monaitoring started"
+    assert titles[1:] == ["Recovered: a.service: unit was already failed when monaitoring started"]
+
+
+def test_summary_render_lists_units() -> None:
+    from monaitoring.notifiers import render
+
+    engine = Engine(Store(":memory:"), NotifyRules())
+    engine.process(baseline_signal("a.service"))
+    [summary] = engine.sweep(T0 + timedelta(seconds=15))
+    title, body, priority = render(summary)
+    assert title == "1 unit was already failed when monaitoring started"
+    assert "a.service" in body and "ignore_units" in body
+    assert priority == "default"

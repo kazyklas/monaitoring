@@ -31,6 +31,8 @@ from monaitoring.models import IncidentState, Signal, SignalStatus, utcnow
 from monaitoring.store import Store
 from monaitoring.unit_hook import ExitInfo, exit_info, reason
 
+from .helpers import FailedUnits, unit_signal
+
 FAIL = SignalStatus.FAILING
 
 
@@ -385,39 +387,112 @@ async def test_restart_counter_reset_is_not_a_crash_loop() -> None:
 
 async def test_units_already_failed_at_startup_are_reported() -> None:
     """The hook is missed when monaitoring is down or the token is not there yet (early boot)."""
-    from monaitoring.config import SystemdDetector as Settings
-    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
-
     units = FakeUnits([UnitInfo("backup.service", "failed", "failed", 0)])
-    signals = await UnitScanDetector(units, Store(":memory:"), Settings()).check()
+    signals = await UnitScanDetector(units, Store(":memory:"), SystemdSettings()).check()
     failed = [s for s in signals if s.status is FAIL]
     assert [(s.source, s.subject) for s in failed] == [("systemd", "backup.service")]
     assert failed[0].cause_marker == "unit:backup.service"
 
 
 async def test_ignored_units_are_not_reported() -> None:
-    from monaitoring.config import SystemdDetector as Settings
-    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
-
     units = FakeUnits([UnitInfo("known-broken.service", "failed", "failed", 0)])
-    det = UnitScanDetector(units, Store(":memory:"), Settings(ignore_units=["known-*"]))
+    det = UnitScanDetector(units, Store(":memory:"), SystemdSettings(ignore_units=["known-*"]))
     assert [s for s in await det.check() if s.status is FAIL] == []
 
 
 async def test_one_restart_is_not_a_crash_loop() -> None:
-    from monaitoring.config import SystemdDetector as Settings
-    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
-
     units = FakeUnits([UnitInfo("jellyfin.service", "activating", "auto-restart", 1)])
-    det = UnitScanDetector(units, Store(":memory:"), Settings())
+    det = UnitScanDetector(units, Store(":memory:"), SystemdSettings())
     assert [s for s in await det.check() if s.status is FAIL] == []
 
 
 async def test_without_restart_counters_it_takes_three_polls_in_auto_restart() -> None:
-    from monaitoring.config import SystemdDetector as Settings
-    from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
-
     units = FakeUnits([UnitInfo("old.service", "activating", "auto-restart", None)])
-    det = UnitScanDetector(units, Store(":memory:"), Settings())
+    det = UnitScanDetector(units, Store(":memory:"), SystemdSettings())
     seen = [bool([s for s in await det.check() if s.status is FAIL]) for _ in range(3)]
     assert seen == [False, False, True]
+
+
+# -- the unit files of the OnFailure hook, and the first scan ----------------------------
+
+
+ROOT = Path(__file__).parent.parent
+
+
+SYSTEMD_FILES = ROOT / "src" / "monaitoring" / "data" / "systemd"
+
+
+def unit_file(path: Path) -> dict[str, dict[str, str]]:
+    """Section -> {key: last value}. Enough for the assertions below."""
+    sections: dict[str, dict[str, str]] = {}
+    current: dict[str, str] = {}
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            current = sections.setdefault(line.strip("[]"), {})
+        else:
+            key, _, value = line.partition("=")
+            current[key.strip()] = value.strip()
+    return sections
+
+
+def test_report_unit_runs_as_the_group_that_can_read_the_config() -> None:
+    """The docs install the config root:monaitoring 0640; a DynamicUser= cannot read it."""
+    unit = unit_file(SYSTEMD_FILES / "monaitoring-report@.service")
+    service = unit["Service"]
+    assert service.get("DynamicUser", "no") == "no"
+    assert (service.get("User"), service.get("Group")) == ("monaitoring", "monaitoring")
+    sysusers = (SYSTEMD_FILES / "monaitoring.sysusers.conf").read_text()
+    assert "g monaitoring" in sysusers
+    docs = (ROOT / "website" / "docs" / "systemd" / "index.html").read_text()
+    assert "0640 root:monaitoring" in docs  # the group install-service gives the config to
+    # The hardening DynamicUser= implied stays.
+    for key in ("NoNewPrivileges", "ProtectSystem", "PrivateTmp", "RemoveIPC", "RestrictSUIDSGID"):
+        assert key in service, key
+
+
+async def test_scan_never_reports_monaitorings_own_report_units() -> None:
+    units = FailedUnits("monaitoring-report@nginx.service.service", "nginx.service")
+    det = UnitScanDetector(units, Store(":memory:"), SystemdSettings())  # ignore_units empty
+    assert [s.subject for s in await det.check() if s.status is SignalStatus.FAILING] == [
+        "nginx.service"
+    ]
+
+
+def test_failed_report_units_are_garbage_collected() -> None:
+    unit = unit_file(SYSTEMD_FILES / "monaitoring-report@.service")
+    assert unit["Unit"].get("CollectMode") == "inactive-or-failed"
+
+
+OLD = ("old-backup.service", "foo-migrate.service", "systemd-networkd-wait-online.service")
+
+
+async def test_only_the_first_scan_is_a_baseline() -> None:
+    units = FailedUnits(*OLD)
+    det = UnitScanDetector(units, Store(":memory:"), SystemdSettings())
+    first = [s for s in await det.check() if s.status is SignalStatus.FAILING]
+    assert len(first) == 3 and all(s.baseline for s in first)
+    assert all("already failed" in s.message for s in first)
+    units.failed.add("nginx.service")
+    later = [s for s in await det.check() if s.status is SignalStatus.FAILING]
+    assert len(later) == 4 and not any(s.baseline for s in later)
+
+
+async def test_recovery_detector_is_unaffected() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    units = FailedUnits()
+    engine.process(unit_signal("nginx.service", 0))
+    for signal in await UnitRecoveryDetector(units, store, SystemdSettings()).check():
+        engine.process(signal)
+    assert store.get_incident(1).state is IncidentState.RECOVERED
+
+
+def test_the_report_unit_reads_the_token_file_itself() -> None:
+    """`LoadCredential=` gives an empty folder to a system container with an older systemd,
+    so the hook never worked there. The unit runs as the file's owner and needs no copy."""
+    service = unit_file(SYSTEMD_FILES / "monaitoring-report@.service")["Service"]
+    assert "LoadCredential" not in service
+    assert service["ExecStart"].endswith(" --token-file /var/lib/monaitoring/hook-token")

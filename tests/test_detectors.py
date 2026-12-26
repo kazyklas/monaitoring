@@ -2307,3 +2307,41 @@ PROC_MOUNT = "22 1 0:5 / /proc rw - proc proc rw\n"
 )
 def test_the_zfs_cache_is_not_used_memory(tmp_path: Path, more: str, used: int) -> None:
     assert zfs_proc(tmp_path, PROC_MOUNT + more)._memory() == (1000 * 1024, used)
+
+
+# -- DNS without a resolv.conf -----------------------------------------------------------
+
+
+async def test_missing_resolv_conf_does_not_break_the_dns_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolver(configure=True) raised NoResolverConfiguration outside any try, so the whole
+    check failed, including the OK signals for healthy names."""
+    import functools
+
+    import dns.resolver
+
+    from monaitoring.config import DnsDetector as DnsSettings
+    from monaitoring.detectors.dns import DnsDetector, make_resolver
+
+    empty = tmp_path / "resolv.conf"
+    empty.write_text("# no nameservers\n")
+    real = dns.resolver.Resolver
+    monkeypatch.setattr(dns.resolver, "Resolver", functools.partial(real, filename=str(empty)))
+
+    async def system(name: str) -> str | None:
+        return None if name == "good.test" else "gaierror"
+
+    async def public(name: str) -> str | None:
+        return None
+
+    det = DnsDetector(
+        DnsSettings(names=["good.test", "bad.test"], failures_to_open=1),
+        system=system,
+        local=make_resolver(None),
+        public=public,
+    )
+    signals = {s.subject: s for s in await det.check()}
+    assert signals["good.test"].status is SignalStatus.OK
+    assert signals["bad.test"].status is SignalStatus.FAILING
+    assert "NoResolverConfiguration" in str(signals["bad.test"].details["local_error"])

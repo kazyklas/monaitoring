@@ -16,6 +16,7 @@ from monaitoring.config import (
     AuthConfig,
     Config,
     NotifierConfig,
+    NotifyRules,
     ProbeConfig,
     RedactConfig,
     ServerConfig,
@@ -25,14 +26,14 @@ from monaitoring.config import TlsDetector as TlsSettings
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.journalwatch import LogRead
-from monaitoring.detectors.systemd import UnitInfo
+from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
 from monaitoring.detectors.tls import CertStatus, TlsDetector
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import NotifierError, channel
 from monaitoring.store import Store
 
 from .conftest import live_server, raw_client
-from .helpers import signal_at
+from .helpers import FailedUnits, signal_at, systemd_detectors, unit_signal
 
 APP_TOKEN = "app-token-0123456789"
 
@@ -1089,3 +1090,120 @@ async def test_oversized_bodies_are_refused_before_authentication(tmp_path: Path
         assert (await c.get(f"{live.url}/api/incidents")).json() == []
         small = await c.post(f"{live.url}/api/events", json={"subject": "x"})
         assert small.status_code == 401
+
+
+# -- reports for ignored units, resolving a unit, health ---------------------------------
+
+
+def _app(tmp_path: Path, units: FailedUnits | None = None, **systemd: object) -> FastAPI:
+    config = Config(
+        server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
+        detectors={"systemd": systemd},  # type: ignore[arg-type]
+    )
+    return create_app(config, start_background=False, store=Store(":memory:"), units=units)
+
+
+def _client(app: FastAPI, token: str | None = None) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 1))
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers)
+
+
+async def test_hook_drops_reports_for_ignored_units(tmp_path: Path) -> None:
+    app = _app(tmp_path, ignore_units=["systemd-networkd-wait-online.service"])
+    async with app.router.lifespan_context(app):
+        hook = (tmp_path / "hook-token").read_text().strip()
+        async with _client(app, hook) as c:
+            for unit in (
+                "systemd-networkd-wait-online.service",
+                "monaitoring-report@nginx.service.service",  # built in, like the scan
+            ):
+                r = await c.post(f"/internal/unit-failed/{unit}")
+                assert r.status_code == 202, unit
+            assert (await c.get("/api/incidents")).json() == []
+            assert (await c.post("/internal/unit-failed/nginx.service")).status_code == 202
+            [incident] = (await c.get("/api/incidents")).json()
+            assert incident["affected"] == ["nginx.service"]
+            assert incident["user_state"] == "down"
+
+
+async def test_resolving_a_unit_that_is_still_failed_is_refused(tmp_path: Path) -> None:
+    units = FailedUnits("nginx.service")
+    app = _app(tmp_path, units)
+    async with app.router.lifespan_context(app):
+        m: Monitor = app.state.monitor
+        hook = (tmp_path / "hook-token").read_text().strip()
+        admin = (tmp_path / "admin-token").read_text().strip()
+        async with _client(app, hook) as c:
+            assert (await c.post("/internal/unit-failed/nginx.service")).status_code == 202
+        async with _client(app, admin) as c:
+            r = await c.post("/api/incidents/1/resolve")
+            assert r.status_code == 409
+            detail = r.json()["detail"]
+            for hint in ("nginx.service", "systemctl reset-failed", "mute", "ignore_units"):
+                assert hint in detail, hint
+            assert (await c.get("/api/incidents/1")).json()["incident"]["state"] == "open"
+
+            # The next scans therefore do not open a new incident or push.
+            pushes = []
+            for detector in systemd_detectors(m):
+                for signal in await detector.check():
+                    pushes += [e for e in m.engine.process(signal) if e.notify]
+            assert pushes == []
+            assert len(m.store.list_incidents()) == 1
+
+            # Once the unit has left `failed`, resolve works as before.
+            units.failed.clear()
+            r = await c.post("/api/incidents/1/resolve")
+            assert (r.status_code, r.json()["state"]) == (200, "resolved")
+
+
+async def test_resolving_a_unit_that_still_crash_loops_is_refused(tmp_path: Path) -> None:
+    units = FailedUnits()
+    app = _app(tmp_path, units)
+    async with app.router.lifespan_context(app):
+        m: Monitor = app.state.monitor
+        scan = next(d for d in m.detectors if isinstance(d, UnitScanDetector))
+        for restarts in (0, 5):
+            units.looping["app.service"] = restarts
+            for signal in await scan.check():
+                await m.emit(signal)
+        [incident] = m.store.list_incidents()
+        admin = (tmp_path / "admin-token").read_text().strip()
+        async with _client(app, admin) as c:
+            r = await c.post(f"/api/incidents/{incident.id}/resolve")
+            assert r.status_code == 409
+            assert "app.service" in r.json()["detail"]
+
+
+async def test_without_dbus_resolve_is_not_blocked(tmp_path: Path) -> None:
+    """No scan, so nothing reopens it: resolve keeps its old meaning."""
+    app = _app(tmp_path)
+    async with app.router.lifespan_context(app):
+        hook = (tmp_path / "hook-token").read_text().strip()
+        admin = (tmp_path / "admin-token").read_text().strip()
+        async with _client(app, hook) as c:
+            await c.post("/internal/unit-failed/nginx.service")
+        async with _client(app, admin) as c:
+            assert (await c.post("/api/incidents/1/resolve")).status_code == 200
+
+
+async def test_health_is_503_when_degraded(tmp_path: Path) -> None:
+    """External dead-man checks usually look only at the status code."""
+    config = Config(
+        server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
+        notify=[NotifierConfig(type="webhook", url="http://hook.example/x")],  # type: ignore[arg-type]
+        notify_rules=NotifyRules(delivery_ttl_s=3600),
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    app = create_app(config, start_background=False, store=Store(":memory:"), http_client=client)
+    async with app.router.lifespan_context(app):
+        m: Monitor = app.state.monitor
+        async with _client(app) as c:
+            r = await c.get("/api/health")
+            assert (r.status_code, r.json()["status"]) == (200, "ok")
+            await m.emit(unit_signal("x.service", 0).model_copy(update={"ts": datetime.now(UTC)}))
+            for minute in range(0, 130, 5):
+                await m.outbox.deliver_pending(datetime.now(UTC) + timedelta(minutes=minute))
+            r = await c.get("/api/health")
+            assert (r.status_code, r.json()["status"]) == (503, "degraded")
