@@ -41,35 +41,22 @@ MAX_WORDS = 2000
 README_WORDS = 850  # all of README.md, with its commands: a summary, the details are in the docs
 LONG_PAGES: dict[str, int] = {
     "/docs/config/": 3158,
-    "/docs/containers/": 2236,
-    "/docs/dashboard/": 2741,
     "/docs/guides/": 2969,
     "/docs/troubleshooting/": 8880,
 }
 LONG_SENTENCES: dict[str, int] = {
-    "/docs/api/": 1,
     "/docs/config/": 1,
     "/docs/container/": 2,
-    "/docs/containers/": 4,
-    "/docs/dashboard/": 3,
     "/docs/": 2,
-    "/docs/metrics/": 2,
-    "/docs/security/": 1,
     "/docs/systemd/": 1,
     "/docs/troubleshooting/": 6,
 }
 LONG_PARAGRAPHS: dict[str, int] = {
-    "/docs/api/": 2,
     "/docs/config/": 6,
     "/docs/container/": 3,
-    "/docs/containers/": 6,
-    "/docs/dashboard/": 13,
     "/docs/guides/": 2,
     "/docs/": 1,
-    "/docs/metrics/": 2,
     "/docs/nixos/": 1,
-    "/docs/proxy/": 2,
-    "/docs/security/": 4,
     "/docs/systemd/": 4,
     "/docs/troubleshooting/": 16,
 }
