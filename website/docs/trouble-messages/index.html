@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Trouble with messages · monaitoring</title>
+    <meta
+      name="description"
+      content="When messages do not arrive, come too often or look wrong."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="trouble-messages">Message problems</h1>
+          <p>This page helps when a message does not arrive, comes too often or looks wrong. If nothing arrives at all, start with <a href="/docs/troubleshooting/#no-messages">this list</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="channel-fails">A channel does not work</h2>
+
+          <h3 id="notifier-test-fails">A notifier test fails</h3>
+          <p>A failed test changes nothing. A test that arrives sends the waiting messages at once. The error names the cause:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Error</th><th>What it means</th></tr></thead>
+            <tbody>
+              <tr><td>HTTP 401 or 403</td><td>Wrong or revoked key or token.</td></tr>
+              <tr><td>HTTP 404 or 410</td><td>A deleted webhook, a wrong incident.io alert source address, or a Slack channel that is gone.</td></tr>
+              <tr><td>"HTTP 400: Bad Request: chat not found"</td><td>The Telegram bot is not in the chat, or <code>chat_id</code> is wrong.</td></tr>
+              <tr><td>"M_FORBIDDEN"</td><td>The Matrix account has not joined the room.</td></tr>
+              <tr><td>"SMTP 535"</td><td>Wrong mail password.</td></tr>
+              <tr><td>"SMTP ConnectionRefusedError" or "TimeoutError"</td><td>Wrong <code>smtp_host</code> or <code>smtp_port</code>, or a firewall.</td></tr>
+              <tr><td>"url_file could not be read" (or <code>token_file</code>, <code>password_file</code>)</td><td>The user of monaitoring may not read the secret file.</td></tr>
+            </tbody>
+          </table></div>
+          <p>Teams needs a <b>Workflows</b> webhook. The old Office 365 connector addresses no longer work.</p>
+
+          <h3 id="no-pushes">Messages stopped arriving</h3>
+          <p>The dashboard and <code>GET /api/health</code> name the channel that fails and its error. Fix it, then press <b>Send test</b> under Settings.</p>
+          <p>"... notifications via ntfy were given up on" means that these messages were not sent after 24 hours of tries. A test that arrives clears the count.</p>
+
+          <h3 id="not-getting-through">The log says "notifications via ... are not getting through" or "... was refused"</h3>
+          <p>That channel does not work now, and the brackets say why. The others go on. Its messages wait and go out when it works again. The log then says "work again". The line comes at most once an hour.</p>
+          <ul>
+            <li><b>"was refused"</b> is a single no, for example a 404 while a proxy restarts. It is tried again in 30 seconds.</li>
+            <li><b>"was sent in a short form"</b>: the service refused the text. You got the title; the rest is on the incident page.</li>
+            <li><b>"an earlier message is still hanging"</b>: an email or Apprise send has not ended. If an Apprise service never answers, that notifier sends nothing until you restart monaitoring.</li>
+          </ul>
+          <p>The name in the line is the entry's <a href="/docs/names/#notifier-names">name</a>, or its type such as <code>ntfy-2</code>.</p>
+
+          <h3 id="cancelled">The incident page says a message was "cancelled"</h3>
+          <p>It was waiting when you changed <code>notify</code>, and its entry is gone or could not be matched. A <a href="/docs/notifiers/#new-notifier">new entry</a> is told about the open problems. Give each entry a <a href="/docs/names/#notifier-names">name</a>, so that it follows your next change.</p>
+
+          <h3 id="ntfy-topic">"the ntfy address has no topic"</h3>
+          <p>An ntfy address ends with the name of a topic, such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>. <code>monaitoring gen-token --topic</code> makes a safe one. monaitoring starts, but that channel cannot send.</p>
+
+          <h3 id="example-address">"... the address from the example ..."</h3>
+          <p>A channel still holds an address from an example or the docs. Put your own there. For ntfy.sh, run <code>monaitoring gen-token --topic</code>. If you already used an example topic, pick a new one: others could read your alerts. See <a href="/docs/config/#cfg-notify">notify</a>.</p>
+
+          <h3 id="webhook-signature">Your receiver says the signature is wrong</h3>
+          <p>Check the signature on the body exactly as it arrived, before you parse it. Use the same key text as in <code>secret_file</code>. If the check of the time fails, set the clock of both computers. See the <a href="/docs/notifiers/#webhook">code to check it</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="unwanted">Messages you did not want</h2>
+
+          <h3 id="removed-check">A problem stays open although you removed the check</h3>
+          <p>It closes at the next start, so restart monaitoring. You can also press <b>Resolve</b>. A website that a proxy listed (<a href="/docs/dashboard/#discovery">route discovery</a>) waits until it had no report for 24 hours. See <a href="/docs/alerts/#stopped-watching">You stopped watching it</a>.</p>
+          <ul>
+            <li>While a proxy cannot be read ("discovery failed" in the log), no website problem closes.</li>
+            <li>Without a config file, nothing is closed.</li>
+          </ul>
+
+          <h3 id="stopped-got-message">You stopped a container and got a message</h3>
+          <p>monaitoring could not ask who stopped it, and the container ended with an error code other than 137. Check these, then press <b>Resolve</b>. More in <a href="/docs/containers/#stopped-containers">A container that you stop yourself</a>.</p>
+          <ul>
+            <li><b>The log says "does not say who stopped a container":</b> your socket proxy refuses the question. With our compose file, take the current <code>socket-proxy.cfg</code> and run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose</code>).</li>
+            <li><b>Your own <code>docker-socket-proxy</code></b> needs <code>EVENTS=1</code> for Docker. It cannot answer Podman's question.</li>
+            <li><b>Podman older than 4.7</b> (Debian 12 has 4.3) cannot say. Set <code>--restart=always</code> or <code>unless-stopped</code>: a container that stays stopped is then taken as stopped by you.</li>
+          </ul>
+
+          <h3 id="login-was-me">A message about a login that was you</h3>
+          <p>You logged in from a new network, for example on a phone. There is nothing to do: that network is known now for that user. If it happens often, see "Addresses that change" in <a href="/docs/checks/#logins">Logins over SSH</a>.</p>
+
+          <h3 id="two-alerts">One service sends two messages</h3>
+          <p>monaitoring joins two things only when it can see that they belong together. If a website check sends its own message, add <code>container:</code> or <code>unit:</code> to it (<a href="/docs/config/#cfg-probes">probes</a>).</p>
+          <ul>
+            <li>Two website checks behind the same proxy can send two messages: one failed page says nothing about another. See <a href="/docs/alerts/#one-service">one service, one incident</a>.</li>
+            <li>Certificates, DNS, disks, apps and errors in the log of a user's programs are not joined by service.</li>
+            <li>A new symptom joins an incident that had news in the last 5 minutes (<code>notify_rules.cause_window_s</code>). A certificate has no such limit.</li>
+          </ul>
+
+          <h3 id="log-alerts">Too many messages from the log</h3>
+          <p>Only <a href="/docs/checks/#log-errors">new errors</a> send a message, so look at the quoted line.</p>
+          <ul>
+            <li><b>One source:</b> press <b>Mute forever</b> on its incident page.</li>
+            <li><b>Never read it:</b> add it to <code>detectors.journal.ignore_units</code>.</li>
+            <li><b>A channel with <code>min_severity: info</code></b> gets every burst. Remove that line.</li>
+          </ul>
+
+          <h3 id="error-counts">"N errors in 5 min" for a healthy container</h3>
+          <p>Docker and Podman write everything that a container prints on stderr to the log as an error. So access lines can look like errors. monaitoring counts only lines whose own level is error or worse (<code>detectors.journal.container_stderr: level</code>).</p>
+          <ul>
+            <li><b>The program writes errors without a level:</b> set <code>container_stderr: count</code> to count every stderr line, or add a <code>patterns</code> entry for the message.</li>
+            <li><b>You do not care about this unit:</b> add it to <code>ignore_units</code>.</li>
+            <li>A rootless container shows up as its user unit, or as <code>web (container, user 1000)</code>.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="in-the-message">What is in the message</h2>
+
+          <h3 id="no-link">Messages have no link to the dashboard</h3>
+          <p>Set <code>server.public_url</code> to the address that you open on your phone, and restart. <b>Settings</b> shows which address is used. Without it, a link comes only from a <a href="/docs/notifiers/#message-links">reverse proxy with one address for monaitoring</a>.</p>
+
+          <h3 id="no-buttons">Messages have no "Seen" and no "Mute 8 h"</h3>
+          <p><b>Settings</b> and <code>monaitoring check-config</code> say for each channel why. Messages about several problems, about a <a href="/docs/checks/#logins">login</a> and "Recovered" never have them. See <a href="/docs/notifiers/#message-buttons">answer from the phone</a>.</p>
+
+          <h3 id="page-stays-open">A page stays open in PagerDuty or another on-call tool</h3>
+          <p>monaitoring resolves it when the incident recovers, is resolved by hand, or closes by itself.</p>
+          <ul>
+            <li>Look at the channel's last error on the incident page. A refused resolve is tried for 24 hours.</li>
+            <li>Check that the page came from this computer. Another computer has its own key.</li>
+            <li>An incident below the channel's <code>min_severity</code> is neither paged nor resolved.</li>
+          </ul>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/trouble-messages/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

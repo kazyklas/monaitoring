@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Trouble with the AI · monaitoring</title>
+    <meta
+      name="description"
+      content="When there is no AI explanation or the chat does not answer."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="trouble-ai">AI problems</h1>
+          <p>This page helps when there is no AI explanation or the chat does not answer. A failed explanation says the reason on the incident page. <b>All runs</b> there lists every try.</p>
+        </section>
+
+        <section>
+          <h2 id="ai-use">Answers and limits</h2>
+
+          <h3 id="chat">The chat does not answer</h3>
+          <p>While the AI works, the page shows <b>thinking</b> and the seconds. A model at home can need minutes.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"(no answer: monaitoring was restarted while the AI was working; please ask again)" or "No answer came. Please ask again."</td><td>Send the question again.</td></tr>
+              <tr><td>"(no answer: ...)" with another reason</td><td>The model failed. Check the model and its server, then ask again.</td></tr>
+              <tr><td>No field to type in</td><td>No AI is set up. See <a href="/docs/ai-models/#providers">model providers</a>.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="ai-limit">"No AI explanation: the limit of 50 for today is used up."</h3>
+          <p>monaitoring asked a paid model 50 times today, and stops so that a bad night costs no more. It starts again at midnight UTC. Press <b>Ask now</b> on the incident to get this one now. To ask more often, set <code>models.default.daily_budget</code> and restart (<a href="/docs/ai-models/#ai-cost">what it costs</a>).</p>
+
+          <h3 id="weak-answers">The explanation is missing or poor</h3>
+          <ul>
+            <li>Check that <code>models.default.url</code> answers from this computer, and raise <code>timeout_s</code> for a slow model.</li>
+            <li>Add <code>site_notes</code> that describe your computer, or configure <code>models.escalation</code> (a second, stronger model).</li>
+            <li>Add <code>fallbacks</code> if one provider is often not there.</li>
+          </ul>
+
+          <h3 id="ai-saw-part">"The AI saw about N % of the collected text"</h3>
+          <p>The AI may seem to ignore a part of the log: the model can read only so much. Give its server more room (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>). If you set <code>context_tokens</code>, raise it too. See <a href="/docs/ai-models/#ai-size">how much the model gets</a>.</p>
+        </section>
+
+        <section>
+          <h2 id="no-diagnosis">No explanation: the error texts</h2>
+
+          <h3 id="local-model">A model on your own server or an OpenAI-like service</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What it means</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"nothing answers at ...; is Ollama running?" (or "the model server")</td><td>No program listens there.</td><td>Start the model server, or correct <code>models.default.url</code>. In a container, <code>127.0.0.1</code> is the container itself unless it uses the computer's network.</td></tr>
+              <tr><td>"nothing answered at ... within 120 s"</td><td>No connection was made.</td><td>Check the address and the firewall.</td></tr>
+              <tr><td>"no answer from ... within 120 s"</td><td>The server is too slow. The first question loads the model.</td><td>Raise <code>timeout_s</code> or take a smaller model.</td></tr>
+              <tr><td>"the name ... cannot be resolved", "no TLS connection to ..."</td><td>Wrong name, or <code>https</code> to a server that speaks <code>http</code>.</td><td>Check <code>url</code>.</td></tr>
+              <tr><td>"the certificate of ... is not accepted"</td><td>This computer does not trust it.</td><td>Install <a href="/docs/trouble-checks/#own-certificate">your own authority</a>.</td></tr>
+              <tr><td>"the connection to ... broke"</td><td>Often the model server crashed.</td><td>Read its log.</td></tr>
+              <tr><td>"HTTP 404: ...; run `ollama pull ...` where Ollama runs" or "...; check `model`"</td><td>The server does not have the model.</td><td>Run <code>ollama pull</code> with that name, or correct <code>model</code>.</td></tr>
+              <tr><td>"...; check `url`, it normally ends with /v1"</td><td>The address answers, but not as a model service.</td><td>Set the <code>/v1</code> address, for example <code>http://127.0.0.1:11434/v1</code>.</td></tr>
+              <tr><td>"HTTP 401" or "HTTP 403"; "...; check `api_key_file`" or "check the key in the variable named by `api_key_env`"</td><td>The key is missing, wrong or not allowed.</td><td>Check the key file or variable.</td></tr>
+              <tr><td>"HTTP 429", "HTTP 502", "HTTP 503" or "HTTP 504"</td><td>The server is busy, is loading the model, or your plan allows no more.</td><td>Press <b>Try again</b> later, or add <code>fallbacks</code>. monaitoring already tried twice. "the quota is used up": check your bill.</td></tr>
+              <tr><td>"the evidence does not fit into the model"</td><td>The model reads too little for the question.</td><td>Give the server more room (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>; vLLM: <code>--max-model-len</code>), lower <code>max_tokens</code>, or take a model that reads more.</td></tr>
+              <tr><td>"the answer was cut off at max_tokens"</td><td>The answer was too long, even with twice the limit.</td><td>Raise <code>max_tokens</code>, or do what the message says. A model that "thinks" less helps.</td></tr>
+              <tr><td>"...; lower `max_tokens`"</td><td>The model allows only shorter answers.</td><td>Set <code>max_tokens</code> below the number in the server's text.</td></tr>
+              <tr><td>"...; check `model` and `url`, and the log of the model server" or "look at the log of the model server"</td><td>The server refused or failed. Its own words are in the message.</td><td>Read the server's log.</td></tr>
+              <tr><td>"the answer of the server is not JSON", "unexpected response shape", "the answer is larger than 8 MiB" or "the server answered with an error"</td><td>Something that is not such a model service answered, or it failed.</td><td>Check <code>url</code> and the server's log.</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="claude-errors">Claude</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What it means</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"data retention must be enabled" or "...; set `model: claude-opus-5-5`, or turn on 30-day retention"</td><td>Your account keeps no data, and the default model needs 30 days.</td><td>Set that model, or turn retention on in the Claude Console.</td></tr>
+              <tr><td>"...; check the plan and the bill in the Claude Console"</td><td>Credit used up, payment failed or spend limit reached.</td><td>Check the bill. monaitoring does not ask again.</td></tr>
+              <tr><td>"run took longer than ... s" or "no answer from api.anthropic.com:443 within ... s"</td><td>The answer was too slow.</td><td>Raise <code>timeout_s</code> or set a lower <code>effort</code>. The question is not sent again, because it may already cost money; a <code>fallbacks</code> model is tried.</td></tr>
+              <tr><td>"the answer was cut off at max_tokens (16000)"</td><td>Thinking counts against the limit.</td><td>Set <code>max_tokens</code> higher, or a lower <code>effort</code>.</td></tr>
+              <tr><td>"model declined the request"</td><td>A safety check refused.</td><td>Add <code>fallbacks</code> with another model.</td></tr>
+            </tbody>
+          </table></div>
+        </section>
+
+        <section>
+          <h2 id="nixos">NixOS repository</h2>
+
+          <h3 id="no-git">"git is not on the service's PATH" or "cannot run git (FileNotFoundError)"</h3>
+          <p>monaitoring cannot check out your repository, so it can open no pull request. The Nix package and the container include git. For the Python package, install git. A custom <code>services.monaitoring.package</code> needs it on its PATH, or set <code>services.monaitoring.path = [ pkgs.git ];</code>.</p>
+
+          <h3 id="no-pull-request">Tier 1 (the first AI) never opens a pull request</h3>
+          <ul>
+            <li><code>nixos.pr_enabled</code> is on, and <code>nixos.pr_tiers</code> has <code>1</code>.</li>
+            <li><code>models.default.tools</code> is not <code>false</code>. The log warns if it is.</li>
+            <li>The model server supports tool calls. Without them it cannot propose a change.</li>
+            <li>The AI proposes only when it is sure that the cause is in your configuration. An incident gets one pull request only.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="claude-code-problems"><code>claude-code</code></h2>
+          <p>The log (search for <code>claude-code</code>) and <b>Settings</b> say for each provider what is wrong.</p>
+
+          <h3 id="claude-login">The CLI or the login does not work</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
+            <tbody>
+              <tr><td>"the `claude` CLI is not installed or not on PATH"</td><td>NixOS: allow the unfree <code>claude-code</code> package. Container: mount the program and set <code>command</code>.</td></tr>
+              <tr><td>"credentials_seed_file ..." (for example "cannot be read")</td><td>Check the file you point to: on NixOS <code>claudeCredentialsFile</code>, in a container the read-only mount.</td></tr>
+              <tr><td>"Not logged in", "OAuth session expired"</td><td>Log in again on your computer. monaitoring copies the new login at its next run. For a Podman secret, make it again and restart.</td></tr>
+              <tr><td>"config_dir is not writable"</td><td>The login folder must be writable, not mounted <code>:ro</code>. On NixOS set <code>claudeConfigDir</code>.</td></tr>
+              <tr><td>".credentials.json in config_dir belongs to another user"</td><td>Give it to the user of monaitoring (in a container: <code>keep-id</code> or <code>user:</code>).</td></tr>
+              <tr><td>"no login in config_dir"</td><td>Run <code>claude auth login</code> with <code>CLAUDE_CONFIG_DIR</code> set to the folder.</td></tr>
+            </tbody>
+          </table></div>
+          <p>If your own Claude Code logs you out after you shared a folder, log in again. Then give monaitoring its own login, or a <code>claude setup-token</code> token (<a href="/docs/claude/#claude-subscription">Claude subscription</a>).</p>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/trouble-ai/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

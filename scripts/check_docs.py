@@ -42,14 +42,12 @@ README_WORDS = 850  # all of README.md, with its commands: a summary, the detail
 LONG_PAGES: dict[str, int] = {
     "/docs/config/": 3158,
     "/docs/guides/": 2969,
-    "/docs/troubleshooting/": 8880,
 }
 LONG_SENTENCES: dict[str, int] = {
     "/docs/config/": 1,
     "/docs/container/": 2,
     "/docs/": 2,
     "/docs/systemd/": 1,
-    "/docs/troubleshooting/": 6,
 }
 LONG_PARAGRAPHS: dict[str, int] = {
     "/docs/config/": 6,
@@ -58,7 +56,6 @@ LONG_PARAGRAPHS: dict[str, int] = {
     "/docs/": 1,
     "/docs/nixos/": 1,
     "/docs/systemd/": 4,
-    "/docs/troubleshooting/": 16,
 }
 
 # What a reader has to replace. The program refuses these on purpose, so they are filled in

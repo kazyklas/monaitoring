@@ -61,694 +61,102 @@
         </ul>
       </aside>
 
-      <main id="main" class="docs-content compact">
+      <main id="main" class="docs-content">
         <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
           <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
         </button>
 
         <section>
           <h1 id="troubleshooting">Troubleshooting</h1>
-        </section>
-
-        <section>
-          <h2 id="router-silent">What does "the router does not answer" mean?</h2>
-          <p>The cable or Wi-Fi is fine, but the router did not say who it is. Check that it has power, then switch it off and on. If it happens again and again, the router may be broken. The other messages are in <a href="/docs/checks/#internet">this table</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="no-buttons">My messages have no "Seen" and no "Mute 8 h"</h2>
-          <p>Look at <b>Settings</b> or run <code>monaitoring check-config</code>: both say for each channel why not. Messages about several problems, about a <a href="/docs/checks/#logins">login</a> and "Recovered" never have them. <a href="/docs/notifiers/#message-buttons">Answer from the phone</a> says which messages do.</p>
-        </section>
-
-        <section>
-          <h2 id="login-was-me">I got a message about a login that was me</h2>
-          <p>You logged in from a network that was new, for example on a phone or in a hotel. There is nothing to do: that network is known now for that user. If it happens often, see "Addresses that change" under <a href="/docs/checks/#logins">Logins over SSH</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="ups-not-found">My UPS is not found</h2>
-          <p>Ask the program yourself: <code>upsc -l</code> for NUT, <code>apcaccess status</code> for apcupsd (on the computer where the UPS is plugged in). If that shows nothing, set up NUT or apcupsd first. If it works there but the UPS is on another computer, write its address in <code>detectors.power.nut</code> or <code>.apcupsd</code>, let that program listen on the network (<code>LISTEN</code> in <code>upsd.conf</code>, <code>NISIP</code> in <code>apcupsd.conf</code>), and open the port (3493 or 3551) in its firewall. A Synology must also allow this computer (<a href="/docs/hardware/#ups">how</a>).</p>
-        </section>
-
-        <section>
-          <h2 id="clock-wrong">The clock is wrong</h2>
-          <p>Run <code>timedatectl status</code>. "System clock synchronized: no" means no time server has set it: run <code>sudo timedatectl set-ntp true</code>, and check that UDP port 123 is not blocked. If it says "yes" and the clock is still wrong, the time server is wrong: see which one is used with <code>timedatectl show-timesync</code> or <code>chronyc sources</code>. Certificates that are "not valid yet" are often only a wrong clock.</p>
-        </section>
-
-        <section>
-          <h2 id="internet-wrong">It says there is no internet, but there is</h2>
-          <p>Something blocks the connection to <code>1.1.1.1</code> and <code>9.9.9.9</code> on port 443, such as a firewall. Name other addresses in <code>detectors.network.internet_addresses</code>, or switch it off with <code>internet: false</code>.</p>
-        </section>
-
-        <section>
-          <h2 id="no-container-after-boot">My container did not come back after a reboot</h2>
-          <p>Start it, and give it a restart policy, so that the engine starts it at the next boot.</p>
-          <ul>
-            <li><b>Docker</b>: <code>sudo docker update --restart unless-stopped NAME</code> (<a href="https://docs.docker.com/engine/containers/start-containers-automatically/">Docker's manual</a>). With <code>unless-stopped</code>, a container that you stopped yourself stays stopped.</li>
-            <li><b>Compose</b>: add <code>restart: unless-stopped</code> to the service, then <code>docker compose up -d</code> (<a href="https://docs.docker.com/reference/compose-file/services/#restart">Compose reference</a>).</li>
-            <li><b>Podman</b>: a restart policy alone does not start a container after a boot. Also enable the service that does: <code>sudo systemctl enable podman-restart.service</code>, or <code>systemctl --user enable podman-restart.service</code> and <code>loginctl enable-linger</code> for your own containers (<a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html#restart-policy">Podman's manual</a>). It starts containers with <code>--restart=always</code>; newer versions of Podman also those with <code>unless-stopped</code> that you did not stop. It does not start <code>on-failure</code> ones. So set <code>--restart=always</code>, or use a <a href="https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html">Quadlet unit</a>.</li>
-          </ul>
-          <p>You stopped it on purpose? Press <b>Resolve</b>, or remove the container.</p>
-        </section>
-
-        <section>
-          <h2 id="ping-not-allowed">A ping check says that pings are not allowed</h2>
-          <p>The kernel does not let monaitoring send pings. The device is not at fault, so no alarm is raised for it. Allow pings (<a href="/docs/config/#ping-rights">how</a>), or check a port that the device has with <code>tcp://host:port</code>, such as 80, 443 or 631 for a printer.</p>
-        </section>
-
-        <section>
-          <h2>A problem stays open although I removed the check</h2>
-          <p>It closes at the next start, so restart monaitoring. A website that a proxy listed (<a href="/docs/dashboard/#discovery">route discovery</a>) waits until it had no report for 24 hours, and nothing about websites closes while a proxy cannot be read (the log says <code>discovery failed</code>). Without a config file nothing is closed. See <a href="/docs/alerts/#stopped-watching">You stopped watching it</a>. You can also press <b>Resolve</b>.</p>
-        </section>
-
-        <section>
-          <h2 id="stopped-got-message">I stopped a container and got a message</h2>
-          <p>monaitoring could not ask who stopped it, and the container ended with an error code other than 137. See <a href="/docs/containers/#stopped-containers">A container that you stop yourself</a>. Check these, then press <b>Resolve</b> on the incident:</p>
-          <ul>
-            <li>The log says "does not say who stopped a container": your socket proxy refuses the question. The compose file's proxy needs the current <code>socket-proxy.cfg</code>, then <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>). <code>docker-socket-proxy</code> needs <code>EVENTS=1</code> for Docker; it does not let Podman's own details through.</li>
-            <li>Podman older than 4.7 cannot say (Debian 12 has 4.3). Set <code>--restart=always</code> or <code>unless-stopped</code>: a container that stays stopped is then taken as stopped by you.</li>
-          </ul>
+          <p>Something does not work? Run <code>monaitoring doctor</code> first. Then find your case in the table below.</p>
         </section>
 
         <section>
           <h2 id="doctor">Start here: <code>monaitoring doctor</code></h2>
-          <p>It looks at your installation and says in plain words what is wrong and what to do.</p>
+          <p>It looks at your installation and says in plain words what is wrong and what to do. It changes nothing.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Installed as</th><th>Command</th></tr></thead>
             <tbody>
               <tr><td>Python package and systemd</td><td><code>sudo /usr/local/bin/monaitoring doctor</code></td></tr>
               <tr><td><code>.deb</code> or <code>.rpm</code></td><td><code>sudo monaitoring doctor</code></td></tr>
               <tr><td>NixOS</td><td><code>sudo /run/current-system/sw/bin/monaitoring doctor</code></td></tr>
-              <tr><td>Container</td><td><code>sudo docker exec monaitoring monaitoring doctor</code> (or <code>sudo podman</code>). When the container does not stay up, in the folder of <code>compose.yaml</code>: <code>sudo docker compose run --rm monaitoring doctor</code></td></tr>
+              <tr><td>Container</td><td><code>sudo docker exec monaitoring monaitoring doctor</code> (Podman: <code>sudo podman</code>)</td></tr>
               <tr><td>From source</td><td><code>uv run monaitoring doctor --config PATH</code></td></tr>
             </tbody>
           </table></div>
+<p>If the container does not stay up, run <code>sudo docker compose run --rm monaitoring doctor</code> in the folder of <code>compose.yaml</code>.</p>
 <div class="code"><pre data-lang="text">$ sudo /usr/local/bin/monaitoring doctor
 monaitoring 0.1.0 as a systemd service on Debian GNU/Linux 13 (trixie), x86_64, Linux 6.12, Python 3.14
 
 ok    service: runs, and starts with the computer
 ok    dashboard: answers; only this computer can open it
-warn  config: changed after the start, so the change is not used yet
-      -> sudo systemctl restart monaitoring
 ok    services (systemd): 143 services
-ok    system log: errors and known problems
 FAIL  containers: monaitoring may not use the container socket.
       -> Give the user of monaitoring the group that may use the socket.
-ok    messages: 2 channels (not tried now; --send-test sends a test message)
 warn  heartbeat: Nobody notices when this computer is off.
       -> Add heartbeat.url or heartbeat.url_file.
 -     not set up, fine if you do not need it: DNS, VPN, certificates
 
-1 problem, 2 warnings.
+1 problem, 1 warning.
 This text names no service, address or secret, so you can post it. With --details it
 also shows names and error texts: that is for your own eyes.</pre></div>
-          <p>Under each <code>-&gt;</code> line it also gives the address of the part of this page that helps.</p>
+          <p>Look at the lines with <code>FAIL</code> first, then <code>warn</code>. Below a line, <code>-&gt;</code> says what to do, and under that is a link into these docs.</p>
           <ul>
-            <li><b><code>ok</code></b>: fine. <b><code>warn</code></b>: it works, but you should know. <b><code>FAIL</code></b>: something that you want does not work. <b><code>skip</code></b>: it could not look, and why. A line that starts with <code>-</code> lists what is not set up.</li>
-            <li><b>Nothing private.</b> Without <code>--details</code> the output holds no name of a service, container, website, channel, disk, network interface, user or computer, no address, no line of a log and nothing out of your config file. A place in the config is shown as its line and key; a name that you chose shows as <code>...</code>. You can post it in a public bug report.</li>
-            <li><b><code>--details</code></b> also shows names, paths and error texts, with secrets removed. Read it yourself; do not publish it.</li>
-            <li><b><code>--send-test</code></b> sends a real test message through every channel, by the running service, and asks every AI model one tiny question. That can cost a little money with a paid model.</li>
-            <li><b><code>--json</code></b> prints the same as one object: <code>version</code>, <code>install</code> (<code>systemd</code>, <code>nixos</code>, <code>container</code> or <code>manual</code>), <code>system</code> and <code>findings</code>, each with <code>id</code>, <code>level</code> (<code>ok</code>, <code>warn</code>, <code>FAIL</code>, <code>skip</code> or <code>off</code> for "not set up"), <code>title</code>, <code>text</code>, <code>fix</code> and <code>docs</code>. The ids: <code>service</code>, <code>dashboard</code>, <code>health</code>, <code>config</code>, <code>running</code> (what only the running service knows was not looked at), the areas of <a href="/docs/dashboard/#watching">What is watched</a> (<code>services</code>, <code>log</code>, <code>containers</code>, <code>images</code>, <code>websites</code>, <code>certificates</code>, <code>dns</code>, <code>network</code>, <code>vpn</code>, <code>disks</code>, <code>storage</code>, <code>memory</code>, <code>pressure</code>, <code>gpu</code>, <code>upkeep</code>, <code>ai</code>, <code>messages</code>, <code>heartbeat</code>), <code>not-set-up</code>, <code>send-message</code>, <code>send-model</code> and <code>doctor</code> (a bug in the command itself). <code>config</code> and the two <code>send-</code> ids can appear more than once.</li>
-            <li>It only looks. It writes nothing and changes nothing; only <code>--send-test</code> sends something. It ends after 30 s at the latest, also when something hangs.</li>
-            <li><b>Root.</b> Without <code>sudo</code> it does what it can and says what it skipped. With <code>sudo</code> it reads the config, the admin key and the state of the service, then becomes the user <code>monaitoring</code> and looks at the rest with its rights.</li>
-            <li><b>The admin key</b> (needed with <a href="/docs/config/#login"><code>auth.read: login</code></a> and for <code>--send-test</code>) is sent only to this computer, and only to a program that can read the key file itself. Else any user could open a program on the port while monaitoring is down and get the key.</li>
+            <li><b>The words at the start:</b> <code>ok</code> is fine. <code>warn</code> works, but you should know. <code>FAIL</code> does not work, <code>skip</code> could not be checked, and <code>-</code> is not set up.</li>
+            <li><b>You can post the output</b> in a public bug report: it has no name, address, log line or value of your config. With <code>--details</code> it shows names and error texts, so read it yourself and do not publish it.</li>
+            <li><b><code>--send-test</code></b> sends a real test message through every channel, and asks every AI model one tiny question. With a paid model that can cost a little money.</li>
+            <li>Without <code>sudo</code> it skips what it may not look at, and says so. <code>--json</code> prints the result for scripts.</li>
           </ul>
-          <ul>
-            <li><b><code>init</code> says "There is a config already".</b> It is for the first time only and never changes a config. Edit the file, or move it to <code>config.yaml.old</code> and run <code>init</code> again. If an earlier <code>init</code> was stopped after it wrote the config, finish with <code>sudo /usr/local/bin/monaitoring install-service</code>.</li>
-          </ul>
+          <p><b>What it cannot tell you:</b> it sees only how things are now. Without <code>--send-test</code> it does not prove that a message arrives. It cannot warn you when this computer is off: use a <a href="/docs/alerts/#digest">heartbeat</a> for that.</p>
         </section>
 
         <section>
-          <h2 id="raid-degraded">My RAID is degraded, what now?</h2>
-          <p>The data is still there, but the next failure can lose it. The kernel lines and the <a href="/docs/disks/#drives">health</a> of the failed drive are part of the same incident (<a href="/docs/disks/#one-drive">one drive, one alert</a>). Do these steps in this order. If the message says that the array or pool <b>does not work</b>, read the last paragraph first.</p>
-          <ol>
-            <li><b>Save the data.</b> Make a fresh copy of what you cannot lose to another computer or drive, before you touch the array.</li>
-            <li><b>Find the drive.</b> Linux RAID: <code>cat /proc/mdstat</code> and <code>sudo mdadm --detail /dev/md0</code> (<a href="https://man7.org/linux/man-pages/man8/mdadm.8.html">mdadm</a>). ZFS: <code>sudo zpool status tank</code> (<a href="https://openzfs.github.io/openzfs-docs/man/master/8/zpool-status.8.html">zpool status</a>). Btrfs: <code>sudo btrfs filesystem show</code> and <code>sudo btrfs device stats /srv</code> (<a href="https://btrfs.readthedocs.io/en/latest/btrfs-device.html">btrfs device</a>). To find the drive in the case, read its serial number with <code>sudo smartctl -i /dev/sdb</code> (<a href="https://manpages.debian.org/smartctl.8">smartctl</a>).</li>
-            <li><b>Replace it</b> with a drive that is at least as large. Linux RAID: <code>sudo mdadm /dev/md0 --fail /dev/sdb1 --remove /dev/sdb1</code>, change the drive, make the same partitions, then <code>sudo mdadm /dev/md0 --add /dev/sdb1</code>. ZFS: <code>sudo zpool replace tank OLD NEW</code> (<a href="https://openzfs.github.io/openzfs-docs/man/master/8/zpool-replace.8.html">zpool replace</a>). Btrfs: <code>sudo btrfs replace start 2 /dev/sdc /srv</code>, where 2 is the number of the old drive (<a href="https://btrfs.readthedocs.io/en/latest/btrfs-replace.html">btrfs replace</a>).</li>
-            <li><b>Watch the rebuild.</b> The title of the incident shows the progress of Linux RAID. ZFS: <code>zpool status</code>. Btrfs: <code>sudo btrfs replace status /srv</code>. Do not remove a drive until it is done.</li>
-          </ol>
-          <p><b>An array that does not work.</b> Too many drives are gone at once. Often they are fine and only a cable, a plug or their controller is not, so the data can come back. Until you know: stop the programs that use it, write nothing to its drives, and never create the array again with <code>mdadm --create</code>. Switch the computer off, check the cables, start it, and look again. For more, see <a href="https://archive.kernel.org/oldwiki/raid.wiki.kernel.org/index.php/RAID_Recovery.html">RAID recovery</a> in the wiki of the kernel; for ZFS, <code>zpool status</code> names a page with the next step.</p>
-          <p><b>Errors of a file system.</b> Save what you need, check the drive with <code>sudo smartctl -a /dev/sdb</code>, then check the file system while it is not mounted: ext4 with <code>sudo e2fsck -f /dev/sdb1</code> (<a href="https://man7.org/linux/man-pages/man8/e2fsck.8.html">e2fsck</a>), XFS with <code>sudo xfs_repair /dev/sdb1</code> (<a href="https://man7.org/linux/man-pages/man8/xfs_repair.8.html">xfs_repair</a>). For the file system of <code>/</code>, start a rescue system first. Btrfs checks itself while mounted: <code>sudo btrfs scrub start -B /srv</code> (<a href="https://btrfs.readthedocs.io/en/latest/btrfs-scrub.html">btrfs scrub</a>).</p>
-        </section>
-
-        <section>
-          <h2 id="config-mistakes">monaitoring says something about a line of the config file</h2>
-          <p>Open the file, go to that line, do what the message says and run <code>monaitoring check-config</code> again. After a mistake in how the file is written (YAML), only the first one is shown. A tab where spaces belong:</p>
-<div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3: this line starts with a tab. YAML only allows spaces. Put spaces there.
-
-  2 | probes:
-  3 |  - name: ...
-    | ^</pre></div>
-          <p>A wrong value, here an address without <code>https://</code> and a word where a number belongs:</p>
-<div class="code"><pre data-lang="text">monaitoring: config.yaml, line 3, notify[0].url: this is not a full address. Write it with https:// (or http://) in front, for example https://ntfy.sh/your-topic
-config.yaml, line 5, notify_rules.flap_threshold: this must be a number. Write only the number, without %, units or letters.</pre></div>
-          <p><code>this looks like several values</code>: <code>names: a.lan, b.lan</code> is one text. Write <code>names: [a.lan, b.lan]</code>. <code>this must be a list</code>: the lines below the key have no <code>- </code> in front, or no space behind the dash. <code>Start each entry with "- "</code>: you wrote a name in front of each entry (<code>nextcloud:</code>). Write <code>- name: nextcloud</code> instead. More in <a href="/docs/config/#cfg-values">how to write values</a>.</p>
-          <p><code>notify[0]</code> is the first entry of the list <code>notify</code>. A misspelled key does not stop monaitoring, but the setting you meant is not used:</p>
-<div class="code"><pre data-lang="text">monaitoring: warning: config.yaml, line 2, models.default.modle: unknown key, ignored. Did you mean "model"?</pre></div>
-        </section>
-
-        <section>
-          <h2 id="config-limits">monaitoring does not start after an update: "write a number of days" or "write at least"</h2>
-          <p>Some numbers that used to be accepted are now refused, for example <code>incident_days: 0</code>, which deleted the whole history at the next start. The message names the line and the allowed range. To keep everything, write <code>forever</code>. An app's <code>expire_after_s: 0</code> meant "never": write <code>null</code> instead.</p>
-        </section>
-
-        <section>
-          <h2 id="chat">The chat does not answer</h2>
-          <p>While the AI works, the incident page shows <b>thinking</b> and the seconds since your question. You can send the next question after the answer. A model at home can need minutes.</p>
-          <ul>
-            <li><b>"(no answer: monaitoring was restarted while the AI was working; please ask again)"</b> or <b>"No answer came. Please ask again."</b>: the answer is lost. Send the question again.</li>
-            <li><b>"(no answer: ...)"</b> with another reason: the model failed. The reason is in the brackets. Check the model and its server, then ask again.</li>
-            <li><b>There is no field to type in.</b> No AI is set up. See <a href="/docs/ai-models/#providers">model providers</a>.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2 id="ai-limit">"No AI explanation: the limit of 50 for today is used up"</h2>
-          <p>monaitoring asked a paid model 50 times today and stops there, so that a bad night cannot cost more. It starts again at midnight UTC. To get this one explanation now, open the incident and press <b>Ask now</b>. To ask more often every day, set <code>models.default.daily_budget</code> and restart. See <a href="/docs/ai-models/#ai-cost">What it costs</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="no-messages">No message arrives</h2>
-          <p>Run <code>sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</code> (<a href="/docs/config/#check">checking the config</a>). It names the file that is missing or cannot be read, and shows for each channel what the service answered.</p>
-          <p>During a <a href="/docs/alerts/#pause">pause</a> and in the first minutes <a href="/docs/alerts/#settle">after a boot</a>, messages wait on purpose. <a href="#doctor"><code>monaitoring doctor</code></a> says so, and until when.</p>
-        </section>
-
-        <section>
-          <h2 id="webhook-signature">My receiver says the signature is wrong</h2>
-          <p>Check the signature on the body exactly as it arrived, before it is parsed: JSON that is read and written again has other bytes. Use the same key text as in <code>secret_file</code>. If the check of the time fails, set the clock of both computers. The <a href="/docs/notifiers/#webhook">code to check it</a> is short.</p>
-        </section>
-
-        <section>
-          <h2>The log says "the ntfy address has no topic"</h2>
-          <p>An ntfy address ends with the name of a topic, such as <code>https://ntfy.sh/mon-k3v9x2m7q4t8</code>. A server of your own can have a path before it: <code>https://home.example/ntfy/alerts</code>. <code>monaitoring gen-token --topic</code> makes a safe one. monaitoring starts without the topic, but that channel cannot send, and <code>check-config</code> calls it an error.</p>
-        </section>
-
-        <section>
-          <h2>Messages have no link to the dashboard</h2>
-          <p>Set <code>server.public_url</code> to the address where you open the dashboard from your phone, and restart monaitoring. <b>Settings</b> shows which address is used. Without the setting, a link comes only from a <a href="/docs/notifiers/#message-links">reverse proxy with exactly one address for monaitoring</a>.</p>
-        </section>
-
-        <section>
-          <h2>The dashboard answers 503</h2>
-          <p>The dashboard was not built into this install. Run <code>cd frontend &amp;&amp; npm ci &amp;&amp; npm run build</code> (from source); packaged installs include it.</p>
-        </section>
-
-        <section>
-          <h2 id="refused-name">"monaitoring does not answer to the name ..."</h2>
-          <p>You opened the dashboard with a name that monaitoring does not know, often the name of a reverse proxy. Add it to the config and restart monaitoring: <code>server: {allowed_hosts: [monaitoring.example.org]}</code>. An IP address always works. Behind a proxy you may see only the proxy's own error page; then the log of monaitoring names the refused name.</p>
-        </section>
-
-        <section>
-          <h2 id="port-in-use">The log says "port ... is already in use"</h2>
-          <p>Another program uses the port, or monaitoring already runs. <code>sudo ss -ltnp</code> shows which program. Stop it, or change <code>server.port</code> and restart monaitoring. If the line is a warning about <code>127.0.0.1</code> and monaitoring goes on, the dashboard works on the address in <code>listen</code>, but reports of failed units and the <code>claude-code</code> tools do not until the port is free and you restart monaitoring.</p>
-        </section>
-
-        <section>
-          <h2 id="missing-address">The log says "this computer does not have the address ..."</h2>
-          <p>The address in <code>server.listen</code> is not there now: a VPN is not up yet, or the router gave the computer another address. monaitoring watches as usual. The dashboard answers on that address as soon as the computer has it. If it never will, correct <code>server.listen</code> and restart monaitoring.</p>
-        </section>
-
-        <section>
-          <h2>"monaitoring cannot save anything"</h2>
-          <p>monaitoring cannot write its database in <code>state_dir</code>; <code>GET /api/health</code> and the service log give the reason. <code>database or disk is full</code>: free space on that disk; monaitoring notices within 15 seconds. <code>readonly database</code>: check the owner and permissions of the state directory, and whether the file system was remounted read-only. <code>moved or deleted</code>: put the file back, or restart monaitoring to start a new one. <code>malformed</code> or <code>not a database</code>: stop monaitoring, repair or delete <code>monaitoring.db</code>, start it again. If monaitoring is <i>started</i> in this state, see <a href="#cannot-start">below</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="cannot-start">"monaitoring cannot start" (the log says "trying again every 15 s")</h2>
-          <p>monaitoring cannot open its database. It does not end: it sends this message once to your notifiers (again every 6 hours), tries every 15 seconds, and starts as soon as the problem is gone. Until then nothing is watched and the port is closed. <code>systemctl stop</code> or Ctrl+C ends the wait. The line in the log says which case it is:</p>
-          <ul>
-            <li><b>"was made by a newer monaitoring (format ..., this one knows ...)"</b>: you went back to an older version. Install the newer version again. If you made a copy of <code>monaitoring.db</code> before the update, you can stop monaitoring and put that back instead.</li>
-            <li><b>"comes from a pre-release version"</b>: the database was made by a development version. Delete it (or the whole state directory).</li>
-            <li><b>"is damaged (...)"</b>: put back a copy, or move <code>monaitoring.db</code> away. Without it monaitoring starts with an empty one: the history of incidents is then gone.</li>
-            <li><b>"is a file, not a folder"</b> or <b>"is a link to something that is not there"</b>: move the file away or correct the link, or set <code>server.state_dir</code> to another folder.</li>
-            <li><b>"it belongs to the user ..., and monaitoring runs as the user ..."</b>, <b>"its rights do not allow to read and write it"</b> or <b>"cannot create ..."</b>: give the user that runs monaitoring the right to read and write there, or choose another folder. A common cause is one run with <code>sudo</code>, which leaves files that belong to root: <code>sudo chown -R monaitoring: /var/lib/monaitoring</code>.</li>
-            <li><b>"the file system is read-only"</b>: often the system mounts a disk like that after errors on it. Check the system log.</li>
-            <li><b>"it is a folder, not a file"</b>: something made a folder where the database belongs. Move it away.</li>
-            <li><b>"Free space on that disk"</b>, <b>"Stop the other program that uses it"</b> or <b>"Check the disk"</b>: do that.</li>
-            <li><b>"Check that monaitoring may read and write the files in ..."</b>: the reason in the line is all that is known. Look at the owner and rights of the folder and the files in it.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2 id="secret-file">The log says "cannot use .../admin-token" (or <code>hook-token</code>, <code>proxy-secret</code>)</h2>
-          <p>The file cannot be read or made: it is a folder, belongs to another user, or holds something that is not text. monaitoring runs and watches, but that way in is closed: nobody can use the admin token, reports of failed units (<code>OnFailure=</code>) are refused, or logins through your proxy are refused. Give the file to the user that runs monaitoring, or move it away so that a new one is made. monaitoring tries the file again every 15 seconds, so no restart is needed. With <code>notifier-key</code> only the matching of changed notifiers is weaker, until a restart.</p>
-        </section>
-
-        <section>
-          <h2>The dashboard says "This part could not be shown"</h2>
-          <p>Press <b>Reload</b>. If the text says that monaitoring was probably updated, the open page was older than the program; reloading gets the new one. If the error stays, press <b>Copy details</b> and add the text to a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="cannot-check">"monaitoring cannot check ..."</h2>
-          <p>One of monaitoring's <a href="/docs/alerts/#self-checks">own checks</a> failed or gave no answer for at least 5 minutes, so what it watches is not watched just now. The overview page and <code>GET /api/health</code> show the error. The log has the details (<code>journalctl -u monaitoring</code>, or the container's log). If it stays, report it as a bug.</p>
-        </section>
-
-        <section>
-          <h2>The log says "monaitoring hangs"</h2>
-          <p>The program stopped answering and systemd's <a href="/docs/systemd/#watchdog">watchdog</a> restarts it (<code>Watchdog timeout</code> in <code>journalctl -u monaitoring</code>). The lines after it show where it hung. Please report them as a bug.</p>
-        </section>
-
-        <section>
-          <h2 id="exec-203">The service does not start: <code>status=203/EXEC</code></h2>
-          <p>
-            <code>systemctl status monaitoring</code> shows this when systemd cannot start the program. Mostly the
-            user <code>monaitoring</code> may not read it or its Python, or that Python is gone. This command shows whether it can:
-            <code>sudo -u monaitoring /usr/local/bin/monaitoring --version</code>. Find your case, then run
-            <code>sudo systemctl restart monaitoring</code>.
-          </p>
-          <ul>
-            <li><b>Installed with an older version of these docs:</b> the service's Python is in <code>/root</code>, or it is your system's, which an upgrade of the distribution removes. Run <a href="/docs/systemd/#install-systemd">step 2</a> with <code>--force</code> added to its second command (without it: "Executable already exists"). With <a href="/docs/systemd/#install-extras">extras</a>, name them again. Then run <a href="/docs/systemd/#systemd-update"><code>sudo /usr/local/bin/monaitoring install-service</code></a> and <code>sudo rm -rf /opt/monaitoring/monaitoring</code> to delete the old copy.</li>
-            <li><b>A strict <code>umask</code></b> (such as <code>077</code>) at install time: <code>/opt/monaitoring</code> is closed to other users. Run <code>sudo chmod -R a+rX /opt/monaitoring</code>. Do this after an update too.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2>"pre-release version" at startup</h2>
-          <p>The state directory was created by another development version. Until the first release, delete it. monaitoring <a href="#cannot-start">waits for that</a> and then starts.</p>
-        </section>
-
-        <section>
-          <h2 id="disks-no-answer">A disk "does not answer" or "cannot be read"</h2>
-          <p><b>Does not answer:</b> monaitoring asked for the free space and got nothing back for 60 s. Usually it is a network drive (NFS, SMB, sshfs) whose server is off or unreachable. Everything else keeps running. The incident closes by itself when the drive answers. A NAS that only needs a few seconds to wake its drives causes no alert. The dashboard keeps showing the last values for the first 60 s, then "does not answer".</p>
-          <p><b>Cannot be read:</b> the system answered with an error, for example <code>No such file or directory</code> or <code>Permission denied</code>. Check that the path in <code>detectors.resources.disks</code> is right and that the drive is mounted. In a container the path must also be passed into the container (a volume in <code>compose.yaml</code>). <code>Permission denied</code>: the <code>monaitoring</code> user must be allowed to enter the folders above the path. The systemd service has its own private <code>/tmp</code>, so paths below <code>/tmp</code> are not there for it. After a boot, drives that are mounted late stay silent for the <a href="/docs/alerts/#settle">quiet time</a>. If you remove a path from the list, restart monaitoring: its incident closes by itself.</p>
-          <p>An empty mount point that exists but has nothing mounted on it shows the disk below it. monaitoring only knows that a disk belongs there when it is <a href="/docs/disks/#disk-missing">expected</a>. Then it says that the disk is missing and shows no numbers for it.</p>
-          <p>With some FUSE file systems, a hung drive can hold on to a program that asked it something. monaitoring still shuts down within seconds, but its process may stay in the process list, and <code>systemctl stop</code> may take long, until the drive answers, the FUSE program ends, or you run <code>umount -f</code> on the drive as root.</p>
-        </section>
-
-        <section>
-          <h2 id="disk-is-missing">A disk is missing</h2>
-          <ol>
-            <li>Run <code>lsblk -f</code>. If the drive is not listed, check the cable and the power, then restart the computer.</li>
-            <li>If it is listed, run <code>sudo mount /srv/photos</code> (with your folder). An encrypted disk has to be unlocked first. A ZFS pool: <code>sudo zpool status</code>, then <code>sudo zpool import</code>.</li>
-            <li>If that fails, look at the system log: <code>sudo journalctl -k</code>.</li>
-            <li>Look into the folder on the disk below before you mount again. Files that programs wrote there while the disk was away are hidden once it is back.</li>
-            <li>If you took the drive out on purpose, press <b>Resolve</b> on the incident, or remove its line from <code>/etc/fstab</code> (<a href="/docs/disks/#disk-missing">all rules</a>).</li>
-          </ol>
-        </section>
-
-        <section>
-          <h2 id="hot-no-message">The processor is hot and there was no message</h2>
-          <p>That is usually right. A processor that works hard is hot on purpose. monaitoring tells you about heat only when the processor is near its limit although it has little to do. When it slows itself down in a long job, you are told once, and again only after 30 days without it (Intel and Raspberry Pi). If you want a message at a certain number anyway, set it in <a href="/docs/config/#cfg-detectors"><code>detectors.sensors.limits</code></a>, for example <code>{"k10temp/Tctl": 90}</code>. See <a href="/docs/hardware/#temperatures">Temperatures and fans</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="drive-failing">My drive is failing, what now?</h2>
-          <ol>
-            <li><b>Save the data.</b> Copy what you need to another drive now, the most important files first. A failing drive can stop at any moment, so do not wait for a full backup to finish before you copy the important things.</li>
-            <li><b>Order a new drive.</b> Same size or larger. The name in the message (model and end of the serial number) is also on the label of the drive, so you can find the right one.</li>
-            <li><b>Replace it.</b> Switch off, swap the drive, and put your data back. monaitoring closes the incident a day after the old drive is gone, or press <b>Resolve</b>.</li>
-          </ol>
-          <p><b>"Worn"</b> is not "failing". An SSD can be written only so often. When 90 % of that is used up, the drive still works, but it is time to plan a new one. <b>"Needs a look"</b> means something is wrong that is not yet the end, for example heat (give the drive more air) or new bad sectors (check your backup).</p>
-        </section>
-
-        <section>
-          <h2 id="slow-graphics-card">The graphics card slows itself down</h2>
-          <ol>
-            <li><b>Too hot:</b> clean out the dust, check that all fans of the card and the case turn, and give the card room to get air. A case that stands in a closed cupboard gets hot. If the shown temperature is normal, the memory of the card is too hot: the same steps help. A card that always runs like this is not broken; <code>gpu_slowdown: false</code> in <a href="/docs/config/#cfg-detectors"><code>detectors.resources</code></a> switches the message off.</li>
-            <li><b>Power supply too weak or a cable loose:</b> switch the computer off and check that every power plug of the card sits firmly. If it does, the power supply may be too small for this card.</li>
-            <li><b>Fan stands still:</b> look whether a cable or dust blocks it. If it still does not turn under load, have the fan or the card replaced.</li>
-          </ol>
-        </section>
-
-        <section>
-          <h2 id="no-graphics-card">The graphics card is not shown</h2>
-          <p>AMD and Intel cards need only a driver (<code>amdgpu</code>, <code>radeon</code>, <code>i915</code> or <code>xe</code>). Intel chips in processors are not shown. The steps below are for NVIDIA.</p>
-          <ol>
-            <li>Open <b>Settings</b> and look at <b>Graphics card</b> in the card <a href="/docs/dashboard/#watching">What is watched</a>. It says what is wrong. The log has the same, in one line at the start.</li>
-            <li>Run <code>nvidia-smi</code> in a terminal. If it fails there too, the driver is the problem: restart the computer, or install the driver again.</li>
-            <li>If it works in the terminal, restart monaitoring (<code>sudo systemctl restart monaitoring</code>). The service gets the files of the card when it starts, so a card or a driver that came later is not seen. At the start of the computer the files may not exist yet; <code>nvidia-persistenced</code> creates them early.</li>
-            <li>After an update from an older version of the systemd service, run <code>sudo /usr/local/bin/monaitoring install-service</code> again, so that the new unit is written. If you changed the unit yourself, add the <code>BindPaths</code> and <code>DeviceAllow</code> lines of <a href="/docs/security/#security">the security section</a>.</li>
-            <li>In a container, see <a href="/docs/container/#install-container">the container section</a>: the card has to be given to the container.</li>
-          </ol>
-        </section>
-
-        <section>
-          <h2 id="disk-not-listed">A disk is not in the list</h2>
-          <ul>
-            <li><b>It is a network drive</b> (NFS, SMB, sshfs): name it in <code>detectors.resources.disks</code>, next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code>. A list without <code>auto</code> watches only what it names.</li>
-            <li><b>It is a removable or USB drive</b> and not in <code>/etc/fstab</code>: add it there, or name it in the same way.</li>
-            <li><b>It is mounted below</b> <code>/run</code>, <code>/tmp</code>, <code>/dev</code>, <code>/snap</code> or a container folder, or it is a loop device or an automount: name it in the same way.</li>
-            <li><b>The same disk is listed under another name:</b> each disk appears once.</li>
-            <li><b>The settings of the service hide it</b> (<code>ProtectHome=yes</code>): <a href="/docs/dashboard/#watching">What is watched</a> says which one. Set <code>ProtectHome=read-only</code> (the shipped unit does) and restart.</li>
-            <li><b>A container:</b> see <a href="/docs/container/#container-disks">Watch the disks of the computer</a>.</li>
-            <li><b>It matches <code>disks_ignore</code></b>, or there are more than 64 disks. The log of monaitoring names the network and removable drives, the hidden disks and those over 64 that it left out.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2 id="two-alerts">One service still sends two alerts</h2>
-          <p>Everything about one drive is <a href="/docs/disks/#one-drive">one incident</a>. For services, monaitoring puts things into one incident only when it can see that they belong together:</p>
-          <ul>
-            <li>A <b>unit and a container</b>: the container's label <code>PODMAN_SYSTEMD_UNIT</code> names the unit, or the unit is called <code>podman-NAME.service</code>, <code>docker-NAME.service</code>, <code>container-NAME.service</code> or <code>NAME.service</code> (the last one only for a container that is not part of Compose).</li>
-            <li>A <b>website check</b>: its <code>container</code> or <code>unit</code> key; else its URL (a port that one container publishes on this machine, or a container's own address); else its name (the same as a container, a Compose service or a unit). A stopped container that monaitoring has not seen running since its start counts by its port only if the name leads to nothing.</li>
-          </ul>
-          <p>If a website check sends its own alert, add <code>container:</code> or <code>unit:</code> to it (<a href="/docs/config/#cfg-probes">probes</a>). With Docker it also helps after a restart of monaitoring in two cases. A stopped container has no address of its own, so a check by that address is not linked. And a port that Docker chooses at each start (<code>-p 80</code>) is not known while the container is stopped.</p>
-          <p>Two website checks behind the same proxy or container can send two alerts: one failed page says nothing about another (<a href="/docs/alerts/#one-service">when they are one incident</a>).</p>
-          <p>Some things are never put together by service: certificates, DNS, disks, apps, and the log incidents of users' programs. (The lines that <code>docker.service</code> or a similar unit holds for a container count for that container, see <a href="/docs/checks/#log-errors">names</a>.) A new symptom joins only an incident that had news in the last 5 minutes (<code>notify_rules.cause_window_s</code>). A check that keeps failing counts as news. The one exception is <a href="/docs/alerts/#one-certificate">a certificate</a>: it is recognised exactly, so no time limit applies.</p>
-        </section>
-
-        <section>
-          <h2 id="own-certificate">"the certificate is not signed by an authority that this computer trusts"</h2>
-          <p>The website, the mail server or the AI server uses a certificate of your own, for example from an authority for your home. Your browser may know this authority, but the computer that runs monaitoring does not. Copy the certificate <b>of the authority</b> (not the one of the website) to this computer as <code>home-ca.crt</code>, install it, and restart monaitoring:</p>
+          <h2 id="find-your-case">What do you see?</h2>
+          <p>You can also type a part of the message into the search field at the top of the list of pages.</p>
           <div class="table-wrap"><table>
-            <thead><tr><th>System</th><th>Commands</th></tr></thead>
+            <thead><tr><th>What you see</th><th>Read</th></tr></thead>
             <tbody>
-              <tr><td>Debian, Ubuntu</td><td><code>sudo cp home-ca.crt /usr/local/share/ca-certificates/</code><br><code>sudo update-ca-certificates</code></td></tr>
-              <tr><td>Fedora, RHEL, Alma, Rocky</td><td><code>sudo cp home-ca.crt /etc/pki/ca-trust/source/anchors/</code><br><code>sudo update-ca-trust</code></td></tr>
-              <tr><td>openSUSE</td><td><code>sudo cp home-ca.crt /etc/pki/trust/anchors/</code><br><code>sudo update-ca-certificates</code></td></tr>
-              <tr><td>Arch</td><td><code>sudo trust anchor --store home-ca.crt</code></td></tr>
-              <tr><td>NixOS</td><td><code>security.pki.certificateFiles = [ ./home-ca.crt ];</code> and a rebuild</td></tr>
-              <tr><td>Container</td><td>Install it on the computer as above. Then give the container the list of the computer: the line with <code>ca-certificates.crt</code> in <code>compose.yaml</code>.</td></tr>
+              <tr><td>monaitoring does not start, or stops at once</td><td><a href="/docs/trouble-start/#does-not-start">Does not start</a></td></tr>
+              <tr><td>A message about a line of the config file</td><td><a href="/docs/trouble-start/#config-mistakes">Config mistakes</a></td></tr>
+              <tr><td>The dashboard does not open, asks for a login, or answers 401, 409, 429 or 503</td><td><a href="/docs/trouble-start/#dashboard-trouble">Dashboard</a></td></tr>
+              <tr><td>No message arrives</td><td><a href="#no-messages">below</a></td></tr>
+              <tr><td>A channel fails, or a message has no link or no buttons</td><td><a href="/docs/trouble-messages/">Messages</a></td></tr>
+              <tr><td>Too many messages, or one about something you did yourself</td><td><a href="/docs/trouble-messages/#unwanted">Unwanted messages</a></td></tr>
+              <tr><td>Something is not watched, or is reported wrongly: services, the log, containers, websites, internet, clock</td><td><a href="/docs/trouble-checks/">Checks</a></td></tr>
+              <tr><td>A disk, RAID, failing drive, heat, graphics card or UPS</td><td><a href="/docs/trouble-disks/">Disks and hardware</a></td></tr>
+              <tr><td>No AI explanation, the chat does not answer, the NixOS repository or <code>claude-code</code></td><td><a href="/docs/trouble-ai/">AI</a></td></tr>
             </tbody>
           </table></div>
-          <ul>
-            <li><b>It says "(self-signed certificate)":</b> a device, such as a router, signed its certificate itself. The short way for a website check is one line in its entry under <a href="/docs/config/#cfg-probes">probes</a>: <code>tls: ignore</code>. If you want its certificate checked, install it instead. On Debian, Ubuntu and NixOS you can install that certificate in the same way. The other systems only take certificates of authorities: they leave it out without a word, unless <code>openssl x509 -in FILE -noout -text</code> shows <code>CA:TRUE</code>.</li>
-            <li><b>A website that everybody can open:</b> then its server probably does not send the whole chain. Browsers often hide this mistake. Configure the file with the full chain (<code>fullchain.pem</code> with certbot).</li>
-            <li>With <code>SSL_CERT_FILE</code> or <code>SSL_CERT_DIR</code> in the environment of the service, only the certificates there count.</li>
-            <li>Channels of the type <code>apprise</code> have a list of their own and do not use this one.</li>
-          </ul>
         </section>
 
         <section>
-          <h2 id="page-text">"the page does not say ..." but you see the text in the browser</h2>
-          <p>monaitoring reads the source of the page and runs no JavaScript. Text that a script adds later is not there. Choose a word that is in the source (in the browser: "View page source"), or check a health address of the app. A text far down in a large page is not seen: only the first 256 KiB are read. If the check follows a redirect to a login page, it reads that page.</p>
-        </section>
+          <h2 id="common">The most common problems</h2>
 
-        <section>
-          <h2 id="old-certificate">"renewed, but ... still uses the old one"</h2>
-          <p>The certificate was renewed, but the server in the message did not load the new file. Reload or restart that server (for example <code>sudo systemctl reload nginx</code>). If it has its own copy of the certificate, copy the new file there first. monaitoring sees it within 5 minutes.</p>
-        </section>
+          <h3 id="no-messages">No message arrives</h3>
+          <ol>
+            <li>Run the doctor command above. It says if messages wait on purpose, and until when.</li>
+            <li>Add <code>--send-test</code> to it. You see for each channel what the service answered. If monaitoring does not run, use <a href="/docs/config/#check"><code>check-config --send-test</code></a>.</li>
+            <li>Check that the problem is serious enough. A channel gets <code>minor</code> and worse, an on-call tool <code>major</code> and worse (<code>min_severity</code> of the <a href="/docs/config/#cfg-notify">channel</a>).</li>
+            <li>See <a href="/docs/trouble-messages/#notifier-test-fails">what a channel error means</a>.</li>
+          </ol>
 
-        <section>
-          <h2 id="probe-blocked">A website check gets HTTP 403 or 429, but the page works in your browser</h2>
-          <p>A firewall or a bot protection in front of the site often blocks programs. Allow the user agent <code>monaitoring/&lt;version&gt; (+https://github.com/kazyklas/monaitoring)</code> there, or <a href="/docs/config/#cfg-probes">check another address</a> of the app, such as <code>/healthz</code>.</p>
-        </section>
+          <h3 id="paused">No message, although something is broken</h3>
+          <p>Look at the top of the dashboard. "Paused until ..." means that somebody started a <a href="/docs/alerts/#pause">pause</a>. Press <b>End the pause</b> or run <code>sudo /usr/local/bin/monaitoring resume</code>.</p>
 
-        <section>
-          <h2 id="asks-login">The dashboard asks for a login</h2>
-          <p>The config has <code>auth.read: login</code>. Type the admin token; <a href="/docs/config/#login">here is where it is</a>. If it says that the token is wrong, copy the whole line of the file. If it says that the browser did not keep the login, you are inside a frame on another page (<a href="/docs/config/#frames">frames</a>) or cookies are turned off.</p>
-        </section>
+          <h3 id="after-boot">No message after a boot or a <code>nixos-rebuild switch</code></h3>
+          <p>monaitoring waits on purpose: 15 minutes after a boot and 5 after a switch (<a href="/docs/alerts/#settle">quiet time</a>). The dashboard says when messages resume. What is still failing then comes in one summary. To send critical ones at once, set <code>settle.notify_critical: true</code> (<a href="/docs/config/#cfg-settle">all settings</a>).</p>
 
-        <section>
-          <h2 id="too-many-tokens">"Too many wrong tokens" or HTTP 429</h2>
-          <p>Somebody at your address sent 10 wrong admin tokens in a minute. Wait a minute and try again. If it happens again, look in the log for <code>wrong admin token from</code>: an old token in a script or widget is the usual cause. Behind a proxy, see <a href="/docs/config/#wrong-tokens">wrong tokens</a>.</p>
-        </section>
-
-        <section>
-          <h2 id="framed">Nothing is shown inside my start page (Homarr, Homepage, Home Assistant)</h2>
-          <p>The browser does not let another page show the dashboard in a frame. Write the address of that page into <a href="/docs/config/#cfg-server"><code>server.frame_ancestors</code></a> and restart monaitoring.</p>
-        </section>
-
-        <section>
-          <h2>Actions return 401</h2>
-          <p>Without a proxy login: paste the admin token (<code>&lt;state_dir&gt;/admin-token</code>) under Settings. With a <a href="/docs/proxy/#proxy">proxy login</a>, the message says more:</p>
-          <ul>
-            <li><b>"the proxy sent no user name in Remote-User"</b> (your header name): the proxy asks for no login, or does not pass the name on. Compare your config with the <a href="/docs/proxy/#proxy">examples</a>.</li>
-            <li><b>"the proxy sent ... instead of a user name"</b>, for example <code>{http.auth.user.id}</code> or <code>(null)</code>: the config passes a variable on, but has no login step that fills it. Add the login, as in the <a href="/docs/proxy/#proxy">examples</a>.</li>
-            <li><b>"the proxy sent more than one user name"</b>: the client sent the header too, and the proxy added a second one. The proxy must replace the header, as in the <a href="/docs/proxy/#proxy">examples</a>.</li>
-            <li><b>"the proxy's address ... is not in auth.trusted_proxies"</b>: add that address and restart monaitoring.</li>
-            <li><b>"admin token required" or "Needs the admin token"</b>: the proxy secret is missing or wrong, or the config has no <code>identity_header</code>. A wrong or empty secret is in the log once (<code>proxy login refused</code>). <a href="/docs/proxy/#proxy-secret">Give the proxy the secret</a> again and restart the proxy.</li>
-            <li><b>"Refused before monaitoring"</b>, or the browser asks for the password again and again: a saved admin token takes the place of the proxy's password. Remove it under Settings.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2>Resolve returns 409</h2>
-          <p>The systemd unit is still <code>failed</code>. Fix it, then <code>systemctl reset-failed &lt;unit&gt;</code>, or mute instead. For a <a href="/docs/disks/#timers">timer</a> that still does not start its job, do what the message says, or mute it.</p>
-        </section>
-
-        <section>
-          <h2>"could not be mounted on …"</h2>
-          <p>systemd tried to mount and it failed. Read the reason: <code>journalctl -u srv.mount -b</code>. For a local drive, check that it is connected and that its file system is all right. For a network drive, check that the server is on and can be reached. Then run <code>sudo systemctl restart srv.mount</code>. If there is an <code>.automount</code> unit, it is also tried again when a program opens the folder. If you took the drive out on purpose: remove its line from <code>/etc/fstab</code>, run <code>sudo systemctl daemon-reload</code> and <code>sudo systemctl reset-failed srv.mount</code>.</p>
-        </section>
-
-        <section>
-          <h2>"the automatic mount on … failed"</h2>
-          <p>Opening the folder mounts nothing. Run <code>sudo systemctl restart mnt-nas.automount</code>; <code>journalctl -u mnt-nas.automount -b</code> has the reason.</p>
-        </section>
-
-        <section>
-          <h2>"the swap space … could not be switched on"</h2>
-          <p>Check that the device or file exists and was set up with <code>mkswap</code>. Then run <code>sudo systemctl restart dev-sdb2.swap</code>; <code>journalctl -u dev-sdb2.swap -b</code> has the reason.</p>
-        </section>
-
-        <section>
-          <h2>"the socket could not be opened", "systemd closed the socket", "the socket failed"</h2>
-          <p><code>sudo ss -lntup</code> shows which program uses the port. If systemd closed the socket because its service was started too often, <code>systemctl status web.socket</code> names the service: fix it first. Then run <code>sudo systemctl restart web.socket</code>; <code>journalctl -u web.socket -b</code> has the reason.</p>
-        </section>
-
-        <section>
-          <h2>"watching the path failed", "systemd stopped watching the path"</h2>
-          <p>Changes of the watched file or folder start nothing. Fix the service that the path starts, then run <code>sudo systemctl restart in.path</code>; <code>journalctl -u in.path -b</code> has the reason.</p>
-        </section>
-
-        <section>
-          <h2>"does not start its job any more", "is switched on but stopped", "never starts", "has been running for …"</h2>
-          <p>These are about <a href="/docs/disks/#timers">timers</a>. <code>systemctl list-timers --all</code> shows all timers and their next run, <code>systemctl status backup.timer</code> shows this one. The table under <a href="/docs/disks/#timers">Timers</a> says what to do for each message.</p>
-        </section>
-
-        <section>
-          <h2>"monaitoring cannot see systemd" (systemd is not watched)</h2>
-          <p>monaitoring asks systemd over D-Bus. It has had no answer for 5 minutes, so it may not notice failed units (the <code>OnFailure=</code> hook, where installed, still reports them). It keeps trying, at most 60 s apart, and needs no restart: the incident closes by itself. If systemd had answered before, open unit incidents stay open until it answers again. The incident and <code>journalctl -u monaitoring | grep "systemd D-Bus"</code> name the error. Check that D-Bus runs (<code>systemctl status dbus</code>). In a container, check that <code>/run/dbus</code> is mounted. If the error is <code>ConnectionResetError</code> there, the computer does not know the user number of the container: run <code>sudo systemd-sysusers --inline 'u monaitoring-container 9130'</code> once (step 3 of <a href="/docs/container/#install-container">Container</a>). If the error is <code>AccessDenied</code> there, the host forbids it: Docker's AppArmor profile (Ubuntu, for example) does not let containers use D-Bus. The current <code>compose.yaml</code> switches it off with <code>apparmor=unconfined</code>; with <code>docker run</code>, add <code>--security-opt apparmor=unconfined</code>. If you do not want systemd watched, set <code>detectors.systemd.enabled: false</code>; the incident then closes within an hour. A host without systemd does not get this incident.</p>
-        </section>
-
-        <section>
-          <h2 id="compose-errors">Compose stops before it starts the containers</h2>
-          <ul>
-            <li><b>"required variable JOURNAL_GID is missing a value"</b>: the file <code>.env</code> is not there, or you are in another folder. Do step 3 of <a href="/docs/container/#install-container">Container</a>. <code>podman-compose</code> says it as a <code>RuntimeError</code> with the same advice.</li>
-            <li><b>"statfs /var/run/docker.sock: no such file or directory"</b> (Podman): <code>CONTAINER_SOCKET</code> is not in <code>.env</code>. Do step 3 with the Podman commands.</li>
-            <li><b>"/run/dbus: no such file or directory"</b> (Podman): the system has no D-Bus. Install it (<code>sudo apt install dbus</code>).</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2>"monaitoring cannot read the system log"</h2>
-          <p>monaitoring runs <code>journalctl</code> to read the log, and it failed 3 times in a row. Until it works again, problems in the log and the names of programs killed for lack of memory are not reported. The incident and <code>journalctl -u monaitoring | grep "system log"</code> name the error. "no answer in 15 s" usually means that the drive is very busy or the journal very large: see <code>journalctl --disk-usage</code> and <code>journalctl --verify</code>. The incident closes by itself after 3 good reads. A computer without <code>journalctl</code> does not get this incident.</p>
-          <p>"No journal files were opened due to insufficient permissions" means that the user who runs monaitoring may not read the log: it must be in the group <code>systemd-journal</code>. The <a href="/docs/systemd/#install-systemd">systemd service</a> and the <a href="/docs/nixos/#install-nixos">NixOS module</a> do this already. The <a href="/docs/container/#install-container">compose file</a> does too, once <code>JOURNAL_GID</code> in <code>.env</code> is the id of that group on the host. If it is wrong, the overview page and the log name the right number. A container started without root cannot read the log (rootless Podman: see <a href="/docs/claude/#claude-podman">keep-groups</a>). From source, run <code>sudo usermod -aG systemd-journal "$USER"</code>, then log out and in again.</p>
-        </section>
-
-        <section>
-          <h2 id="usage-empty">"What uses it" is empty or incomplete</h2>
-          <p>The text in the box says why. In a container, add the line <code>/sys/fs/cgroup:/sys/fs/cgroup:ro</code> to the volumes in <code>compose.yaml</code> and create the container again (<code>sudo docker compose up -d --force-recreate</code>). A system without cgroup v2 cannot tell. Disk traffic per service needs <code>DefaultIOAccounting=yes</code> in <code>/etc/systemd/system.conf</code>.</p>
-        </section>
-
-        <section>
-          <h2>Containers are not watched</h2>
-          <p>Look at <b>Containers</b> on the Settings page. "no socket found": the engine is not running, or its socket is elsewhere; set <code>detectors.containers.sockets</code>. "no permission": the service may not use the socket (<code>extraGroups = [ "podman" ]</code> on NixOS), or point it at a read-only socket proxy. "does not answer": something is there, but the list of containers cannot be read; the reason is in brackets (HTTP 403: a socket proxy needs <code>CONTAINERS=1</code>). With the default settings a new socket is found within about a minute; no restart is needed. A new group membership does need a restart.</p>
-          <p>With the compose file no setting is needed. Check that the proxy runs (<code>sudo docker compose ps</code>); with Podman, <code>.env</code> needs <code>CONTAINER_SOCKET</code> (step 3 of <a href="/docs/container/#install-container">Container</a>). Once the proxy runs, monaitoring finds it within about a minute.</p>
-          <p>The log says "containers are not watched: no container API answers": your <code>config.yaml</code> still has an address such as <code>http://127.0.0.1:2375</code> where nothing answers. The current <code>compose.yaml</code> uses a socket file: remove <code>detectors.containers.sockets</code> from <code>config.yaml</code>, or set it to <code>["/run/proxy/api.sock"]</code>.</p>
-        </section>
-
-        <section>
-          <h2>Docker starts again after you stopped it</h2>
-          <p>With socket activation, any request to <code>docker.socket</code> starts Docker, also a read by monaitoring. Stop both: <code>systemctl stop docker.socket docker.service</code>. Podman works the same way with <code>podman.socket</code>.</p>
-        </section>
-
-        <section>
-          <h2>The log says "the container API on port ... also answers on ..."</h2>
-          <p>Others on your network can probably read the settings and passwords of your containers. If it is the proxy of an earlier <code>compose.yaml</code>, see <a href="/docs/container/#install-container">Container</a>. For your own proxy, let it listen on <code>127.0.0.1</code> only, or better on a socket file. <code>docker-socket-proxy</code> ignores <code>LISTEN_IP</code>; its setting is <code>BIND_CONFIG: "127.0.0.1:2375"</code>.</p>
-        </section>
-
-        <section>
-          <h2>The Images page says "refused the image list (HTTP 403)"</h2>
-          <p>Your socket proxy must allow <code>GET /images/json</code>. With <code>docker-socket-proxy</code> set <code>IMAGES=1</code> next to <code>CONTAINERS=1</code>. The compose file's proxy allows it already.</p>
-        </section>
-
-        <section>
-          <h2>Every image shows "unchecked" or "unknown"</h2>
-          <p><code>unchecked</code>: set <code>images.registry_check: true</code>; checks then run 20 per pass every <code>interval_s</code>. <code>unknown</code>: the reason is under the status; a private image needs credentials, which are not supported yet.</p>
-        </section>
-
-        <section>
-          <h2>A service has no link, or the wrong scheme</h2>
-          <p>Discovered links need <code>discovery.caddy</code> or <code>discovery.traefik</code> on, and go only to the probe of that upstream and to a unit or container with exactly the same name (<code>jellyfin.service</code>, container <code>jellyfin</code>). For other names, or when the proxy's scheme is judged wrong (for example TLS ended by another proxy in front), set <code>link:</code> on the probe or an entry in <code>links:</code>; it replaces the discovered links.</p>
-        </section>
-
-        <section>
-          <h2>"N errors in 5 min" for a healthy container (<code>podman-*.service</code>, <code>docker.service</code>)</h2>
-          <p>Podman's and Docker's journald log drivers log everything a container prints on stderr at priority err, so access logs (health checks) and INFO lines look like errors. With the default <code>detectors.journal.container_stderr: level</code> only lines whose own level is error or worse count. If the program writes errors without a level, set <code>count</code> for the old behaviour, add a <code>patterns</code> entry for the message, or skip the unit with <code>ignore_units</code>. A rootless container shows up as its user unit or as <code>web (container, user 1000)</code> (<a href="/docs/checks/#log-errors">names</a>). Bursts that are not new send no message.</p>
-        </section>
-
-        <section>
-          <h2>Too many alerts from the log</h2>
-          <p>Only <a href="/docs/checks/#log-errors">new errors</a> send a message, so look at the quoted line. To hear no more about one source, press <b>Mute forever</b> on its incident page. To skip its lines completely, add it to <code>detectors.journal.ignore_units</code>. If you set <code>min_severity: info</code> on a notifier, you get every burst: remove that line.</p>
-        </section>
-
-        <section>
-          <h2>A probe says "no complete answer within 10 s"</h2>
-          <p>The address did not send its status in time, redirects included. Open it with <code>curl -v</code> from the same host. If the page is just slow, raise <code>detectors.probes.timeout_s</code>, or probe a lighter address such as a health page.</p>
-        </section>
-
-        <section>
-          <h2>A probe says "the check itself failed"</h2>
-          <p>monaitoring could not finish this one check, for example because of an unusual reply. The other checks go on. The service log has the details (<code>journalctl -u monaitoring</code>); please report it as a bug.</p>
-        </section>
-
-        <section>
-          <h2>DNS or probes fail only in the container</h2>
-          <p>The container needs <code>network_mode: host</code>; otherwise it tests its own resolver and cannot reach loopback services.</p>
-        </section>
-
-        <section>
-          <h2>"this is the address from the example, put your own topic here" or "this is still the address from the example, put your own here"</h2>
-          <p>A notifier still holds an address from an example or from the docs. The first text is for ntfy, the second for everything else. Put your own there. For ntfy.sh, run <code>monaitoring gen-token --topic</code>. See <a href="/docs/config/#cfg-notify">notify</a> for the refused values. If you already ran with such a topic, pick a new one: others could read your alerts.</p>
-        </section>
-
-        <section>
-          <h2>No pushes arrive</h2>
-          <p>Look at the overview page or <code>GET /api/health</code>: a notifier that is not working is named there with its error. Then use <b>Send test notification</b>. <code>degraded</code> with "2 notifications via ntfy were given up on" means these messages were given up, usually after 24 hours of retries; it names the notifiers. Fix the notifier and use <b>Send test</b>: when the test gets through, the count is cleared. Notifier errors are in the service log (<code>journalctl -u monaitoring</code>) without the secret URL.</p>
-        </section>
-
-        <section>
-          <h2>The log says "notifications via ... are not getting through" or "... was refused"</h2>
-          <p>That notifier does not work just now; the brackets say why. The others go on. Its messages are kept and go out when it works again, which the log says too (<code>work again</code>). The line comes at most once an hour. "Was refused" is a single no, for example a 404 while a proxy restarts; it is tried again in 30 s. "Sent in a short form" means the service refused the words of a message: you got its title, and the rest is on the incident page. The name is the entry's <code>name</code>, or its <code>type</code> (<code>ntfy</code>, <code>ntfy-2</code>); see <a href="/docs/names/#notifier-names">Names</a>.</p>
-          <p>"an earlier message is still hanging": an email or Apprise send has not ended. An email session is cut off by monaitoring; a name lookup or a connection attempt ends by itself. Apprise cannot be cut off: if a service keeps its answer open for ever, that one Apprise notifier sends nothing more until you restart monaitoring.</p>
-        </section>
-
-        <section>
-          <h2>No push although something is broken</h2>
-          <p>Look at the top of the dashboard: a line "Paused until ..." means that somebody started a <a href="/docs/alerts/#pause">pause</a>. Press <b>End the pause</b> or run <code>sudo /usr/local/bin/monaitoring resume</code>.</p>
-        </section>
-
-        <section>
-          <h2>No push after a reboot or <code>nixos-rebuild switch</code></h2>
-          <p>That is the <a href="/docs/alerts/#settle">settle period</a>: 15 minutes after a boot, 5 after a switch. The dashboard banner says when notifications resume; what is still failing then arrives in one summary. Shorten it with <code>settle.boot_s</code> / <code>rebuild_s</code>, send critical incidents at once with <code>settle.notify_critical</code>, or turn it off with <code>settle.enabled: false</code>.</p>
-        </section>
-
-        <section>
-          <h2>Rebuilds are not noticed (only boots)</h2>
-          <p>The service cannot read <code>/run/current-system</code> or <code>/nix/var/nix/profiles</code>: in a container, mount <code>/nix/var/nix/profiles</code> read-only. <code>GET /api/host-events</code> lists what was seen. <code>nixos-rebuild boot</code> is deliberately not an event.</p>
-        </section>
-
-        <section>
-          <h2>The incident page says a push was "cancelled"</h2>
-          <p>The message was waiting when you changed <code>notify</code>, and its notifier is gone, or monaitoring could not tell which entry took over. A <a href="/docs/notifiers/#new-notifier">new entry</a> is told about the problems that are still open. Give each entry a <a href="/docs/names/#notifier-names">name</a> so that it follows the next change.</p>
-        </section>
-
-        <section>
-          <h2>A notifier test fails</h2>
-          <p>A failed test changes nothing; a test that arrives sends the waiting messages at once. The error names the cause: <code>HTTP 401</code> / <code>403</code> is a wrong or revoked key or token; <code>HTTP 404</code> / <code>410</code> a deleted webhook, a wrong incident.io alert source URL or a Slack channel that is gone; <code>HTTP 400: Bad Request: chat not found</code> a Telegram bot that is not in the chat (or a wrong <code>chat_id</code>); <code>M_FORBIDDEN</code> a Matrix account that has not joined the room; <code>SMTP 535</code> a wrong mail password; <code>SMTP ConnectionRefusedError</code> or <code>TimeoutError</code> a wrong <code>smtp_host</code> / <code>smtp_port</code> or a firewall; <code>url_file could not be read</code> a secret file the service user cannot read. Teams needs a <b>Workflows</b> webhook: the old Office 365 connector URLs were retired in 2026.</p>
-        </section>
-
-        <section>
-          <h2>A page stays open in PagerDuty or another on-call tool</h2>
-          <p>monaitoring resolves it when the incident recovers, is resolved by hand, recovers while muted, or is closed after <code>expire_after_s</code> of silence. Check the notifier's last error on the incident page (a resolve that is refused is retried for 24 hours, then given up), and that the page came from this host: pages raised by another host have another <code>source</code> in their key. An incident below the notifier's <code>min_severity</code> is neither paged nor resolved.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "nothing answers at ...; is Ollama running?"</h2>
-          <p>No program listens at that host and port. Start the model server, or correct <code>models.default.url</code>. From a container, <code>127.0.0.1</code> is the container itself unless it uses the host's network.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "nothing answered at ..." or "no answer from ... within 120 s"</h2>
-          <p>The server did not reply in time. A first request loads the model, which can take minutes on a small computer. Raise <code>timeout_s</code> or take a smaller model. "nothing answered" means no connection was made: check the address and the firewall.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "the name ... cannot be resolved", "the certificate of ... is not accepted", "no TLS connection to ..." or "the connection to ... broke"</h2>
-          <p>Check the host name in <code>url</code>. This computer has to trust <a href="#own-certificate">a certificate that you made yourself</a>. "no TLS" usually means <code>https</code> to a server that speaks <code>http</code>. A broken connection often means that the model server crashed: look at its log.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "HTTP 404: model '...' not found; run `ollama pull ...`" or "...; check `model`"</h2>
-          <p>The server does not have the model. With Ollama, download it with <code>ollama pull</code> and the name shown. Elsewhere, correct <code>model</code>.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "HTTP 404 ...; check `url`, it normally ends with /v1"</h2>
-          <p>The address answers, but not as a model API. Set <code>url</code> to the <code>/v1</code> base, for example <code>http://127.0.0.1:11434/v1</code>.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "HTTP 401" or "HTTP 403 ...; check `api_key_file`"</h2>
-          <p>The key is missing, wrong or not allowed to use the model. Check the file, or the variable named by <code>api_key_env</code>.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "HTTP 429", "HTTP 502", "HTTP 503" or "HTTP 504"</h2>
-          <p>The server is busy, is still loading the model, or you send more than your plan allows. monaitoring already waited and asked a second time. Press <b>Try again</b> on the incident page later, or add <code>fallbacks</code>. "the quota is used up" means the account has no credit left.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "the evidence does not fit into the model"</h2>
-          <p>The model's context is too small for the evidence plus the answer. monaitoring already sent less, twice. Give the model a larger context in the server (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>; vLLM: <code>--max-model-len</code>), lower <code>max_tokens</code>, or take a model with a larger context.</p>
-        </section>
-
-        <section>
-          <h2>The AI ignores the log, or the page says it saw only a part</h2>
-          <p>The model's window is small. Give the server more room (Ollama: <code>OLLAMA_CONTEXT_LENGTH</code>; llama.cpp: <code>-c</code>), and if you set <code>context_tokens</code>, raise it too. See <a href="/docs/ai-models/#ai-size">how much the model gets</a>.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "the answer was cut off at max_tokens"</h2>
-          <p>Even twice the limit was not enough, or the server refused twice the limit because the context is too small. Raise <code>max_tokens</code>, or do what the message says. Models that think first need the most: try a model that thinks less.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "...; lower `max_tokens`"</h2>
-          <p>The model allows shorter answers than <code>max_tokens</code> asks for, and 1500 was refused too. Set it below the number in the server's text.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "check `model` and `url`, and the log of the model server" or "look at the log of the model server"</h2>
-          <p>The server refused or failed for another reason. Its own words are in the message. Its log usually says more.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis: "the answer of the server is not JSON", "unexpected response shape", "the answer is larger than 8 MiB" or "the server answered with an error"</h2>
-          <p>Something else than an OpenAI-compatible API answered, or it failed while it wrote. Check <code>url</code> and the log of the server.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis with Claude: "data retention must be enabled" or "...; set `model: claude-opus-5-5`"</h2>
-          <p>Your account keeps no data (zero data retention), and the default model needs 30 days. Set <code>model: claude-opus-5-5</code>, or turn retention on in the Claude Console.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis with Claude: "...; check the plan and the bill in the Claude Console"</h2>
-          <p>The credit is used up, a payment failed or a spend limit is reached. monaitoring does not ask again.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis with Claude: "run took longer than ... s" or "no answer from api.anthropic.com:443 within ... s"</h2>
-          <p>Raise <code>timeout_s</code>, or set a lower <code>effort</code>. The request is not sent again, because it may already cost money; the next fallback is tried.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis with Claude: "the answer was cut off at max_tokens (16000)"</h2>
-          <p>Set <code>max_tokens</code> above the number shown, or set a lower <code>effort</code>: thinking counts against the limit.</p>
-        </section>
-
-        <section>
-          <h2>No diagnosis with Claude: "model declined the request"</h2>
-          <p>A safety check of the API refused. Add <code>fallbacks</code> with another model.</p>
-        </section>
-
-        <section>
-          <h2>The diagnosis is missing or low-confidence</h2>
-          <p>Check that <code>models.default.url</code> answers from the host, raise <code>timeout_s</code> for a busy local server, add <code>site_notes</code> describing the host, or configure <code>models.escalation</code>. The incident's <b>All runs</b> lists every attempt with its error; add <code>fallbacks</code> if one provider is often unavailable.</p>
-        </section>
-
-        <section>
-          <h2>NixOS config evidence: "git is not on the service's PATH" or "cannot run git (FileNotFoundError)"</h2>
-          <p>The service cannot find <code>git</code>, so the repository is never checked out ("commit none, fetched never") and no pull request can be opened. The Nix package and the container image carry git; for the Python package install it from your distribution. On NixOS this happened on flake revisions up to <code>86e53a3</code> when the <code>nixos:</code> section was in <code>configFile</code> (the module only added git for <code>settings</code> and <code>nixosRepo</code>): update the flake input, or add <code>services.monaitoring.path = [ pkgs.git ];</code>. A custom <code>services.monaitoring.package</code> needs git on its PATH the same way. The service log says so at startup: <code>journalctl -u monaitoring | grep "nixos repository"</code>.</p>
-        </section>
-
-        <section>
-          <h2>Tier 1 never opens a pull request</h2>
-          <p>Check that <code>nixos.pr_enabled</code> is on and <code>nixos.pr_tiers</code> includes <code>1</code>, that <code>models.default.tools</code> is not <code>false</code> (startup logs a warning if it is), and that the model server supports function calling: a server that rejects <code>tools</code> gets one pass over the evidence and cannot propose. The model is also told to propose only when it is sure the cause is in the configuration, and an incident that already has a request gets no second one from any tier.</p>
-        </section>
-
-        <section>
-          <h2>claude-code: "not installed", "cannot read credentials_seed_file", "Not logged in", "OAuth session expired"</h2>
-          <p>Look at the startup log (<code>journalctl -u monaitoring | grep claude-code</code>) or Settings: they say per provider whether the CLI was found, whether the seed is readable, whether a login copy exists, and the last error with a hint. The CLI: on NixOS allow the unfree <code>claude-code</code> package; in a container mount the binary and set <code>command</code>. A logged-out copy of your own login: log in again on your machine, the service copies the new login at its next run (for a Podman secret, re-create it and restart).</p>
-        </section>
-
-        <section>
-          <h2>claude-code: "config_dir is not writable", "belongs to another user" or "no login"</h2>
-          <p>The login folder must hold a <code>.credentials.json</code> (log in with <code>CLAUDE_CONFIG_DIR</code> set to it), be writable (not a <code>:ro</code> mount; on NixOS set <code>claudeConfigDir</code>), and belong to the user monaitoring runs as (in a container: <code>keep-id</code> or <code>user:</code>). See <a href="/docs/claude/#claude-subscription">Claude subscription</a>. If your own Claude Code logs you out after you shared a folder, log in again and give monaitoring a login of its own or a <code>claude setup-token</code> token.</p>
+          <h3 id="read-log">Read the log of monaitoring</h3>
+          <p>Many answers on these pages say "the log". This is how you read it:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Installed as</th><th>Command</th></tr></thead>
+            <tbody>
+              <tr><td>systemd service or NixOS</td><td><code>sudo journalctl -u monaitoring -n 50</code></td></tr>
+              <tr><td>Container</td><td><code>sudo docker compose logs monaitoring</code> (Podman: <code>sudo podman compose</code>)</td></tr>
+              <tr><td>Started by hand</td><td>The terminal where you started it.</td></tr>
+            </tbody>
+          </table></div>
+          <p>Still stuck? Open a <a href="https://github.com/kazyklas/monaitoring/issues">bug report</a> and add the output of <code>doctor</code> without <code>--details</code>.</p>
         </section>
       </main>
     </div>
