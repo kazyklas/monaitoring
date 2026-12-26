@@ -45,17 +45,10 @@ LONG_PAGES: dict[str, int] = {
 }
 LONG_SENTENCES: dict[str, int] = {
     "/docs/config/": 1,
-    "/docs/container/": 2,
-    "/docs/": 2,
-    "/docs/systemd/": 1,
 }
 LONG_PARAGRAPHS: dict[str, int] = {
     "/docs/config/": 6,
-    "/docs/container/": 3,
     "/docs/guides/": 2,
-    "/docs/": 1,
-    "/docs/nixos/": 1,
-    "/docs/systemd/": 4,
 }
 
 # What a reader has to replace. The program refuses these on purpose, so they are filled in

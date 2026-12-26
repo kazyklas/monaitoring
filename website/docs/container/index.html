@@ -68,42 +68,57 @@
 
         <section>
           <h1>Container</h1>
+          <p>This page runs monaitoring with Docker or Podman. You edit no file to see failed services, log errors and crashed containers.</p>
         </section>
 
         <section>
-          <h2 id="install-container">Container</h2>
-          <p>Want to be asked instead of editing a file? After the start, <code>sudo docker exec -it monaitoring monaitoring init</code> prints a finished <code>config.yaml</code> to copy (<a href="/docs/#get-started">how it works</a>).</p>
+          <h2 id="container-about">What the container sees</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Thing</th><th>Seen?</th></tr></thead>
+            <tbody>
+              <tr><td>Failed services and the system log</td><td>Yes, read-only. A failed service is found within 30 seconds, not at once.</td></tr>
+              <tr><td>Other containers</td><td>Yes, through a <i>socket proxy</i>: a second small container that lets monaitoring only read. The engine's socket, which gives full control of the computer, is not given to monaitoring.</td></tr>
+              <tr><td>Websites and programs on this computer</td><td>Yes. The container uses the network of the computer.</td></tr>
+              <tr><td>Which program uses memory and processor</td><td>Yes, through the line <code>/sys/fs/cgroup:/sys/fs/cgroup:ro</code> in <code>compose.yaml</code>.</td></tr>
+              <tr><td>Disks</td><td>Only the disk of its own data, and disks that you <a href="#container-disks">add</a>.</td></tr>
+              <tr><td>What was installed or updated</td><td>Yes, but not on openSUSE and SLES.</td></tr>
+              <tr><td>Files that only root may read</td><td>No.</td></tr>
+            </tbody>
+          </table></div>
           <p>
-            <b>You need <code>sudo</code>.</b> Only a container that root started can read the log of the system.
-            Without root (rootless Podman) monaitoring starts, but it cannot read the log: errors in the log and
-            programs killed for lack of memory are not reported.
+            <b>You need <code>sudo</code>.</b> Without root (rootless Podman), monaitoring cannot read the system log. It
+            does not report errors in the log, or programs killed for lack of memory.
           </p>
           <p>
-            The steps work with Docker and with Podman. You edit no file to get a monitor that sees failed
-            services, the log and crashed containers. Images exist for <code>amd64</code> and <code>arm64</code> (for
-            example a Raspberry Pi with a 64-bit system). The image is published from the first tagged release.
-            Until then, build it in the folder of the checkout, after step 2:
+            The container runs as a normal user on a read-only file system. To do its work, it switches off two system
+            protections for itself (SELinux and AppArmor). The comments in
+            <a href="https://github.com/kazyklas/monaitoring/blob/main/packaging/container/compose.yaml"><code>compose.yaml</code></a>
+            explain each line.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="install-container">Install</h2>
+          <p>
+            Images are for <code>amd64</code> and <code>arm64</code> (such as a 64-bit Raspberry Pi). The image comes with
+            the first release. Until then, build it after step 2:
             <code>sudo docker build -t ghcr.io/kazyklas/monaitoring:latest -f ../../Containerfile ../..</code>
-            (Podman: <code>sudo podman build</code> with the same arguments).
+            (Podman: <code>sudo podman build</code>).
           </p>
           <p><b>1. Get the programs.</b> You need <code>git</code>, <code>curl</code> and one of these two:</p>
           <ul>
             <li><b>Docker</b> with its compose plugin (<a href="https://docs.docker.com/engine/install/">how to install it</a>).</li>
-            <li><b>Podman</b> 4.7 or newer, and the program <code>podman-compose</code>, which <code>podman compose</code> needs. Fedora: <code>sudo dnf install podman podman-compose git curl</code>. Debian and Ubuntu: <code>sudo apt install podman podman-compose git curl</code>.</li>
+            <li><b>Podman</b> 4.7 or newer, and <code>podman-compose</code>. Fedora: <code>sudo dnf install podman podman-compose git curl</code>. Debian and Ubuntu: <code>sudo apt install podman podman-compose git curl</code>.</li>
           </ul>
-          <p>You should now see a version from <code>sudo docker compose version</code> (Podman: <code>sudo podman compose version</code>).</p>
+          <p><code>sudo docker compose version</code> (or <code>sudo podman compose version</code>) now shows a version.</p>
           <p><b>2. Get the files.</b></p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="container-get" data-lang="sh">git clone https://github.com/kazyklas/monaitoring.git
 cd monaitoring/packaging/container</pre>
           </div>
-          <p>You should now see <code>compose.yaml</code> when you run <code>ls</code>.</p>
-          <p>
-            <b>3. Write the settings, once.</b> The file <code>.env</code> next to <code>compose.yaml</code> holds the
-            number of the group that may read the log. It differs from system to system. Compose reads the file
-            by itself, also after you log in again. With Docker:
-          </p>
+          <p><code>ls</code> now shows <code>compose.yaml</code>.</p>
+          <p><b>3. Prepare, once.</b> With Docker:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="container-docker-setup" data-lang="sh">mkdir -p config
@@ -111,7 +126,7 @@ test -e config/config.yaml || cp ../../examples/monaitoring.yaml config/config.y
 echo "JOURNAL_GID=$(getent group systemd-journal | cut -d: -f3)" &gt; .env
 sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
           </div>
-          <p>With Podman, which also has to switch on its socket and the start after a reboot:</p>
+          <p>With Podman:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="container-podman-setup" data-lang="sh">sudo systemctl enable --now podman.socket
@@ -123,9 +138,8 @@ echo "CONTAINER_SOCKET=/run/podman/podman.sock" &gt;&gt; .env
 sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
           </div>
           <p>
-            The last line makes the user that the container runs as known to your computer. Debian and Ubuntu let only
-            known users ask for failed services. The user has no password and cannot log in. You should now see
-            <code>JOURNAL_GID=</code> with a number when you run <code>cat .env</code>.
+            The file <code>.env</code> holds the number of the group that may read the log; <code>cat .env</code> shows it.
+            The last line adds a user without a password, which Debian and Ubuntu need to show failed services.
           </p>
           <p><b>4. Start.</b> With Docker:</p>
           <div class="code">
@@ -143,34 +157,28 @@ sudo systemd-sysusers --inline 'u monaitoring-container 9130'</pre>
 <pre id="container-health" data-lang="sh">curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:9130/api/health</pre>
           </div>
           <p>
-            You should now see <code>"status":"ok"</code>, and <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>
-            shows the dashboard. Only this computer reaches it: the container uses the network of the computer, and
-            <code>server.listen</code> is <code>127.0.0.1</code>. To open it from another computer, see <a href="/docs/config/#home-network">home network</a>;
-            then everybody in that network can reach it, so set <code>auth.read: login</code> there. If the
-            dashboard says "Setup is not finished", do what it says.
+            You should now see <code>"status":"ok"</code>. The dashboard is at
+            <a href="http://127.0.0.1:9130">http://127.0.0.1:9130</a>, only on this computer.
           </p>
           <p>
-            <b>Time zone.</b> monaitoring takes the time zone of your computer (from systemd, over <code>/run/dbus</code>),
-            so the times in messages and <code>digest.at</code> mean your clock. Its log says, for example,
-            <code>times are in Europe/Prague, as on the computer</code>. A change of the zone is noticed within an hour.
-            If the log says <code>times are in UTC</code>, the computer did not answer: add the zone to the
-            <code>monaitoring</code> service in <code>compose.yaml</code> and start again. A <code>TZ</code> that you set
-            always wins.
+            <a href="/docs/config/#home-network">Opening it to your home network</a> lets everybody in that network reach
+            it. <b>Set <code>auth.read: login</code> then.</b> If the dashboard says "Setup is not finished", do what it
+            says.
           </p>
-          <div class="code"><pre data-lang="yaml" data-check="part">    environment:
-      TZ: Europe/Prague</pre></div>
           <p>
-            <b>5. Say where messages go</b> (you can do this later). Open <code>config/config.yaml</code> in an editor
-            and fill in <code>notify</code>, as in the <a href="/docs/#quickstart">quick start</a>. For a random ntfy topic run
-            <code>sudo docker exec monaitoring monaitoring gen-token --topic</code>. Then check the file and restart:
+            <b>5. Say where messages go.</b> Fill in <code>notify</code> in <code>config/config.yaml</code>, as in
+            <a href="/docs/#quickstart">the example</a>. A random ntfy topic:
+            <code>sudo docker exec monaitoring monaitoring gen-token --topic</code>. Or let monaitoring ask you:
+            <code>sudo docker exec -it monaitoring monaitoring init</code> prints a finished <code>config.yaml</code>.
+            Then check the file and restart:
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="container-docker-configure" data-lang="sh">sudo docker exec monaitoring monaitoring check-config /config/config.yaml
 sudo docker compose restart monaitoring</pre>
           </div>
-          <p>With Podman, write <code>sudo podman</code> in place of <code>sudo docker</code>. You should now see <code>config ok</code>.</p>
-          <p><b>6. Prove that it works.</b> Send a test message. With Docker:</p>
+          <p>With Podman, write <code>sudo podman</code> for <code>sudo docker</code>. You should now see <code>config ok</code>.</p>
+          <p><b>6. Send a test message.</b> With Docker:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="container-docker-test" data-lang="sh">sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml</pre>
@@ -181,66 +189,77 @@ sudo docker compose restart monaitoring</pre>
 <pre id="container-podman-test" data-lang="sh">sudo podman exec monaitoring monaitoring check-config --send-test /config/config.yaml</pre>
           </div>
           <p>
-            You should now see the test message arrive, and a line such as <code>ntfy: ok</code> for each channel.
-            <code>no channel to test: notify is empty</code> means that no notifier is switched on yet (step 5).
-            <code>config ok</code> at the end means that nothing is wrong (<a href="/docs/config/#check">checking the config</a>).
+            The message should arrive, with a line such as <code>ntfy: ok</code>.
+            <code>no channel to test: notify is empty</code> means that step 5 is not done. <code>config ok</code> at the
+            end means that nothing is wrong (<a href="/docs/config/#check">checking the config</a>).
           </p>
+          <p>
+            <b>Time zone.</b> monaitoring uses the time zone of your computer. If its log says
+            <code>times are in UTC</code>, add your zone to the <code>monaitoring</code> service in
+            <code>compose.yaml</code>:
+          </p>
+          <div class="code"><pre data-lang="yaml" data-check="part">    environment:
+      TZ: Europe/Prague</pre></div>
+        </section>
+
+        <section>
+          <h2 id="container-disks">Watch the disks of the computer</h2>
+          <p><b>All disks:</b> add this line to the <code>volumes</code> of <code>monaitoring</code> in <code>compose.yaml</code>. It is there as a comment.</p>
+          <div class="code"><pre data-lang="yaml" data-check="part">      - /:/host:ro,rslave</pre></div>
+          <p><b>With this line monaitoring can read every file of the computer that every user may read.</b> It can change nothing. It is your decision.</p>
+          <p><b>One disk:</b> add one line for each:</p>
+          <div class="code"><pre data-lang="yaml" data-check="part">      - /mnt/data:/host/mnt/data:ro
+      - /mnt/photos:/mnt/photos:ro</pre></div>
+          <p>Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>). The disks are found by themselves.</p>
+          <ul>
+            <li><b>A missing disk is reported only with the line <code>/:/host:ro,rslave</code>.</b></li>
+            <li>If you switch a disk to read-only yourself, such as a backup disk, monaitoring can report it. <b>Mute</b> that disk.</li>
+            <li>For <a href="/docs/disks/#drives">drive health</a>, install <code>udisks2</code> on the computer, not in the container.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="container-more">More</h2>
+          <ul>
+            <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up</a>, <a href="/docs/guides/#remove">remove</a>.</li>
+            <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, so that monaitoring sees rebuilds.</li>
+            <li>NVIDIA card: remove the <code>#</code> of the block for your engine in <code>compose.yaml</code>, then start again. It needs the <a href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html">NVIDIA Container Toolkit</a>. AMD and Intel cards need nothing.</li>
+            <li>The image checks itself every 60 s with <a href="/docs/cli/#cli"><code>monaitoring health</code></a>. It fails while monaitoring is <code>degraded</code>, for example when <a href="/docs/alerts/#self-checks">one of its checks stopped working</a>. It does not restart the container.</li>
+            <li>For the <code>claude-code</code> AI provider, see <a href="/docs/claude/#claude-subscription">Claude subscription</a>.</li>
+            <li>To report a failed service at once, install monaitoring on the computer too, or copy the <a href="https://github.com/kazyklas/monaitoring/tree/main/src/monaitoring/data/systemd">report unit and drop-in</a> and <a href="/docs/systemd/#install-files">make the link of the report unit</a>.</li>
+          </ul>
+          <h3>If it does not work</h3>
+          <ul>
+            <li>Compose stops before it starts: see <a href="/docs/trouble-start/#compose-errors">compose errors</a>. Often step 3 is missing.</li>
+            <li>Containers are not watched: check that the proxy runs (<code>sudo docker compose ps</code>). With Podman, <code>.env</code> needs <code>CONTAINER_SOCKET</code>.</li>
+            <li>Anything else: <code>sudo docker exec monaitoring monaitoring <a href="/docs/troubleshooting/#doctor">doctor</a></code> (or <code>sudo podman</code>).</li>
+          </ul>
           <div class="note warn">
             <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
-            <p>
-              <b>Used an earlier <code>compose.yaml</code>? Change it now.</b> It opened port 2375 to the whole network:
-              anybody there could read the settings, passwords and files of your containers. Take the new
-              <code>compose.yaml</code> <em>and</em> <code>socket-proxy.cfg</code>, and run
-              <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>; do step 3 first). Then <code>ss -ltn</code> must show no port 2375.
-              If others could reach your machine, also change the passwords your containers get as environment variables.
-              Also edit <code>config.yaml</code>: the old address <code>http://127.0.0.1:2375</code> no longer exists.
-              The current <code>compose.yaml</code> uses a socket file: remove <code>detectors.containers.sockets</code>
-              from <code>config.yaml</code>, or set it to <code>["/run/proxy/api.sock"]</code>.
-            </p>
+            <div>
+              <p>
+                <b>Did you use an earlier <code>compose.yaml</code>? Change it now.</b> It opened port 2375 to your network,
+                so anybody there could read your containers' settings and passwords. Take the new <code>compose.yaml</code>
+                and <code>socket-proxy.cfg</code>, do step 3 and run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).
+              </p>
+              <p>
+                <code>ss -ltn</code> must then show no port 2375. Change the passwords that your containers get as
+                environment variables. In <code>config.yaml</code>, remove <code>detectors.containers.sockets</code>.
+              </p>
+            </div>
           </div>
-          <h3 id="container-about">What the compose file does</h3>
-          <ul>
-            <li>monaitoring runs with <b>host networking</b>, so that DNS checks use the host's resolver and probes reach services on <code>127.0.0.1</code>. Its file system is read-only, it runs as a normal user and has no capabilities. The database is in the <code>/data</code> volume, so you set no state folder.</li>
-            <li>It reads the log from <code>/var/log</code> and <code>/run/log</code>, mounted read-only. These folders exist on every system, also where the log is kept only in memory (RHEL and its clones, Raspberry Pi OS), and no folder is made on the host. Files in <code>/var/log</code> that only root may read stay closed. The package history in there says <a href="/docs/ai/#changes">what was changed</a>. It works for Debian, Ubuntu, Arch, Fedora, RHEL, Alma and Rocky. It does not work for openSUSE and SLES: only root may read their history, and the image has no <code>rpm</code>. apt and zypp write the local time without a time zone, and the container runs on UTC, so on a computer in another time zone their times are off by the difference.</li>
-            <li>It talks to systemd through <code>/run/dbus</code>. The D-Bus of Debian, Ubuntu and Raspberry Pi OS refuses a user number that the computer does not know, so step 3 creates the user <code>monaitoring-container</code> with the number of the image's user, 9130. Other systems do not need it, and it does no harm there. To remove it: <code>sudo userdel monaitoring-container</code>.</li>
-            <li>The line <code>/sys/fs/cgroup:/sys/fs/cgroup:ro</code> mounts the control groups of the computer read-only. With it monaitoring can tell which service or container uses the memory and the processor, and which service listens on which port. Without it everything else works.</li>
-            <li>Two protections of the system are switched off for it, because it could not do its work with them: <code>label=disable</code> (SELinux on Fedora and RHEL; also for the socket proxy) and <code>apparmor=unconfined</code> (AppArmor on Ubuntu and Debian, which forbids D-Bus in Docker containers). Nothing on the host is relabelled.</li>
-            <li><code>./config</code> is mounted at <code>/config</code>: <code>config.yaml</code>, <code>site-notes.md</code>, <code>themes/</code>. With no <code>config.yaml</code> in it, monaitoring runs with its defaults (it sends nothing) and the overview page says so. A file with a mistake is an error. If Docker made the folder, it belongs to root: use <code>sudo</code> to put the file there. After a change run <code>sudo docker compose restart monaitoring</code>.</li>
-            <li>The container socket is <b>never</b> mounted into monaitoring: a small proxy stands in front of it. It opens no port and has no network. It answers on a socket file that only the two containers see, and lets through only reads: the container list, one container's details, its log, the image list, the disk use of images, containers and volumes, and the two that say <a href="/docs/containers/#stopped-containers">who stopped a container</a> (Podman's details of one container, and the events: only the starts, signals and ends of one container, up to now). Everything else gets HTTP 403. The rules are in <code>socket-proxy.cfg</code>. monaitoring finds it without any setting.</li>
-            <li><code>CONTAINER_SOCKET</code> in <code>.env</code> is the socket the proxy reads. The default is Docker's, <code>/var/run/docker.sock</code>. Podman run by root: <code>/run/podman/podman.sock</code>.</li>
-          </ul>
-          <h3 id="container-disks">Watch the disks of the computer</h3>
-          <p>The container sees only what is mounted into it. Without a line of your own, monaitoring watches the disk on which its own files are, and the other disks that happen to be mounted into it. <a href="/docs/dashboard/#watching">What is watched</a> says so.</p>
-          <p><b>All disks:</b> add this line to the <code>volumes</code> of <code>monaitoring</code> in <code>compose.yaml</code> (it is there, as a comment):</p>
-<div class="code"><pre data-lang="yaml" data-check="part">      - /:/host:ro,rslave</pre></div>
-          <p>Each disk is then listed under its name on the computer, without <code>/host</code>. A disk that is mounted later shows up by itself (that is what <code>rslave</code> does). Know what this allows: monaitoring can then <b>read every file of the computer that every user may read</b>. It can change nothing. It is your decision.</p>
-          <p><b>One disk:</b> add one line for each, either to the same path or below <code>/host</code>:</p>
-<div class="code"><pre data-lang="yaml" data-check="part">      - /mnt/data:/host/mnt/data:ro
-      - /mnt/photos:/mnt/photos:ro</pre></div>
-          <p>Both are found by themselves; nothing needs to be written into the config. Then run <code>sudo docker compose up -d --force-recreate</code> (Podman: <code>sudo podman compose ...</code>).</p>
-          <p><b>Missing disks</b> are reported in a container only with the line <code>/:/host:ro,rslave</code>, because only then does monaitoring see what the computer mounts. It reads the <code>/etc/fstab</code> of the computer.</p>
-          <p>In a container a disk is mounted read-only on purpose. monaitoring therefore says that a disk became read-only only when the system says so (<code>emergency_ro</code>), or when it could be written before. If you switch a disk to read-only yourself, for example a disk for backups, that looks the same from inside a container: <b>mute</b> that disk.</p>
-          <p><b>Drive health:</b> <code>udisks2</code> must be installed on the computer, not in the container. The container asks it over the system bus, which <code>compose.yaml</code> already mounts. See <a href="/docs/disks/#drives">Drives</a>.</p>
-          <h3 id="container-more">More</h3>
-          <ul>
-            <li><a href="/docs/guides/#update">Update</a>, <a href="/docs/guides/#backup">back up and restore</a>, <a href="/docs/guides/#remove">remove</a>: see the guides.</li>
-            <li>On NixOS, mount <code>/nix/var/nix/profiles</code> read-only too, to see rebuilds.</li>
-            <li>AMD or Intel graphics card: nothing to do, the files in <code>/sys</code> are enough. A name from the card itself or just <code>AMD graphics card</code> is shown, because the container has no database of names.</li>
-            <li>NVIDIA graphics card: remove the <code>#</code> of the block for your engine in <code>compose.yaml</code>, then run <code>sudo docker compose up -d</code> (Podman: <code>sudo podman compose up -d</code>). The block gives the container the card for <code>nvidia-smi</code> only, not for computing. Docker needs the <a href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html">NVIDIA Container Toolkit</a>. Podman needs it too, to write its list of devices (<code>nvidia-ctk cdi generate</code>).</li>
-            <li>Health check: the image runs <a href="/docs/cli/#cli"><code>monaitoring health</code></a> every 60 s. It takes <code>server.listen</code> and <code>server.port</code> from <code>/config/config.yaml</code>, so another port needs no change. It fails while monaitoring is <code>degraded</code>, also when <a href="/docs/alerts/#self-checks">one of its checks stopped working</a>. Docker shows the result in <code>docker ps</code>. <code>podman build</code> leaves the check out unless you add <code>--format docker</code>.</li>
-            <li>The <code>OnFailure=</code> hook stays on the host: install <code>monaitoring</code> there too, or copy the report unit and the drop-in from <a href="https://github.com/kazyklas/monaitoring/tree/main/src/monaitoring/data/systemd"><code>src/monaitoring/data/systemd</code></a>. Without it a failed service is found within 30 s.</li>
-            <li>The <code>claude-code</code> provider: the image does not bundle the proprietary <code>claude</code> CLI; mount it, plus your login as a Podman secret (the block in <code>compose.yaml</code>), see <a href="/docs/claude/#claude-subscription">Claude subscription</a>.</li>
-          </ul>
+        </section>
+
+        <section>
+          <h2>Image tags and origin</h2>
           <p>
-            <b>Image tags.</b> The image is for amd64 and arm64. Version <code>0.2.0</code> has the tag <code>0.2.0</code>.
-            <code>0.2</code> is the newest <code>0.2.x</code>, and <code>latest</code> (which <code>compose.yaml</code> uses) is the
-            highest normal version. A test version such as <code>0.3.0rc1</code> has only its own tag, so you get it only
-            when you ask for it.
+            Version <code>0.2.0</code> has the tag <code>0.2.0</code>. <code>0.2</code> is the newest <code>0.2.x</code>, and
+            <code>latest</code>, which <code>compose.yaml</code> uses, is the highest normal version. A test version such as
+            <code>0.3.0rc1</code> has only its own tag.
           </p>
           <p>
-            <b>Check where a release came from.</b> Each image is signed, and GitHub records which workflow built it and
-            the Python package. Replace <code>0.2.0</code> with your version. If a command ends with an error, do not use the file
-            or the image: download it again, and if that does not help, report it.
+            Each image is signed. Replace <code>0.2.0</code> with your version. <b>If a command fails, do not use the file or
+            the image.</b> Download it again, and report it if that does not help.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -255,8 +274,6 @@ gh attestation verify oci://ghcr.io/kazyklas/monaitoring:0.2.0 --repo kazyklas/m
 gh attestation verify monaitoring-0.2.0-py3-none-any.whl --repo kazyklas/monaitoring \
   --signer-workflow kazyklas/monaitoring/.github/workflows/release.yml</pre>
           </div>
-
-          <p>To check the installation: <code>sudo docker exec monaitoring monaitoring <a href="/docs/troubleshooting/#doctor">doctor</a></code> (or <code>sudo podman</code>).</p>
         </section>
       </main>
     </div>

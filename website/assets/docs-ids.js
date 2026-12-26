@@ -259,7 +259,7 @@ window.DOCS_IDS = {
   "security-report": "/docs/security/",
   "security-secrets": "/docs/security/",
   "self-checks": "/docs/alerts/",
-  "self-restart": "/docs/systemd/",
+  "self-restart": "/docs/checks/",
   "service-link": "/docs/trouble-checks/",
   "settle": "/docs/alerts/",
   "severities": "/docs/alerts/",

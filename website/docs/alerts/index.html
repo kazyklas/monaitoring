@@ -74,7 +74,7 @@
             <li><b>At the first start</b>, units that had already failed come as one message.</li>
             <li><b>"Recovered"</b> comes when the problem is over. It waits 2 minutes first, so that it is not wrong. After each new failure it waits twice as long, at most 30 minutes.</li>
             <li><b>Back again.</b> A failure within 30 minutes of a recovery opens the same incident again. At the second time within an hour it is <i>flapping</i>: it keeps failing and recovering. You get one notice, then nothing until it has been stable for 30 minutes, unless it gets worse.</li>
-            <li><b>A restart that works sends nothing.</b> systemd restarts a crashed service within seconds, and monaitoring only counts it. The third restart within 10 minutes opens an <a href="/docs/systemd/#self-restart">incident</a>.</li>
+            <li><b>A restart that works sends nothing.</b> systemd restarts a crashed service within seconds, and monaitoring only counts it. The third restart within 10 minutes opens an <a href="/docs/checks/#self-restart">incident</a>.</li>
           </ul>
           <p>Keys: <a href="/docs/config/#cfg-notify-rules"><code>notify_rules</code></a>.</p>
           <h3 id="severities">Severities</h3>
@@ -210,7 +210,7 @@ heartbeat:
           <p>The digest shows:</p>
           <ul>
             <li>problems open for more than a day, then the incidents of the last 24 hours;</li>
-            <li>late or failed <a href="/docs/jobs/#jobs">jobs</a>, services that <a href="/docs/systemd/#self-restart">restarted by themselves</a>, a needed <a href="/docs/checks/#restart-needed">restart</a> of the computer and, from 60 days before, the <a href="/docs/checks/#end-of-support">end of support</a>;</li>
+            <li>late or failed <a href="/docs/jobs/#jobs">jobs</a>, services that <a href="/docs/checks/#self-restart">restarted by themselves</a>, a needed <a href="/docs/checks/#restart-needed">restart</a> of the computer and, from 60 days before, the <a href="/docs/checks/#end-of-support">end of support</a>;</li>
             <li>disks and the next certificate expiry;</li>
             <li>warnings: a <a href="/docs/disks/#disks">nearly full</a> disk, a read-only or <a href="/docs/disks/#disk-missing">missing</a> one, a certificate with less than 28 days left, messages that were given up.</li>
           </ul>

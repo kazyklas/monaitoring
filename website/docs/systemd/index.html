@@ -69,16 +69,17 @@
         <section>
           <h1 id="install-systemd">systemd service</h1>
           <p>
-            Install a package, or use <a href="#install-with-uv"><code>uv</code></a> on other systems. To hear when a
-            <a href="/docs/disks/#drives">drive is about to die</a>, also install <code>udisks2</code> from your distribution.
+            This page installs monaitoring as a service on a system with systemd. Use the <a href="#install-package">package</a>,
+            or <a href="#install-with-uv"><code>uv</code></a> on systems that have none. To hear when a
+            <a href="/docs/disks/#drives">drive is about to die</a>, also install <code>udisks2</code>.
           </p>
         </section>
 
         <section>
           <h2 id="install-package">Install the package</h2>
           <p>
-            <b>There is no package before the first tagged release.</b> The package is for 64-bit computers and needs
-            about 170 MB of disk space.
+            <b>There is no package before the first release.</b> The package is for 64-bit computers and needs about
+            170 MB of disk space.
           </p>
           <p>Debian, Ubuntu and Raspberry Pi OS:</p>
           <div class="code">
@@ -94,7 +95,7 @@ sudo apt install ./monaitoring.deb</pre>
 curl -fLo monaitoring.rpm https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring.$(uname -m).rpm
 sudo dnf install ./monaitoring.rpm</pre>
           </div>
-          <p>Then answer four questions (<a href="/docs/#get-started">how it works</a>):</p>
+          <p>Then answer <a href="/docs/#get-started">four questions</a>:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-package-init" data-lang="sh">sudo monaitoring init</pre>
@@ -105,8 +106,8 @@ sudo dnf install ./monaitoring.rpm</pre>
           </p>
           <h3 id="package-update">Update the package</h3>
           <p>
-            <a href="/docs/guides/#backup-systemd">Back up</a> first, then run your install commands again.
-            The service restarts.
+            <a href="/docs/guides/#backup-systemd">Back up</a> first, then run your install commands again. The service
+            restarts.
           </p>
           <h3 id="package-remove">Remove the package</h3>
           <p>This removes the program and the service. Your settings and data stay.</p>
@@ -114,19 +115,20 @@ sudo dnf install ./monaitoring.rpm</pre>
             <div class="code-head"><span>shell</span></div>
 <pre id="install-remove-deb" data-lang="sh">sudo apt remove monaitoring</pre>
           </div>
-          <p>This also deletes the settings, the data and the user:</p>
+          <p><b>This also deletes the settings, the data and the user:</b></p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-purge-deb" data-lang="sh">sudo apt purge monaitoring</pre>
           </div>
-          <p>Fedora and RHEL, then <a href="#install-remove-data-step">delete the data</a> if you want:</p>
+          <p>Fedora and RHEL:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-remove-rpm" data-lang="sh">sudo dnf remove monaitoring</pre>
           </div>
+          <p>To delete the data there too, see <a href="#install-remove-data-step">delete the data</a>.</p>
           <h3 id="install-change">Change from <code>uv</code> to the package</h3>
           <p>
-            Install the package, run <code>sudo /usr/bin/monaitoring install-service</code>, then
+            Install the package and run <code>sudo /usr/bin/monaitoring install-service</code>. Then
             <a href="#install-remove-program-step">remove the old program</a>.
           </p>
         </section>
@@ -134,15 +136,15 @@ sudo dnf install ./monaitoring.rpm</pre>
         <section>
           <h2 id="install-with-uv">Install with <code>uv</code></h2>
           <p>
-            The service's user cannot look into home folders, so the program <em>and</em> its Python go to
-            <code>/opt/monaitoring</code>. After <code>sudo</code>, write the full path of a program in <code>/usr/local/bin</code>: on RHEL and its
-            clones <code>sudo</code> does not look there.
+            The service runs as its own user, which cannot look into home folders. So the program and its Python go to
+            <code>/opt/monaitoring</code>. After <code>sudo</code>, write the full path of the program, because <code>sudo</code> on RHEL does
+            not search <code>/usr/local/bin</code>.
           </p>
           <p>
             <b>1. Get <code>uv</code></b>, the tool that installs monaitoring
-            (<a href="https://docs.astral.sh/uv/getting-started/installation/">other ways to install it</a>). This
-            puts it in <code>/usr/local/bin</code> for all users and needs <code>curl</code>. If your <code>uv</code>
-            is somewhere else, use its path below (<code>command -v uv</code> shows it).
+            (<a href="https://docs.astral.sh/uv/getting-started/installation/">other ways</a>). This needs
+            <code>curl</code>. If your <code>uv</code> is somewhere else, use its path below
+            (<code>command -v uv</code> shows it).
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -150,10 +152,9 @@ sudo dnf install ./monaitoring.rpm</pre>
   sudo env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh</pre>
           </div>
           <p>
-            <b>2. Install monaitoring.</b> The first command gets Python 3.14 for the service, the second installs
-            monaitoring on it. The variables say where things go. Run both commands: because of the first one, a later
-            <a href="#systemd-update">update</a> of Python reaches the service. If <code>uv</code> answers
-            "unexpected argument", it is too old: run step 1 again.
+            <b>2. Install monaitoring.</b> Run both commands. The first one gets Python 3.14 for the service, so that
+            <a href="#systemd-update">updates</a> of Python reach it. If <code>uv</code> says "unexpected argument", it is
+            too old: do step 1 again.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -163,104 +164,90 @@ sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitor
   /usr/local/bin/uv tool install --managed-python --python 3.14 monaitoring</pre>
           </div>
           <p>
-            <b>The short way, instead of steps 3 to 5:</b> <code>sudo /usr/local/bin/monaitoring init</code> sets the service up and
-            writes the settings for you (<a href="/docs/#get-started">how it works</a>). Then you are done.
+            <b>The short way:</b> <code>sudo /usr/local/bin/monaitoring init</code> asks
+            <a href="/docs/#get-started">four questions</a> and sets everything up. Then you are done.
           </p>
           <p>
-            <b>3. Set up the service without questions.</b> This command looks at your system, shows what it will do, and asks once
-            (<code>Do this? [y/N]</code>). Then it does it, starts monaitoring and waits up to 60 s until it answers.
+            <b>3. Or set up the service without questions.</b> The command shows what it will do and asks
+            <code>Do this? [y/N]</code>. It then starts monaitoring and waits up to 60 seconds for an answer.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-service" data-lang="sh">sudo /usr/local/bin/monaitoring install-service</pre>
           </div>
           <p>
-            <b>You should now see</b> four lines: the address of the dashboard (<code>http://127.0.0.1:9130</code>), how to
-            read the admin key, how to send a test message, and where the settings file is.
+            <b>You should now see</b> the address of the dashboard (<code>http://127.0.0.1:9130</code>), how to read the
+            admin key, how to send a test message and where the settings are.
           </p>
           <p>
             <b>4. Fill in the settings.</b> The settings file is an example that sends nothing and asks no AI. Change the
-            three blocks at the top. A random ntfy topic comes from <code>monaitoring gen-token --topic</code>. Then
-            restart monaitoring:
+            three blocks at the top, then restart. <code>monaitoring gen-token --topic</code> makes a random ntfy topic.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre data-lang="sh">sudoedit /etc/monaitoring/config.yaml
 sudo systemctl restart monaitoring</pre>
           </div>
-          <p>
-            <b>5. Send a test message.</b> Run it with <code>sudo</code>: it looks at the files with the
-            rights of the <code>monaitoring</code> user, sends one message through every channel and asks every model.
-            With the example config it says <code>no channel to test</code>.
-          </p>
+          <p><b>5. Send a test message.</b> The command sends one message through every channel and asks every AI model.</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-test" data-lang="sh">sudo /usr/local/bin/monaitoring check-config --send-test /etc/monaitoring/config.yaml</pre>
           </div>
-          <p>
-            To open the dashboard from another computer, see <a href="/docs/config/#home-network">home network</a>.
-            Then <a href="#onfailure">report failed units</a>. monaitoring keeps its data in
-            <code>/var/lib/monaitoring</code>. The service has a <a href="#watchdog">watchdog</a> that restarts a
-            monaitoring that hangs. Install <code>git</code> from your distribution
-            (<code>apt install git</code>, <code>dnf install git</code>) if you link a
-            <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a>.
-          </p>
+          <p>With the example settings it says <code>no channel to test: notify is empty</code>.</p>
+          <p>Then:</p>
+          <ul>
+            <li><a href="#onfailure">Report failed services at once</a>.</li>
+            <li><a href="/docs/config/#home-network">Open the dashboard from another computer</a>.</li>
+            <li>Install <code>git</code> if you link a <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a>.</li>
+            <li>For an NVIDIA graphics card there is nothing to do. If it is not shown, see <a href="/docs/trouble-disks/#no-graphics-card">troubleshooting</a>.</li>
+          </ul>
 
-          <p>
-            <b>A graphics card</b> needs no step. The service may use the NVIDIA device files (<code>/dev/nvidia*</code>)
-            and nothing else in <code>/dev</code>. If the card is not shown, see
-            <a href="/docs/trouble-disks/#no-graphics-card">troubleshooting</a>.
-          </p>
-
+          <h3>If it does not work</h3>
+          <ul>
+            <li>Run <code>sudo /usr/local/bin/monaitoring <a href="/docs/troubleshooting/#doctor">doctor</a></code>. It says what is wrong.</li>
+            <li><code>install-service</code> says that the user cannot run the program: it is in your home folder. Do step 2 again.</li>
+            <li><code>status=203/EXEC</code> in the status of the service: see <a href="/docs/trouble-start/#exec-203">troubleshooting</a>.</li>
+          </ul>
         </section>
 
         <section>
           <h2 id="install-files">What <code>install-service</code> writes</h2>
           <p>
-            It and <a href="/docs/#get-started"><code>init</code></a>, which does these same steps after its questions, are the only commands of monaitoring that change your system outside of the data folder. You run it by
-            hand, as root (the package also does, at an update and a removal); the service never runs it. <code>--dry-run</code> only shows the list, <code>--yes</code> does
-            not ask (needed where there is no terminal).
+            Only <code>install-service</code> and <code>init</code> change your system outside of the data folder. The
+            package also runs it at an update and a removal. <code>--dry-run</code> only shows the list.
+            <code>--yes</code> does not ask. It does not work on <a href="/docs/nixos/#install-nixos">NixOS</a> or without
+            systemd.
           </p>
           <div class="table-wrap">
             <table>
               <thead><tr><th>File</th><th>Rights</th><th>What it is for</th></tr></thead>
               <tbody>
-                <tr><td><code>/etc/sysusers.d/monaitoring.conf</code></td><td><code>0644 root</code></td><td>Creates the user and group <code>monaitoring</code>, a reader of the system log.</td></tr>
-                <tr><td><code>/etc/monaitoring/config.yaml</code></td><td><code>0640 root:monaitoring</code></td><td>Your settings. Written only if there is none, and never changed after that.</td></tr>
+                <tr><td><code>/etc/sysusers.d/monaitoring.conf</code></td><td><code>0644 root</code></td><td>Creates the user <code>monaitoring</code>, which may read the system log.</td></tr>
+                <tr><td><code>/etc/monaitoring/config.yaml</code></td><td><code>0640 root:monaitoring</code></td><td>Your settings. Written only if there is none, and never changed later.</td></tr>
                 <tr><td><code>/etc/systemd/system/monaitoring.service</code></td><td><code>0644 root</code></td><td>The service.</td></tr>
                 <tr><td><code>/etc/systemd/system/monaitoring.service.d/10-monaitoring.conf</code></td><td>link to <code>/dev/null</code></td><td>Keeps monaitoring from reporting itself.</td></tr>
-                <tr><td><code>/etc/systemd/system/monaitoring-report@.service</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: reports a failed unit.</td></tr>
+                <tr><td><code>/etc/systemd/system/monaitoring-report@.service</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: reports a failed service.</td></tr>
                 <tr><td><code>/etc/systemd/system/monaitoring-report@.service.d/10-monaitoring.conf</code></td><td>link to <code>/dev/null</code></td><td>With <code>--with-hook</code>: keeps the report from reporting itself.</td></tr>
                 <tr><td><code>/etc/systemd/system/service.d/10-monaitoring.conf</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: makes every service report its failure.</td></tr>
               </tbody>
             </table>
           </div>
-          <p>Until the restart, it also keeps a note in <code>/run</code>.</p>
           <p>
-            If you want to do it by hand, the <a href="https://github.com/kazyklas/monaitoring/tree/main/src/monaitoring/data/systemd">files are in the repository</a>. The links to
-            <code>/dev/null</code> are not among them: make them yourself.
+            <b>Your changes stay.</b> If you changed one of these files, the command does not replace it. It writes the new
+            version beside it as <code>NAME.new</code> and tells you. Make your own changes with
+            <code>sudo systemctl edit monaitoring</code>.
           </p>
           <p>
-            <b>Your changes stay.</b> Each file that the command writes starts with a line with a checksum. If you change
-            such a file, the command does not replace it: it writes the new version beside it as
-            <code>NAME.new</code> and tells you. The same happens to a file that an older version of these docs had you
-            install, when its content is different now. Put your own changes in with <code>sudo systemctl edit monaitoring</code>. To take the new version,
-            delete your file and run the command again (with <code>--with-hook</code> for the report files). A file that
-            you installed by hand and did not change is taken over.
-          </p>
-          <p>
-            <b>If it refuses.</b> It says why and what to do. It does not work on <a href="/docs/nixos/#install-nixos">NixOS</a> or
-            without systemd (a container, WSL without systemd). It also refuses when the user
-            <code>monaitoring</code> could not run the program, for example when <code>uv</code> or <code>pipx</code>
-            put it into your home folder: run step 2 again.
+            To do it by hand, copy the <a href="https://github.com/kazyklas/monaitoring/tree/main/src/monaitoring/data/systemd">files of the repository</a>
+            and make the two links yourself. Without them a failed report is reported again and again.
           </p>
         </section>
 
         <section>
           <h2 id="install-extras">Optional extras</h2>
           <p>
-            <code>anthropic</code> is for the Anthropic provider, <code>apprise</code> for Apprise. Name every extra
-            you use each time you install: an install without them removes them.
+            An extra is an add-on. <code>anthropic</code> is for Claude with a key, <code>apprise</code> for Apprise
+            notifications. Name every extra each time you install, or it is removed.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -274,17 +261,12 @@ sudo systemctl restart monaitoring</pre>
         <section>
           <h2 id="systemd-update">Update (with <code>uv</code>)</h2>
           <p>
-            <a href="/docs/guides/#backup-systemd">Back up</a> first: an older version cannot open the database of a newer
-            one (<a href="/docs/guides/#go-back">how to go back</a>).
+            <b><a href="/docs/guides/#backup-systemd">Back up</a> first</b>: an older version cannot open the database of a
+            newer one (<a href="/docs/guides/#go-back">how to go back</a>).
           </p>
           <p>
-            This updates Python 3.14 and then monaitoring. Use the same variables. Without them <code>uv</code>
-            answers that monaitoring is not installed. Then <code>install-service</code> writes the unit files that
-            changed, and restarts the service when the version, a unit file or Python is another one. It shows what it
-            will do and asks first. If the new version does not accept your settings file, it names the line, changes
-            nothing, and the old version goes on until you have corrected it. Extras are kept. What the system log gets while monaitoring is stopped is <a href="/docs/checks/#read-after-stop">read afterwards</a>,
-            at most 1 hour of it. (Installed with an older version of these docs? Then see
-            <a href="/docs/trouble-start/#exec-203"><code>status=203/EXEC</code></a> first.)
+            The commands update Python and monaitoring, then restart the service. <code>install-service</code> asks before
+            it changes anything. Extras are kept.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -296,9 +278,13 @@ monaitoring --version
 sudo /usr/local/bin/monaitoring install-service</pre>
           </div>
           <p>
-            An older Python stays in <code>/opt/monaitoring/python</code> after it was updated, about 100 MB each time.
-            <code>ls /opt/monaitoring/python</code> shows them. Remove an old one only <em>after</em> the update and the
-            restart, because removing the one in use stops the service. Put your old version number in place of <code>3.14.9</code>:
+            If the new version does not accept your settings, it names the line. <b>Correct it before you restart the
+            computer</b>, or monaitoring does not start.
+          </p>
+          <p>
+            An old Python stays in <code>/opt/monaitoring/python</code>, about 100 MB each. Remove one only after the
+            restart, because removing the one in use stops the service. Put your old number in place of
+            <code>3.14.9</code>:
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -309,9 +295,8 @@ sudo /usr/local/bin/monaitoring install-service</pre>
         <section>
           <h2 id="systemd-remove">Remove (with <code>uv</code>)</h2>
           <p>
-            The first command stops the service and removes the units. It shows the list and asks first. A file that you
-            changed stays, and it tells you which. Your changed drop-in for all services is renamed to
-            <code>10-monaitoring.conf.old</code> (or <code>.old.1</code> and so on), so that systemd no longer reads it.
+            The first command stops the service and removes its files. It asks first, and names the files that stay
+            because you changed them.
           </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
@@ -325,65 +310,55 @@ sudo /usr/local/bin/monaitoring install-service</pre>
   /usr/local/bin/uv tool uninstall monaitoring
 sudo rm -rf /opt/monaitoring              # the Python that uv leaves behind</pre>
           </div>
-          <p id="install-remove-data-step">Your config and the history of incidents are still there. To delete them and the user too:</p>
+          <p id="install-remove-data-step"><b>Your settings and history are still there.</b> To delete them and the user too:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-remove-data" data-lang="sh">sudo rm -rf /etc/monaitoring /var/lib/monaitoring
 sudo userdel monaitoring</pre>
           </div>
+        </section>
 
-          <p id="watchdog">
-            <b>Watchdog.</b> The unit (and the NixOS module) sets <code>WatchdogSec=300</code>. monaitoring tells
-            systemd regularly that it is alive. If the program hangs, it stops doing that, writes to the log where it
-            hangs, and systemd restarts it, within 8 minutes. A slow start (a large database, a full disk) is
-            never killed, and a failing check is no reason for a restart (<a href="/docs/alerts/#self-checks">see there</a>). No core
-            file is written (<code>LimitCORE=0</code>), because it would hold keys and tokens. A container has no
-            watchdog. If you use your own unit file, add <code>WatchdogSec=300</code>, <code>NotifyAccess=main</code>
-            and <code>LimitCORE=0</code>.
+        <section>
+          <h2 id="watchdog">Watchdog</h2>
+          <p>
+            If monaitoring hangs, systemd restarts it within 8 minutes. A slow start or a failing check is no reason for a
+            restart (<a href="/docs/alerts/#self-checks">self-checks</a>). The NixOS module has this too. A container does
+            not.
+          </p>
+          <p>
+            If you write your own unit file, add <code>WatchdogSec=300</code>, <code>NotifyAccess=main</code> and
+            <code>LimitCORE=0</code>. The last one stops core files, which would hold your keys.
           </p>
         </section>
 
         <section>
-          <h2 id="onfailure">Report failed units (<code>OnFailure=</code>)</h2>
-          <p>The hook is the fast path: a failed service is reported the moment it fails (other <a href="/docs/disks/#mounts-timers">kinds of units</a> are found by the scan). A service that restarts itself (<code>Restart=</code>) is only counted, see <a href="#self-restart">Services that restart themselves</a>. Add it to the service with one command:</p>
+          <h2 id="onfailure">Report failed services at once</h2>
+          <p>
+            monaitoring looks at systemd every 30 seconds. With this addition, systemd also reports a failed service the
+            moment it fails. A service that restarts itself is <a href="/docs/checks/#self-restart">only counted</a>.
+          </p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-hook" data-lang="sh">sudo /usr/local/bin/monaitoring install-service --with-hook</pre>
           </div>
           <p>
-            It adds the report unit, its mask and a drop-in for all services
-            (<a href="#install-files">the files</a>). Once added, a later <code>install-service</code> keeps and updates
-            them. The two links to <code>/dev/null</code> matter: the drop-in applies to every service, also to the report
-            unit and to monaitoring itself, where it would repeat for ever. A drop-in with the <b>same name</b> linked to
-            <code>/dev/null</code> switches it off for that unit. If you install the drop-in under another name, make the
-            links under that name too (see <code>systemd.unit(5)</code>).
+            This adds two files and one link (<a href="#install-files">the list</a>). Every service of your system then
+            reports its failure to monaitoring. <code>detectors.systemd.ignore_units</code> silences services that you
+            know are broken.
           </p>
-          <ul>
-            <li>The hook runs <code>monaitoring report &lt;unit&gt;</code> (no curl needed) as the <code>monaitoring</code> user, so it can read the <code>root:monaitoring 0640</code> config. It reads only <code>server.listen</code> and <code>server.port</code> from it, so a mistake elsewhere in the config does not break the hook; if the file cannot be read at all, it warns and tries <code>http://127.0.0.1:9130</code>. It calls <code>server.listen</code> if that is a loopback address, else <code>127.0.0.1</code>.</li>
-            <li>It authenticates with a token monaitoring creates at <code>/var/lib/monaitoring/hook-token</code> at its first start. The report unit reads that file (<code>--token-file</code>), as the same user. If you set <code>auth.hook_token_file</code> or another state folder, give the report unit its own <code>ExecStart=</code> with that path (<code>sudo systemctl edit monaitoring-report@.service</code>; write an empty <code>ExecStart=</code> line before the new one). Reaching the port is never enough to inject a failure.</li>
-            <li>A report that fails is not reported in turn, and <code>CollectMode=inactive-or-failed</code> keeps it out of <code>systemctl --failed</code>.</li>
-            <li>monaitoring also scans systemd over D-Bus every 30 seconds, so units that failed while it was down (or early in boot, before the token existed) are still reported, healed units are cleared, and services that keep restarting are found by their restart count (3 restarts in 10 minutes).</li>
-            <li>The report says how the unit ended, for example "exited with code 1", "ran out of memory" or "was killed (signal KILL)". This needs systemd 251 or newer. With an older report unit monaitoring asks systemd itself. Without D-Bus it says "unit entered failed state".</li>
-            <li><b>After an update</b>, <a href="#systemd-update">run <code>install-service</code> again</a>: it updates the report unit too. NixOS does this by itself.</li>
-            <li><code>detectors.systemd.ignore_units</code> silences known-broken units for the hook and the scan alike (the hook still answers 202, but nothing is opened).</li>
-            <li>Units already <code>failed</code> when monaitoring starts (first install, or after it was down) each get an incident, but only <b>one</b> summary push names them ("3 units were already failed when monaitoring started"). From then on they behave like any other incident: a recovery is pushed, and so is failing again. A unit that fails after that first scan gets its own push.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2 id="self-restart">Services that restart themselves</h2>
-          <p>Since systemd 254, a service with <code>Restart=</code> runs the hook after <b>every</b> crash, not only when systemd gives up. So monaitoring does not believe the report at once. It waits 2 seconds and asks systemd how the unit is:</p>
-          <ul>
-            <li><b>Running again:</b> no incident, no message. The restart is counted. The third restart within 10 minutes opens one incident, "restarting repeatedly", at the next scan (within 30 seconds). A job (<code>Type=oneshot</code>) that is working on its next try, or has finished it, counts as running again.</li>
-            <li><b>Stopped by hand</b> while it waits for its restart: no incident, no message. Stopping a job while it works is different: systemd then marks it failed, so it is reported.</li>
-            <li><b>Failed:</b> an incident at once. This includes a service that crashes at every start until systemd gives up.</li>
-            <li><b>Not back 60 seconds after the crash</b> (a long <code>RestartSec=</code>, or a start that hangs; a working job does not count as hanging): an incident, for example "exited with code 1, not back after 60 s".</li>
-            <li><b>Forgotten by systemd</b> (<code>systemd-run --collect</code>, <code>CollectMode=inactive-or-failed</code>), or systemd cannot be asked (no D-Bus, for example in a container): an incident, as for any failed unit. systemd also forgets a unit that nothing refers to (started by hand, not enabled, no timer) as soon as it stops. Such a unit is reported even when it was stopped by hand or its next try worked.</li>
-          </ul>
-          <p>The service page shows the automatic restarts of the last 24 hours (counted by the full hour, and only while monaitoring runs), and the <a href="/docs/alerts/#digest">daily summary</a> names them. This is only done with <code>detectors.systemd.enabled</code> and D-Bus; without them every report is an incident.</p>
-          <p>If monaitoring stops while it waits, that report is forgotten. A unit that stays failed is found at the next start. A unit that is still waiting for its restart is reported at its next crash. The count for "3 restarts in 10 minutes" also starts again. A unit that <code>systemd-run --collect</code> removed cannot be found again.</p>
-
-          <p>To check the installation at any time: <code>sudo /usr/local/bin/monaitoring <a href="/docs/troubleshooting/#doctor">doctor</a></code>.</p>
+          <p>
+            To take it away, run these commands. <a href="#systemd-remove">Removing the service</a> takes it away too.
+          </p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">sudo rm /etc/systemd/system/service.d/10-monaitoring.conf
+sudo systemctl daemon-reload</pre>
+          </div>
+          <p>
+            If you set <code>server.state_dir</code> or <code>auth.hook_token_file</code>, the report needs the new path.
+            Run <code>sudo systemctl edit monaitoring-report@.service</code>. Write an empty line <code>ExecStart=</code>, then the
+            whole <code>ExecStart=</code> line of that file with your <code>--token-file</code>.
+          </p>
         </section>
       </main>
     </div>
