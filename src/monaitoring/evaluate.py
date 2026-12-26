@@ -26,7 +26,7 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from . import __version__
-from .config import ProviderConfig
+from .config import DiagnosisConfig, ProviderConfig
 from .context_window import LOG_CHARS, PROSE_CHARS
 from .diagnosis import (
     PAID_EVIDENCE_TOKENS,
@@ -38,6 +38,7 @@ from .diagnosis import (
     failure_text,
     quote_check,
     read_reply,
+    reader_lines,
     seen_of,
 )
 from .evidence import cut_lines
@@ -177,8 +178,18 @@ def score(answer: Answer, case: Case, result: DiagnosisResult | None, said: str)
             answer.wrong.append(f'the cause names "{wrong_ideas[0]}"')
 
 
+def system_prompt(diagnosis: DiagnosisConfig) -> str:
+    """That of a first diagnosis, but always in English: `score` looks for English words."""
+    return SYSTEM_PROMPT + reader_lines(diagnosis.model_copy(update={"language": "English"}))
+
+
 async def ask_case(
-    provider: Provider, cfg: ProviderConfig, case: Case, run: int, redact: Redactor
+    provider: Provider,
+    cfg: ProviderConfig,
+    case: Case,
+    run: int,
+    redact: Redactor,
+    system: str = SYSTEM_PROMPT,
 ) -> Answer:
     """One question, the way a first diagnosis asks it. A failed call raises ProviderError."""
     parts = case.parts(redact)
@@ -190,7 +201,7 @@ async def ask_case(
     build = partial(diagnosis_messages, case.as_incident(), parts, redact)
     try:
         completion, fitted, short = await ask_fitted(
-            provider, cfg, SYSTEM_PROMPT, build, json_output=True, session=None
+            provider, cfg, system, build, json_output=True, session=None
         )
         got = fitted.parts
         answer.seen = seen_of(parts, fitted, short)
@@ -233,6 +244,7 @@ class Run:
     cases: list[Case]
     runs: int
     redact: Redactor
+    diagnosis: DiagnosisConfig = field(default_factory=DiagnosisConfig)
     answers: list[Answer] = field(default_factory=list)
 
     @property
@@ -249,7 +261,7 @@ class Run:
                 self.redact,
                 PAID_EVIDENCE_TOKENS * LOG_CHARS,
             )
-            total += len(SYSTEM_PROMPT) / PROSE_CHARS
+            total += len(system_prompt(self.diagnosis)) / PROSE_CHARS
             total += sum(len(m["content"]) for m in messages) / LOG_CHARS
         return int(total * self.runs)
 
@@ -264,7 +276,8 @@ class Run:
                 number += 1
                 started = time.monotonic()
                 try:
-                    answer = await ask_case(provider, self.model, case, run, self.redact)
+                    system = system_prompt(self.diagnosis)
+                    answer = await ask_case(provider, self.model, case, run, self.redact, system)
                 except ProviderError as exc:
                     # Is it this question, or is the model gone?
                     if error := await self._unreachable(provider):
@@ -326,6 +339,8 @@ def preamble(run: Run) -> str:
         f"about {run.tokens():,} tokens of questions, and the answers",
         "The read-only tools are off: they would look at this computer.",
     ]
+    if run.diagnosis.language.casefold() != "english":
+        lines.append("It asks in English, not in diagnosis.language: the check reads English.")
     if run.model.hosted():
         lines.append(
             "This model is not on this computer or in your home network, so it can cost "

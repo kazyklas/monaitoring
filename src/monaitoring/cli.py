@@ -527,7 +527,7 @@ def _eval(args: argparse.Namespace) -> int:
         )
         return 1
     redact = Redactor.from_config(config)
-    run = Run(model, tier, cases, args.runs, redact)
+    run = Run(model, tier, cases, args.runs, redact, config.diagnosis)
     print(preamble(run), file=sys.stderr, flush=True)
     if model.hosted() and not args.yes:
         if sys.stdin is None or not sys.stdin.isatty():

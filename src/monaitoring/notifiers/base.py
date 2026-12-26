@@ -248,6 +248,14 @@ def truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def truncate_bytes(text: str, limit: int) -> str:
+    """`truncate` to at most `limit` bytes of UTF-8, never inside a character."""
+    data = text.encode()
+    if len(data) <= limit:
+        return text
+    return data[: limit - len("…".encode())].decode(errors="ignore") + "…"
+
+
 def escape_markup(text: str) -> str:
     """Escape the characters that are markup in HTML (Telegram, Matrix) and mrkdwn (Slack).
     `&` first, so the inserted entities are not escaped again."""
@@ -280,10 +288,11 @@ def cut_body(
     limit: int,
     cut: Callable[[str, int], str] = truncate,
     write: Callable[[str], str] = str,
+    size: Callable[[str], int] = len,
 ) -> str:
     """Cut a body for a service with a length limit, but keep its "Proposed fix" line."""
     head, newline, last = body.rpartition("\n")
     if not (newline and last.startswith(FIX_PREFIX)):
         return cut(body, limit)
     last = write(last)
-    return f"{cut(head, limit - len(last) - 1)}\n{last}"
+    return f"{cut(head, limit - size(last) - 1)}\n{last}"

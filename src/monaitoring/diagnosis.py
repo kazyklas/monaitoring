@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field, ValidationError, ValidationInfo, field_va
 
 from . import together
 from .aiuse import DailyLimit, daily_limit, day_of, left_out_text, next_day
-from .config import Config, ModelConfig, ProviderConfig
+from .config import Config, DiagnosisConfig, ModelConfig, ProviderConfig
 from .context_window import LOG_CHARS, PROSE_CHARS, SPARE_TOKENS, TOOL_CHARS, Window
 from .evidence import LEFT_OUT_MARK, Fitted, bundle_text, fit
 from .models import Incident, Severity, utcnow
@@ -143,6 +143,46 @@ If the evidence does not answer the question, say so. Answer in plain text, brie
 
 
 DONE = "Return the JSON object now."
+
+
+def reader_lines(cfg: DiagnosisConfig, *, chat: bool = False, pull_request: bool = False) -> str:
+    """What `diagnosis.language` and `diagnosis.level` add to the end of a system prompt:
+    nothing with the defaults. `chat`: the answer is plain text, not the JSON object.
+    `pull_request`: the model can open one."""
+    lines = []
+    if cfg.language.casefold() != "english":
+        kept = "quotes from the evidence, commands, paths or names of services"
+        if chat:
+            lines.append(f"Answer in {cfg.language}. Never translate {kept}.")
+        else:
+            lines.append(
+                f'Write the text of "summary", "probable_cause", "related_change" and the '
+                f'steps in "suggested_fix" in {cfg.language}. Never translate the keys of '
+                f'the JSON, "severity", {kept}. Leave "verify" as it is.'
+            )
+        if pull_request:  # it goes into the repository, which is in English
+            lines.append("Write the title and body of nixos_propose_fix in English.")
+    if cfg.level == "simple":
+        lines.append(
+            "The reader is not an expert. Use short sentences. Explain every abbreviation "
+            "that you use."
+        )
+        if chat:
+            lines.append(
+                "Say in a few words what each command does, and warn before a command that "
+                "can delete data or stop something else. When it matters, say first whether "
+                "the reader has to do something now."
+            )
+        else:
+            # A wrong "it can wait" does harm, so doubt counts as "now".
+            lines.append(
+                'The first sentence of "summary" is short and only tells the reader to act '
+                "now, or that it can wait; when in doubt, to act now. The second one says what "
+                'failed. In "suggested_fix" say in a few words what each command does, and in a '
+                "step that can delete data or stop something else, warn before the command. "
+                '"verify" holds plain commands without explanations.'
+            )
+    return "\n\n" + "\n".join(lines) if lines else ""
 
 
 class EvidenceItem(BaseModel):
@@ -625,6 +665,13 @@ class Diagnoser:
             out += PROPOSED_ADDENDUM.format(url=url)
         return out
 
+    def reader_prompt(self, session: ToolSession | None, *, chat: bool = False) -> str:
+        """The last part of a system prompt: the language and the level of the reader."""
+        names = {s.name for s in session.specs()} if session else set()
+        return reader_lines(
+            self.config.diagnosis, chat=chat, pull_request="nixos_propose_fix" in names
+        )
+
     @property
     def enabled(self) -> bool:
         return 1 in self.tiers
@@ -840,7 +887,7 @@ class Diagnoser:
                 completion, fitted, short = await ask_fitted(
                     provider,
                     cfg,
-                    SYSTEM_PROMPT + together.PROMPT_ADDENDUM,
+                    SYSTEM_PROMPT + together.PROMPT_ADDENDUM + reader_lines(self.config.diagnosis),
                     build,
                     json_output=True,
                     session=None,
@@ -1019,6 +1066,7 @@ class Diagnoser:
         started = time.monotonic()
         session = self.tool_session(tier, cfg, provider, incident.id)
         system = SYSTEM_PROMPT + self.tools_prompt(session, incident.id)
+        system += self.reader_prompt(session)
         redact = self.redactor()
         # `build` runs in a thread: what the event loop may change meanwhile is copied.
         incident = incident.model_copy(deep=True)
@@ -1191,6 +1239,7 @@ class Diagnoser:
             for cfg, provider in chain:  # the same fallbacks as the diagnosis
                 session = self.tool_session(tier, cfg, provider, incident.id)
                 system = CHAT_PROMPT + self.tools_prompt(session, incident.id, chat=True)
+                system += self.reader_prompt(session, chat=True)
                 when = utcnow()  # a person asks: shown in the use, not limited
                 self.store.add_ai_use(
                     day_of(when), tier, provider.name, provider.model, "chat", runs=1
@@ -1241,7 +1290,8 @@ def _shortened(result: dict[str, Any], limit: int) -> str:
     """The earlier diagnosis for the chat, in at most `limit` characters: the summary and
     the cause first."""
     known = {k: v for k, v in result.items() if k not in ("seen", "prompt_version")}
-    whole = json.dumps(known, indent=1)
+    # As letters: escaped, each one of another script would take six characters of the room.
+    whole = json.dumps(known, indent=1, ensure_ascii=False)
     if len(whole) <= limit:
         return whole
     order = ("summary", "probable_cause", "suggested_fix", "verify", "related_change")
