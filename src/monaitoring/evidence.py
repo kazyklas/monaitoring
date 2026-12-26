@@ -33,6 +33,7 @@ import httpx
 from . import websites
 from .config import Config, ProbeConfig
 from .containers import Engines, describe_container
+from .detectors.http_probe import TEXT_BYTES, page_codec, page_text_of, status_ok
 from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
@@ -404,6 +405,7 @@ class Collector:
         storage: StorageReader | None = None,
         drives: Callable[[], list[str]] | None = None,
         history: History | None = None,
+        unverified: httpx.AsyncClient | None = None,  # for the websites with `tls: ignore`
         upkeep: Callable[[], list[str]] | None = None,
     ) -> None:
         self.history = history
@@ -416,6 +418,7 @@ class Collector:
         self.gpu = gpu
         self.topology = topology
         self.http = http
+        self.unverified = unverified or http
         self.listeners = listeners  # reads again what listens on which port
         self.nixos = nixos
         self.config = config
@@ -693,31 +696,42 @@ class Collector:
     async def _page(self, site: _Site) -> list[str]:
         """What the failing page says now, marked as text from outside."""
         assert self.http is not None and site.probe is not None
+        client = self.unverified if site.probe.tls == "ignore" else self.http
+        assert client is not None
+        page = page_text_of(site.probe)  # its text is looked for after the reading
         try:
             resp = await fetch(
-                self.http,
+                client,
                 "GET",
                 site.url,
                 deadline_s=PAGE_DEADLINE_S,
-                max_bytes=websites.PAGE_BYTES,
+                max_bytes=websites.PAGE_BYTES if page is None else TEXT_BYTES + 1,
                 truncate=True,
                 follow_redirects=True,
             )
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             return [f"{site.name}: the page could not be read now ({type(exc).__name__})"]
         probe, status = site.probe, resp.status_code
-        ok = status == probe.expect_status if probe.expect_status else status <= probe.max_ok_status
-        if ok:
+        wrong = None
+        if status_ok(probe, status) and page is not None:
+            page(resp, b"")
+            page(resp, resp.content)
+            wrong = page.problem(resp, PAGE_DEADLINE_S)
+        if status_ok(probe, status) and wrong is None:
             return [f"{site.name}: the page answers fine again now (HTTP {status})"]
         kind = resp.headers.get("content-type", "")
         redact = self.redactor()
         if not websites.is_text(kind):
             what = one_line(redact(kind), 60) or "not said"
             return [f"{site.name}: the page (HTTP {status}) is not text (content type {what})"]
+        # With a text to look for, more was read than is shown.
+        start = resp.content[: websites.PAGE_BYTES]
         cut = len(resp.content) >= websites.PAGE_BYTES or "incomplete" in resp.extensions
         try:  # the website chooses its character set and writes what it likes
             text = await asyncio.to_thread(
-                lambda: websites.page_text(resp.text, kind, redact, cut=cut)
+                lambda: websites.page_text(
+                    start.decode(page_codec(resp), "replace"), kind, redact, cut=cut
+                )
             )
         except (LookupError, ValueError, AssertionError) as exc:
             return [f"{site.name}: the page (HTTP {status}) makes no sense ({type(exc).__name__})"]

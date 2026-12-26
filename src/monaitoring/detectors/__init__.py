@@ -49,6 +49,7 @@ CHECK_OFF = "not watched any more: this check is switched off or cannot run here
 APP_GONE = "not watched any more: this app is not in the config"
 ROUTE_GONE = "not watched any more: the proxy has had no route for it for 24 hours"
 HOST_IGNORED = "not watched any more: it is in the ignore list of discovery"
+TLS_IGNORED = "not watched any more: its website has `tls: ignore`"
 
 Emit = Callable[[Signal], Awaitable[None]]
 # (detector name, seconds the check took, whether it ran without crashing, why not)

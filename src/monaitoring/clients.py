@@ -4,9 +4,10 @@ No client keeps cookies. Cookies do not know ports, so one shared jar sent the s
 one app on a machine to every other app there, and made monaitoring a visitor who stays
 signed in for ever. `fetch()` keeps them for the redirects of one call, and no longer.
 
-The app has three clients, so that one job cannot use up the connections of another: slow
-probes must not hold back an alert. A client has no time limit of its own to rely on: each
-caller sets one for its request.
+The app has a client for each job, so that one job cannot use up the connections of another:
+slow probes must not hold back an alert. Websites with `tls: ignore` have one of their own,
+because httpx decides about certificates for a whole client. A client has no time limit of
+its own to rely on: each caller sets one for its request.
 """
 
 from __future__ import annotations
@@ -83,9 +84,11 @@ class Clients:
     checks: httpx.AsyncClient  # probes, http_check, route discovery, the image registry
     send: httpx.AsyncClient  # notifiers, the heartbeat, pull requests
     ai: httpx.AsyncClient  # the model provider
+    # Like `checks`, but it accepts any certificate: for the websites with `tls: ignore`
+    unverified: httpx.AsyncClient
 
     async def aclose(self) -> None:
-        for client in (self.checks, self.send, self.ai):
+        for client in (self.checks, self.send, self.ai, self.unverified):
             try:
                 await client.aclose()
             except Exception:  # the others, and the database, are still to be closed
@@ -93,8 +96,10 @@ class Clients:
 
 
 def app_clients() -> Clients:
+    checks: dict[str, Any] = {"limits": CHECK_LIMITS, "headers": {"User-Agent": CHECK_USER_AGENT}}
     return Clients(
-        checks=new_client(limits=CHECK_LIMITS, headers={"User-Agent": CHECK_USER_AGENT}),
+        checks=new_client(**checks),
         send=new_client(),
         ai=new_client(),
+        unverified=new_client(**checks, verify=False),
     )

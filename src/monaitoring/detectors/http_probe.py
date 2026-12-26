@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import ipaddress
 import logging
 import time
@@ -16,7 +17,7 @@ import httpx
 from ..clients import MAX_PROBES_AT_ONCE
 from ..config import ProbeConfig
 from ..connection import Outside, is_public
-from ..fetch import PEER, DeadlineExceeded, fetch
+from ..fetch import INCOMPLETE, PEER, DeadlineExceeded, fetch
 from ..models import OUTAGE_MARKER, Severity, Signal, SignalStatus, utcnow
 from ..store import Store
 from ..trust import refusal
@@ -32,6 +33,84 @@ _DNS_HINTS: Final = (
     "nodename nor servname",
     "no address associated",
 )
+
+TEXT_BYTES = 256 * 1024  # of a page, to look for `expect_text` and `reject_text`
+# The website names its character set. These take far longer the longer the page is, which
+# would hold up everything else.
+_SLOW_CODECS: Final = ("idna", "punycode", "undefined", "utf-7")
+
+
+def page_codec(response: httpx.Response) -> str:
+    """The character set that the page says it has, else UTF-8."""
+    try:
+        name = codecs.lookup(response.charset_encoding or "utf-8").name
+        b"a".decode(name, "replace")  # not every codec makes text out of bytes
+    except (LookupError, ValueError):
+        return "utf-8"
+    return "utf-8" if name in _SLOW_CODECS else name
+
+
+def status_ok(probe: ProbeConfig, status: int) -> bool:
+    if probe.expect_status:
+        return status == probe.expect_status
+    return status <= probe.max_ok_status
+
+
+class PageText:
+    """Looks for the texts of a probe in an answer while it arrives: `fetch(enough=...)`."""
+
+    def __init__(self, probe: ProbeConfig) -> None:
+        self.probe = probe
+        self.answered_at: float | None = None  # when the status was there
+        self._found = False
+        self._rejected = False
+        self._longer = False  # than `TEXT_BYTES`
+        self._read = 0
+        self._tail = ""  # of what was looked at: a text can stand across two pieces
+        self._decoder: codecs.IncrementalDecoder | None = None
+
+    def __call__(self, response: httpx.Response, piece: bytes) -> bool:
+        if self._decoder is None:
+            self.answered_at = time.perf_counter()
+            self._decoder = codecs.getincrementaldecoder(page_codec(response))("replace")
+        if not status_ok(self.probe, response.status_code):
+            return True  # the status decides; the page does not matter
+        room = TEXT_BYTES - self._read
+        self._longer |= len(piece) > room
+        piece = piece[:room]
+        self._read += len(piece)
+        try:
+            decoded = self._decoder.decode(piece)
+        except UnicodeError:  # some character sets give up, also when told to replace
+            self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+            decoded = self._decoder.decode(piece)
+        text = self._tail + decoded
+        expect, reject = self.probe.expect_text, self.probe.reject_text
+        self._found |= expect is not None and expect in text
+        self._rejected |= reject is not None and reject in text
+        self._tail = text[-200:]  # the longest text that can be looked for
+        return self._longer or self._rejected or (self._found and reject is None)
+
+    def problem(self, response: httpx.Response, deadline_s: float) -> str | None:
+        """What is wrong with a page whose status was right."""
+        if self._rejected:
+            return f'the page says "{self.probe.reject_text}"'
+        if self.probe.expect_text is None or self._found:
+            return None
+        text = f'the page does not say "{self.probe.expect_text}"'
+        if self._longer:
+            return (
+                f"{text} in its first {TEXT_BYTES // 1024} KiB; it is longer, so the text "
+                "may stand further down"
+            )
+        if INCOMPLETE in response.extensions:
+            return f"{text}; it was still not complete after {deadline_s:g} s"
+        return text
+
+
+def page_text_of(probe: ProbeConfig) -> PageText | None:
+    """None for a probe that only looks at the status: then no byte of the page is read."""
+    return PageText(probe) if probe.expect_text or probe.reject_text else None
 
 
 def _asked(exc: Exception, url: str) -> tuple[str, int]:
@@ -63,12 +142,15 @@ class HttpProbeDetector:
         outside: Outside | None = None,
         names: Callable[[str], Awaitable[str | None]] | None = None,
         certificate: Callable[[str, int], Awaitable[tuple[str, bool] | None]] | None = None,
+        unverified: httpx.AsyncClient | None = None,
     ) -> None:
         # (host, port) -> (cause marker, expired), as the certificate check sees it
         self.certificate = certificate
         self.redact = redact
         self.probes = probes
         self.client = client
+        # For the probes with `tls: ignore`. Without one they are verified like all others.
+        self.unverified = unverified or client
         self.store = store
         self.interval_s = interval_s
         self._configured_s = interval_s
@@ -88,6 +170,11 @@ class HttpProbeDetector:
         self._crashed: set[str] = set()  # probes whose crash is already in the log
         self.observe = observe  # (probe name, seconds, ok), for the metrics
         self.last_ok: dict[str, bool] = {}  # result of each probe's latest check
+
+    @property
+    def longest_s(self) -> float:
+        """The longest that one check may take."""
+        return max([self.timeout_s, *(p.timeout_s for p in self.probes if p.timeout_s)])
 
     def not_watched(self, key: str) -> str | None:
         name = key.removeprefix("probe:")
@@ -148,26 +235,28 @@ class HttpProbeDetector:
         status: int | None = None
         error: str | None = None
         refused: tuple[str, int] | None = None  # whose certificate made it fail
+        timeout_s = probe.timeout_s or self.timeout_s
+        page = page_text_of(probe)
         try:
-            # The status decides, so the body is not read: a stream that never ends is up.
+            # Without a text to look for, the status decides and the body is not read: a
+            # stream that never ends is up.
             resp = await fetch(
-                self.client,
+                self.unverified if probe.tls == "ignore" else self.client,
                 "GET",
                 url,
-                deadline_s=self.timeout_s,
-                max_bytes=0,
+                deadline_s=timeout_s,
+                max_bytes=0 if page is None else TEXT_BYTES + 1,  # one more: is it longer?
                 truncate=True,
                 follow_redirects=True,
+                enough=page,
             )
             status = resp.status_code
             self._crashed.discard(probe.name)
-            ok = (
-                status == probe.expect_status
-                if probe.expect_status
-                else status <= probe.max_ok_status
-            )
+            ok = status_ok(probe, status)
             if not ok:
                 error = f"HTTP {status}"
+            elif page is not None and (error := page.problem(resp, timeout_s)) is not None:
+                ok = False
             elif self.outside is not None and not self._proxied:
                 if peer := resp.extensions.get(PEER):
                     self._peers[url] = peer
@@ -182,6 +271,9 @@ class HttpProbeDetector:
                 refused = _asked(exc, url)
             else:
                 error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+                if page is not None and page.answered_at is not None:
+                    # The detail can quote the page, which is text from a stranger.
+                    error = f"{type(exc).__name__}: the page could not be read to its end"
         except Exception as exc:
             # A bug or an odd reply: fail this probe only, and do not let it look like an
             # answer of the site. Logged once until the check works again, not every round.
@@ -190,7 +282,9 @@ class HttpProbeDetector:
             if probe.name not in self._crashed:
                 self._crashed.add(probe.name)
                 log.exception("probe %s: the check itself failed", probe.name)
-        latency = (time.perf_counter() - started) * 1000
+        # The time until the status is there, also when the page is read after it.
+        answered = page.answered_at if page is not None and status is not None else None
+        latency = ((answered or time.perf_counter()) - started) * 1000
         now = utcnow()
         self.last_ok[probe.name] = ok
         if self.observe is not None:
@@ -227,7 +321,7 @@ class HttpProbeDetector:
                 self._streak[probe.name] = 0
         streak = self._streak.get(probe.name, 0) + 1
         self._streak[probe.name] = streak
-        if streak < self.failures_to_open:
+        if streak < (probe.failures_to_open or self.failures_to_open):
             return []
         lowered = (error or "").lower()
         marker = "dns" if any(h in lowered for h in _DNS_HINTS) else None

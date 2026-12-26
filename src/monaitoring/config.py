@@ -383,6 +383,15 @@ class ProbeConfig(_Section):
     # Where a person opens this service (the dashboard shows it as a link). Replaces the
     # URL found by discovery. Not probed.
     link: HttpUrl | None = None
+    # A text that the page must hold, or must not hold. Only with one of them is the page read.
+    expect_text: str | None = Field(default=None, min_length=1, max_length=200)
+    reject_text: str | None = Field(default=None, min_length=1, max_length=200)
+    # ignore: for a device that signed its own certificate. It is then not checked at all.
+    tls: Literal["verify", "ignore"] = "verify"
+    # None: the value of `detectors.probes`. One minute at most: news about all other websites
+    # wait for the slowest check of a round, and a longer round would also come less often.
+    timeout_s: float | None = Field(default=None, gt=0, le=60)
+    failures_to_open: int | None = Field(default=None, ge=1, le=1000)
     # The service behind the URL, so that a failed probe joins the incident of its
     # container or unit. Only needed when monaitoring does not find it by itself.
     unit: str | None = Field(default=None, min_length=1, max_length=256)
