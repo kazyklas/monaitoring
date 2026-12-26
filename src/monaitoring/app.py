@@ -174,7 +174,7 @@ from .selfwatch import BrokenCheck, Selfwatch, check_limit, supervise, title_of
 from .sensors import SensorReader
 from .settle import Settle, SettleStatus, boot_id, boot_time
 from .storage_alarm import StorageAlarm, Told
-from .store import Store, is_storage_error
+from .store import PAUSE_MAX, Store, is_storage_error
 from .tools import ToolBox
 from .topology import Topology
 from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
@@ -342,7 +342,7 @@ class Monitor:
         self._heartbeat_checks = ""  # the checks the last skipped heartbeat was about
         # Push-style sources never send "ok": they recover after a silence.
         ttl = {f"app:{a.name}:": a.expire_after_s for a in config.apps if a.expire_after_s}
-        # Boots and NixOS rebuilds: hold notifications while the host settles. Polled once
+        # Boots, NixOS rebuilds and pauses: hold notifications meanwhile. Polled once
         # here, before any detector runs, so the first scan already counts as settling.
         self.settle = Settle(config.settle, store)
         # Which container, unit and probe are one service: they share an incident.
@@ -361,7 +361,7 @@ class Monitor:
             store,
             config.notify_rules,
             ttl,
-            self.settle if config.settle.enabled else None,
+            self.settle,
             self.topology.service_of,
         )
         self.outbox = Outbox(
@@ -602,7 +602,8 @@ class Monitor:
         return read_pressure(self.vitals_reader.proc) is not None
 
     def poll_settle(self, now: datetime) -> None:
-        """Look for a new boot or rebuild; tell the dashboard when the banner changes."""
+        """Look for a new boot or rebuild; tell the dashboard when the banner changes, also
+        at the end of a pause."""
         new = self.settle.poll(now)
         active = self.settle.active(now)
         if new or active != self._settle_active:
@@ -2054,6 +2055,7 @@ class Monitor:
             return
         incident = self.store.get_incident(incident_id)
         notify = incident.user_state is UserState.DOWN and not incident.muted
+        notify &= self.settle.paused(utcnow()) is None
         event = Event(
             EventKind.IMPROVED, incident, notify=notify, diagnosis=after, headline=headline
         )
@@ -2135,6 +2137,7 @@ class Monitor:
             jobs_line=self.jobs.digest_line(now),
             restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
             support_line=self.upkeep.support_line(now) if self.upkeep else "",
+            pause=self.settle.paused(now),
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]
@@ -2291,9 +2294,10 @@ class Monitor:
                     log.exception("sweep failed")
 
     def tell_new_notifiers(self, now: datetime) -> None:
-        """After the events of a sweep were handed on. Not while the host settles (its
-        summary comes first), and not while a push still waits for the database."""
-        settling = self.config.settle.enabled and self.settle.active(now)
+        """After the events of a sweep were handed on. Not while the host settles or a
+        pause holds messages (the summary comes first), and not while a push still waits
+        for the database."""
+        settling = self.settle.holding(now)
         if time.monotonic() >= self._lists_from and not settling and not self._unqueued:
             self.outbox.tell_unheard(now)
             self.outbox.remind(now)  # after the lists: they say the same
@@ -2366,6 +2370,12 @@ class MuteRequest(BaseModel):
     # No end: stays until cleared in Settings (or DELETE). For an incident, this mutes its
     # subjects (the watched things), so later incidents of the same thing stay quiet too.
     forever: bool = False
+
+
+class PauseRequest(BaseModel):
+    minutes: int = Field(default=60, ge=1, le=int(PAUSE_MAX.total_seconds() // 60))
+    # Shown in messages, on the page and to the AI: one line, no markup.
+    reason: str = Field(default="", max_length=200)
 
 
 class ServiceMuteRequest(MuteRequest):
@@ -3125,12 +3135,39 @@ def build_app(
 
     @app.get("/api/settle")
     async def get_settle(monitor: MonitorDep) -> SettleStatus:
-        """Whether notifications are held after a boot or rebuild, and until when."""
+        """Whether notifications are held (a pause, a boot or a rebuild), and until when."""
         return monitor.settle.status(monitor.now())
+
+    def _paused_changed(monitor: Monitor) -> SettleStatus:
+        status = monitor.settle.status(monitor.now())
+        monitor.bus.publish("settle", {"active": status.active})
+        return status
+
+    @app.post("/api/pause")
+    async def pause(body: PauseRequest, monitor: MonitorDep, actor: ActorDep) -> SettleStatus:
+        """Send nothing for a while; everything is still checked and recorded."""
+        # Redacted before it is cut; characters that chat services read as markup go.
+        reason = re.sub(r"[<>`]", "", one_line(monitor.redact(body.reason), 200))
+        event = monitor.settle.pause(monitor.now(), body.minutes, reason)
+        assert event.until is not None
+        log.info(
+            "paused until %s by %s",
+            event.until.astimezone().isoformat(timespec="minutes"),
+            actor,
+        )
+        return _paused_changed(monitor)
+
+    @app.delete("/api/pause")
+    async def resume(monitor: MonitorDep, actor: ActorDep) -> SettleStatus:
+        """End the pause now. The summary goes out with the next sweep."""
+        if not monitor.settle.resume(monitor.now()):
+            raise HTTPException(404, "no pause is running")
+        log.info("the pause was ended by %s", actor)
+        return _paused_changed(monitor)
 
     @app.get("/api/host-events")
     async def list_host_events(monitor: MonitorDep) -> list[HostEvent]:
-        """Recorded boots and NixOS rebuilds, newest first (the last 30 days)."""
+        """Recorded boots, NixOS rebuilds and pauses, newest first (the last 30 days)."""
         return monitor.store.host_events(monitor.now() - timedelta(days=30))
 
     @app.post("/api/notify/test")

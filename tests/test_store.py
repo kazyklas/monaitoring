@@ -498,6 +498,7 @@ def test_a_database_without_the_drive_column_gets_it(tmp_path: Path) -> None:
     with store._tx() as c:
         c.execute("ALTER TABLE incident_subjects DROP COLUMN drive")
         c.execute("DROP TABLE pull_requests")  # a later step
+        c.execute("ALTER TABLE host_events DROP COLUMN until")
         c.execute("PRAGMA user_version=18")
     store.close()
     assert Store(path).drive_marks_of(1) == set()
@@ -523,3 +524,24 @@ def test_migration_v20_adds_pull_requests_and_the_clean_up_keeps_what_counts(
     store.add_pull_request(6, "young", 2, T0 - timedelta(hours=23))
     store.prune(T0, probe_days=1, probe_hourly_days=1, incident_days=1)
     assert [r["branch"] for r in store.recent_pull_requests()] == ["young"]
+
+
+def test_a_database_without_the_end_of_a_pause_gets_it(tmp_path: Path) -> None:
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in range(20):
+        for statement in _split(MIGRATIONS[step]):
+            conn.execute(statement)
+    conn.execute(
+        "INSERT INTO host_events(kind, ts, detail, ident) VALUES ('boot', ?, 'host boot', 'a')",
+        (T0.isoformat(),),
+    )
+    conn.execute("PRAGMA user_version=20")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 21
+    assert [e.until for e in store.host_events()] == [None]

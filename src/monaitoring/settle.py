@@ -12,6 +12,10 @@ kernel's boot id and boot time, so an old boot never opens a new quiet period. T
 baseline (units already failed when monaitoring started) still applies, as before.
 
 Watchers are pluggable (`HostWatcher`); non-NixOS hosts get boot detection only.
+
+A pause is one more such event, only that a person starts it and says how long it lasts
+(`settle.enabled` does not switch it off). It holds critical problems too, but only for the
+first 4 hours: a pause that goes on must not keep quiet about them.
 """
 
 from __future__ import annotations
@@ -42,6 +46,12 @@ NIX_PROFILES = host.NIX_PROFILES
 # At boot the activation script creates /run/current-system; a "switch" that close to the
 # boot time is the boot itself, not a rebuild.
 BOOT_ACTIVATION_S = 300
+
+CRITICAL_AFTER = timedelta(hours=4)  # from the start of a pause, critical problems are sent
+# Before the summary of a pause whose end nobody saw (a restart, the computer slept), the
+# checks run first: else it names what is over since long.
+CHECKS_FIRST = timedelta(minutes=2)
+LOOK_GAP = timedelta(seconds=90)  # longer between two looks: it was not watched
 
 
 @dataclass(frozen=True)
@@ -198,6 +208,8 @@ class Settle:
         # Seen, but the database did not take them (a full disk). A watcher reports an event
         # once, so they are saved from here at the next poll that can.
         self._unsaved: list[Found] = []
+        self._looked: datetime | None = None
+        self._ready_at: datetime | None = None
 
     @property
     def enabled(self) -> bool:
@@ -209,6 +221,9 @@ class Settle:
 
     def poll(self, now: datetime) -> list[HostEvent]:
         """Ask every watcher; record and return the events that are new."""
+        if self._looked is None or not timedelta(0) <= now - self._looked <= LOOK_GAP:
+            self._ready_at = now + CHECKS_FIRST
+        self._looked = now
         if not self.enabled:
             return []
         waiting, self._unsaved = self._unsaved, []
@@ -247,21 +262,47 @@ class Settle:
         return new
 
     def _recent(self, now: datetime, horizon_s: int) -> list[HostEvent]:
-        return self.store.host_events(now - timedelta(seconds=horizon_s), limit=20)
+        since = now - timedelta(seconds=horizon_s)
+        return self.store.host_events(since, limit=20, pauses=False)
+
+    def pause(self, now: datetime, minutes: int, reason: str) -> HostEvent:
+        """Start a pause, or replace the running one."""
+        return self.store.start_pause(now, now + timedelta(minutes=minutes), reason)
+
+    def resume(self, now: datetime) -> bool:
+        """End the running pause. False when none runs."""
+        return self.store.end_pause(now)
+
+    def paused(self, now: datetime) -> HostEvent | None:
+        return self.store.running_pause(now)
+
+    def ready(self, now: datetime) -> bool:
+        """Have the checks had their time since monaitoring started or woke up?"""
+        return self._ready_at is None or now >= self._ready_at
+
+    def holding(self, now: datetime) -> bool:
+        """Are messages held now: a quiet time, a pause, or the summary of a pause that
+        waits for the checks?"""
+        if self.status(now).active:
+            return True
+        return not self.ready(now) and self.store.owed_pause() is not None
 
     def status(self, now: datetime) -> SettleStatus:
-        if not self.enabled:
-            return SettleStatus(enabled=False, active=False)
-        horizon = max(self.cfg.boot_s, self.cfg.rebuild_s)
         until: datetime | None = None
         cause: HostEvent | None = None
-        for event in self._recent(now, horizon):  # newest first
-            end = event.ts + timedelta(seconds=self.cfg.window(event.kind))
-            if end > now and (until is None or end > until):
-                until = end
-                cause = cause or event
+        if self.enabled:
+            horizon = max(self.cfg.boot_s, self.cfg.rebuild_s)
+            for event in self._recent(now, horizon):  # newest first
+                end = event.ts + timedelta(seconds=self.cfg.window(event.kind))
+                if end > now and (until is None or end > until):
+                    until = end
+                    cause = cause or event
+        pause = self.paused(now)
+        if pause is not None and pause.until is not None:
+            until = max(until or pause.until, pause.until)
+            cause = pause
         return SettleStatus(
-            enabled=True,
+            enabled=self.enabled,
             active=until is not None,
             until=until,
             cause=cause,
@@ -273,12 +314,18 @@ class Settle:
 
     def quiet_for(self, severity: Severity, now: datetime) -> bool:
         """Hold notifications for an incident of this severity now?"""
+        pause = self.paused(now)
+        if pause is not None:  # `notify_critical` is about boots and rebuilds only
+            return not (severity is Severity.CRITICAL and now - pause.ts >= CRITICAL_AFTER)
         if self.cfg.notify_critical and severity is Severity.CRITICAL:
-            return False
-        return self.active(now)
+            return not self.ready(now) and self.store.owed_pause() is not None
+        return self.holding(now)
 
     def cause_of(self, at: datetime) -> HostEvent | None:
-        """The newest boot or rebuild that `at` falls shortly after, if any."""
+        """The pause that was running at `at`, else the newest boot or rebuild that `at`
+        falls shortly after."""
+        if pause := self.store.pause_at(at):
+            return pause  # "somebody was working on it" says the most
         if not self.enabled:
             return None
         horizon = max(self.cfg.attribute_s, self.cfg.boot_s, self.cfg.rebuild_s)
@@ -292,7 +339,12 @@ class Settle:
 def describe(event: HostEvent, *, at: datetime | None = None) -> str:
     """ "host boot at 09:12" / "opened 3 min after the NixOS rebuild ... at 09:12"."""
     when = event.ts.astimezone().strftime("%H:%M")
+    if event.kind == "pause":
+        what, reason = "monaitoring was paused", f" ({event.detail})" if event.detail else ""
+    else:
+        what, reason = event.detail, ""
     if at is None:
-        return f"{event.detail} at {when}"
+        return f"{what} at {when}{reason}"
     mins = max(0, round((at - event.ts).total_seconds() / 60))
-    return f"opened {mins} min after the {event.detail} at {when}"
+    article = "" if event.kind == "pause" else "the "
+    return f"opened {mins} min after {article}{what} at {when}{reason}"

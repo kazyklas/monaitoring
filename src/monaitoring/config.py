@@ -1740,6 +1740,20 @@ def load_hook_file(path: Path) -> Path:
     return Path(state if isinstance(state, str) and state else SYSTEM_STATE_DIR) / "hook-token"
 
 
+def load_admin_file(path: Path) -> Path:
+    """Where the admin token of the monitor with this config is, read like `load_hook_file`
+    (for `monaitoring pause`)."""
+    data = config_errors.load_data(path, config_errors.read_text(path))
+    data = data if isinstance(data, dict) else {}
+    server, auth = data.get("server"), data.get("auth")
+    if isinstance(auth, dict) and isinstance(file := auth.get("admin_token_file"), str) and file:
+        return Path(file)
+    state = server.get("state_dir") if isinstance(server, dict) else None
+    return (Path(state) if isinstance(state, str) and state else default_state_dir()) / (
+        "admin-token"
+    )
+
+
 def load_config(path: Path | None, *, check_rights: bool = True) -> Config:
     return load_config_document(path, check_rights=check_rights)[0]
 

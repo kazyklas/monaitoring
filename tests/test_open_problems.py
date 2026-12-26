@@ -349,7 +349,7 @@ async def test_no_list_in_the_first_minute_or_while_settling(
     world.m.tell_new_notifiers(world.t)
     assert world.store.pending_count() == 0
     world.m._lists_from = 0
-    monkeypatch.setattr(world.m.settle, "active", lambda now: True)
+    monkeypatch.setattr(world.m.settle, "holding", lambda now: True)
     world.m.tell_new_notifiers(world.t)
     assert world.store.pending_count() == 0
 

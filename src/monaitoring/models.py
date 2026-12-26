@@ -114,13 +114,15 @@ FOREVER = datetime(9999, 12, 31, tzinfo=UTC)
 
 
 class HostEvent(BaseModel):
-    """Something that happened to the whole host: a boot, a NixOS configuration activation.
-    Opens a settle period (see settle.py) and explains incidents that follow it."""
+    """Something that happened to the whole host: a boot, a NixOS configuration activation,
+    or a pause that a person started. While it lasts nothing is sent (see settle.py), and it
+    explains incidents that follow it."""
 
     id: int
-    kind: str  # "boot" or "rebuild"
+    kind: str  # "boot", "rebuild" or "pause"
     ts: AwareDatetime
-    detail: str  # "host boot", "NixOS rebuild to generation 42", ...
+    detail: str  # "host boot", "NixOS rebuild to generation 42", ...; for a pause the reason
+    until: AwareDatetime | None = None  # only a pause: when it ends
 
 
 class Incident(BaseModel):
@@ -140,7 +142,7 @@ class Incident(BaseModel):
     user_state: UserState | None = None
     muted: bool = False
     muted_until: AwareDatetime | None = None  # incident-level mute; ends with the incident
-    # The boot or rebuild this incident opened shortly after, if any (settle.attribute_s).
+    # The pause it opened in, or the boot or rebuild it opened shortly after, if any.
     host_event: HostEvent | None = None
 
 

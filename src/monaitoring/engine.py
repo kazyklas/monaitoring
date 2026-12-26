@@ -51,7 +51,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .config import NotifyRules
 from .crashrules import RESTART_KEY
@@ -76,10 +76,8 @@ from .models import (
     without_earlier_note,
 )
 from .mounts import MISSING_MARKER, mount_unit
+from .settle import CRITICAL_AFTER, Settle
 from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
-
-if TYPE_CHECKING:
-    from .settle import Settle
 
 log = logging.getLogger(__name__)
 
@@ -182,6 +180,9 @@ class EventKind(StrEnum):
     EXPIRED = "expired"
 
 
+SAYS_DOWN = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED, EventKind.FLAPPING)
+
+
 @dataclass(frozen=True)
 class Event:
     kind: EventKind
@@ -196,7 +197,7 @@ class Event:
     page_only: bool = False
     # BASELINE only: the ids behind `subjects`.
     incident_ids: tuple[int, ...] = ()
-    # BASELINE only: the boot or rebuild whose settle period this summary closes.
+    # BASELINE only: the boot, rebuild or pause whose quiet time this summary closes.
     settle: HostEvent | None = None
     # With `settle`: the titles of those incidents, in the order of `subjects`.
     titles: tuple[str, ...] = ()
@@ -255,11 +256,35 @@ class Engine:
         return self.settle.quiet_for(severity, now)
 
     def _settle_active(self, now: datetime) -> bool:
-        return self.settle is not None and self.settle.active(now)
+        return self.settle is not None and self.settle.holding(now)
+
+    def _while_paused(self, events: list[Event], now: datetime) -> list[Event]:
+        """What may still go out in a pause: a critical problem, with a line that says why.
+        `info` is never held for the summary, so it is simply not said."""
+        told = [e for e in events if e.notify and e.kind in SAYS_DOWN]
+        if not told or self.settle is None:
+            return events
+        pause = self.settle.paused(now)
+        if pause is None or pause.until is None:
+            return events
+        line = f"Sent although monaitoring is paused until {pause.until.astimezone():%H:%M}."
+        out = []
+        for event in events:
+            if event in told and event.incident.severity is Severity.INFO:
+                # "recovered" as the last word: no "Recovered" about what nobody heard of.
+                self.store.set_user_state(event.incident.id, UserState.RECOVERED)
+                event = replace(event, notify=False)
+            elif event in told:
+                event = replace(event, more="\n".join(filter(None, (event.more, line))))
+            out.append(event)
+        return out
 
     def process(self, signal: Signal) -> list[Event]:
         if signal.status is not SignalStatus.FAILING:
             return self._ok(signal)
+        return self._while_paused(self._with_more(signal), signal.ts)
+
+    def _with_more(self, signal: Signal) -> list[Event]:
         events = self._failing(signal)
         more = signal.details.get("more")
         if not isinstance(more, str):
@@ -589,9 +614,16 @@ class Engine:
             return True
         return False
 
-    def _hold_for_summary(self, incident_id: int) -> None:
+    def _hold_for_summary(self, incident_id: int, worse: bool = False) -> None:
         if incident_id not in self._baseline:
             self._baseline.append(incident_id)
+        if worse:
+            self._worse.add(incident_id)
+        # A pause survives a restart, so what its summary must name does too.
+        if self.settle is not None and self.store.owed_pause() is not None:
+            held, got_worse = self.store.pause_held()
+            added = {incident_id}
+            self.store.set_pause_held(held | added, got_worse | (added if worse else set()))
 
     def _other_half(self, signal: Signal) -> Incident | None:
         """A disk that is not mounted and the unit that could not mount it are one problem,
@@ -697,8 +729,7 @@ class Engine:
             if notify:
                 self.store.set_user_state(incident.id, UserState.DOWN)
             elif not updated.muted:  # the summary at the end of the settle period tells it
-                self._hold_for_summary(incident.id)
-                self._worse.add(incident.id)
+                self._hold_for_summary(incident.id, worse=True)
             new = _title_of(signal)
             said = normalise_message(new) == normalise_message(updated.title)
             first = self.store.subjects_of(incident.id)[0][0] == signal.key
@@ -883,11 +914,42 @@ class Engine:
         resolve incidents that stayed recovered. Returns events that need delivery."""
         events: list[Event] = []
         events += self._expire_quiet(now)
+        events += self._while_paused(self._overdue_critical(now), now)
         events += self._announce_baseline(now)
         events += self._announce_unmuted(now)
         events += self._recovery_pushes(now)
         self._resolve_quiet(now)
         return events
+
+    def _overdue_critical(self, now: datetime) -> list[Event]:
+        """Critical problems that a pause has held: once the pause is 4 hours old, each is
+        sent, though the pause goes on."""
+        if self.settle is None or not self.settle.ready(now):
+            return []
+        pause = self.settle.paused(now)
+        if pause is None or now - pause.ts < CRITICAL_AFTER:
+            return []
+        held, worse = self.store.pause_held()
+        worse |= self._worse
+        out: list[Event] = []
+        active = [IncidentState.OPEN, IncidentState.DIAGNOSED]
+        for incident in self.store.list_incidents(active, limit=500, info=False):
+            if incident.severity is not Severity.CRITICAL or incident.muted:
+                continue
+            if incident.user_state is UserState.DOWN and incident.id not in worse:
+                continue
+            kind = {
+                UserState.DOWN: EventKind.ESCALATED,
+                UserState.RECOVERED: EventKind.REOPENED,
+                None: EventKind.OPENED,
+            }[incident.user_state]
+            self.store.set_user_state(incident.id, UserState.DOWN)
+            self._worse.discard(incident.id)
+            worse.discard(incident.id)
+            out.append(Event(kind, self.store.get_incident(incident.id, now), notify=True))
+        if out:
+            self.store.set_pause_held(held, worse)
+        return out
 
     def _expire_quiet(self, now: datetime) -> list[Event]:
         """Close push-style failures that went silent. As far as we know nothing recovered, so
@@ -956,21 +1018,33 @@ class Engine:
 
         During a settle period nothing goes out; the incidents wait. When it ends, the same
         summary covers everything still failing that the user has not heard about as down,
-        with the boot or rebuild as its cause. That includes incidents held by an earlier run
+        with the boot, rebuild or pause as its cause. That includes incidents held by an earlier run
         of monaitoring (restarted inside the period), which is why the store is asked too."""
+        pause: HostEvent | None = None
         if self.settle is not None:
-            status = self.settle.status(now)
-            if status.active:
-                self._settling = status.cause
+            if self.settle.holding(now):
+                self._settling = self.settle.status(now).cause
                 return []
+            pause = self.store.owed_pause()
+            if pause is not None and pause.until is not None and pause.until > now:
+                self.store.end_pause(now)  # the clock was set back, and that ended it
         cause, self._settling = self._settling, None
         held, self._baseline = self._baseline, []
         worse, self._worse = self._worse, set()
+        if pause is not None:
+            cause = pause
+            stored_held, stored_worse = self.store.pause_held()
+            held += sorted(stored_held - set(held))
+            held += sorted(stored_worse - set(held))
+            worse |= stored_worse
         if cause is not None:
             held += [i.id for i in self.store.unannounced_incidents() if i.id not in held]
         told: list[Incident] = []
         for incident_id in held:
-            incident = self.store.get_incident(incident_id, now)
+            try:
+                incident = self.store.get_incident(incident_id, now)
+            except KeyError:
+                continue  # deleted since
             active = incident.state in (IncidentState.OPEN, IncidentState.DIAGNOSED)
             if incident.severity is Severity.INFO:
                 continue  # neither in the number nor in the severity of the summary
@@ -978,6 +1052,8 @@ class Engine:
             if active and untold and not incident.muted:
                 self.store.set_user_state(incident_id, UserState.DOWN)
                 told.append(incident)
+        if pause is not None:
+            self.store.pause_told()
         if not told:
             return []
         # A channel gets the summary by the severity of its first incident: the worst.

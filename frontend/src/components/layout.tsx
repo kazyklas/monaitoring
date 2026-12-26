@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { Part } from "@/components/errors";
 import { ExposedBar } from "@/components/exposed";
 import { LoginPage } from "@/components/login";
+import { PauseButton } from "@/components/pause";
 import { SettleBanner } from "@/components/settle";
 import { useConnection, useLiveQuery } from "@/lib/live";
 import { useSession } from "@/lib/session";
@@ -20,13 +21,13 @@ const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
 
 function Logo() {
   return (
-    <NavLink to="/" className="flex items-center gap-2.5">
-      <span className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-accent to-accent-2 text-white shadow-glow">
+    <NavLink to="/" className="flex min-w-0 items-center gap-2.5">
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-accent to-accent-2 text-white shadow-glow">
         <Activity className="size-[18px]" aria-hidden />
       </span>
-      <span className="leading-tight">
-        <span className="block text-[15px] font-semibold tracking-tight">monaitoring</span>
-        <span className="block text-[11px] text-fg-2">AI host monitoring</span>
+      <span className="min-w-0 leading-tight">
+        <span className="block truncate text-[15px] font-semibold tracking-tight">monaitoring</span>
+        <span className="block truncate text-[11px] text-fg-2">AI host monitoring</span>
       </span>
     </NavLink>
   );
@@ -83,9 +84,10 @@ function Shell({ session }: { session: SessionInfo | null }) {
   return (
     <div className="min-h-dvh lg:flex">
       {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col gap-6 p-4 lg:flex">
+      <aside className="sticky top-0 z-30 hidden h-dvh w-60 shrink-0 flex-col gap-6 p-4 lg:flex">
         <div className="glass flex h-full flex-col gap-6 rounded-3xl p-4">
           <Logo />
+          <PauseButton panel="left-0 top-full" />
           <nav className="flex flex-col gap-1" aria-label="Main">
             {NAV.map((n) => (
               <NavLink
@@ -125,9 +127,12 @@ function Shell({ session }: { session: SessionInfo | null }) {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile / tablet top bar */}
         <header className="sticky top-0 z-30 px-3 pt-3 lg:hidden">
-          <div className="glass flex h-14 items-center justify-between gap-3 rounded-2xl px-3">
+          <div className="glass relative flex h-14 items-center justify-between gap-3 rounded-2xl px-3">
             <Logo />
-            <LivePill live={live} />
+            <div className="flex shrink-0 items-center gap-2">
+              <PauseButton className="static" panel="right-0 top-full" />
+              <LivePill live={live} />
+            </div>
           </div>
         </header>
 

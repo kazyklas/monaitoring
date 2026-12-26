@@ -33,7 +33,7 @@ from .app import Monitor, build_app
 from .auth import bearer
 from .clients import new_client
 from .clock import Measurements, read_timedate
-from .config import Config, ServerConfig
+from .config import Config, ServerConfig, SettleConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
@@ -71,7 +71,7 @@ from .redact import Redactor
 from .references import Problem
 from .restart import Found, Reason, RestartReader
 from .selfwatch import Selfwatch
-from .settle import SettleStatus
+from .settle import Settle, SettleStatus
 from .store import Store
 from .tools import SPECS, ToolSpec
 from .usage import Entry, Usage
@@ -800,9 +800,14 @@ class _Nixos:
         }
 
 
-class _Settle:
+class _Settle(Settle):
+    """No boot or rebuild here; the pause buttons work, on the demo's own database."""
+
+    def __init__(self, store: Store) -> None:
+        super().__init__(SettleConfig(enabled=False), store, [])
+
     def status(self, now: datetime) -> SettleStatus:
-        return SettleStatus(enabled=True, active=False, demo=True)
+        return super().status(now).model_copy(update={"enabled": True, "demo": True})
 
 
 class _References:
@@ -841,7 +846,7 @@ class DemoMonitor(Monitor):
         self.usage = _Usage(self)  # type: ignore[assignment]
         self.toolbox = _Toolbox()  # type: ignore[assignment]
         self.discovery = Discovery(cfg.discovery, None)  # type: ignore[arg-type]  # off
-        self.settle = _Settle()  # type: ignore[assignment]
+        self.settle = _Settle(store)
         self.mcp = McpSessions()
         self.tls = _Tls(self.now())  # type: ignore[assignment]
         self.detectors = []

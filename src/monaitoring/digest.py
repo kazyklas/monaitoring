@@ -9,7 +9,7 @@ from typing import Any
 from .detectors.tls import CertStatus, describe, time_left
 from .disks import judge, words
 from .host import Vitals
-from .models import Incident, IncidentState, Severity
+from .models import HostEvent, Incident, IncidentState, Severity
 from .notifiers.reminder import span
 from .settle import describe as describe_host_event
 from .store import Store
@@ -87,6 +87,7 @@ def build(
     jobs_line: str = "",  # jobs.Jobs.digest_line
     restart_line: str = "",  # UpkeepDetector.restart_line
     support_line: str = "",  # UpkeepDetector.support_line
+    pause: HostEvent | None = None,  # the pause that runs now
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
@@ -98,6 +99,11 @@ def build(
     )
     critical = sum(1 for i in incidents if i.severity is Severity.CRITICAL)
     lines: list[str] = []
+    if pause is not None and pause.until is not None:
+        lines.append(
+            f"monaitoring is paused until {pause.until.astimezone():%H:%M}: new problems are "
+            "recorded and wait for the end of the pause, except critical ones after 4 hours."
+        )
     long_open = sorted(
         (i for i in open_now if now - i.down_since > timedelta(days=1)),
         key=lambda i: i.down_since,

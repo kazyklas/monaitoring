@@ -1,5 +1,7 @@
 import { FlaskConical, Hourglass, RotateCw } from "lucide-react";
+import { useEffect } from "react";
 import { Link } from "react-router";
+import { PAUSE_CHANGED, PauseBanner } from "@/components/pause";
 import { Badge } from "@/components/ui/badge";
 import { clock, full } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
@@ -11,13 +13,19 @@ export function isForever(iso: string | null | undefined): boolean {
 }
 
 export function hostEventShort(ev: HostEvent): string {
+  if (ev.kind === "pause") return "during pause";
   return ev.kind === "boot" ? "after boot" : "after rebuild";
 }
 
 /** "opened 3 min after the NixOS rebuild to generation 42 at 09:12" */
 export function hostEventText(ev: HostEvent, openedAt: string, sentence = false): string {
   const mins = Math.max(0, Math.round((new Date(openedAt).getTime() - new Date(ev.ts).getTime()) / 60000));
-  return `${sentence ? "Opened" : "opened"} ${mins} min after the ${ev.detail} at ${clock(ev.ts)}`;
+  const opened = `${sentence ? "Opened" : "opened"} ${mins} min after`;
+  if (ev.kind === "pause") {
+    const reason = ev.detail ? ` (${ev.detail})` : "";
+    return `${opened} monaitoring was paused at ${clock(ev.ts)}${reason}`;
+  }
+  return `${opened} the ${ev.detail} at ${clock(ev.ts)}`;
 }
 
 export function HostEventBadge({ ev, openedAt }: { ev: HostEvent; openedAt: string }) {
@@ -49,10 +57,23 @@ function DemoBanner() {
   );
 }
 
-/** Shown on every page while notifications are held after a boot or rebuild. */
+/** Shown on every page while notifications are held: a pause, a boot or a rebuild. */
 export function SettleBanner() {
-  const { data } = useLiveQuery<SettleStatus>("/api/settle", ["settle"]);
-  if (data?.demo) return <DemoBanner />;
+  const { data, reload } = useLiveQuery<SettleStatus>("/api/settle", ["settle"]);
+  useEffect(() => {
+    const again = () => void reload();
+    window.addEventListener(PAUSE_CHANGED, again);
+    return () => window.removeEventListener(PAUSE_CHANGED, again);
+  }, [reload]);
+  const pause = data?.cause?.kind === "pause" ? data.cause : null;
+  if (data?.demo)
+    return (
+      <>
+        <DemoBanner />
+        {pause && <PauseBanner pause={pause} />}
+      </>
+    );
+  if (pause) return <PauseBanner pause={pause} />;
   if (!data?.active || !data.cause || !data.until) return null;
   const what = data.cause.kind === "boot" ? "after boot" : "after a NixOS rebuild";
   return (

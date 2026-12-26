@@ -227,8 +227,14 @@ class Quiet:
     def status(self, now: datetime) -> Any:
         return SimpleNamespace(active=not self.over, cause=CAUSE)
 
-    def active(self, now: datetime) -> bool:
+    def holding(self, now: datetime) -> bool:
         return not self.over
+
+    def paused(self, now: datetime) -> None:
+        return None
+
+    def ready(self, now: datetime) -> bool:
+        return True
 
     def quiet_for(self, severity: object, now: datetime) -> bool:
         return not self.over

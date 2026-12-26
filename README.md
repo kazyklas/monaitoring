@@ -23,7 +23,8 @@ once per problem, with a few reminders for a serious one that nobody acknowledge
   and website check are one, and so is all that a dying drive does), with reopen, flapping
   and shared-cause handling, so you get one push per problem (and a few reminders while a
   serious one is not acknowledged). After a boot or a NixOS rebuild it stays quiet while the
-  host settles, then sends one summary of what is still broken.
+  host settles, then sends one summary of what is still broken. While you work on the machine,
+  one button or `monaitoring pause` does the same.
 - **Diagnoses** every incident with a model you choose (local OpenAI-compatible server,
   Anthropic API, or a Claude subscription through Claude Code), from a redacted evidence
   bundle. Every quoted log line is checked against the evidence. It can explain in your

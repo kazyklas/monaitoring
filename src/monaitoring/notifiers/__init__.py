@@ -148,7 +148,7 @@ SENDER_ID = "webhook_sender_id"  # in the table `meta`
 def render(event: Event, redact: Callable[[str], str] = str) -> tuple[str, str, str]:
     """(title, body, priority) of a message."""
     title, body, priority = _render(event, redact)
-    told = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED)
+    told = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED, EventKind.FLAPPING)
     if event.more and event.kind in told:
         body = f"{body}\n{event.more}"
     if event.note and event.kind in (EventKind.OPENED, EventKind.REOPENED):
@@ -180,6 +180,14 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                 shown += f" and {n - BASELINE_LISTED} more"
             # Few incidents get their whole titles: what is lost in them is named.
             width = max(LIST_TITLE_CHARS, min(200, 1500 // max(1, len(event.titles))))
+            if event.settle is not None and event.settle.kind == "pause":
+                summary = f"The pause is over: {n} problem{'s are' if n != 1 else ' is'} still open"
+                titles = [one_line(redact(t), 200) for t in event.titles]
+                lines = [
+                    *(_title_lines(titles, width) or [shown]),
+                    "Open monaitoring to see what to do about each.",
+                ]
+                return summary, "\n".join(lines), urgent
             if event.settle is not None and event.note:
                 others = [one_line(redact(t), 200) for t in event.titles if t != event.note]
                 body = "This message waited until the computer had started."

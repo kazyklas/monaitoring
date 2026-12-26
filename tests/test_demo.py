@@ -249,6 +249,9 @@ async def test_every_route_and_page_answers() -> None:
         await call(
             "DELETE", "/api/mutes/{key:path}", "/api/mutes/probe:gitea", ok=204, headers=AUTH
         )
+        await call("POST", "/api/pause", headers=AUTH, json={"minutes": 30})
+        assert (await c.get("/api/settle")).json()["cause"]["kind"] == "pause"
+        await call("DELETE", "/api/pause", headers=AUTH)
         # Nobody has a token for these three.
         await call("POST", "/api/events", ok=401, headers=AUTH, json={"subject": "x"})
         await call(

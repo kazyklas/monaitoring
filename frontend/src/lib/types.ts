@@ -22,20 +22,22 @@ export interface Incident {
   user_state: "down" | "recovered" | null;
   muted: boolean;
   muted_until: string | null;
-  /** The boot or NixOS rebuild this incident opened shortly after (settle.attribute_s). */
+  /** The pause it opened in, or the boot or NixOS rebuild it opened shortly after. */
   host_event: HostEvent | null;
 }
 
 export interface HostEvent {
   id: number;
-  /** "boot" or "rebuild" */
+  /** "boot", "rebuild" or "pause" */
   kind: string;
   ts: string;
-  /** "host boot", "NixOS rebuild to generation 42", ... */
+  /** "host boot", "NixOS rebuild to generation 42", ...; for a pause the reason */
   detail: string;
+  /** Only a pause: when it ends. */
+  until: string | null;
 }
 
-/** GET /api/settle: notifications are held after a boot or rebuild until `until`. */
+/** GET /api/settle: notifications are held (pause, boot or rebuild) until `until`. */
 export interface SettleStatus {
   enabled: boolean;
   active: boolean;
