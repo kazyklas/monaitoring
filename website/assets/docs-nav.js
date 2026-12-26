@@ -48,6 +48,7 @@ window.DOCS_NAV = [
     ["/docs/trouble-disks/", "Disk and hardware problems"],
     ["/docs/trouble-ai/", "AI problems"],
     ["/docs/security/", "Security model"],
+    ["/docs/words/", "Words in these docs"],
     ["/docs/contributing/", "Contributing"]
   ]]
 ];

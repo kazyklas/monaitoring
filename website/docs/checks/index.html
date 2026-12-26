@@ -80,7 +80,7 @@
             <tbody>
               <tr><td><code>probes</code></td><td>2 checks in a row fail: a website, a port (<code>tcp://</code>) or a ping (<code>ping://</code>).</td><td>the next success</td></tr>
               <tr><td><code>dns</code></td><td>a name in <code>detectors.dns.names</code> does not resolve, 2 times in a row. No names are set by default.</td><td>it resolves</td></tr>
-              <tr><td><code>systemd</code></td><td>a unit fails, such as a service or a <a href="/docs/disks/#mounts-timers">mount</a>. A service <a href="#self-restart">keeps restarting itself</a>. A <a href="/docs/disks/#timers">timer</a> stops starting its job (minor). systemd does not answer for 5 minutes (major).</td><td>the unit is healthy, the timer works, systemd answers</td></tr>
+              <tr><td><code>systemd</code></td><td>a <a href="/docs/words/#word-unit">unit</a> fails, such as a service or a <a href="/docs/disks/#mounts-timers">mount</a>. A service <a href="#self-restart">keeps restarting itself</a>. A <a href="/docs/disks/#timers">timer</a> stops starting its job (minor). systemd does not answer for 5 minutes (major).</td><td>the unit is healthy, the timer works, systemd answers</td></tr>
               <tr><td><code>journal</code></td><td>the <a href="#log-errors">system log</a> shows many new errors, or a line that matches a pattern.</td><td>the log is quiet again for 15 min</td></tr>
               <tr><td><code>journal</code> and <code>resources</code>: the system log</td><td>reading the log fails 3 times in a row (major).</td><td>3 good reads</td></tr>
               <tr><td><code>containers</code></td><td>a container that was running exits with an error, is killed for lack of memory, is unhealthy, or restarts 3 times in 10 min. Not one that <a href="/docs/containers/#stopped-containers">you stop yourself</a>. Also one that ran before a restart of the computer and is still not running 5 minutes after it.</td><td>it runs again, or is removed</td></tr>
@@ -128,7 +128,7 @@
           <p>Many programs log the same harmless errors all day. So a burst sends a message only when it is <b>new</b>: at least 10 errors within 5 minutes that monaitoring has not seen from this program before. It quotes one of them, without secrets.</p>
           <ul>
             <li><b>The same error</b> means the same first line, with numbers, ids, paths and quoted text taken out.</li>
-            <li><b>Other bursts</b> have the severity <code>info</code>. You see them on the dashboard and in the daily summary, but no channel gets them. Set <code>min_severity: info</code> on a notifier to get them.</li>
+            <li><b>Other bursts</b> have the <a href="/docs/words/#word-severity">severity</a> <code>info</code>. You see them on the dashboard and in the daily summary, but no channel gets them. Set <code>min_severity: info</code> on a notifier to get them.</li>
             <li><b>Learning.</b> In the first 24 hours no burst sends a message. The overview says when this ends.</li>
             <li><b>Patterns</b> send a message at once (major), also in the first 24 hours. They are the words in <code>detectors.journal.patterns</code>: by default <code>Name or service not known</code>, <code>Out of memory</code> and <code>I/O error</code>.</li>
             <li><b>Forgotten.</b> An error that was not part of a burst for 35 days is new again.</li>

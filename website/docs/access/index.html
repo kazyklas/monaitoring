@@ -113,7 +113,7 @@ sudo docker exec monaitoring cat /data/admin-token  # container (Podman: sudo po
         <section>
           <h2 id="wrong-tokens">Wrong tokens</h2>
           <p>Each wrong admin token is one line in the log: <code>wrong admin token from 192.0.2.7</code>. After 10 in a minute, that address is refused until the minute is over, also with the right token. People who are logged in are not affected. For IPv6, one network (<code>/64</code>) counts as one address.</p>
-          <p><b>Behind a reverse proxy, one guesser can block the login for everybody for a minute,</b> because all requests come from the proxy. Put the proxy's address into <code>auth.trusted_proxies</code>. Then monaitoring counts the real address.</p>
+          <p><b>Behind a <a href="/docs/words/#word-reverse-proxy">reverse proxy</a>, one guesser can block the login for everybody for a minute,</b> because all requests come from the proxy. Put the proxy's address into <code>auth.trusted_proxies</code>. Then monaitoring counts the real address.</p>
           <p><a href="https://github.com/fail2ban/fail2ban">fail2ban</a> can block an address for longer. For the systemd service and NixOS:</p>
 <div class="code"><pre data-lang="ini"># /etc/fail2ban/filter.d/monaitoring.conf
 [Definition]

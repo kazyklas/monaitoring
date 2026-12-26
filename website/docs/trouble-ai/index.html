@@ -74,7 +74,7 @@
         <section>
           <h2 id="ai-use">Answers and limits</h2>
 
-          <h3 id="chat">The chat does not answer</h3>
+          <h3 id="trouble-chat">The chat does not answer</h3>
           <p>While the AI works, the page shows <b>thinking</b> and the seconds. A model at home can need minutes.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
@@ -138,7 +138,7 @@
         </section>
 
         <section>
-          <h2 id="nixos">NixOS repository</h2>
+          <h2 id="trouble-nixos">NixOS repository</h2>
 
           <h3 id="no-git">"git is not on the service's PATH" or "cannot run git (FileNotFoundError)"</h3>
           <p>monaitoring cannot check out your repository, so it can open no pull request. The Nix package and the container include git. For the Python package, install git. A custom <code>services.monaitoring.package</code> needs it on its PATH, or set <code>services.monaitoring.path = [ pkgs.git ];</code>.</p>

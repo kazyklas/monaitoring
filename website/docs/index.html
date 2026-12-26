@@ -129,7 +129,7 @@ sudo monaitoring init</pre>
           </p>
           <ol>
             <li><b>Where should problems be sent?</b> ntfy (a free phone app, no account), Telegram, Discord, Slack, email or nowhere for now. A test message is sent at once.</li>
-            <li><b>Which websites and programs should be checked?</b> It offers what your containers and reverse proxy serve. You can type more addresses.</li>
+            <li><b>Which websites and programs should be checked?</b> It offers what your containers and <a href="/docs/words/#word-reverse-proxy">reverse proxy</a> serve. You can type more addresses.</li>
             <li><b>Which AI should explain problems?</b> A model on this computer, OpenAI or Claude with a key, another address, or none. It never picks a paid one by itself.</li>
             <li><b>Should other devices in your network open the dashboard?</b> No is the default. With yes, each device must enter the admin key. monaitoring asks this only in a home network.</li>
           </ol>
@@ -268,6 +268,7 @@ docker run --rm --no-healthcheck -p 127.0.0.1:9131:9131 ghcr.io/kazyklas/monaito
             <li><a href="/docs/trouble-disks/">Disk and hardware problems</a>: RAID, drives, heat, graphics card and UPS.</li>
             <li><a href="/docs/trouble-ai/">AI problems</a>: No explanation, or the chat does not answer.</li>
             <li><a href="/docs/security/">Security model</a>: What monaitoring may read and what leaves your computer.</li>
+            <li><a href="/docs/words/">Words in these docs</a>: What the special words mean, in one or two sentences each.</li>
             <li><a href="/docs/contributing/">Contributing</a>: Report a problem or change the code.</li>
           </ul>
         </section>

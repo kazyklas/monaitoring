@@ -96,7 +96,7 @@
           <p>A value that you leave out in a later run stays as it was. A name may hold English letters, digits, spaces and <code>. _ -</code>, at most 64. There can be 200 jobs.</p>
           <h3>If it does not work</h3>
           <ul>
-            <li>The program reads the hook token, a secret file that only root and the service can read. So root's crontab works. A job of another user needs <a href="#jobs-ping">an address</a>.</li>
+            <li>The program reads the <a href="/docs/words/#word-hook">hook</a> token, a secret file that only root and the service can read. So root's crontab works. A job of another user needs <a href="#jobs-ping">an address</a>.</li>
             <li>You changed the port? Add <code>--url http://127.0.0.1:PORT</code>.</li>
             <li>A job that you no longer want: press <b>Forget this job</b> on the dashboard. It comes back when it runs again.</li>
           </ul>

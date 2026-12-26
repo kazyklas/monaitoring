@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Words in these docs · monaitoring</title>
+    <meta
+      name="description"
+      content="The special words of the docs, explained in one or two sentences each."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="words">Words in these docs</h1>
+          <p>This page explains the special words that these docs use, in one or two sentences each.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Word</th><th>What it means</th></tr></thead>
+            <tbody>
+              <tr id="word-admin-token"><td><b>Admin token</b></td><td>A long random word in the file <code>admin-token</code>. You need it to change something on the dashboard and to log in (<a href="/docs/access/#login">where it is</a>).</td></tr>
+              <tr id="word-channel"><td><b>Channel</b></td><td>A way for messages to reach you, such as ntfy, mail or Slack. The settings call it <code>notify</code>, and these pages also say <a href="/docs/notifiers/#notifiers">notifier</a>.</td></tr>
+              <tr id="word-container"><td><b>Container</b></td><td>A program in a closed box together with all it needs. <a href="/docs/containers/#container-access">Docker and Podman</a> run containers.</td></tr>
+              <tr id="word-daily-summary"><td><b>Daily summary, digest</b></td><td>One message a day: what happened, and <a href="/docs/alerts/#digest">what is still broken</a>.</td></tr>
+              <tr id="word-d-bus"><td><b>D-Bus</b></td><td>The line over which programs on Linux talk to each other. monaitoring asks systemd over it.</td></tr>
+              <tr id="word-detector"><td><b>Detector</b></td><td>The part of monaitoring that looks at one kind of thing, such as services, disks or websites (<a href="/docs/checks/#detectors">all detectors</a>).</td></tr>
+              <tr id="word-evidence"><td><b>Evidence</b></td><td>What monaitoring collects about a problem for you and <a href="/docs/ai/#ai-evidence">for the AI</a>: log lines, states and recent changes.</td></tr>
+              <tr id="word-flapping"><td><b>Flapping</b></td><td>Something fails and recovers again and again in a short time. You get one message about it, <a href="/docs/alerts/#alerts">then quiet</a>.</td></tr>
+              <tr id="word-heartbeat"><td><b>Heartbeat</b></td><td>A call to an outside service every minute. When the calls stop, that service tells you that <a href="/docs/guides/#watcher">the computer or monaitoring is off</a>.</td></tr>
+              <tr id="word-hook"><td><b>Hook</b></td><td>A small command that systemd runs when a service fails, so that monaitoring <a href="/docs/systemd/#onfailure">hears of it at once</a>.</td></tr>
+              <tr id="word-incident"><td><b>Incident</b></td><td>One problem, from its start to its end (<a href="/docs/alerts/#one-problem">what counts as one</a>).</td></tr>
+              <tr id="word-journal"><td><b>Journal</b></td><td>The system log of Linux. Services and the kernel write into it, and <code>journalctl</code> shows it.</td></tr>
+              <tr id="word-loopback"><td><b>Loopback</b></td><td>The address <code>127.0.0.1</code>, also called <code>localhost</code>: a computer talking to itself. Other computers <a href="/docs/access/#home-network">cannot reach it</a>.</td></tr>
+              <tr id="word-mute"><td><b>Mute</b></td><td>No messages about one thing, for a time or for ever. monaitoring <a href="/docs/alerts/#silence">still watches it</a>.</td></tr>
+              <tr id="word-probe"><td><b>Probe</b></td><td>One check of <a href="/docs/websites/#websites">a website, a port or a device</a>.</td></tr>
+              <tr id="word-quiet-time"><td><b>Quiet time</b></td><td>The minutes after a start of the computer in which monaitoring only collects problems. What still fails then comes <a href="/docs/alerts/#settle">in one message</a>.</td></tr>
+              <tr id="word-reverse-proxy"><td><b>Reverse proxy</b></td><td>A web server in front of your apps, such as Caddy, nginx or Traefik. It gives them names and HTTPS (<a href="/docs/proxy/#proxy">how to use one</a>).</td></tr>
+              <tr id="word-severity"><td><b>Severity</b></td><td>How serious a problem is, from low to high: <code>info</code>, <code>minor</code>, <code>major</code>, <code>critical</code> (<a href="/docs/alerts/#severities">examples</a>).</td></tr>
+              <tr id="word-socket"><td><b>Socket</b></td><td>A file that a program such as Docker opens, so that other programs can ask it something.</td></tr>
+              <tr id="word-socket-proxy"><td><b>Socket proxy</b></td><td>A small program between monaitoring and Docker. It lets questions through, <a href="/docs/containers/#container-access">but no changes</a>.</td></tr>
+              <tr id="word-systemd"><td><b>systemd</b></td><td>The part of Linux that starts the services and looks after them.</td></tr>
+              <tr id="word-tier"><td><b>Tier 1, tier 2</b></td><td>The everyday AI model, and a second, <a href="/docs/ai/#ai-second">stronger one</a> for hard problems.</td></tr>
+              <tr id="word-token"><td><b>Token</b></td><td>A long random word that a program uses like a password. For an AI model it is something else: a piece of a word, the unit for size and price.</td></tr>
+              <tr id="word-topic"><td><b>Topic</b></td><td>The name of your own channel in the app ntfy. Anyone who knows it can read it (<a href="/docs/guides/#first-alert">how to make one</a>).</td></tr>
+              <tr id="word-unit"><td><b>Unit</b></td><td>One thing that systemd looks after: a service, a mount, a timer or a socket.</td></tr>
+            </tbody>
+          </table></div>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/words/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

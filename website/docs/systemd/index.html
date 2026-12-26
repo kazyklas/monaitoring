@@ -216,7 +216,7 @@ sudo systemctl restart monaitoring</pre>
             Only <code>install-service</code> and <code>init</code> change your system outside of the data folder. The
             package also runs it at an update and a removal. <code>--dry-run</code> only shows the list.
             <code>--yes</code> does not ask. It does not work on <a href="/docs/nixos/#install-nixos">NixOS</a> or without
-            systemd.
+            systemd. In the table, <code>…</code> is <code>/etc/systemd/system</code>.
           </p>
           <div class="table-wrap">
             <table>
@@ -224,11 +224,11 @@ sudo systemctl restart monaitoring</pre>
               <tbody>
                 <tr><td><code>/etc/sysusers.d/monaitoring.conf</code></td><td><code>0644 root</code></td><td>Creates the user <code>monaitoring</code>, which may read the system log.</td></tr>
                 <tr><td><code>/etc/monaitoring/config.yaml</code></td><td><code>0640 root:monaitoring</code></td><td>Your settings. Written only if there is none, and never changed later.</td></tr>
-                <tr><td><code>/etc/systemd/system/monaitoring.service</code></td><td><code>0644 root</code></td><td>The service.</td></tr>
-                <tr><td><code>/etc/systemd/system/monaitoring.service.d/10-monaitoring.conf</code></td><td>link to <code>/dev/null</code></td><td>Keeps monaitoring from reporting itself.</td></tr>
-                <tr><td><code>/etc/systemd/system/monaitoring-report@.service</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: reports a failed service.</td></tr>
-                <tr><td><code>/etc/systemd/system/monaitoring-report@.service.d/10-monaitoring.conf</code></td><td>link to <code>/dev/null</code></td><td>With <code>--with-hook</code>: keeps the report from reporting itself.</td></tr>
-                <tr><td><code>/etc/systemd/system/service.d/10-monaitoring.conf</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: makes every service report its failure.</td></tr>
+                <tr><td><code>…/monaitoring.service</code></td><td><code>0644 root</code></td><td>The service.</td></tr>
+                <tr><td><code>…/monaitoring.service.d/10-monaitoring.conf</code></td><td>link to <code>/dev/null</code></td><td>Keeps monaitoring from reporting itself.</td></tr>
+                <tr><td><code>…/monaitoring-report@.service</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: reports a failed service.</td></tr>
+                <tr><td><code>…/monaitoring-report@.service.d/10-monaitoring.conf</code></td><td>link to <code>/dev/null</code></td><td>With <code>--with-hook</code>: keeps the report from reporting itself.</td></tr>
+                <tr><td><code>…/service.d/10-monaitoring.conf</code></td><td><code>0644 root</code></td><td>With <code>--with-hook</code>: makes every service report its failure.</td></tr>
               </tbody>
             </table>
           </div>
@@ -326,7 +326,7 @@ sudo userdel monaitoring</pre>
             not.
           </p>
           <p>
-            If you write your own unit file, add <code>WatchdogSec=300</code>, <code>NotifyAccess=main</code> and
+            If you write your own <a href="/docs/words/#word-unit">unit</a> file, add <code>WatchdogSec=300</code>, <code>NotifyAccess=main</code> and
             <code>LimitCORE=0</code>. The last one stops core files, which would hold your keys.
           </p>
         </section>

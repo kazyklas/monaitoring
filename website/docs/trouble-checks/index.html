@@ -72,12 +72,12 @@
         </section>
 
         <section>
-          <h2 id="systemd">Services and the system log</h2>
+          <h2 id="trouble-systemd">Services and the system log</h2>
 
           <h3 id="systemd-blind">"monaitoring cannot see systemd"</h3>
-          <p>systemd has not answered for 5 minutes, so failed units may be missed. The <code>OnFailure=</code> hook, if installed, still reports them. monaitoring keeps trying, and the incident closes by itself. Open unit incidents stay open until then.</p>
+          <p>systemd has not answered for 5 minutes, so failed <a href="/docs/words/#word-unit">units</a> may be missed. The <code>OnFailure=</code> hook, if installed, still reports them. monaitoring keeps trying, and the incident closes by itself. Open unit incidents stay open until then.</p>
           <ul>
-            <li>Check that D-Bus runs: <code>systemctl status dbus</code>. The log names the error: search it for "systemd D-Bus".</li>
+            <li>Check that <a href="/docs/words/#word-d-bus">D-Bus</a> runs: <code>systemctl status dbus</code>. The log names the error: search it for "systemd D-Bus".</li>
             <li><b>Container:</b> check that <code>/run/dbus</code> is mounted.</li>
             <li><b>Container, "ConnectionResetError":</b> the computer does not know the user number of the container. Run once on the computer: <code>sudo systemd-sysusers --inline 'u monaitoring-container 9130'</code>. 9130 is the usual number; the log names yours.</li>
             <li><b>Container, "AccessDenied":</b> Docker's AppArmor profile forbids D-Bus. Take the current <code>compose.yaml</code>, or add <code>--security-opt apparmor=unconfined</code> to <code>docker run</code>.</li>
@@ -117,7 +117,7 @@
         </section>
 
         <section>
-          <h2 id="containers">Containers and images</h2>
+          <h2 id="trouble-containers">Containers and images</h2>
 
           <h3 id="containers-not-watched">Containers are not watched</h3>
           <p>Look at <b>Containers</b> in <a href="/docs/dashboard/#watching">What is watched</a> under Settings.</p>
@@ -125,7 +125,7 @@
             <thead><tr><th>What it says</th><th>What to do</th></tr></thead>
             <tbody>
               <tr><td>"No Podman or Docker socket was found." (in the log: "no socket found")</td><td>The engine is not running, or its socket is elsewhere: set <code>detectors.containers.sockets</code>.</td></tr>
-              <tr><td>"monaitoring may not use the container socket." (in the log: "no permission")</td><td>Give the user of monaitoring the right to use the socket (NixOS: <code>extraGroups = [ "podman" ]</code>), or use a read-only socket proxy.</td></tr>
+              <tr><td>"monaitoring may not use the container socket." (in the log: "no permission")</td><td>Give the user of monaitoring the right to use the socket (NixOS: <code>extraGroups = [ "podman" ]</code>), or use a read-only <a href="/docs/words/#word-socket-proxy">socket proxy</a>.</td></tr>
               <tr><td>"... does not answer." (Docker or Podman)</td><td>Check that the engine runs. The log gives the reason. HTTP 403: a socket proxy needs <code>CONTAINERS=1</code>.</td></tr>
               <tr><td>The log says "containers are not watched: no container API answers"</td><td>Your <code>config.yaml</code> names an address where nothing answers. Remove <code>detectors.containers.sockets</code>, or set it to <code>["/run/proxy/api.sock"]</code> (our compose file).</td></tr>
             </tbody>
