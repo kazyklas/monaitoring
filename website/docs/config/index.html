@@ -758,11 +758,13 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <code>probe_days</code> and <code>probe_hourly_days</code> to <code>forever</code>.
           </p>
           <p>
-            <b>What <code>probe_days: forever</code> costs:</b> single results are then never summed up per hour, and
-            the database only grows. 1,000 results take about 120 KB. At one check per minute that is about 65 MB per
-            website and year, more when checks fail and an error text is kept. If you later set a number again, the
-            first clean-up sums up and deletes all the old results at once, and monaitoring does not answer while it
-            does so: about a minute for five million results, longer on a slow computer.
+            <b>What <code>probe_days: forever</code> costs:</b> the database only grows. At one check per minute that
+            is about 65 MB per website and year, more when checks fail and an error text is kept.
+          </p>
+          <p>
+            If you later set a number again, the old results are summed up and deleted in small steps while
+            monaitoring goes on working. Five million results take one to two minutes on a fast computer. The file
+            does not get smaller, but its free space is used again.
           </p>
         </section>
       </main>

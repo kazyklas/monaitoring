@@ -194,9 +194,9 @@ DIGEST_FIRST_S = 60.0  # before the first look for a summary that is due
 DIGEST_LOOK_S = 60.0  # how often the wall clock is looked at
 DIGEST_AHEAD = timedelta(days=1)  # more than any clock set back by hand
 PRUNE_INTERVAL_S = 3600
-HISTORY_FIRST_S = 120.0  # before the first clean-up of the history
+TIDY_FIRST_S = 120.0  # before the first clean-up: just after a boot the clock may be wrong
+TIDY_PAUSE_S = 0.05  # at least, between two steps of a long clean-up
 HISTORY_TIDY_S = 600.0
-HISTORY_PAUSE_S = 0.05  # between two steps of a long clean-up
 # No list of open problems for a new notifier this soon after a start: the checks must first
 # find what is over by now.
 LIST_AFTER_S = 60
@@ -2215,15 +2215,10 @@ class Monitor:
 
     async def history_forever(self) -> None:
         """Add up and delete old values, in short steps with a pause between them."""
-        # Not at once: just after a boot the clock may still be wrong.
-        await asyncio.sleep(HISTORY_FIRST_S)
+        await asyncio.sleep(TIDY_FIRST_S)
         while True:
             try:
-                steps = self.history.tidy(utcnow())
-                done = False
-                while not done:
-                    done = await asyncio.to_thread(next, steps, False) is False
-                    await asyncio.sleep(HISTORY_PAUSE_S)
+                await _in_steps(self.history.tidy(utcnow()))
                 self.selfwatch.ok("history")  # no metric: it is not a loop of passes
             except Exception as exc:
                 # A database that cannot be written is logged and told by the store.
@@ -2413,17 +2408,26 @@ class Monitor:
 
     async def prune_forever(self) -> None:
         r = self.config.retention
+        await asyncio.sleep(TIDY_FIRST_S)
         while True:
+            now = utcnow()
             try:
-                self.store.prune(
-                    utcnow(),
-                    probe_days=r.probe_days,
-                    probe_hourly_days=r.probe_hourly_days,
-                    incident_days=r.incident_days,
-                )
+                await _in_steps(self.store.tidy_probes(now, r.probe_days, r.probe_hourly_days))
+                await asyncio.to_thread(self.store.prune_records, now, r.incident_days)
             except Exception:
                 log.exception("retention pass failed")
             await asyncio.sleep(PRUNE_INTERVAL_S)
+
+
+async def _in_steps(steps: Iterator[object]) -> None:
+    """A long clean-up in a thread. After each step a pause in which everything else gets the
+    database: as long as the step took, so at most half of the time goes to the clean-up."""
+    end = object()
+    while True:
+        began = time.monotonic()
+        if await asyncio.to_thread(next, steps, end) is end:
+            return
+        await asyncio.sleep(max(TIDY_PAUSE_S, time.monotonic() - began))
 
 
 class AppEvent(BaseModel):

@@ -1,16 +1,23 @@
+import asyncio
 import json
 import sqlite3
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from httpx import AsyncClient
 
-from monaitoring.config import NotifyRules
+from monaitoring import app
+from monaitoring import store as store_mod
+from monaitoring.config import Config, NotifyRules, ServerConfig
 from monaitoring.engine import Engine
 from monaitoring.models import IncidentState, Signal, SignalStatus, utcnow
 from monaitoring.redact import Redactor, RedactorCache
 from monaitoring.scrub import scrub_history, scrub_live
 from monaitoring.store import MIGRATIONS, DatabaseVersionError, Store
+
+from .helpers import until
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -79,8 +86,7 @@ def test_14_retention_rolls_up_then_deletes() -> None:
         store.add_probe_result("svc", old + timedelta(minutes=i), i != 3, 10.0 * (i + 1), 200, None)
     store.add_probe_result("svc", now - timedelta(hours=1), True, 5.0, 200, None)
 
-    deleted = store.prune(now, probe_days=7, probe_hourly_days=90, incident_days=365)
-    assert deleted["probe_results"] == 4
+    store.prune(now, probe_days=7, probe_hourly_days=90, incident_days=365)
     raw = store._all("SELECT * FROM probe_results")
     assert len(raw) == 1  # the recent one stays at full resolution
     [hour] = store._all("SELECT * FROM probe_hourly")
@@ -88,6 +94,79 @@ def test_14_retention_rolls_up_then_deletes() -> None:
 
     store.prune(now + timedelta(days=100), probe_days=7, probe_hourly_days=90, incident_days=365)
     assert store._all("SELECT * FROM probe_hourly") == []
+
+
+def test_an_hour_with_an_outage_keeps_its_average() -> None:
+    """It is added up when all of it is old enough. An older version took the first part of it
+    alone, and what failed after that has no time that could be counted."""
+    store = Store(":memory:")
+    start = T0.replace(minute=0)
+    for minute in range(60):
+        up = minute < 20
+        store.add_probe_result(
+            "whole", start + timedelta(minutes=minute), up, 20.0 if up else None, None, None
+        )
+        if not up:
+            store.add_probe_result("half", start + timedelta(minutes=minute), up, None, None, None)
+    with store._tx() as c:
+        c.execute(
+            "INSERT INTO probe_hourly VALUES ('half',?,20,20,20.0,20.0)", (start.isoformat(),)
+        )
+
+    for minute, count in ((40, 20), (60, 120)):
+        store.prune(
+            start + timedelta(days=7, minutes=minute),
+            probe_days=7,
+            probe_hourly_days=90,
+            incident_days=365,
+        )
+        hours = [tuple(r) for r in store._all("SELECT * FROM probe_hourly ORDER BY service")]
+        assert sum(n for _, _, n, *_ in hours) == count
+    hour = start.isoformat()
+    assert hours == [("half", hour, 60, 20, 20.0, 20.0), ("whole", hour, 60, 20, 20.0, 20.0)]
+
+
+def test_a_long_clean_up_goes_in_steps_and_can_stop_after_any(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(store_mod, "PROBE_BATCH", 100)
+    store = Store(":memory:")
+    # The clock was wrong once: this result must not keep the others from being cleaned up.
+    store.add_probe_result("a", datetime(2040, 1, 1, tzinfo=UTC), True, 5.0, 200, None)
+    for five in range(48 * 12):
+        for name in ("a", "b", "c"):
+            store.add_probe_result(name, T0 + timedelta(minutes=5 * five), True, 5.0, 200, None)
+    now = T0 + timedelta(days=10)
+
+    def results() -> tuple[int, int]:
+        """Single ones, and those in the hourly rows."""
+        [[single]] = store._all("SELECT COUNT(*) FROM probe_results")
+        [[added]] = store._all("SELECT COALESCE(SUM(n), 0) FROM probe_hourly")
+        return single, added
+
+    seen = [results() for _ in store.tidy_probes(now, 7, 90)]
+    assert len(seen) > 10 and all(sum(step) == 48 * 12 * 3 + 1 for step in seen)
+    assert results()[0] == 1
+    assert len(list(store.tidy_probes(now + timedelta(days=90), 7, 90))) == 2
+    assert results() == (1, 0)
+
+
+async def test_the_running_program_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "TIDY_FIRST_S", 0)
+    monkeypatch.setattr(app, "utcnow", lambda: T0 + timedelta(days=366))
+    store = Store(":memory:")
+    store.add_probe_result("svc", T0, True, 5.0, 200, None)
+    store.add_digest(T0, "title", "body", {})
+    monitor = app.Monitor(Config(server=ServerConfig(state_dir=tmp_path)), store, AsyncClient())
+    task = asyncio.create_task(monitor.prune_forever())
+    await until(lambda: not store.list_digests())  # goes last
+    assert store._all("SELECT * FROM probe_results") == []
+    assert store._all("SELECT * FROM probe_hourly") == []
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
 
 
 def test_14_old_resolved_incidents_are_deleted_with_their_signals() -> None:
@@ -114,9 +193,8 @@ def test_prune_with_forever_keeps_everything() -> None:
     store.add_digest(T0, "title", "body", {})
 
     later = T0 + timedelta(days=20 * 365)
-    deleted = store.prune(later, probe_days=None, probe_hourly_days=None, incident_days=None)
+    store.prune(later, probe_days=None, probe_hourly_days=None, incident_days=None)
 
-    assert deleted == {"probe_results": 0, "probe_hourly": 0, "incidents": 0}
     assert len(store.list_incidents()) == 1
     assert len(store._all("SELECT * FROM probe_results")) == 1
     assert len(store._all("SELECT * FROM digests")) == 1
