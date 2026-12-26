@@ -59,6 +59,7 @@ from .base import (
     Message,
     Notifier,
     NotifierError,
+    button_lines,
     click_url,
     cut_body,
     parse_retry_after,
@@ -404,7 +405,9 @@ class GotifyNotifier:
         url = _endpoint(self.cfg).rstrip("/") + "/message"
         body: dict[str, Any] = {
             "title": message.title,
-            "message": message.body,
+            # Plain text: the Android app makes an address in it touchable, but not in
+            # markdown, which would also need the whole text escaped.
+            "message": message.body + button_lines(message),
             "priority": GOTIFY_PRIORITY.get(message.priority, 5),
         }
         click = click_url(self.cfg.base_url, message)
@@ -452,6 +455,7 @@ class AppriseNotifier:
         click = click_url(self.cfg.base_url, message)
         if click:
             body += f"\n{click}"
+        body += button_lines(message)
 
         def notify() -> None:
             # Not `async_notify`, no `async_mode` and (Apprise 2) no `service_timeout`:

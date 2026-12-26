@@ -791,6 +791,8 @@ def _reason(
         return "nothing is written here. Add the value, or remove the line."
     if kind in ("url_parsing", "url_scheme") and isinstance(value, str) and "://" in value:
         if kind == "url_scheme":
+            if isinstance(entry, dict) and entry.get("type") == "apprise":
+                return "Apprise takes a list of addresses. Write `urls: [ ... ]`, not `url`."
             these = "https:// or http://"
             if "ping" in limits.get("expected_schemes", ""):
                 these = "https://, http://, tcp:// or ping://"

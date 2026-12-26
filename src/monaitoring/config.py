@@ -908,8 +908,8 @@ class NotifierConfig(_Section):
     min_severity: Severity = Severity.MINOR
     # Like `server.public_url`, for this channel only. Wins over it.
     base_url: str | None = None
-    # ntfy, telegram, slack, discord and email: "Seen" and "Mute 8 h" in the message. Not set:
-    # yes, but no for a topic on ntfy.sh without a token. `notify_rules.action_links` false
+    # "Seen" and "Mute 8 h" in the message (message_links.TYPES). Not set: yes, but no for
+    # apprise and for a topic on ntfy.sh without a token. `notify_rules.action_links` false
     # wins.
     action_links: bool | None = None
     # The type's secret: ntfy access token, Gotify app token, PagerDuty integration key,

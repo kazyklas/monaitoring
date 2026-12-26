@@ -1371,7 +1371,7 @@ links:
               <tr><td><code>urls</code></td><td><code>[]</code></td><td>Apprise notification URLs (<code>rocket://</code>, <code>mmost://</code>, <code>signal://</code>…). Required for apprise.</td></tr>
               <tr><td><code>min_severity</code></td><td><code>minor</code>; <code>major</code> for pagerduty, incidentio, jsm, splunk_oncall</td><td>Lowest severity this notifier receives (the digest ignores it). <code>info</code> also sends the <a href="#log-errors">log errors that are not new</a>. On-call tools default to <code>major</code> so a burst of journal errors pages no one; an explicit value always wins.</td></tr>
               <tr><td><code>base_url</code></td><td>none</td><td>Only for a channel that needs another address than <a href="#cfg-server"><code>server.public_url</code></a>; it wins over it. Written the same way. An entry that does not fit these rules is used as it is, and you get a warning.</td></tr>
-              <tr><td><code>action_links</code></td><td>see description</td><td>ntfy, telegram, slack, discord and email: <b>Seen</b> and <b>Mute 8 h</b> in the message (<a href="#message-buttons">Answer from the phone</a>). Not set: yes, but no for a topic on <code>ntfy.sh</code> without a token. <code>notify_rules.action_links: false</code> wins.</td></tr>
+              <tr><td><code>action_links</code></td><td>see description</td><td>Not for webhook and on-call tools: <b>Seen</b> and <b>Mute 8 h</b> in the message (<a href="#message-buttons">Answer from the phone</a>). Not set: yes, but no for apprise and for a topic on <code>ntfy.sh</code> without a token. <code>notify_rules.action_links: false</code> wins.</td></tr>
               <tr><td><code>source</code></td><td>host name</td><td>The name of this host in alerts and in the on-call dedup key (1–100 characters).</td></tr>
               <tr><td><code>chat_id</code></td><td>none</td><td>telegram: a numeric chat id, as Telegram shows it (<code>-100…</code> for groups and channels; quotes are not needed) or <code>@channelname</code>. Required.</td></tr>
               <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
@@ -3096,9 +3096,10 @@ function fromMonaitoring(headers, body, keyText) {
             <thead><tr><th>Channel</th><th>What you see</th></tr></thead>
             <tbody>
               <tr><td>ntfy</td><td>Buttons <b>Seen</b>, <b>Mute 8 h</b> and <b>Open</b>. One touch is enough.</td></tr>
-              <tr><td>Telegram</td><td>Two buttons under the message. They open a small page with one more button.</td></tr>
-              <tr><td>Slack, Discord, e-mail</td><td>Two links in the text. They open the same small page.</td></tr>
-              <tr><td>Teams, Gotify, Pushover, Matrix, Apprise, webhook, on-call tools</td><td>Nothing yet.</td></tr>
+              <tr><td>Telegram, Teams</td><td>Two buttons under the message. They open a small page with one more button.</td></tr>
+              <tr><td>Slack, Discord, e-mail, Gotify, Pushover, Matrix</td><td>Two links in the text. They open the same small page.</td></tr>
+              <tr><td>Apprise</td><td>The same two links, only with <code>action_links: true</code> in the entry.</td></tr>
+              <tr><td>webhook, on-call tools</td><td>Nothing.</td></tr>
             </tbody>
           </table></div>
           <p>

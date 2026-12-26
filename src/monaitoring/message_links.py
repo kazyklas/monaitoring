@@ -31,8 +31,11 @@ SEEN, MUTE = "ack", "mute8h"
 LIFE = timedelta(hours=24)
 AHEAD = timedelta(minutes=10)  # more than LIFE + this ahead: the clock was wrong
 MUTE_FOR = timedelta(hours=8)
-# The channels that can show a link or a button. The others come later.
-TYPES = frozenset({"ntfy", "telegram", "slack", "discord", "email"})
+# The channels that show a link or a button. A webhook is read by a program, which has the
+# API, and the on-call tools have buttons of their own.
+TYPES = frozenset(
+    ("ntfy telegram slack discord email teams gotify pushover matrix apprise").split()
+)
 # Messages about one problem that say it is down. A reminder counts when it names one.
 KINDS = frozenset({"opened", "reopened", "escalated", "improved"})
 ACTIVE = (IncidentState.OPEN, IncidentState.DIAGNOSED)
@@ -93,11 +96,16 @@ def read(token: str, sign: Sign, find: Callable[[int], Incident], now: datetime)
 def why_none(cfg: NotifierConfig, rules: NotifyRules) -> str | None:
     """Why this channel gets no buttons, apart from the address. None when it does."""
     if cfg.type not in TYPES:
-        return "this kind of channel has no buttons yet"
+        return "this kind of channel gets no buttons"
     if not rules.action_links:
         return "notify_rules.action_links is false"
     if cfg.action_links is False:
         return "action_links is false for this channel"
+    if cfg.action_links is None and cfg.type == "apprise":
+        return (
+            "an Apprise address can lead to a public service; write `action_links: true` in "
+            "this entry to have buttons"
+        )
     if cfg.action_links is None and cfg.type == "ntfy" and not (cfg.token or cfg.token_file):
         url = cfg.secret_url()
         host = (urlsplit(url).hostname or "").rstrip(".") if url else "ntfy.sh"

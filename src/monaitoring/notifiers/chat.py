@@ -18,6 +18,7 @@ from ..models import Severity
 from .base import (
     Message,
     NotifierError,
+    button_lines,
     check_response,
     click_url,
     cut_body,
@@ -206,6 +207,10 @@ class TeamsNotifier(_Chat):
         # A card does not turn an address in its text into a link.
         if fix := pull_request_of(message.payload.get("diagnosis")):
             actions.append({"type": "Action.OpenUrl", "title": "Proposed fix", "url": fix})
+        # Teams shows up to six actions of a card; these make four at most.
+        actions += [
+            {"type": "Action.OpenUrl", "title": label, "url": url} for label, url in message.buttons
+        ]
         if actions:
             card["actions"] = actions
         body = {
@@ -278,11 +283,17 @@ class PushoverNotifier(_Chat):
         user = self.cfg.secret_user_key()
         if not user:
             raise NotifierError("user_key_file could not be read", channel=True)
+        # Pushover has room for one extra address, which stays the page of the problem.
+        # Its 1024 characters hold the links too: the text is cut, never a link. An address
+        # so long that next to nothing of the text would be left gets none.
+        tail = button_lines(message)
+        if len(tail) > 900:
+            tail = ""
         form: dict[str, Any] = {
             "token": self.token(),
             "user": user,
             "title": truncate(message.title, 250),
-            "message": cut_body(message.body, 1024),
+            "message": cut_body(message.body, 1024 - len(tail)) + tail,
             "priority": str(PUSHOVER_PRIORITY.get(message.priority, 0)),
         }
         if self.cfg.device:
@@ -318,6 +329,11 @@ class MatrixNotifier(_Chat):
         )
         if click:
             rich += f'<br><a href="{html.escape(click, quote=True)}">Open in monaitoring</a>'
+        if message.buttons:
+            rich += "<br>" + " · ".join(
+                f'<a href="{html.escape(url, quote=True)}">{label}</a>'
+                for label, url in message.buttons
+            )
         txn = (
             f"monaitoring-{self._boot}-{message.outbox_id}"
             if message.outbox_id
@@ -325,13 +341,14 @@ class MatrixNotifier(_Chat):
         )
         if message.kind in ("open_problems", "reminder"):
             # This one is written again before each try. Under the old id the server would
-            # keep the old text, and the new one would be lost.
+            # keep the old text, and the new one would be lost. `plain` has no links yet: they
+            # are new at every try, and would make every retry a second message.
             txn += "-" + hashlib.sha256(plain.encode()).hexdigest()[:16]
         room = quote(self.cfg.room_id or "", safe="")
         url = f"{self.url().rstrip('/')}/_matrix/client/v3/rooms/{room}/send/m.room.message/{txn}"
         body = {
             "msgtype": "m.notice",
-            "body": plain,
+            "body": plain + button_lines(message),
             "format": "org.matrix.custom.html",
             "formatted_body": rich,
         }
