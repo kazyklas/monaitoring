@@ -16,6 +16,7 @@ from monaitoring.config import (
     parse_config,
     unknown_keys,
 )
+from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.hosts import HostMiddleware
 from monaitoring.notifier_ids import notifier_names
 from monaitoring.references import check_references
@@ -802,3 +803,31 @@ def test_world_readable_config_with_secrets_warns(
     with caplog.at_level(logging.WARNING):
         load_config(path)
     assert "readable by other users" not in caplog.text
+
+
+# -- the sections of notifiers, discovery, digest and heartbeat --------------------------
+
+
+def test_container_stderr_rejects_unknown_modes() -> None:
+    with pytest.raises(ValueError):
+        JournalSettings(container_stderr="sometimes")  # type: ignore[arg-type]
+
+
+def test_notifier_config_validation() -> None:
+    for bad in (
+        {"type": "apprise"},
+        {"type": "gotify", "url": "https://g.example"},
+        {"type": "ntfy"},
+    ):
+        with pytest.raises(ConfigError):
+            parse_config({"notify": [bad]})
+    parse_config({"notify": [{"type": "apprise", "urls": ["mailto://u:p@mail.test"]}]})
+
+
+def test_new_sections_are_no_longer_unknown(caplog: pytest.LogCaptureFixture) -> None:
+    parse_config(
+        {"discovery": {"caddy": {"enabled": True}}, "digest": {"at": "07:30"}, "heartbeat": {}}
+    )
+    assert "unknown key" not in caplog.text
+    with pytest.raises(ConfigError):
+        parse_config({"digest": {"at": "25:00"}})

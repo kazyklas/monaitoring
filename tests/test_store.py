@@ -7,7 +7,7 @@ import pytest
 
 from monaitoring.config import NotifyRules
 from monaitoring.engine import Engine
-from monaitoring.models import IncidentState, Signal, SignalStatus
+from monaitoring.models import IncidentState, Signal, SignalStatus, utcnow
 from monaitoring.redact import Redactor, RedactorCache
 from monaitoring.scrub import scrub_history, scrub_live
 from monaitoring.store import MIGRATIONS, DatabaseVersionError, Store
@@ -546,3 +546,40 @@ def test_a_database_without_the_end_of_a_pause_gets_it(tmp_path: Path) -> None:
     store = Store(path)
     assert store.schema_version() == len(MIGRATIONS) >= 21
     assert [e.until for e in store.host_events()] == [None]
+
+
+# -- an old database keeps its waiting messages ------------------------------------------
+
+
+def test_v3_database_migrates_and_keeps_notifications(tmp_path: Path) -> None:
+    path = tmp_path / "db"
+    conn = sqlite3.connect(path)
+    for step in MIGRATIONS[:3]:
+        conn.executescript(step)
+    conn.execute("PRAGMA user_version=3")
+    conn.execute(
+        "INSERT INTO incidents(id,fingerprint,title,severity,state,opened_at,down_since,last_signal_at)"  # noqa: E501
+        " VALUES (1,'f','t','major','open','x','x','x')"
+    )
+    conn.execute(
+        "INSERT INTO notifications(incident_id,ts,kind,priority,notifier,title,body,payload,next_attempt_at)"  # noqa: E501
+        " VALUES (1,'2026-01-01T00:00:00.000000+00:00','opened','default','ntfy','t','b','{}',"
+        "'2026-01-01T00:00:00.000000+00:00')"
+    )
+    conn.commit()
+    conn.close()
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS)
+    assert len(store.notifications_for(1)) == 1
+    store.enqueue_notification(
+        incident_id=None,
+        ts=utcnow(),
+        kind="digest",
+        priority="low",
+        notifier="ntfy",
+        title="d",
+        body="b",
+        payload={},
+    )
+    due = store.due_notifications(utcnow())
+    assert {r.incident_id for r in due} == {1, None}

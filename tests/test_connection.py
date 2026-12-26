@@ -32,6 +32,7 @@ from monaitoring.connection import (
 )
 from monaitoring.detectors.network import META_NAME
 from monaitoring.detectors.network import NetworkDetector as Network
+from monaitoring.detectors.network import NetworkDetector as NetworkDet
 from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
 from monaitoring.notifiers.base import Message
 from monaitoring.store import Store
@@ -1088,3 +1089,25 @@ async def test_the_metric(world: World) -> None:
     world.outage()
     await setup.turns(60)
     assert setup.monitor.metrics.registry.get_sample_value(name) == 0
+
+
+# -- the network detector: default route and VPN -----------------------------------------
+
+
+async def test_network_default_route_and_vpn(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    (proc / "net").mkdir(parents=True)
+    (proc / "net" / "route").write_text(
+        "Iface\tDestination\tGateway\tFlags\nenp1\t00000000\t8A00000A\t0003\n"
+    )
+    sys_net = tmp_path / "sys"
+    (sys_net / "tailscale0").mkdir(parents=True)
+    (sys_net / "tailscale0" / "flags").write_text("0x1091\n")
+    det = NetworkDet(NetworkDetector(vpn_interfaces=["tailscale0", "wg0"]), proc, sys_net)
+    by_key = {s.key: s for s in await det.check()}
+    assert by_key["network:default-route"].status is SignalStatus.OK
+    assert by_key["network:vpn:tailscale0"].status is SignalStatus.OK
+    assert by_key["network:vpn:wg0"].status is SignalStatus.FAILING
+    (proc / "net" / "route").write_text("Iface\tDestination\tGateway\n")
+    by_key = {s.key: s for s in await det.check()}
+    assert by_key["network:default-route"].status is SignalStatus.FAILING

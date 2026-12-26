@@ -20,7 +20,7 @@ from monaitoring.config import TlsDetector as TlsSettings
 from monaitoring.detectors import run_periodic, tls
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.tls import CertStatus, TlsDetector
-from monaitoring.models import IncidentState, Severity, Signal, utcnow
+from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
 from monaitoring.store import Store
 from monaitoring.websites import certificate_lines, renewal_unit
 
@@ -537,3 +537,29 @@ def test_what_a_proxy_says_about_the_certificate() -> None:
     names = ["wiki.example.org", "*.example.org"]
     assert certificate_lines(lines, names) == [lines[1], lines[3]]
     assert len(certificate_lines(lines[1:2] * 90, names)) == 30
+
+
+# -- warnings before a certificate expires -----------------------------------------------
+
+
+async def test_tls_warns_before_expiry_and_ignores_unreachable() -> None:
+    now = utcnow()
+
+    async def fetch(host: str, port: int) -> CertStatus:
+        return {
+            "soon.example": CertStatus("soon.example:443", now + timedelta(days=5), None),
+            "fine.example": CertStatus("fine.example:443", now + timedelta(days=80), None),
+            "bad.example": CertStatus("bad.example:443", None, "certificate rejected: expired"),
+            "down.example": CertStatus("down.example:443", None, "ConnectionRefusedError"),
+        }[host]
+
+    urls = [
+        f"https://{h}/" for h in ("soon.example", "fine.example", "bad.example", "down.example")
+    ]
+    det = TlsDetector(TlsSettings(), lambda: urls + ["http://plain.example/"], fetch)
+    by_key = {s.key: s for s in await det.check()}
+    assert by_key["tls:soon.example:443"].status is SignalStatus.FAILING
+    assert by_key["tls:fine.example:443"].status is SignalStatus.OK
+    assert by_key["tls:bad.example:443"].status is SignalStatus.FAILING
+    assert "tls:down.example:443" not in by_key
+    assert len(det.status) == 4

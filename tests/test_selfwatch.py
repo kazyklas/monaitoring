@@ -16,7 +16,7 @@ import pytest
 
 from monaitoring import detectors
 from monaitoring.app import Monitor, create_app
-from monaitoring.config import Config
+from monaitoring.config import Config, HeartbeatConfig, NotifierConfig, ServerConfig
 from monaitoring.dashboard import services
 from monaitoring.detectors.network import NetworkDetector
 from monaitoring.engine import Event
@@ -24,6 +24,7 @@ from monaitoring.models import Incident, IncidentState, Signal, SignalStatus, ut
 from monaitoring.selfwatch import CANNOT, Selfwatch, check_limit, supervise
 from monaitoring.store import OutboxRow, Store
 
+from .conftest import live_server
 from .helpers import Clock
 
 
@@ -531,3 +532,45 @@ def test_what_is_news_and_what_progress_is_worth() -> None:
         clock.now += 60
         watch.alive("outbox")
     assert broken(watch) == []
+
+
+# -- the heartbeat -----------------------------------------------------------------------
+
+
+async def test_heartbeat_pings_only_while_healthy(tmp_path: Path) -> None:
+    hits: list[str] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        hits.append(str(r.url))
+        return httpx.Response(200)
+
+    url_file = tmp_path / "hb"
+    url_file.write_text("https://hc-ping.example/uuid\n")
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        heartbeat=HeartbeatConfig(url_file=url_file),
+        notify=[NotifierConfig(type="ntfy", url="https://ntfy.test/t")],
+    )
+    async with live_server(
+        cfg, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    ) as live:
+        m = live.monitor
+        assert await m.heartbeat_once()
+        assert hits == ["https://hc-ping.example/uuid"]
+        inc = m.store._conn.execute(
+            "INSERT INTO incidents(fingerprint,title,severity,state,opened_at,down_since,last_signal_at)"  # noqa: E501
+            " VALUES ('f','t','major','open','2026-01-01','2026-01-01','2026-01-01')"
+        ).lastrowid
+        nid = m.store.enqueue_notification(
+            incident_id=inc,
+            ts=utcnow(),
+            kind="opened",
+            priority="default",
+            notifier="ntfy",
+            title="t",
+            body="b",
+            payload={},
+        )
+        m.store.mark_failed_attempt(nid, "HTTP 404", None)
+        assert not await m.heartbeat_once()
+        assert len(hits) == 1

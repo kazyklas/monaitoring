@@ -19,7 +19,7 @@ from monaitoring.app import Monitor
 from monaitoring.config import Config
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.detectors import journal as journal_module
-from monaitoring.detectors.journal import JournalDetector
+from monaitoring.detectors.journal import JournalDetector, container_line_is_error
 from monaitoring.evidence import Collector
 from monaitoring.host import Journal, JournalError
 from monaitoring.logpatterns import pattern_hash, pattern_of
@@ -987,3 +987,122 @@ def test_an_older_database_gets_the_table_of_patterns(tmp_path: Path, version: i
     assert store.learning_started() is None
     assert store.list_incidents([IncidentState.OPEN]) == []
     store.close()
+
+
+# -- bursts, patterns and the level of container lines -----------------------------------
+
+
+class FakeEntries:
+    available = True
+
+    def __init__(self) -> None:
+        self.errors: list[dict[str, str]] = []
+        self.matches: list[dict[str, str]] = []
+
+    async def entries(self, **kw: Any) -> list[dict[str, str]]:
+        return self.matches if kw.get("grep") else self.errors
+
+
+def _entry(unit: str, msg: str, ts: int) -> dict[str, str]:
+    return {
+        "unit": unit,
+        "identifier": unit.split(".")[0],
+        "transport": "journal",
+        "message": msg,
+        "ts": str(ts),
+    }
+
+
+async def test_journal_detects_bursts_and_patterns_once() -> None:
+    store = Store(":memory:")
+    j = FakeEntries()
+    det = JournalDetector(JournalSettings(errors_to_open=3), j, store)  # type: ignore[arg-type]
+    j.errors = [_entry("backup.service", "boom", i) for i in range(1, 4)]
+    j.matches = [_entry("finance.service", "Name or service not known", 10)]
+    signals = await det.check()
+    by_key = {s.key: s for s in signals}
+    assert by_key["journal:backup.service"].message == "3 errors in 5 min"
+    assert by_key["journal:finance.service"].cause_marker == "dns"
+    # The same entries again (poll overlap) are not counted twice.
+    signals = await det.check()
+    assert "journal:finance.service" not in {s.key for s in signals}
+    assert {s.key: s for s in signals}["journal:backup.service"].message == "3 errors in 5 min"
+
+
+async def test_journal_ignores_monaitoring_itself() -> None:
+    j = FakeEntries()
+    det = JournalDetector(JournalSettings(errors_to_open=1), j, Store(":memory:"))  # type: ignore[arg-type]
+    j.errors = [_entry("monaitoring.service", "x", 1)]
+    assert await det.check() == []
+
+
+def _ctr(unit: str, name: str, msg: str, ts: int) -> dict[str, str]:
+    return _entry(unit, msg, ts) | {"identifier": name, "container": name}
+
+
+# Lines as Podman's journald driver wrote them on a real host (all at priority err).
+CONTAINER_NOISE = [
+    'INFO:     10.88.0.1:52814 - "GET /api/healthz HTTP/1.1" 200 OK',
+    '2026-12-22 17:38:07,110 INFO uvicorn.access: 10.0.2.100 - "GET /api/error HTTP/1.1" 200',
+    "\x1b[32m[INFO]\x1b[0m setup plugin alembic.autogenerate.schemas",
+    "2026-12-22 17:38:07 WARNING app.garmin: POST token: ConnectError (no error yet)",
+    'time="2026-12-22T17:38:07Z" level=info msg="connected" error_count=0',
+    '{"level":"debug","msg":"error budget fine"}',
+    "2026-12-22 17:38:07.111 CET [1] LOG:  listening on IPv4 address 0.0.0.0, port 5432",
+    '  File "/app/app/worker.py", line 186, in run_job',
+    "Connection to localhost (::1) 8080 port [tcp/http-alt] succeeded!",
+    "",
+]
+
+
+CONTAINER_ERRORS = [
+    "2026-12-22 17:38:07,110 ERROR coach.worker: job 412 strava_sync failed",
+    "\x1b[31m[ERROR]\x1b[0m [ComfyUI-Manager] PyTorch is not installed",
+    "2026-12-22 17:38:07.110 CET [77] FATAL:  terminating connection",
+    "s6-linux-init-shutdown: fatal: unable to talk to shutdownd",
+    'time="2026-12-22T17:38:07Z" level=error msg="cannot open db"',
+    '{"level":"error","msg":"upstream gone"}',
+    "Traceback (most recent call last):",
+    "panic: runtime error: index out of range",
+    "Error: listen EADDRINUSE: address already in use :::3000",
+]
+
+
+@pytest.mark.parametrize("line", CONTAINER_NOISE)
+def test_container_lines_below_error_level_are_not_errors(line: str) -> None:
+    assert not container_line_is_error(line)
+
+
+@pytest.mark.parametrize("line", CONTAINER_ERRORS)
+def test_container_lines_at_error_level_are_errors(line: str) -> None:
+    assert container_line_is_error(line)
+
+
+async def test_journal_reads_the_level_of_container_lines() -> None:
+    """Podman's journald driver logs a container's stderr at priority err, so health-check
+    access logs opened "N errors in 5 min" incidents for healthy containers."""
+    j = FakeEntries()
+    det = JournalDetector(JournalSettings(errors_to_open=3), j, Store(":memory:"))  # type: ignore[arg-type]
+    health = 'INFO:     10.88.0.1:52814 - "GET /api/healthz HTTP/1.1" 200 OK'
+    j.errors = [_ctr("podman-api.service", "api", health, i) for i in range(1, 50)]
+    j.errors += [_entry("backup.service", "plain unit lines still count", i) for i in range(50, 53)]
+    keys = {s.key for s in await det.check()}
+    assert keys == {"journal:backup.service"}
+    j.errors = [
+        _ctr("podman-api.service", "api", f"ERROR app: job {i} failed", 100 + i) for i in range(3)
+    ]
+    by_key = {s.key: s for s in await det.check()}
+    assert by_key["journal:podman-api.service"].message == "3 errors in 5 min"
+
+
+@pytest.mark.parametrize(("mode", "opens"), [("count", True), ("ignore", False)])
+async def test_container_stderr_count_and_ignore(mode: str, opens: bool) -> None:
+    j = FakeEntries()
+    cfg = JournalSettings(errors_to_open=3, container_stderr=mode)  # type: ignore[arg-type]
+    det = JournalDetector(cfg, j, Store(":memory:"))  # type: ignore[arg-type]
+    lines = ["INFO ok", "ERROR bad", "ERROR worse"]
+    j.errors = [_ctr("podman-api.service", "api", m, i) for i, m in enumerate(lines, 1)]
+    j.matches = [_ctr("podman-db.service", "db", "Out of memory", 9)]
+    keys = {s.key for s in await det.check()}
+    assert ("journal:podman-api.service" in keys) is opens
+    assert "journal:podman-db.service" in keys  # patterns apply in every mode

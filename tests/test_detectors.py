@@ -28,7 +28,14 @@ from dbus_fast.service import ServiceInterface, method
 from monaitoring import containers, digest, drives
 from monaitoring import host as host_module
 from monaitoring.app import Monitor, create_app
-from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
+from monaitoring.config import (
+    Config,
+    ImagesConfig,
+    NotifyRules,
+    ProbeConfig,
+    ResourcesDetector,
+    ServerConfig,
+)
 from monaitoring.config import DnsDetector as DnsSettings
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import PressureDetector as PressureSettings
@@ -2345,3 +2352,72 @@ async def test_missing_resolv_conf_does_not_break_the_dns_cycle(
     assert signals["good.test"].status is SignalStatus.OK
     assert signals["bad.test"].status is SignalStatus.FAILING
     assert "NoResolverConfiguration" in str(signals["bad.test"].details["local_error"])
+
+
+# -- resources: full disk, high memory, kernel kills -------------------------------------
+
+
+class FakeReader:
+    def __init__(self, percent: float, mem: float = 50) -> None:
+        self.percent, self.mem = percent, mem
+
+    async def read(self) -> Vitals:
+        return Vitals(
+            ts=utcnow(),
+            cpu_percent=1,
+            load=None,
+            cpu_count=1,
+            memory_total_bytes=100,
+            memory_used_bytes=int(self.mem),
+            memory_percent=self.mem,
+            disks=[
+                DiskUsage(
+                    path="/",
+                    total_bytes=100,
+                    used_bytes=int(self.percent),
+                    free_bytes=100 - int(self.percent),
+                    percent=self.percent,
+                )
+            ],
+            gpus=[],
+            uptime_s=1,
+            last_switch=None,
+        )
+
+
+async def test_resources_flags_full_disk_and_high_memory() -> None:
+    cfg = ResourcesDetector(oom=False, memory_for_s=0, disk_for_s=0)
+    det = ResourcesDet(cfg, ["/"], reader=FakeReader(95, mem=97))  # type: ignore[arg-type]
+    by_key = {s.key: s for s in await det.check()}
+    assert (
+        by_key["disk:/"].status is SignalStatus.FAILING
+        and by_key["disk:/"].cause_marker == "disk-full"
+    )
+    assert by_key["memory:ram"].status is SignalStatus.FAILING
+    det = ResourcesDet(cfg, ["/"], reader=FakeReader(50))  # type: ignore[arg-type]
+    assert all(s.status is SignalStatus.OK for s in await det.check())
+
+
+async def test_resources_reports_oom_kills_from_the_kernel_journal() -> None:
+    class J:
+        available = True
+
+        async def entries(self, **kw: Any) -> list[dict[str, str]]:
+            if not kw.get("matches"):
+                return []
+            return [
+                {
+                    "unit": "",
+                    "identifier": "kernel",
+                    "transport": "kernel",
+                    "container": "",
+                    "message": f"Out of memory: Killed process {pid} (llama-server) total-vm:1kB",
+                    "ts": str(pid),
+                }
+                for pid in (4711, 4712)
+            ]
+
+    det = ResourcesDet(ResourcesDetector(), ["/"], reader=FakeReader(10), journal=J())  # type: ignore[arg-type]
+    oom = [s for s in await det.check() if s.source == "oom"]
+    assert [s.subject for s in oom] == ["llama-server"]
+    assert oom[0].cause_marker == "oom"
