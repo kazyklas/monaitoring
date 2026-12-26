@@ -795,7 +795,7 @@ async def test_killed_before_the_memory_was_saved_sends_nothing_twice(
         assert again.events == [] and list(again.open()) == ["container:web"]
 
 
-# -- round 2 -------------------------------------------------------------------------------
+# -- an engine that is away, slow or gone ----------------------------------------------------
 
 
 @pytest.mark.parametrize("away", ["hangs", "dead", "gone"])

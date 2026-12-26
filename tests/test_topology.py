@@ -477,3 +477,22 @@ def test_the_parts_of_a_service_and_the_neighbours() -> None:
     )
     assert t.parts_of("compose:p/web") == (["web.service"], ["p-web-1"])
     assert t.neighbours(["p-web-1"]) == [("p", "p-db-1", "exited", "")]
+
+
+# -- a port that another service took over -----------------------------------------------
+
+
+def test_a_port_that_another_service_took_over_is_not_the_problems() -> None:
+    topology = Topology(lambda: [], lambda: [], "myhost")
+
+    def box(name: str, state: str) -> ContainerInfo:
+        ports = (("0.0.0.0", 80),)
+        return ContainerInfo(name, name, "i", state, "", None, ports=ports)
+
+    topology.saw_containers([box("old", "running")])
+    assert topology.published({"container:old"}) == [("0.0.0.0", 80)]
+    topology.saw_containers([box("old", "exited")])
+    assert topology.published({"container:old"}) == [("0.0.0.0", 80)]
+    topology.saw_containers([box("old", "exited"), box("new", "running")])
+    assert topology.published({"container:old"}) == []
+    assert topology.published({"container:new"}) == [("0.0.0.0", 80)]

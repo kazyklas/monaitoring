@@ -37,6 +37,7 @@ from monaitoring.service_install import Host, Result
 from monaitoring.store import Store
 
 from .conftest import Live, raw_client
+from .helpers import free_port
 from .test_coverage import Units, full, watching
 
 # -- a system to look at ------------------------------------------------------------------
@@ -54,12 +55,6 @@ def _never_the_usual_port(monkeypatch: pytest.MonkeyPatch) -> None:
             super().connect()
 
     monkeypatch.setattr(doctor.http.client, "HTTPConnection", Connection)
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 class System:

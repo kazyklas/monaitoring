@@ -40,6 +40,8 @@ from monaitoring.models import (
 from monaitoring.onethread import OneThread
 from monaitoring.store import Store
 
+from .helpers import Clock
+
 MODEL = "NVIDIA GeForce RTX 3090"
 OTHER = "NVIDIA GeForce RTX 3060"
 
@@ -948,14 +950,6 @@ async def test_another_error_is_not_an_unknown_field(machine: Machine) -> None:
 
 
 # -- the alerts ------------------------------------------------------------------------------
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 async def every_minute(watch: Watch, clock: Clock, times: int) -> None:

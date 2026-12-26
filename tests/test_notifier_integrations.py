@@ -22,6 +22,8 @@ from monaitoring.config import PAGING_TYPES, NotifierConfig, NotifyRules
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import Severity, Signal, SignalStatus, UserState
 from monaitoring.notifiers import (
+    AppriseNotifier,
+    GotifyNotifier,
     Message,
     NotifierError,
     Outbox,
@@ -967,3 +969,49 @@ async def test_the_longest_answer_in_japanese_fits_the_limits_of_every_service()
     title, words, priority = render(told)
     mail = email.build(Message("opened", title, words, priority, 1, {}))
     assert words in mail.get_content()
+
+
+# -- Gotify and Apprise ------------------------------------------------------------------
+
+
+def _msg(kind: str = "opened", incident_id: int = 7) -> Message:
+    return Message(kind, "Title", "Body", "urgent", incident_id, {})
+
+
+async def test_gotify_sends_token_in_a_header(tmp_path: Path) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        seen.append(r)
+        return httpx.Response(200)
+
+    token = tmp_path / "gotify"
+    token.write_text("AbCdEf123\n")
+    cfg = NotifierConfig(
+        type="gotify", url="https://gotify.example", token_file=token, base_url="https://m.example"
+    )  # type: ignore[arg-type]
+    n = GotifyNotifier("gotify", cfg, httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await n.send(_msg())
+    r = seen[0]
+    assert str(r.url) == "https://gotify.example/message"
+    assert r.headers["X-Gotify-Key"] == "AbCdEf123"
+    body = json.loads(r.content)
+    assert body["priority"] == 8
+    assert body["extras"]["client::notification"]["click"]["url"] == "https://m.example/incidents/7"
+
+
+async def test_apprise_missing_is_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    real = importlib.import_module
+
+    def fake(name: str, *a: Any) -> Any:
+        if name == "apprise":
+            raise ImportError
+        return real(name, *a)
+
+    monkeypatch.setattr(importlib, "import_module", fake)
+    n = AppriseNotifier("apprise", NotifierConfig(type="apprise", urls=["tgram://x/y"]))
+    with pytest.raises(Exception) as err:
+        await n.send(_msg())
+    assert is_refusal(err.value)

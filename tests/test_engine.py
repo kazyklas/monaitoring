@@ -1,9 +1,13 @@
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import httpx
 import pytest
 
-from monaitoring.config import NotifyRules
-from monaitoring.engine import Engine, EventKind
+from monaitoring.app import Monitor, create_app
+from monaitoring.config import Config, NotifierConfig, NotifyRules, ServerConfig
+from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import (
     IncidentState,
     Severity,
@@ -15,6 +19,8 @@ from monaitoring.models import (
     one_line,
 )
 from monaitoring.store import Store
+
+from .helpers import FailedUnits, baseline_signal, signal_at, systemd_detectors, unit_signal
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 FAIL, OK = SignalStatus.FAILING, SignalStatus.OK
@@ -524,3 +530,151 @@ def test_incident_mute_silences_that_incident_and_ends_with_it(
     assert not escalated.notify
     store.unmute_incident(opened.incident.id)
     assert not store.get_incident(opened.incident.id, at(20)).muted
+
+
+# -- bouncing services, quiet sources and mutes ------------------------------------------
+
+
+def test_a_bouncing_service_gets_at_most_four_pushes() -> None:
+    """Down 2 minutes, up 3 minutes, six times: used to be 7 pushes in 15 minutes."""
+    engine = Engine(Store(":memory:"), NotifyRules())
+    pushes: list[tuple[float, str]] = []
+    t = 0.0
+    for _cycle in range(6):
+        for e in engine.process(signal_at("jellyfin", FAIL, t)):
+            if e.notify:
+                pushes.append((t, e.kind.value))
+        for e in engine.process(signal_at("jellyfin", OK, t + 120)):
+            if e.notify:
+                pushes.append((t + 120, e.kind.value))
+        for k in range(1, 12):
+            now = T0 + timedelta(seconds=t + 120 + 15 * k)
+            pushes += [(t + 120 + 15 * k, e.kind.value) for e in engine.sweep(now) if e.notify]
+        t += 300
+    kinds = [k for _, k in pushes]
+    assert len(pushes) <= 4, kinds
+    assert kinds[0] == "opened" and "flapping" in kinds
+    assert kinds[-1] != "recovered"
+
+
+def test_a_quiet_push_source_closes_without_a_recovered_push() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules(), {"app:backup:": 3600})
+    [opened] = engine.process(
+        signal_at("nightly", FAIL, 0, "backup failed: disk full", "app:backup")
+    )
+    assert opened.notify
+    pushes = []
+    for k in range(0, 4 * 3600, 15):
+        pushes += [e for e in engine.sweep(T0 + timedelta(seconds=k)) if e.notify]
+    assert pushes == []  # nothing recovered; nobody was told it had
+    assert store.list_incidents()[0].state.value == "resolved"
+    [again] = engine.process(
+        signal_at("nightly", FAIL, 5 * 3600, "backup failed: disk full", "app:backup")
+    )
+    assert again.kind.value == "opened" and again.notify
+
+
+def test_muting_an_incident_does_not_silence_later_unrelated_failures() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    engine.process(signal_at("example.com", FAIL, 0, "fails", "dns", "dns"))
+    engine.process(signal_at("finance", FAIL, 30, "Name or service not known", "probe", "dns"))
+    store.mute_incident(1, T0 + timedelta(days=30))
+    engine.process(signal_at("example.com", OK, 60, source="dns"))
+    engine.process(signal_at("finance", OK, 60))
+    engine.sweep(T0 + timedelta(hours=2))  # incident resolves
+    [e] = engine.process(signal_at("finance", FAIL, 7 * 86400, "HTTP 500"))
+    assert e.notify
+
+
+# -- units that were already failed when monaitoring started -----------------------------
+
+
+OLD = ("old-backup.service", "foo-migrate.service", "systemd-networkd-wait-online.service")
+
+
+async def test_units_already_failed_at_start_send_one_summary_push(tmp_path: Path) -> None:
+    """Used to be 3 pushes within 30 s of the first start, one per long-dead unit."""
+    sent: list[dict[str, object]] = []
+
+    def ntfy(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.read()))
+        return httpx.Response(200)
+
+    config = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        notify=[NotifierConfig(type="ntfy", url="https://ntfy.example/t")],  # type: ignore[arg-type]
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(ntfy))
+    units = FailedUnits(*OLD)
+    app = create_app(
+        config, start_background=False, store=Store(":memory:"), http_client=client, units=units
+    )
+    async with app.router.lifespan_context(app):
+        m: Monitor = app.state.monitor
+        for detector in systemd_detectors(m):
+            for signal in await detector.check():
+                await m.emit(signal)
+        await m.outbox.deliver_pending()
+        assert sent == []  # nothing per unit
+        for event in m.engine.sweep(datetime.now(UTC)):
+            m.outbox.enqueue(event)
+        await m.outbox.deliver_pending()
+        # The next scans and sweeps stay quiet.
+        for _ in range(3):
+            for detector in systemd_detectors(m):
+                for signal in await detector.check():
+                    await m.emit(signal)
+            for event in m.engine.sweep(datetime.now(UTC)):
+                m.outbox.enqueue(event)
+        await m.outbox.deliver_pending()
+        incidents = m.store.list_incidents()
+    assert len(sent) == 1
+    assert sent[0]["title"] == "3 units were already failed when monaitoring started"
+    assert all(unit in str(sent[0]["message"]) for unit in OLD)
+    # Each unit is still its own incident, and counts as told.
+    assert sorted(i.affected[0] for i in incidents) == sorted(OLD)
+    assert {i.user_state for i in incidents} == {UserState.DOWN}
+
+
+def kinds_pushed(events: list[Event]) -> list[EventKind]:
+    return [e.kind for e in events if e.notify]
+
+
+def test_a_unit_that_fails_after_the_first_scan_pushes_normally() -> None:
+    engine = Engine(Store(":memory:"), NotifyRules())
+    assert kinds_pushed(engine.process(baseline_signal("old.service"))) == []
+    assert kinds_pushed(engine.sweep(T0 + timedelta(seconds=15))) == [EventKind.BASELINE]
+    assert kinds_pushed(engine.process(unit_signal("nginx.service", 30))) == [EventKind.OPENED]
+    assert kinds_pushed(engine.sweep(T0 + timedelta(seconds=45))) == []
+
+
+def test_a_baseline_unit_that_recovers_and_fails_again_pushes_normally() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    engine.process(baseline_signal("old.service"))
+    [summary] = engine.sweep(T0 + timedelta(seconds=15))
+    assert summary.subjects == ("old.service",)
+
+    engine.process(unit_signal("old.service", 60, SignalStatus.OK))
+    assert kinds_pushed(engine.sweep(T0 + timedelta(seconds=60 + 180))) == [EventKind.RECOVERED]
+    # Fails again within the reopen window: "Down again", like any other incident.
+    assert kinds_pushed(engine.process(unit_signal("old.service", 600))) == [EventKind.REOPENED]
+
+    # And long after it was resolved: a new incident, announced on its own.
+    engine.process(unit_signal("old.service", 700, SignalStatus.OK))
+    engine.sweep(T0 + timedelta(seconds=700 + 180))
+    engine.sweep(T0 + timedelta(hours=2))
+    assert store.get_incident(1).state is IncidentState.RESOLVED
+    assert kinds_pushed(engine.process(unit_signal("old.service", 3 * 3600))) == [EventKind.OPENED]
+
+
+def test_a_muted_baseline_unit_is_left_out_of_the_summary() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    store.set_mute("systemd:muted.service", T0 + timedelta(days=1))
+    engine.process(baseline_signal("muted.service"))
+    engine.process(baseline_signal("old.service"))
+    [summary] = engine.sweep(T0 + timedelta(seconds=15))
+    assert summary.subjects == ("old.service",)

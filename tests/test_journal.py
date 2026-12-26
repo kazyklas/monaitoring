@@ -37,7 +37,7 @@ from monaitoring.engine import Engine, EventKind
 from monaitoring.evidence import Collector, _Web
 from monaitoring.host import Journal, JournalError, Vitals
 from monaitoring.journaloutput import clean
-from monaitoring.models import Signal, SignalStatus, earlier_note, without_earlier_note
+from monaitoring.models import Signal, SignalStatus, earlier_note, utcnow, without_earlier_note
 from monaitoring.store import Store
 from monaitoring.tools import ToolBox, ToolError
 
@@ -1244,3 +1244,37 @@ def test_an_unmapped_group_in_the_image_means_no_root(
     monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
     assert "sudo" in host.journal_advice()
     assert "JOURNAL_GID" not in host.journal_advice()
+
+
+# -- the name of the container in an entry -----------------------------------------------
+
+
+async def test_journal_entries_carry_the_container_name(tmp_path: Path) -> None:
+    """The journald log drivers add CONTAINER_NAME; the detector needs it to tell a
+    container's stderr from a unit's real errors."""
+    rows = [
+        {
+            "_SYSTEMD_UNIT": "podman-api.service",
+            "CONTAINER_NAME": "api",
+            "MESSAGE": "INFO ok",
+            "__REALTIME_TIMESTAMP": "5",
+        },
+        {
+            "_SYSTEMD_UNIT": "backup.service",
+            "MESSAGE": [98, 111, 111, 109],
+            "__REALTIME_TIMESTAMP": "6",
+        },
+    ]
+    exe = tmp_path / "journalctl"
+    out = tmp_path / "out.json"
+    out.write_text("\n".join(json.dumps(r) for r in rows[::-1]) + "\n")  # --reverse
+    args = tmp_path / "args"
+    exe.write_text(f'#!/bin/sh\necho "$@" > {args}\ncat {out}\n')
+    exe.chmod(0o755)
+    got = await Journal(str(exe)).entries(since=utcnow(), priority=3)
+    assert got is not None
+    assert [(e["unit"], e["container"], e["message"]) for e in got] == [
+        ("podman-api.service", "api", "INFO ok"),
+        ("backup.service", "", "boom"),
+    ]
+    assert "CONTAINER_NAME" in args.read_text()

@@ -5,7 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +21,8 @@ from monaitoring.notifier_ids import known_notifiers
 from monaitoring.notifiers import Outbox, build_notifiers, render
 from monaitoring.notifiers.smtp import EmailNotifier
 from monaitoring.store import MIGRATIONS, Store
+
+from .helpers import baseline_signal, signal_at, unit_signal, until
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 
@@ -771,12 +773,6 @@ async def monaitoring(tmp_path: Path, config: Config) -> AsyncIterator[None]:
         yield
 
 
-async def until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(30):  # only so that a broken test ends
-        while not condition():  # noqa: ASYNC110 (what is waited for has no event)
-            await asyncio.sleep(0.01)
-
-
 async def test_a_stop_waits_for_the_message_that_is_on_its_way(
     tmp_path: Path, web_server, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -832,3 +828,211 @@ async def test_a_stop_with_nothing_on_its_way_does_not_wait(tmp_path: Path) -> N
     async with monaitoring(tmp_path, config):
         began = time.monotonic()
     assert time.monotonic() - began < 2.5
+
+
+# -- retries, newer states and giving up -------------------------------------------------
+
+
+def _outbox(handler, kind="ntfy", url="https://ntfy.example/alerts", **rules):  # type: ignore[no-untyped-def]
+    from monaitoring.notifiers import Outbox, build_notifiers
+
+    store = Store(":memory:")
+    cfg = NotifierConfig(type=kind, url=url)  # type: ignore[arg-type]
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return store, Outbox(store, build_notifiers([cfg], client), NotifyRules(**rules))
+
+
+def _event(store, kind, t=0.0):  # type: ignore[no-untyped-def]
+    from monaitoring.engine import Event
+
+    engine = Engine(store, NotifyRules())
+    if not store.list_incidents():
+        engine.process(signal_at(t=t))
+    return Event(kind, store.get_incident(1), True)
+
+
+async def test_a_newer_state_supersedes_an_older_pending_push() -> None:
+    """'Down again' was retrying while 'Recovered' was sent, then 'Down again' arrived last."""
+    from monaitoring.engine import EventKind
+
+    delivered: list[str] = []
+    up = {"v": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if up["v"]:
+            delivered.append(request.read().decode())
+        return httpx.Response(200 if up["v"] else 500)
+
+    store, box = _outbox(handler)
+    box.enqueue(_event(store, EventKind.REOPENED), T0)
+    await box.deliver_pending(T0)  # fails, backing off
+    up["v"] = True
+    box.enqueue(_event(store, EventKind.RECOVERED), T0 + timedelta(seconds=5))
+    await box.deliver_pending(T0 + timedelta(seconds=5))
+    await box.deliver_pending(T0 + timedelta(seconds=60))  # the old retry comes due
+    assert len(delivered) == 1 and "Recovered" in delivered[0]
+
+
+async def test_recovered_retrying_then_down_again_ends_on_down() -> None:
+    from monaitoring.engine import EventKind
+
+    delivered: list[str] = []
+    up = {"v": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if up["v"]:
+            delivered.append(request.read().decode())
+        return httpx.Response(200 if up["v"] else 500)
+
+    store, box = _outbox(handler)
+    box.enqueue(_event(store, EventKind.RECOVERED), T0)
+    await box.deliver_pending(T0)
+    up["v"] = True
+    box.enqueue(_event(store, EventKind.REOPENED), T0 + timedelta(seconds=5))
+    for t in (5, 60, 600):
+        await box.deliver_pending(T0 + timedelta(seconds=t))
+    assert len(delivered) == 1 and "Down again" in delivered[0]
+
+
+async def test_webhooks_keep_every_event_in_order_across_passes() -> None:
+    from monaitoring.engine import EventKind
+
+    delivered: list[str] = []
+    up = {"v": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if up["v"]:
+            delivered.append(__import__("json").loads(request.read())["event"])
+        return httpx.Response(200 if up["v"] else 500)
+
+    store, box = _outbox(handler, "webhook", "https://hook.example/x")
+    box.enqueue(_event(store, EventKind.REOPENED), T0)
+    await box.deliver_pending(T0)
+    up["v"] = True
+    box.enqueue(_event(store, EventKind.RECOVERED), T0 + timedelta(seconds=5))
+    for t in (5, 60, 600):
+        await box.deliver_pending(T0 + timedelta(seconds=t))
+    assert delivered == ["reopened", "recovered"]
+
+
+async def test_alerts_survive_a_multi_hour_notifier_outage() -> None:
+    """8 attempts with capped backoff gave up after about 36 minutes."""
+    from monaitoring.engine import EventKind
+
+    sent: list[str] = []
+    up = {"v": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if up["v"]:
+            sent.append("x")
+        return httpx.Response(200 if up["v"] else 503)
+
+    store, box = _outbox(handler)
+    box.enqueue(_event(store, EventKind.OPENED), T0)
+    for minute in range(0, 3 * 60, 1):
+        await box.deliver_pending(T0 + timedelta(minutes=minute))
+    up["v"] = True
+    await box.deliver_pending(T0 + timedelta(hours=3, minutes=20))
+    assert sent == ["x"]
+
+
+async def test_giving_up_is_visible_in_health(tmp_path: Path) -> None:
+    from monaitoring.app import create_app
+    from monaitoring.engine import EventKind
+
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
+        notify=[NotifierConfig(type="webhook", url="http://hook.example/x")],  # type: ignore[arg-type]
+        notify_rules=NotifyRules(delivery_ttl_s=3600),
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    app = create_app(cfg, start_background=False, store=Store(":memory:"), http_client=client)
+    async with app.router.lifespan_context(app):
+        m = app.state.monitor
+        await m.emit(signal_at())
+        for minute in range(0, 130, 5):
+            await m.outbox.deliver_pending(datetime.now(UTC) + timedelta(minutes=minute))
+        tr = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=tr, base_url="http://test") as c:
+            health = (await c.get("/api/health")).json()
+    assert health["status"] == "degraded"
+    assert health["notifications_failed"] == 1
+    assert EventKind.OPENED  # silence unused import
+
+
+async def test_secret_urls_never_reach_last_error_or_the_public_api() -> None:
+    from monaitoring.engine import EventKind
+
+    secret = "https://discord.example/api/webhooks/123/SUPERSECRETTOKEN"
+    store, box = _outbox(lambda r: httpx.Response(404), "webhook", secret)
+    box.enqueue(_event(store, EventKind.OPENED), T0)
+    await box.deliver_pending(T0)
+    [row] = store.notifications_for(1)
+    assert row.last_error == "HTTP 404"
+    assert "SUPERSECRET" not in (row.last_error or "")
+
+
+async def test_failure_logs_do_not_contain_the_secret_url(caplog) -> None:  # type: ignore[no-untyped-def]
+    import logging
+
+    from monaitoring.engine import EventKind
+
+    secret = "https://discord.example/api/webhooks/123/SUPERSECRETTOKEN"
+    store, box = _outbox(lambda r: httpx.Response(500), "webhook", secret)
+    box.enqueue(_event(store, EventKind.OPENED), T0)
+    with caplog.at_level(logging.DEBUG):
+        await box.deliver_pending(T0)
+    assert "failed" in caplog.text and "SUPERSECRET" not in caplog.text
+
+
+# -- the summary of units that were already failed ---------------------------------------
+
+
+async def test_a_newer_push_for_the_first_unit_does_not_swallow_the_summary() -> None:
+    """ntfy keeps only the latest message per incident, and the summary is filed under the
+    first baseline incident. It covers the others too, so it must not be superseded."""
+    from monaitoring.notifiers import Outbox, build_notifiers
+
+    titles: list[str] = []
+    up = {"v": False}
+
+    def ntfy(request: httpx.Request) -> httpx.Response:
+        if up["v"]:
+            titles.append(json.loads(request.read())["title"])
+        return httpx.Response(200 if up["v"] else 503)
+
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    cfg = NotifierConfig(type="ntfy", url="https://ntfy.example/t")  # type: ignore[arg-type]
+    box = Outbox(
+        store,
+        build_notifiers([cfg], httpx.AsyncClient(transport=httpx.MockTransport(ntfy))),
+        NotifyRules(),
+    )
+    for unit in ("a.service", "b.service"):
+        engine.process(baseline_signal(unit))
+    now = T0 + timedelta(seconds=15)
+    for event in engine.sweep(now):
+        box.enqueue(event, now)
+    await box.deliver_pending(now)  # ntfy is down
+    engine.process(unit_signal("a.service", 30, SignalStatus.OK))
+    later = T0 + timedelta(seconds=30 + 180)
+    for event in engine.sweep(later):
+        box.enqueue(event, later)  # "Recovered: a.service" for the same incident
+    up["v"] = True
+    for k in range(0, 3600, 60):
+        await box.deliver_pending(later + timedelta(seconds=k))
+    assert titles[0] == "2 units were already failed when monaitoring started"
+    assert titles[1:] == ["Recovered: a.service: unit was already failed when monaitoring started"]
+
+
+def test_summary_render_lists_units() -> None:
+    from monaitoring.notifiers import render
+
+    engine = Engine(Store(":memory:"), NotifyRules())
+    engine.process(baseline_signal("a.service"))
+    [summary] = engine.sweep(T0 + timedelta(seconds=15))
+    title, body, priority = render(summary)
+    assert title == "1 unit was already failed when monaitoring started"
+    assert "a.service" in body and "ignore_units" in body
+    assert priority == "default"

@@ -58,7 +58,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/crashrules.py` | What the log says about crashes of the computer, programs, kernel and hardware: rules and reading of lines, no I/O. Used by `detectors/crashes.py` and the journal detector. |
 | `src/monaitoring/engine.py` | Incident engine: signals to incidents, reopen, flapping, cause folding, one incident per service. |
 | `src/monaitoring/topology.py` | Which service a container, unit, log or probe belongs to (pure, no I/O; fed by the detectors and by `listeners.py`). Tests in `tests/test_topology.py` and `tests/test_engine_services.py`. |
-| `src/monaitoring/listeners.py`, `websites.py` | Which unit listens on which port (netlink, remembered in `meta`), and the pieces of evidence about a broken website (page text, proxy lines, renewal unit). Tests in `tests/test_listeners.py`, `tests/test_evidence_websites.py`, `tests/test_tls_who.py`. |
+| `src/monaitoring/listeners.py`, `websites.py` | Which unit listens on which port (netlink, remembered in `meta`), and the pieces of evidence about a broken website (page text, proxy lines, renewal unit). Tests in `tests/test_listeners.py`, `tests/test_evidence_websites.py`, `tests/test_tls.py`. |
 | `src/monaitoring/settle.py` | Settle periods: boot and NixOS rebuild watchers (pluggable `HostWatcher`), the quiet window the engine asks about, incident attribution, and the pause a person starts. Tests in `tests/test_settle.py` and `tests/test_pause.py`; they point the watchers at temp dirs (the `conftest.py` autouse fixture keeps the real `/proc` and `/run/current-system` out of every other test). |
 | `src/monaitoring/jobs.py`, `jobwrap.py`, `joboutput.py` | Jobs that are expected to report (backups): judging them, the `monaitoring job` wrapper (standard library only, the command comes first) and cleaning its output. Tests in `tests/test_jobs.py`, `tests/test_jobwrap.py`. |
 | `src/monaitoring/detectors/` | One module per detector; `__init__.py` defines the `Detector` protocol and its contract. |
@@ -476,9 +476,30 @@ Observed in the code; follow them.
   under a real uvicorn server with an in-memory store, and the tests talk HTTP to it.
 - The `<pre id="proxy-...">` blocks of the docs are run by `tests/test_proxy_examples.py`
   against real proxies. Change the block, not a copy in the test; CI's `nix` job runs it.
-- Put tests next to their topic (`test_detectors.py`, `test_notifiers.py`, `test_api.py`,
-  `test_config.py`, `test_cli.py`, `test_store.py`, ...). A bug fix comes with a test that
-  fails without it.
+- **One test for each rule and one for each bug. No combinations of cases that take the same
+  way through the code.** A bug fix comes with a test that fails without it.
+- A test goes into the file of its topic, never into a file named after a review or a
+  milestone. Helpers that several files use are in `tests/helpers.py`, fixtures in
+  `tests/conftest.py`. Where the table does not say, it is `tests/test_<module>.py`.
+
+| Topic | File in `tests/` |
+| --- | --- |
+| Incidents, one service's symptoms | `test_engine.py`, `test_engine_services.py` |
+| Detectors (HTTP, DNS, pressure, ...) | `test_detectors.py` |
+| systemd units, crash loops, the `OnFailure=` hook | `test_units.py`; mounts and sockets `test_unit_kinds.py`, `test_timers.py` |
+| Website, TCP port and ping checks | `test_probes.py` |
+| Certificates | `test_tls.py`; trusted authorities `test_trust.py` |
+| Containers | `test_containers.py`; several engines `test_container_engines.py`; `test_container_*.py` |
+| Caddy and Traefik routes, service links | `test_discovery.py` |
+| System log | `test_journal.py` (reading), `test_log_noise.py` (what alerts) |
+| Delivery, retries, message texts | `test_notifiers.py` |
+| One notifier type, the webhook | `test_notifier_integrations.py`, `test_webhook.py` |
+| Diagnosis, what the AI is sent | `test_diagnosis.py`, `test_evidence*.py`, `test_redact.py` |
+| Model providers | `test_openai_*.py`, `test_anthropic_provider.py`, `test_claude_code.py` |
+| The AI's read-only tools | `test_tools.py` |
+| API, dashboard data | `test_api.py`, `test_dashboard.py` |
+| CLI, config, database | `test_cli.py`, `test_config*.py`, `test_store.py` |
+| Daily digest; heartbeat and self-watching | `test_digest.py`; `test_selfwatch.py` |
 - A test that runs for more than 3 minutes ends the run and shows where every thread stands
   (`faulthandler_timeout` in `pyproject.toml`), so that a hang in CI has a name.
 
@@ -626,10 +647,10 @@ why anything that looks relevant was skipped. The PR template
 ### A new model provider or read-only tool
 
 - [ ] Provider: `providers.py`, the `ModelConfig.provider` literal, tests in
-      `tests/test_diagnosis.py`; docs `#providers` and `#cfg-models`, design doc
-      **Providers**; the README **What it does** bullet that names the providers.
+      the file of the provider (see [Tests](#tests)); docs `#providers` and `#cfg-models`,
+      design doc **Providers**; the README **What it does** bullet that names the providers.
 - [ ] Tool: `tools.py` (`ToolBox`, argument checks in code, redacted and size-limited
-      result), tests in `tests/test_m3_tools.py`. The tool count and list appear in the
+      result), tests in `tests/test_tools.py`. The tool count and list appear in the
       docs (`#tools`, `#security`), the landing page and the design doc **Read-only
       tools**: update all of them (and the README if it ever names them).
 

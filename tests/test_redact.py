@@ -474,3 +474,13 @@ def test_a_file_with_one_bare_value_is_a_secret_as_a_whole(tmp_path: Path, conte
     path = tmp_path / "secret"
     path.write_text(content + "\n")
     assert Redactor.from_files([path])(f"<{content}>") == "<«redacted:secret»>"
+
+
+# -- a password with a slash in a URL ----------------------------------------------------
+
+
+def test_url_password_with_a_slash_is_redacted() -> None:
+    from monaitoring.redact import Redactor
+
+    out = Redactor()("connect postgres://app:pa/ss+w0rd@db:5432/x failed")
+    assert "pa/ss+w0rd" not in out and "@db:5432/x" in out

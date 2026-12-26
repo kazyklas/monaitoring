@@ -26,6 +26,8 @@ from monaitoring.redact import Redactor
 from monaitoring.store import Store
 from monaitoring.tools import ToolSession
 
+from .helpers import tool_reply, toolbox
+
 MESSAGES = [{"role": "user", "content": "q"}]
 Handler = Callable[[list[dict[str, Any]]], httpx.Response]
 
@@ -1095,3 +1097,64 @@ async def test_a_server_that_names_a_tiny_window_is_not_believed() -> None:
     server = Model("vllm", 100_000, models=json.dumps({"data": [entry]}).encode())
     await server.diagnose(20)
     assert server.provider.window_of.known() == Window(8192, "assumed")
+
+
+# -- the tool loop -----------------------------------------------------------------------
+
+
+async def test_openai_runs_tools_then_answers() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        bodies.append(body)
+        if len(bodies) == 1:
+            return httpx.Response(200, json=tool_reply("unit_status", {"unit": "finance.service"}))
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "{}"}}], "usage": {"total_tokens": 5}}
+        )
+
+    p = OpenAIProvider(ModelConfig(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    session = toolbox().session(5)
+    out = await p.complete(
+        "sys", [{"role": "user", "content": "go"}], json_output=True, tools=session
+    )
+    assert out == Completion("{}", 15)
+    assert bodies[0]["tools"] and "response_format" not in bodies[0]
+    tool_msg = bodies[1]["messages"][-1]
+    assert tool_msg["role"] == "tool" and "ActiveState=failed" in tool_msg["content"]
+    assert [c.name for c in session.calls] == ["unit_status"]
+
+
+async def test_openai_server_without_tools_gets_one_pass() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        bodies.append(body)
+        if "tools" in body:
+            return httpx.Response(400, json={"error": "tools not supported"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    p = OpenAIProvider(ModelConfig(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    out = await p.complete("s", [], json_output=True, tools=toolbox().session(5))
+    assert out.text == "{}"
+    assert "tools" not in bodies[-1] and bodies[-1].get("response_format")
+    await p.complete("s", [], json_output=True, tools=toolbox().session(5))
+    assert len(bodies) == 3  # remembered: no second refusal
+
+
+async def test_openai_tool_loop_ends_when_budget_is_spent() -> None:
+    bodies: list[dict[str, Any]] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        body = json.loads(r.content)
+        bodies.append(body)
+        if body.get("tool_choice") == "none":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+        return httpx.Response(200, json=tool_reply("resource_snapshot", {}))
+
+    p = OpenAIProvider(ModelConfig(), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    session = toolbox().session(2)
+    assert (await p.complete("s", [], json_output=True, tools=session)).text == "{}"
+    assert len(session.calls) == 2 and bodies[-1]["tool_choice"] == "none"

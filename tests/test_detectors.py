@@ -28,7 +28,14 @@ from dbus_fast.service import ServiceInterface, method
 from monaitoring import containers, digest, drives
 from monaitoring import host as host_module
 from monaitoring.app import Monitor, create_app
-from monaitoring.config import Config, ImagesConfig, NotifyRules, ProbeConfig, ServerConfig
+from monaitoring.config import (
+    Config,
+    ImagesConfig,
+    NotifyRules,
+    ProbeConfig,
+    ResourcesDetector,
+    ServerConfig,
+)
 from monaitoring.config import DnsDetector as DnsSettings
 from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import PressureDetector as PressureSettings
@@ -48,7 +55,6 @@ from monaitoring.detectors.systemd import (
     DbusUnits,
     SystemdUnavailable,
     SystemdWatchDetector,
-    UnitInfo,
     UnitRecoveryDetector,
     UnitScanDetector,
 )
@@ -65,6 +71,7 @@ from monaitoring.store import Store
 from monaitoring.tools import KnownUnits, ToolError
 
 from .conftest import live_server, raw_client
+from .helpers import Clock
 
 FAIL, OK = SignalStatus.FAILING, SignalStatus.OK
 
@@ -286,106 +293,7 @@ async def test_run_periodic_survives_a_crashing_check_and_keeps_going() -> None:
     assert seen and det.calls >= 2
 
 
-# -- systemd ------------------------------------------------------------------------------
-
-
-class FakeUnits:
-    def __init__(self) -> None:
-        self.states: dict[str, str] = {}
-        self.services: list[UnitInfo] = []
-
-    async def unit_state(self, unit: str) -> str | None:
-        return self.states.get(unit)
-
-    async def list_units(self) -> list[UnitInfo]:
-        return self.services
-
-
-def units_setup() -> tuple[Store, Engine, FakeUnits]:
-    store = Store(":memory:")
-    return store, Engine(store, NotifyRules()), FakeUnits()
-
-
-async def test_1_failed_unit_recovers_when_it_is_active_again() -> None:
-    """Review #1: OnFailure only ever reported failure, so the incident never cleared."""
-    store, engine, units = units_setup()
-    engine.process(Signal(source="systemd", subject="nginx.service", status=FAIL))
-    det = UnitRecoveryDetector(units, store, SystemdSettings())
-
-    units.states["nginx.service"] = "failed"
-    assert await det.check() == []
-    units.states["nginx.service"] = "activating"
-    assert await det.check() == []
-    units.states["nginx.service"] = "active"
-    for signal in await det.check():
-        engine.process(signal)
-    assert store.list_incidents()[0].state is IncidentState.RECOVERED
-
-
-async def test_unknown_unit_state_does_not_clear_the_incident() -> None:
-    store, engine, units = units_setup()
-    engine.process(Signal(source="systemd", subject="nginx.service", status=FAIL))
-    det = UnitRecoveryDetector(units, store, SystemdSettings())
-    assert await det.check() == []  # state unknown (None)
-
-
-async def test_16_crash_loop_is_detected_by_restart_count() -> None:
-    """Review #16: Restart=always units never reach `failed`, so OnFailure never fired."""
-    store, engine, units = units_setup()
-    det = UnitScanDetector(units, store, SystemdSettings(restarts_to_open=3))
-    units.services = [UnitInfo("app.service", "active", "running", 0)]
-    assert [s.status for s in await det.check()] == []
-    units.services = [UnitInfo("app.service", "active", "running", 4)]
-    [signal] = await det.check()
-    assert signal.status is FAIL
-    assert signal.message == "restarting repeatedly"
-    assert signal.cause_marker == "unit:app.service"
-    engine.process(signal)
-
-    units.services = [UnitInfo("app.service", "active", "running", 4)]  # stable now
-    # Same count again: the window still contains the burst, so it keeps failing.
-    assert (await det.check())[0].status is FAIL
-
-
-async def test_crash_loop_opens_on_repeated_restarts_and_recovers() -> None:
-    store, engine, units = units_setup()
-    det = UnitScanDetector(units, store, SystemdSettings())
-    units.services = [UnitInfo("app.service", "activating", "auto-restart", 1)]
-    assert [s for s in await det.check() if s.status is FAIL] == []  # one restart is normal
-    units.services = [UnitInfo("app.service", "activating", "auto-restart", 4)]
-    [signal] = [s for s in await det.check() if s.status is FAIL]
-    engine.process(signal)
-
-    units.services = [UnitInfo("app.service", "active", "running", 4)]
-    for _ in range(2):  # the burst leaves the window only after restart_window_s
-        for s in await det.check():
-            engine.process(s)
-    assert store.list_incidents()[0].state is IncidentState.OPEN  # still inside the window
-    det._history["app.service"].clear()  # time passes
-    for s in await det.check():
-        engine.process(s)
-    assert store.list_incidents()[0].state is IncidentState.RECOVERED
-
-
-async def test_crash_loop_ok_survives_a_restart_of_the_detector() -> None:
-    store, engine, units = units_setup()
-    engine.process(
-        Signal(source="systemd-restart", subject="app.service", status=FAIL, message="looping")
-    )
-    units.services = [UnitInfo("app.service", "active", "running", 5)]
-    fresh = UnitScanDetector(units, store, SystemdSettings())  # no history, like after a restart
-    for s in await fresh.check():
-        engine.process(s)
-    assert store.list_incidents()[0].state is IncidentState.RECOVERED
-
-
-async def test_restart_counter_reset_is_not_a_crash_loop() -> None:
-    store, _engine, units = units_setup()
-    det = UnitScanDetector(units, store, SystemdSettings())
-    units.services = [UnitInfo("app.service", "active", "running", 50)]
-    await det.check()
-    units.services = [UnitInfo("app.service", "active", "running", 0)]  # unit was restarted by hand
-    assert await det.check() == []
+# -- signals ------------------------------------------------------------------------------
 
 
 def test_datetime_is_timezone_aware() -> None:
@@ -1342,13 +1250,6 @@ class FakeBus:
         return Message.new_method_return(msg, "a(ssssssouso)", [rows])
 
 
-class Clock:
-    now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
 def fake_units(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, socket_there: bool = True
 ) -> tuple[FakeSystemd, DbusUnits, Clock]:
@@ -1725,14 +1626,6 @@ async def test_a_slow_disk_does_not_stop_the_event_loop(
     disks.let_go()
     assert "/" in [d.path for d in v.disks]
     assert max(gaps) < 1.5
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def disk_watch(*paths: str) -> tuple[ResourcesDet, Clock, Engine]:
@@ -2421,3 +2314,110 @@ PROC_MOUNT = "22 1 0:5 / /proc rw - proc proc rw\n"
 )
 def test_the_zfs_cache_is_not_used_memory(tmp_path: Path, more: str, used: int) -> None:
     assert zfs_proc(tmp_path, PROC_MOUNT + more)._memory() == (1000 * 1024, used)
+
+
+# -- DNS without a resolv.conf -----------------------------------------------------------
+
+
+async def test_missing_resolv_conf_does_not_break_the_dns_cycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolver(configure=True) raised NoResolverConfiguration outside any try, so the whole
+    check failed, including the OK signals for healthy names."""
+    import functools
+
+    import dns.resolver
+
+    from monaitoring.config import DnsDetector as DnsSettings
+    from monaitoring.detectors.dns import DnsDetector, make_resolver
+
+    empty = tmp_path / "resolv.conf"
+    empty.write_text("# no nameservers\n")
+    real = dns.resolver.Resolver
+    monkeypatch.setattr(dns.resolver, "Resolver", functools.partial(real, filename=str(empty)))
+
+    async def system(name: str) -> str | None:
+        return None if name == "good.test" else "gaierror"
+
+    async def public(name: str) -> str | None:
+        return None
+
+    det = DnsDetector(
+        DnsSettings(names=["good.test", "bad.test"], failures_to_open=1),
+        system=system,
+        local=make_resolver(None),
+        public=public,
+    )
+    signals = {s.subject: s for s in await det.check()}
+    assert signals["good.test"].status is SignalStatus.OK
+    assert signals["bad.test"].status is SignalStatus.FAILING
+    assert "NoResolverConfiguration" in str(signals["bad.test"].details["local_error"])
+
+
+# -- resources: full disk, high memory, kernel kills -------------------------------------
+
+
+class FakeReader:
+    def __init__(self, percent: float, mem: float = 50) -> None:
+        self.percent, self.mem = percent, mem
+
+    async def read(self) -> Vitals:
+        return Vitals(
+            ts=utcnow(),
+            cpu_percent=1,
+            load=None,
+            cpu_count=1,
+            memory_total_bytes=100,
+            memory_used_bytes=int(self.mem),
+            memory_percent=self.mem,
+            disks=[
+                DiskUsage(
+                    path="/",
+                    total_bytes=100,
+                    used_bytes=int(self.percent),
+                    free_bytes=100 - int(self.percent),
+                    percent=self.percent,
+                )
+            ],
+            gpus=[],
+            uptime_s=1,
+            last_switch=None,
+        )
+
+
+async def test_resources_flags_full_disk_and_high_memory() -> None:
+    cfg = ResourcesDetector(oom=False, memory_for_s=0, disk_for_s=0)
+    det = ResourcesDet(cfg, ["/"], reader=FakeReader(95, mem=97))  # type: ignore[arg-type]
+    by_key = {s.key: s for s in await det.check()}
+    assert (
+        by_key["disk:/"].status is SignalStatus.FAILING
+        and by_key["disk:/"].cause_marker == "disk-full"
+    )
+    assert by_key["memory:ram"].status is SignalStatus.FAILING
+    det = ResourcesDet(cfg, ["/"], reader=FakeReader(50))  # type: ignore[arg-type]
+    assert all(s.status is SignalStatus.OK for s in await det.check())
+
+
+async def test_resources_reports_oom_kills_from_the_kernel_journal() -> None:
+    class J:
+        available = True
+
+        async def entries(self, **kw: Any) -> list[dict[str, str]]:
+            if not kw.get("matches"):
+                return []
+            return [
+                {
+                    "unit": "",
+                    "identifier": "kernel",
+                    "transport": "kernel",
+                    "container": "",
+                    "message": f"Out of memory: Killed process {pid} (llama-server) total-vm:1kB",
+                    "ts": str(pid),
+                }
+                for pid in (4711, 4712)
+            ]
+
+    det = ResourcesDet(ResourcesDetector(), ["/"], reader=FakeReader(10), journal=J())  # type: ignore[arg-type]
+    oom = [s for s in await det.check() if s.source == "oom"]
+    assert [s.subject for s in oom] == ["llama-server"]
+    assert oom[0].cause_marker == "oom"

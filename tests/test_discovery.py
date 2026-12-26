@@ -1,5 +1,5 @@
-"""Service links (issue #17): public URLs from Caddy/Traefik routes and the config, matched to
-services by name and served on /api/services."""
+"""Discovery from Caddy and Traefik: the probes, and the service links (issue #17): public URLs
+from the routes and the config, matched to services by name and served on /api/services."""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +15,7 @@ from monaitoring.config import (
     TraefikDiscovery,
 )
 from monaitoring.dashboard import LinkTable, link_key
-from monaitoring.discovery import caddy_routes, route_links, traefik_routes
+from monaitoring.discovery import caddy_routes, route_links, to_probes, traefik_routes
 from monaitoring.models import ServiceLink, Signal, SignalStatus, clean_link
 
 from .conftest import live_server
@@ -273,3 +273,109 @@ async def test_services_api_carries_links(tmp_path: Path) -> None:
     assert detail["service"]["links"] == jelly
     assert {s["key"]: s["links"] for s in overview["services"]} == by_key
     assert "secret" not in str(services)
+
+
+# -- the probes that come from Caddy and Traefik -----------------------------------------
+
+
+CADDY_UPSTREAMS = {
+    "apps": {
+        "http": {
+            "servers": {
+                "srv0": {
+                    "routes": [
+                        {
+                            "match": [{"host": ["*.home.example"]}],
+                            "handle": [
+                                {
+                                    "handler": "subroute",
+                                    "routes": [
+                                        {
+                                            "match": [{"host": ["jellyfin.home.example"]}],
+                                            "handle": [
+                                                {
+                                                    "handler": "reverse_proxy",
+                                                    "upstreams": [{"dial": "127.0.0.1:8096"}],
+                                                }
+                                            ],
+                                        },
+                                        {
+                                            "match": [{"host": ["llama.home.example"]}],
+                                            "handle": [
+                                                {"handler": "headers"},
+                                                {
+                                                    "handler": "reverse_proxy",
+                                                    "upstreams": [{"dial": "127.0.0.1:8081"}],
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                }
+                            ],
+                        },
+                        {
+                            "match": [{"host": ["static.home.example"]}],
+                            "handle": [{"handler": "file_server"}],
+                        },
+                    ]
+                }
+            }
+        }
+    }
+}
+
+
+def test_caddy_routes_become_upstream_probes() -> None:
+    pairs = caddy_routes(CADDY_UPSTREAMS)
+    assert [(r.host, r.upstream) for r in pairs] == [
+        ("jellyfin.home.example", "127.0.0.1:8096"),
+        ("llama.home.example", "127.0.0.1:8081"),
+    ]
+    probes = to_probes(
+        pairs, CaddyDiscovery(enabled=True, paths={"llama": "/health"}), {"jellyfin"}
+    )
+    assert [(p.name, str(p.url)) for p in probes] == [
+        ("jellyfin.home.example", "http://127.0.0.1:8096/"),
+        ("llama", "http://127.0.0.1:8081/health"),
+    ]
+    assert probes[0].max_ok_status == 499
+
+
+def test_traefik_routes() -> None:
+    routers = [
+        {
+            "name": "app@docker",
+            "rule": "Host(`app.example.org`)",
+            "service": "app",
+            "provider": "docker",
+        },
+        {"name": "api@internal", "rule": "PathPrefix(`/api`)", "service": "api@internal"},
+    ]
+    services = [
+        {"name": "app@docker", "loadBalancer": {"servers": [{"url": "http://172.17.0.2:80"}]}}
+    ]
+    assert [(r.host, r.upstream) for r in traefik_routes(routers, services)] == [
+        ("app.example.org", "http://172.17.0.2:80")
+    ]
+    probes = to_probes(traefik_routes(routers, services), TraefikDiscovery(enabled=True), set())
+    assert str(probes[0].url) == "http://172.17.0.2/"
+
+
+async def test_discovered_probes_join_the_probe_detector(tmp_path: Path) -> None:
+    def handler(r: httpx.Request) -> httpx.Response:
+        assert r.url.path == "/config/"
+        return httpx.Response(200, json=CADDY_UPSTREAMS)
+
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path),
+        probes=[ProbeConfig(name="jellyfin", url="http://127.0.0.1:8096/health")],  # type: ignore[arg-type]
+        discovery={"caddy": {"enabled": True}},  # type: ignore[arg-type]
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    async with live_server(cfg, http_client=client) as live:
+        m = live.monitor
+        await m.refresh_discovery()
+        names = [p.name for p in m.all_probes()]
+        assert names == ["jellyfin", "llama"]  # the configured URL for jellyfin wins
+        assert m.probe_detector is not None and [p.name for p in m.probe_detector.probes] == names
+        assert "llama.home.example" in m.discovery.hosts
