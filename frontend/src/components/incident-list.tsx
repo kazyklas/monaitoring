@@ -43,7 +43,13 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
       <div className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-fg-2">
         <span>since {clock(inc.down_since)}</span>
         <span>
-          {inc.severity === "info" ? "seen for " : active ? "down for " : "lasted "}
+          {inc.severity === "info"
+            ? "seen for "
+            : !active
+              ? "lasted "
+              : inc.fingerprint?.startsWith("logins|") // a login happened: nothing is down
+                ? "open for "
+                : "down for "}
           <span className="num">{duration(inc.down_since, inc.recovered_at ?? inc.resolved_at)}</span>
         </span>
         {inc.confidence != null && (

@@ -285,6 +285,8 @@ class ToolSession:
     pull_request: str | None = None  # set when a fix was proposed in this run
     # The names that dns_check may look up, because the model was given them.
     given: Given = field(default_factory=Given)
+    # Takes out of every result what the model must not get (a login: the full address).
+    scrub: Callable[[str], str] | None = None
 
     @property
     def exhausted(self) -> bool:
@@ -312,6 +314,8 @@ class ToolSession:
         except Exception as exc:  # a broken source must not end the run
             log.warning("tool %s failed: %s", name, type(exc).__name__)
             text, ok = f"error: {type(exc).__name__}", False
+        if self.scrub is not None:
+            text = self.scrub(text)
         shown_args = {k: str(v)[:300] for k, v in list(arguments.items())[:5]}
         self.calls.append(
             ToolCall(name, shown_args, text, ok, int((time.monotonic() - started) * 1000))

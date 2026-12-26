@@ -278,6 +278,15 @@ def is_outage(incident: Incident) -> bool:
     return incident.fingerprint.startswith("network|internet|")
 
 
+LOGIN_SOURCE = "logins"
+
+
+def is_login(incident: Incident) -> bool:
+    """Whether an incident is a login over SSH: something that happened, not something that
+    is down. No model is asked about it by itself, and it gets no reminders."""
+    return incident.fingerprint.startswith(f"{LOGIN_SOURCE}|")
+
+
 def waits_for_summary(incident: Incident) -> bool:
     """Logged before this start (a crash) and nobody has heard of it yet: it is not over
     before the summary after the boot has told of it, however late that comes."""

@@ -106,6 +106,7 @@
           <li><a href="#internet">When the internet is gone</a></li>
           <li><a href="#raid">RAID and file systems</a></li>
           <li><a href="#crashes">Crashes</a></li>
+          <li><a href="#logins">Logins over SSH</a></li>
           <li><a href="#engines">Docker and Podman</a></li>
           <li><a href="#stopped-containers">Stopping a container</a></li>
           <li><a href="#images">Container images</a></li>
@@ -1244,6 +1245,10 @@ links:
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Rules to switch off: <code>restart</code>, <code>coredump</code> (crashed programs), <code>hung-task</code>, <code>lockup</code>, <code>oops</code>, <code>hardware</code>, <code>pcie</code>, <code>network-card</code>, <code>drive-timeout</code>, <code>drive-io</code>, <code>power-supply</code>. An ignored line is not reported by the <code>journal</code> detector either. An unknown word is reported as a warning.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Services, programs, containers or devices to skip (fnmatch patterns), by the name in the message or the bare name, e.g. <code>["chromium*", "eth0", "ata1", "photos"]</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.logins</b> (see <a href="#logins">Logins over SSH</a>)</td></tr>
+              <tr><td><code>enabled</code></td><td><code>false</code></td><td>Tell about logins over SSH from a new network.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads of the log (<code>10s</code> to <code>1h</code>).</td></tr>
+              <tr><td><code>known</code></td><td><code>[]</code></td><td>Addresses or networks that are always fine, such as <code>192.0.2.0/24</code>, besides the private ones. At most 1000.</td></tr>
               <tr><td colspan="3"><b>detectors.journal</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads of the journal (<code>5s</code> to <code>7d</code>).</td></tr>
               <tr><td><code>window_s</code></td><td><code>5m</code></td><td>Window for counting errors (priority &lt;= err). <code>1m</code> to <code>7d</code>. Make it at least as long as <code>interval_s</code>: otherwise errors are counted over the time between two reads instead.</td></tr>
@@ -1593,6 +1598,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>sensors</code></td><td>the processor is at its limit although it has little to do, or slows itself down (told once in 30 days); memory, a drive or a card is near its own limit; a fan that you named stands still (see <a href="#temperatures">Temperatures and fans</a>)</td><td>5 degrees below the number that counts, for 5 min</td></tr>
               <tr><td><code>pressure</code></td><td>the machine is short of memory, its drives or processor are too slow, or swap is almost full and in use (see <a href="#pressure">What is pressure?</a>)</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>upkeep</code></td><td>the clock is wrong or not synchronized any more, a restart has been needed for 30 days, or the security updates have ended (see <a href="#upkeep">Clock, restart and end of support</a>)</td><td>the clock is right, after the restart, after an upgrade</td></tr>
+              <tr><td><code>logins</code></td><td>somebody logged in over SSH from a network that was not seen before (off unless you switch it on, see <a href="#logins">Logins over SSH</a>)</td><td>a day after the message, without "Recovered"</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="#jobs">job</a> failed, had no good run for <code>every</code> plus the grace, or takes longer than <code>max_runtime</code>. Checked every 30 s. It has no settings under <code>detectors</code> and does nothing without jobs.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a probed certificate has under 14 days left (minor), under 3 days (major) or has expired (critical), or is rejected (major). One certificate is <a href="#one-certificate">one incident</a>, however many websites use it</td><td>renewed on every website</td></tr>
               <tr><td><code>network</code>: internet</td><td>nothing outside answered at 3 looks in a row, for 45 s or more (critical). One incident, with the first broken step (see <a href="#internet">When the internet is gone</a>)</td><td>2 good looks in a row</td></tr>
@@ -1998,6 +2004,33 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
             <li>Some kernels are built with pressure switched off: <code>psi=1</code> on the kernel command line turns it on (<a href="https://docs.kernel.org/accounting/psi.html">kernel documentation</a>). Without it only the swap problem can open, and the Settings page says so.</li>
             <li><b>Kills.</b> <code>systemd-oomd</code> and <code>earlyoom</code> stop programs before the kernel has to. monaitoring reads their journal lines (they must run as <code>systemd-oomd.service</code> and <code>earlyoom.service</code>) and opens an incident named after the unit that systemd-oomd killed, or the program that earlyoom signalled. If the kernel kills something and the journal does not say what, you get an incident for an "unknown process". While the journal cannot be read, monaitoring waits for it, at most 1 hour. Only the kernel's own lines are believed about kills by the kernel. <code>detectors.resources.oom</code> switches all of this.</li>
             <li><b>The title.</b> A kill can join an incident that something else has opened, for example a service that logged "Out of memory" itself. If the first kill that joins names what was killed, it gives the incident its title. No extra message is sent for the new title. A message that was already sent keeps the old one; a message that still waits for the AI diagnosis carries the new one.</li>
+          </ul>
+
+          <h3 id="logins">Who logged in over SSH?</h3>
+          <p>monaitoring can tell you when somebody logs in over SSH from a network that it has not seen before: one short message with who, when, how and from which address. Wrong passwords alone send nothing, however many there are. The check is off unless you switch it on:</p>
+<pre><code>detectors:
+  logins:
+    enabled: true
+    known: [198.51.100.0/24]   # optional: always fine</code></pre>
+          <p><b>This is not a security product.</b> It only reads the log of the SSH server (OpenSSH). Somebody who is <code>root</code> can change the log or stop monaitoring. To keep strangers out, log in with keys, switch passwords off, and use a tool such as fail2ban or CrowdSec against guessing.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What happened</th><th>Severity</th></tr></thead>
+            <tbody>
+              <tr><td>a login from a new network</td><td>minor</td></tr>
+              <tr><td>the same by <code>root</code> with a password, or by anybody who needs no password at all</td><td>major</td></tr>
+              <tr><td>a login from a new network, after 20 or more wrong passwords from the same address in the 10 minutes before</td><td>critical</td></tr>
+            </tbody>
+          </table></div>
+          <ul>
+            <li><b>One message for each user and network.</b> Then the network is known, so a backup job or <code>git push</code> is told once at most. A network is the first three numbers of an IPv4 address (<code>/24</code>) or the first half of an IPv6 address (<code>/64</code>).</li>
+            <li><b>Never told:</b> this computer and its network at home, private networks, <code>100.64.0.0/10</code> (VPNs such as Tailscale), and what you list in <code>known</code>.</li>
+            <li><b>Addresses that change.</b> A phone on mobile data is in a new network nearly every time. Log in through a VPN, or add the range of the provider to <code>known</code>.</li>
+            <li><b>At the first start</b> the logins of the last 30 days are taken as known. Look at them yourself once: a stranger who is already there would be known too. When the log goes back less than 7 days, nothing is told until 7 days are covered; the <a href="#watching">list of what is watched</a> says until when.</li>
+            <li><b>After a stop</b> monaitoring goes on where it stopped, at most 1 hour back. Older logins from that time are not told.</li>
+            <li><b>A login is over at once,</b> so there is no "Recovered", no reminder and no button in the message, and its problem closes after a day. After a boot it is told at once; in a pause it waits for the end.</li>
+            <li><b>What is stored:</b> for each user the networks and the day of the last use (at most 50 users with 200 networks each), and in the problem the full address. No key fingerprints, and no names from wrong attempts. Everybody who can open the dashboard sees it (see <a href="#login">login</a>).</li>
+            <li><b>The AI</b> is not asked by itself. When you press the button, it gets the network instead of the address of that login.</li>
+            <li><b>It needs</b> the right to read the log of the system, like <a href="#crashes">Crashes</a>. Only lines that the SSH server wrote itself count, so a program of a normal user cannot fake a login.</li>
           </ul>
 
           <h3 id="engines">Docker and Podman on one computer</h3>
@@ -3940,6 +3973,7 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>The graphics card.</b> The service has its own small <code>/dev</code> (<code>PrivateDevices=yes</code>). For an NVIDIA card it also gets <code>/dev/nvidiactl</code>, <code>/dev/nvidia-caps</code> and <code>/dev/nvidia0</code> to <code>/dev/nvidia7</code> (<code>BindPaths</code>), and may open devices of the NVIDIA driver (<code>DeviceAllow=char-nvidia* rw</code>). These files are needed for <code>nvidia-smi</code> to answer. On a computer without such a card the lines do nothing.</li>
             <li><b>Never put a container API on the network.</b> The details of a container hold its environment variables, so often passwords. The compose file's proxy opens no port. At start, monaitoring checks every <code>http://</code> address in <code>detectors.containers.sockets</code> that points to this machine, and warns in the log if it also answers on a network address.</li>
             <li><b>The model only reads.</b> No shell, fixed read-only tools with arguments checked in code, a per-run tool budget, and a daily budget for tier 2. Log lines are fenced as data and cannot break out of the prompt. <code>http_check</code> opens only what is watched or belongs to the problem, and <code>dns_check</code> looks up only names that are already known, so that text from a stranger cannot make the model send your data somewhere (<a href="#ai-reach">the rules</a>). The one opt-in write, a pull request to a linked NixOS repository (<code>nixos.pr_enabled</code>), goes to a new branch for a person to review and never touches the host.</li>
+            <li><b>Logins over SSH</b> (off by default): user names, networks and addresses are stored; a model gets only the network. See <a href="#logins">Logins over SSH</a>.</li>
             <li><b>Names of services and folders.</b> To tell who uses the memory or a full disk, the names of services and containers, and of the biggest folders, go to the model. Never the contents of a file, and never the command line of a process. <code>GET /api/usage</code> shows the same names to everybody who can read the dashboard.</li>
             <li><b>Which service listens where, and what a broken page says.</b> monaitoring asks the Linux kernel which service listens on which port. It does this through netlink, needs no root, and can only read: changing anything through netlink needs a right that the service does not have. For a website that is down it also opens the page once. The first 500 characters of its text, with secrets removed, go into the evidence, and so to the model if you have one. <code>diagnosis.http_check: off</code> stops that.</li>
             <li><b>Secrets are removed at the entrance.</b> Programs write passwords into their logs. So every signal (from a detector, a log line or an app) is cleaned before it is saved, shown or sent. That covers the message and all details. Probe errors, certificate errors in the digest, error texts of notifiers and everything given to a model are cleaned too.</li>
@@ -3977,7 +4011,9 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
           <h4 id="router-silent">What does "the router does not answer" mean?</h4>
           <p>The cable or Wi-Fi is fine, but the router did not say who it is. Check that it has power, then switch it off and on. If it happens again and again, the router may be broken. The other messages are in <a href="#internet">this table</a>.</p>
           <h4 id="no-buttons">My messages have no "Seen" and no "Mute 8 h"</h4>
-          <p>Look at <b>Settings</b> or run <code>monaitoring check-config</code>: both say for each channel why not. Messages about several problems and "Recovered" never have them. <a href="#message-buttons">Answer from the phone</a> says which messages do.</p>
+          <p>Look at <b>Settings</b> or run <code>monaitoring check-config</code>: both say for each channel why not. Messages about several problems, about a <a href="#logins">login</a> and "Recovered" never have them. <a href="#message-buttons">Answer from the phone</a> says which messages do.</p>
+          <h4 id="login-was-me">I got a message about a login that was me</h4>
+          <p>You logged in from a network that was new, for example on a phone or in a hotel. There is nothing to do: that network is known now for that user. If it happens often, see "Addresses that change" under <a href="#logins">Logins over SSH</a>.</p>
           <h4 id="clock-wrong">The clock is wrong</h4>
           <p>Run <code>timedatectl status</code>. "System clock synchronized: no" means no time server has set it: run <code>sudo timedatectl set-ntp true</code>, and check that UDP port 123 is not blocked. If it says "yes" and the clock is still wrong, the time server is wrong: see which one is used with <code>timedatectl show-timesync</code> or <code>chronyc sources</code>. Certificates that are "not valid yet" are often only a wrong clock.</p>
           <h4 id="internet-wrong">It says there is no internet, but there is</h4>
