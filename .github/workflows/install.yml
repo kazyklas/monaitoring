@@ -1,4 +1,4 @@
-# The systemd install of the docs, on real systems. It depends on servers of others (images,
+# The systemd install of the docs (with uv, and with the .deb or .rpm), on real systems. It depends on servers of others (images,
 # distribution packages, uv and its Python), so it is not a required check.
 name: install
 on:
@@ -14,6 +14,7 @@ on:
       - uv.lock
       - .github/workflows/install.yml
       - .github/scripts/systemd-install.sh
+      - packaging/linux/**
   push:
     branches: [main]
     paths: *paths
@@ -52,6 +53,12 @@ jobs:
         with:
           name: wheel
           path: dist/*.whl
+      # For the update of the packages, which needs a lower version.
+      - run: uv version --no-sync 0.0.1 && uv build --wheel --out-dir dist-older
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-older
+          path: dist-older/*.whl
 
   systemd:
     needs: wheel
@@ -70,3 +77,30 @@ jobs:
           name: wheel
           path: dist/
       - run: .github/scripts/systemd-install.sh docker.io/library/${{ matrix.image }} dist/*.whl
+
+  package:
+    needs: wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04", "almalinux:9", "fedora:latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-older
+          path: dist-older/
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build the packages
+        run: |
+          packaging/linux/build.sh dist/*.whl packages
+          packaging/linux/build.sh dist-older/*.whl packages/older
+      - run: .github/scripts/systemd-install.sh docker.io/library/${{ matrix.image }} packages

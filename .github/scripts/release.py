@@ -3,6 +3,7 @@
     release.py check [--tag v0.2.0]   is the version fit for a release? Prints it.
     release.py tags 0.2.0 < tags      the tags the image gets, one on each line
     release.py page 0.2.0 < tags      the `gh release create` options for latest and pre-release
+    release.py package 0.2.0rc1       the version as the .deb and .rpm say it (0.2.0~rc1)
 
 `tags` and `page` read every tag of the repository from stdin (`git tag --list`).
 """
@@ -50,6 +51,11 @@ def page_options(version: str, git_tags: list[str]) -> list[str]:
     return options
 
 
+def package_version(version: str) -> str:
+    """For .deb and .rpm, where `~` sorts before the end: the final version is newer."""
+    return re.sub(r"(?=(?:a|b|rc)[0-9])", "~", version)
+
+
 def check(root: Path, tag: str | None) -> str:
     """The version of pyproject.toml, or SystemExit with what is wrong and what to do."""
     version = str(tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"])
@@ -79,7 +85,7 @@ def main() -> None:
     checking = sub.add_parser("check")
     checking.add_argument("--tag")
     checking.add_argument("--root", type=Path, default=Path(__file__).parents[2])
-    for name in ("tags", "page"):
+    for name in ("tags", "page", "package"):
         sub.add_parser(name).add_argument("version")
     args = parser.parse_args()
     if args.cmd == "check":
@@ -87,6 +93,9 @@ def main() -> None:
         return
     if not VERSION.fullmatch(args.version):
         sys.exit(f"{args.version!r} is not a version we release.")
+    if args.cmd == "package":
+        print(package_version(args.version))
+        return
     decide = image_tags if args.cmd == "tags" else page_options
     print("\n".join(decide(args.version, sys.stdin.read().split())))
 

@@ -508,7 +508,7 @@ sudo podman compose up -d --force-recreate</pre></div>
             </li>
           </ol>
           <h3 id="go-back">Go back to the old version</h3>
-          <p>You need the backup from before the update. The old version waits until you restore it.</p>
+          <p>You need the backup from before the update.</p>
           <ol>
             <li>
               <p>Install the old version again.</p>
@@ -517,7 +517,8 @@ sudo podman compose up -d --force-recreate</pre></div>
                 Container: in <code>compose.yaml</code>, change <code>:latest</code> in the line <code>image:</code> to
                 the old version, for example <code>:0.2.0</code>. Then run <code>sudo docker compose up -d --force-recreate</code>.
               </p>
-              <p>systemd service, with your old version number:</p>
+              <p>Package: install the old <a href="https://github.com/kazyklas/monaitoring/releases">release file</a> (<code>dnf downgrade</code> on Fedora).</p>
+              <p>systemd service with <code>uv</code>:</p>
 <div class="code"><pre data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install --no-bin 3.14
 sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
   UV_TOOL_BIN_DIR=/usr/local/bin \

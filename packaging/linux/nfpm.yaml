@@ -1,0 +1,60 @@
+# The two packages (build.sh runs nfpm in a folder of its own, beside these files).
+name: monaitoring
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+release: "1"
+section: admin
+priority: optional
+maintainer: The monaitoring contributors
+description: |
+  AI monitoring for Linux hosts: detects failures, explains them, notifies once.
+  Set it up with: sudo monaitoring init
+homepage: https://github.com/kazyklas/monaitoring
+license: Apache-2.0
+umask: 0o022
+contents:
+  # RPM removes only the folders that a package names; the tree below does not name these.
+  - dst: /usr/lib/monaitoring
+    type: dir
+  - dst: /usr/share/doc/monaitoring
+    type: dir
+  - src: root/python
+    dst: /usr/lib/monaitoring/python
+    type: tree
+    file_info:
+      owner: root
+      group: root
+  - src: monaitoring
+    dst: /usr/bin/monaitoring
+  # How this copy was installed: monaitoring then speaks of apt or dnf (service_install.py).
+  - src: installed-by-deb
+    dst: ${SITE}/monaitoring/installed-by
+    packager: deb
+    expand: true
+  - src: installed-by-rpm
+    dst: ${SITE}/monaitoring/installed-by
+    packager: rpm
+    expand: true
+  - src: LICENSE
+    dst: /usr/share/doc/monaitoring/LICENSE
+overrides:
+  deb:
+    depends: ["libc6 (>= 2.28)"]
+    scripts:
+      postinstall: postinstall.sh
+      preremove: preremove.sh
+      postremove: postremove-deb.sh
+  rpm:
+    depends: ["glibc >= 2.28"]
+    scripts:
+      preremove: preremove.sh
+deb:
+  compression: xz
+rpm:
+  compression: xz
+  scripts:
+    # Not %post: there the files of the old version still lie beside the new ones, and a
+    # service that is restarted then would read both (and say that it is the old version).
+    posttrans: postinstall.sh

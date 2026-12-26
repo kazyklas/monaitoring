@@ -7,7 +7,7 @@
     <title>systemd service · monaitoring</title>
     <meta
       name="description"
-      content="Install the Python package as a systemd service."
+      content="Install monaitoring as a systemd service, with a .deb or .rpm package or with uv."
     />
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/site.css" />
@@ -67,11 +67,72 @@
         </button>
 
         <section>
-          <h1 id="install-systemd">systemd service (Python package)</h1>
+          <h1 id="install-systemd">systemd service</h1>
+          <p>Install a package, or use <a href="#install-with-uv"><code>uv</code></a> on other systems.</p>
+        </section>
+
+        <section>
+          <h2 id="install-package">Install the package</h2>
           <p>
-            The service runs as its own user, <code>monaitoring</code>. That user cannot look into your home folder or
-            into root's. So the program <em>and</em> the Python it runs on go to <code>/opt/monaitoring</code>.
-            After <code>sudo</code>, write the full path of a program in <code>/usr/local/bin</code>: on RHEL and its
+            <b>There is no package before the first tagged release.</b> The package is for 64-bit computers and needs
+            about 140 MB of disk space.
+          </p>
+          <p>Debian, Ubuntu and Raspberry Pi OS:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-deb" data-lang="sh">cd /tmp
+wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring_$(dpkg --print-architecture).deb
+sudo apt install ./monaitoring.deb</pre>
+          </div>
+          <p>Fedora, RHEL 9 and its clones:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-rpm" data-lang="sh">cd /tmp
+curl -fLo monaitoring.rpm https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring.$(uname -m).rpm
+sudo dnf install ./monaitoring.rpm</pre>
+          </div>
+          <p>Then answer four questions (<a href="/docs/#get-started">how it works</a>):</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-package-init" data-lang="sh">sudo monaitoring init</pre>
+          </div>
+          <p>
+            Where these docs say <code>/usr/local/bin/monaitoring</code>, type <code>monaitoring</code>. The
+            <a href="#install-extras">extras</a> are included.
+          </p>
+          <h3 id="package-update">Update the package</h3>
+          <p>
+            <a href="/docs/guides/#backup-systemd">Back up</a> first, then run your install commands again.
+            The service restarts.
+          </p>
+          <h3 id="package-remove">Remove the package</h3>
+          <p>This removes the program and the service. Your settings and data stay.</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-remove-deb" data-lang="sh">sudo apt remove monaitoring</pre>
+          </div>
+          <p>This also deletes the settings, the data and the user:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-purge-deb" data-lang="sh">sudo apt purge monaitoring</pre>
+          </div>
+          <p>Fedora and RHEL, then <a href="#install-remove-data-step">delete the data</a> if you want:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre id="install-remove-rpm" data-lang="sh">sudo dnf remove monaitoring</pre>
+          </div>
+          <h3 id="install-change">Change from <code>uv</code> to the package</h3>
+          <p>
+            Install the package, run <code>sudo /usr/bin/monaitoring install-service</code>, then
+            <a href="#install-remove-program-step">remove the old program</a>.
+          </p>
+        </section>
+
+        <section>
+          <h2 id="install-with-uv">Install with <code>uv</code></h2>
+          <p>
+            The service's user cannot look into home folders, so the program <em>and</em> its Python go to
+            <code>/opt/monaitoring</code>. After <code>sudo</code>, write the full path of a program in <code>/usr/local/bin</code>: on RHEL and its
             clones <code>sudo</code> does not look there.
           </p>
           <p>
@@ -143,9 +204,9 @@ sudo systemctl restart monaitoring</pre>
           </p>
 
           <p>
-            <b>An AMD or Intel graphics card</b> needs no step at all. <b>An NVIDIA graphics card</b> needs none either. The service may use the device files of the card
-            (<code>/dev/nvidia*</code>) and nothing else in <code>/dev</code>; it runs <code>nvidia-smi</code> of
-            the driver. If the card is not shown, see <a href="/docs/troubleshooting/#no-graphics-card">troubleshooting</a>.
+            <b>A graphics card</b> needs no step. The service may use the NVIDIA device files (<code>/dev/nvidia*</code>)
+            and nothing else in <code>/dev</code>. If the card is not shown, see
+            <a href="/docs/troubleshooting/#no-graphics-card">troubleshooting</a>.
           </p>
 
           <p>To hear when a drive is about to die, also install <code>udisks2</code> from your distribution (<a href="/docs/disks/#drives">Drives</a>). The service needs no extra right for it.</p>
@@ -155,7 +216,7 @@ sudo systemctl restart monaitoring</pre>
           <h2 id="install-files">What <code>install-service</code> writes</h2>
           <p>
             It and <a href="/docs/#get-started"><code>init</code></a>, which does these same steps after its questions, are the only commands of monaitoring that change your system outside of the data folder. You run it by
-            hand, as root; the service never runs it. <code>--dry-run</code> only shows the list, <code>--yes</code> does
+            hand, as root (the package also does, at an update and a removal); the service never runs it. <code>--dry-run</code> only shows the list, <code>--yes</code> does
             not ask (needed where there is no terminal).
           </p>
           <div class="table-wrap">
@@ -172,10 +233,7 @@ sudo systemctl restart monaitoring</pre>
               </tbody>
             </table>
           </div>
-          <p>
-            It also keeps a small note, <code>/run/monaitoring-install-restart</code>, from the change of a unit until the
-            restart, so that a second run finishes what a stopped one began.
-          </p>
+          <p>Until the restart, it also keeps a note in <code>/run</code>.</p>
           <p>
             If you want to do it by hand, the <a href="https://github.com/kazyklas/monaitoring/tree/main/src/monaitoring/data/systemd">files are in the repository</a>. The links to
             <code>/dev/null</code> are not among them: make them yourself.
@@ -212,7 +270,7 @@ sudo systemctl restart monaitoring</pre>
         </section>
 
         <section>
-          <h2 id="systemd-update">Update</h2>
+          <h2 id="systemd-update">Update (with <code>uv</code>)</h2>
           <p>
             <a href="/docs/guides/#backup-systemd">Back up</a> first: an older version cannot open the database of a newer
             one (<a href="/docs/guides/#go-back">how to go back</a>).
@@ -236,10 +294,6 @@ monaitoring --version
 sudo /usr/local/bin/monaitoring install-service</pre>
           </div>
           <p>
-            Installed by hand with an older version of these docs? <code>install-service</code> takes those files over.
-            A file that you changed stays (see <a href="#install-files">your changes stay</a>).
-          </p>
-          <p>
             An older Python stays in <code>/opt/monaitoring/python</code> after it was updated, about 100 MB each time.
             <code>ls /opt/monaitoring/python</code> shows them. Remove an old one only <em>after</em> the update and the
             restart, because removing the one in use stops the service. Put your old version number in place of <code>3.14.9</code>:
@@ -251,7 +305,7 @@ sudo /usr/local/bin/monaitoring install-service</pre>
         </section>
 
         <section>
-          <h2 id="systemd-remove">Remove</h2>
+          <h2 id="systemd-remove">Remove (with <code>uv</code>)</h2>
           <p>
             The first command stops the service and removes the units. It shows the list and asks first. A file that you
             changed stays, and it tells you which. Your changed drop-in for all services is renamed to
@@ -261,7 +315,7 @@ sudo /usr/local/bin/monaitoring install-service</pre>
             <div class="code-head"><span>shell</span></div>
 <pre id="install-remove" data-lang="sh">sudo /usr/local/bin/monaitoring install-service --uninstall</pre>
           </div>
-          <p>Then remove the program and its Python:</p>
+          <p id="install-remove-program-step">Then remove the program and its Python:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-remove-program" data-lang="sh">sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python UV_TOOL_DIR=/opt/monaitoring/tool \
@@ -269,7 +323,7 @@ sudo /usr/local/bin/monaitoring install-service</pre>
   /usr/local/bin/uv tool uninstall monaitoring
 sudo rm -rf /opt/monaitoring              # the Python that uv leaves behind</pre>
           </div>
-          <p>Your config and the history of incidents are still there. To delete them and the user too:</p>
+          <p id="install-remove-data-step">Your config and the history of incidents are still there. To delete them and the user too:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-remove-data" data-lang="sh">sudo rm -rf /etc/monaitoring /var/lib/monaitoring

@@ -13,6 +13,10 @@ on:
     paths:
       - .github/workflows/release.yml
       - .github/scripts/release*
+      - .github/scripts/systemd-install.sh
+      - packaging/linux/**
+      - uv.lock
+      - website/docs/systemd/index.html
       - Containerfile
       - pyproject.toml
       - packaging/container/**
@@ -95,6 +99,87 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+      # Only for the try of the packages: an update needs a lower version. Never published.
+      - name: A wheel with a lower version
+        run: uv version --no-sync 0.0.1 && uv build --wheel --out-dir dist-older
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-older
+          path: dist-older/*.whl
+          if-no-files-found: error
+
+  # The .deb and .rpm, each architecture on a machine of its own kind.
+  packages:
+    needs: [check, wheel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-older
+          path: dist-older/
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Build the packages
+        run: |
+          packaging/linux/build.sh dist/*.whl packages
+          packaging/linux/build.sh dist-older/*.whl packages/older
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.arch }}
+          path: packages/*.*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: older-package-${{ matrix.arch }}
+          path: packages/older/
+          if-no-files-found: error
+
+  try-packages:
+    needs: [check, packages]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64]
+        runner: [ubuntu-latest]
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04", "almalinux:9", "fedora:latest"]
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            image: "debian:13"
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            image: "fedora:latest"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-${{ matrix.arch }}
+          path: packages/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: older-package-${{ matrix.arch }}
+          path: packages/older/
+      - run: .github/scripts/systemd-install.sh docker.io/library/${{ matrix.image }} packages
 
   try:
     needs: [check, wheel]
@@ -201,7 +286,7 @@ jobs:
   # From here on things are public. One after the other, each only when all before it worked.
   # PyPI cannot be taken back, so it comes first.
   pypi:
-    needs: [check, tests, wheel, try, image, manifest]
+    needs: [check, tests, wheel, try, image, manifest, packages, try-packages]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -215,12 +300,20 @@ jobs:
         with:
           name: dist
           path: dist/
+      # Beside dist/, not in it: everything in there goes to PyPI.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: packages/
+          merge-multiple: true
       - name: Record where the files were built
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/*.whl
             dist/*.tar.gz
+            packages/*.deb
+            packages/*.rpm
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   ghcr:
@@ -297,15 +390,20 @@ jobs:
         with:
           name: dist
           path: dist/
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          path: dist/
+          merge-multiple: true
       - name: Create the page under "Releases"
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ needs.ghcr.outputs.digest }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          (cd dist && sha256sum -- *.whl *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum -- *.whl *.tar.gz *.deb *.rpm > SHA256SUMS)
           options=$(git tag --list | python3 -I .github/scripts/release.py page "$VERSION")
           # shellcheck disable=SC2086
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
             --generate-notes --notes "Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\`" \
-            $options dist/*.whl dist/*.tar.gz dist/SHA256SUMS
+            $options dist/*.whl dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS

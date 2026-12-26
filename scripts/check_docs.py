@@ -47,7 +47,7 @@ LONG_PAGES: dict[str, int] = {
     "/docs/containers/": 2236,
     "/docs/dashboard/": 2741,
     "/docs/disks/": 2682,
-    "/docs/guides/": 2970,
+    "/docs/guides/": 2969,
     "/docs/hardware/": 2138,
     "/docs/troubleshooting/": 8880,
 }

@@ -34,6 +34,7 @@ body:
       description: |
         It names no service, address or secret (do not use `--details` here).
         - Python package and systemd: `sudo /usr/local/bin/monaitoring doctor`
+        - `.deb` or `.rpm`: `sudo monaitoring doctor`
         - NixOS: `sudo monaitoring doctor`
         - Container: `sudo docker exec monaitoring monaitoring doctor` (or `sudo podman`). When it does not stay up, next to compose.yaml: `sudo docker compose run --rm monaitoring doctor`
         - From source: `uv run monaitoring doctor --config` and the path of your file

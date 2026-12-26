@@ -76,6 +76,8 @@ def test_the_docs_name_one_python_and_ci_tests_it() -> None:
             found = re.search(r"(?:--python|--no-bin(?: --upgrade)?) (\d\S*)", line)
             assert found, f"{page}: {line}"
             named.add(found[1])
+    build = (ROOT / "packaging/linux/build.sh").read_text()
+    named.add(re.findall(r"^PYTHON=(\S+)", build, re.M)[0])  # the one in the .deb and .rpm
     assert len(named) == 1, f"the docs name more than one Python: {sorted(named)}"
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     assert named <= set(ci["jobs"]["test"]["strategy"]["matrix"]["python"])
@@ -83,15 +85,19 @@ def test_the_docs_name_one_python_and_ci_tests_it() -> None:
 
 @pytest.mark.parametrize("page", PAGES)
 def test_sudo_gets_the_full_path(page: str) -> None:
-    """sudo's own PATH has no /usr/local/bin on RHEL and its clones."""
+    """sudo's own PATH has no /usr/local/bin on RHEL and its clones. The program of the
+    package is /usr/bin/monaitoring, which every sudo finds: its lines say `.deb`."""
     for line in commands(page, r"\bsudo\b"):
+        if "<code>.deb</code>" in line or line == "sudo monaitoring init":
+            continue
         for command in re.findall(r"\bsudo (?:-u \S+ |[A-Z_]+=\S+ |env )*([^\s<]+)", line):
             assert command not in ("uv", "monaitoring"), f"{page}: {line}"
 
 
 @pytest.mark.parametrize(
     "name",
-    ["uv", "monaitoring", "service", "test", "hook", "update", "remove", "remove-program"],
+    ["uv", "monaitoring", "service", "test", "hook", "update", "remove", "remove-program"]
+    + ["deb", "rpm", "remove-deb", "purge-deb", "remove-rpm", "package-init"],
 )
 def test_the_blocks_that_ci_runs_are_there(name: str) -> None:
     # The page that .github/scripts/systemd-install.sh reads.
