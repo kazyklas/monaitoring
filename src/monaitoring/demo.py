@@ -102,6 +102,7 @@ SERVICES = [
     ("pihole", "http://127.0.0.1:8053/admin/", "https://pihole.example.org", 9),
     ("syncthing", "http://127.0.0.1:8384/rest/noauth/health", "https://sync.example.org", 5),
     ("nas", "https://nas.example.org/", "https://nas.example.org", 64),
+    ("printer", "ping://printer.example.org", None, 3),  # a device, no web page
 ]
 DNS_NAMES = ["example.org"]
 GPU = "NVIDIA GeForce RTX 3060"
@@ -477,7 +478,10 @@ def config(server: ServerConfig) -> Config:
     cfg = Config.model_validate(
         {
             "auth": {"read": "open"},  # nothing here is real, also with --listen 0.0.0.0
-            "probes": [{"name": n, "url": u, "link": link} for n, u, link, _ in SERVICES],
+            "probes": [
+                {"name": n, "url": u} | ({"link": link} if link else {})
+                for n, u, link, _ in SERVICES
+            ],
             "detectors": {
                 "dns": {"names": DNS_NAMES},
                 "resources": {"disks": ["/", "/srv/backup", "/srv/photos"]},
@@ -954,7 +958,7 @@ class DemoMonitor(Monitor):
             "log": "errors and known problems",
             "containers": f"{len(IMAGES)} containers",
             "images": f"{len(IMAGES)} images, newer ones looked for",
-            "websites": f"{len(SERVICES)} websites",
+            "websites": f"{len(SERVICES)} checks",
             "certificates": "2 certificates",
             "dns": f"1 name: {DNS_NAMES[0]}",
             "network": "the default route and the internet through enp3s0",
@@ -1292,7 +1296,7 @@ class DemoMonitor(Monitor):
             when,
             ok,
             round(base * (1 + wave + ripple), 1) if ok else None,
-            200 if ok else status,
+            200 if ok and name != "printer" else status,
             error,
         )
 

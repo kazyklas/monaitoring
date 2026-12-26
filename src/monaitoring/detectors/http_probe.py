@@ -1,4 +1,5 @@
-"""HTTP probes: GET each URL; open after N consecutive failures, clear on first success."""
+"""The checks of `probes`: GET each URL (or connect to a port, or ping a host, netcheck.py);
+open after N consecutive failures, clear on first success."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from ..fetch import INCOMPLETE, PEER, DeadlineExceeded, fetch
 from ..models import OUTAGE_MARKER, Severity, Signal, SignalStatus, utcnow
 from ..store import Store
 from ..trust import refusal
-from . import NOT_IN_CONFIG
+from . import NOT_IN_CONFIG, netcheck
 from .dns import SystemResolver
 from .network import held_interval, with_internet
 
@@ -48,6 +49,16 @@ def page_codec(response: httpx.Response) -> str:
     except (LookupError, ValueError):
         return "utf-8"
     return "utf-8" if name in _SLOW_CODECS else name
+
+
+NO_HEADERS = (
+    "headers_file cannot be read, is empty or has a bad line, so nothing was asked; "
+    "`monaitoring check-config` says more"
+)
+
+
+def is_web(probe: ProbeConfig) -> bool:
+    return probe.url.scheme in ("http", "https")
 
 
 def status_ok(probe: ProbeConfig, status: int) -> bool:
@@ -170,6 +181,7 @@ class HttpProbeDetector:
         self._crashed: set[str] = set()  # probes whose crash is already in the log
         self.observe = observe  # (probe name, seconds, ok), for the metrics
         self.last_ok: dict[str, bool] = {}  # result of each probe's latest check
+        self.pings_refused: set[str] = set()  # probes that the kernel gives no ping socket
 
     @property
     def longest_s(self) -> float:
@@ -183,6 +195,7 @@ class HttpProbeDetector:
     async def check(self) -> list[Signal]:
         # Concurrent, so a few hung probes cannot push detection past the 2 minute goal.
         probes = list(self.probes)
+        self.pings_refused &= {p.name for p in probes}
         if self.outside is not None:
             self.outside.keep("probe:", {f"probe:{p.name}" for p in probes})
             urls = {str(p.url) for p in probes}
@@ -228,38 +241,80 @@ class HttpProbeDetector:
         async with self._slots:
             return await self._check_one(probe)
 
+    async def _check_web(
+        self,
+        probe: ProbeConfig,
+        page: PageText | None,
+        headers: dict[str, str],
+        timeout_s: float,
+    ) -> tuple[bool, int, str | None]:
+        """(ok, status, what is wrong) of an http(s) check. Errors of the request are raised."""
+        url = str(probe.url)
+        # Without a text to look for, the status decides and the body is not read: a
+        # stream that never ends is up.
+        resp = await fetch(
+            self.unverified if probe.tls == "ignore" else self.client,
+            probe.method,
+            url,
+            deadline_s=timeout_s,
+            max_bytes=0 if page is None else TEXT_BYTES + 1,  # one more: is it longer?
+            truncate=True,
+            follow_redirects=True,
+            enough=page,
+            private=headers,
+        )
+        status = resp.status_code
+        if not status_ok(probe, status):
+            return False, status, f"HTTP {status}"
+        if page is not None and (error := page.problem(resp, timeout_s)) is not None:
+            return False, status, error
+        if self.outside is not None and not self._proxied:
+            if peer := resp.extensions.get(PEER):
+                self._peers[url] = peer
+        return True, status, None
+
+    async def _check_net(self, probe: ProbeConfig, timeout_s: float) -> netcheck.Answer | None:
+        """A tcp:// or ping:// check. None: pings are not allowed (references.py says so)."""
+        parts = urlsplit(str(probe.url))
+        host = parts.hostname or ""
+        if parts.scheme == "tcp":
+            return await netcheck.tcp(host, parts.port or 0, timeout_s)
+        try:
+            answer = await netcheck.ping(host, timeout_s)
+        except netcheck.PingNotAllowed:
+            self.pings_refused.add(probe.name)
+            self.last_ok.pop(probe.name, None)
+            self._streak.pop(probe.name, None)
+            if self.outside is not None:
+                self.outside.forget(f"probe:{probe.name}")
+            return None
+        self.pings_refused.discard(probe.name)
+        return answer
+
     async def _check_one(self, probe: ProbeConfig) -> list[Signal]:
         url = str(probe.url)
         began = 0.0 if self.outside is None else self.outside.connection.clock()
         started = time.perf_counter()
         status: int | None = None
         error: str | None = None
+        ok = False
         refused: tuple[str, int] | None = None  # whose certificate made it fail
         timeout_s = probe.timeout_s or self.timeout_s
         page = page_text_of(probe)
+        headers: dict[str, str] | None = None
+        answer: netcheck.Answer | None = None
         try:
-            # Without a text to look for, the status decides and the body is not read: a
-            # stream that never ends is up.
-            resp = await fetch(
-                self.unverified if probe.tls == "ignore" else self.client,
-                "GET",
-                url,
-                deadline_s=timeout_s,
-                max_bytes=0 if page is None else TEXT_BYTES + 1,  # one more: is it longer?
-                truncate=True,
-                follow_redirects=True,
-                enough=page,
-            )
-            status = resp.status_code
-            self._crashed.discard(probe.name)
-            ok = status_ok(probe, status)
-            if not ok:
-                error = f"HTTP {status}"
-            elif page is not None and (error := page.problem(resp, timeout_s)) is not None:
-                ok = False
-            elif self.outside is not None and not self._proxied:
-                if peer := resp.extensions.get(PEER):
-                    self._peers[url] = peer
+            if not is_web(probe):
+                answer = await self._check_net(probe, timeout_s)
+                if answer is None:  # pings are not allowed: nothing is known about the device
+                    return []
+                ok, error = answer.error is None, answer.error
+                if ok and self.outside is not None and answer.peer:
+                    self._peers[url] = answer.peer
+            elif (headers := probe.request_headers()) is None:
+                ok, error = False, NO_HEADERS
+            else:
+                ok, status, error = await self._check_web(probe, page, headers, timeout_s)
         except DeadlineExceeded as exc:
             ok = False
             error = str(exc)
@@ -282,9 +337,13 @@ class HttpProbeDetector:
             if probe.name not in self._crashed:
                 self._crashed.add(probe.name)
                 log.exception("probe %s: the check itself failed", probe.name)
+        else:
+            self._crashed.discard(probe.name)
         # The time until the status is there, also when the page is read after it.
         answered = page.answered_at if page is not None and status is not None else None
         latency = ((answered or time.perf_counter()) - started) * 1000
+        if answer is not None and answer.seconds is not None:
+            latency = answer.seconds * 1000  # of the ping that was answered, not the lost ones
         now = utcnow()
         self.last_ok[probe.name] = ok
         if self.observe is not None:
@@ -324,7 +383,8 @@ class HttpProbeDetector:
         if streak < (probe.failures_to_open or self.failures_to_open):
             return []
         lowered = (error or "").lower()
-        marker = "dns" if any(h in lowered for h in _DNS_HINTS) else None
+        unresolved = answer is not None and answer.unresolved
+        marker = "dns" if unresolved or any(h in lowered for h in _DNS_HINTS) else None
         if outside is not None and outside.connection.memory.worked:
             if await self._needs_the_internet(outside, url):
                 verdict = await outside.judge(f"probe:{probe.name}", began)

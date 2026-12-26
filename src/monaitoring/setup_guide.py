@@ -49,12 +49,14 @@ from .config import (
     ContainersDetector,
     DiscoveryConfig,
     NotifierConfig,
+    ProbeConfig,
     ProviderConfig,
     is_loopback,
     is_placeholder,
     parse_config_text,
 )
 from .containers import ContainerInfo, Engines, own_addresses
+from .detectors import netcheck
 from .discovery import Discovery
 from .fetch import fetch
 from .host import in_image
@@ -211,6 +213,10 @@ class T:
     ANOTHER = "Another address to check? (Enter = no more)"
     BAD_ADDRESS = "That is not a web address. Write for example https://myhost.lan:8096"
     NO_LOGIN_IN_URL = "Write the address without a user name and password."
+    NO_PINGS = (
+        "This computer may not send pings yet: the check does nothing until it may "
+        "(net.ipv4.ping_group_range, see the docs)."
+    )
     DUPLICATE = "That address is already on the list."
     KEEP_ANYWAY = "Keep it anyway?"
 
@@ -1152,6 +1158,10 @@ def _typed_url(text: str) -> list[str]:
     """What to try for what was typed, or nothing when it is no address."""
     if not re.fullmatch(r"\S{1,2000}", text):
         return []
+    if text.lower().startswith(("tcp://", "ping://")):
+        with contextlib.suppress(ValidationError):
+            return [str(ProbeConfig(name="typed", url=text).url)]
+        return []
     tries = [text] if "://" in text else [f"https://{text}", f"http://{text}"]
     found = []
     for one in tries:
@@ -1173,7 +1183,20 @@ def _is_near(url: str) -> bool:
 
 
 async def _try_address(urls: list[str]) -> tuple[str, int | None, str]:
-    """(the address that answered or the first one, status, why not)."""
+    """(the address that answered or the first one, status, why not). A port or a ping has
+    no status."""
+    if urls[0].startswith(("tcp://", "ping://")):
+        parts = urlsplit(urls[0])
+        host = parts.hostname or ""
+        try:
+            answer = (
+                await netcheck.tcp(host, parts.port or 0, REMOTE_S)
+                if parts.scheme == "tcp"
+                else await netcheck.ping(host, REMOTE_S)
+            )
+        except netcheck.PingNotAllowed:  # said already; kept without a question
+            return urls[0], None, ""
+        return urls[0], None, answer.error or ""
     first_why = ""
     for url in urls:
         near = _is_near(url)
@@ -1224,6 +1247,8 @@ def ask_checks(world: World, looked: Looked) -> Checks:
         if urlsplit(urls[0]).username or urlsplit(urls[0]).password:
             say(T.NO_LOGIN_IN_URL)
             continue
+        if urls[0].startswith("ping://") and not netcheck.ping_allowed():
+            say(T.NO_PINGS)
         url, status, why = asyncio.run(_try_address(urls))
         if any(p["url"] == url for p in checks.probes):
             say(T.DUPLICATE)
@@ -1234,6 +1259,8 @@ def ask_checks(world: World, looked: Looked) -> Checks:
                 continue
         elif status is not None:
             say(f"It {_answered(status)}.")
+        elif not url.startswith("ping://") or netcheck.ping_allowed():
+            say("It answers.")
         parts = urlsplit(url)
         name = parts.hostname or "website"
         if parts.port:

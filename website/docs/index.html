@@ -252,7 +252,7 @@ Did it arrive? [Y/n]</pre>
             SQLite file, and serves an API and a dashboard on one port (<code>9130</code> by default).
           </p>
           <ul>
-            <li><b>Detect.</b> Detectors watch systemd units, the journal, crashes of the computer and of programs, HTTP probes, DNS, containers, disks and the health of drives, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
+            <li><b>Detect.</b> Detectors watch systemd units, the journal, crashes of the computer and of programs, probes (websites, ports, pings), DNS, containers, disks and the health of drives, memory, swap and system pressure, graphics cards, OOM kills, TLS certificates and the network. Apps can report their own errors.</li>
             <li><b>Collect.</b> Every new incident gets a fixed evidence bundle: logs, unit state and dependencies, probe history, resources, recent changes and past incidents. Secrets are redacted.</li>
             <li><b>Diagnose.</b> A model reads the bundle and answers with what broke, the probable cause, a confidence, the quoted log lines, a fix and verify commands. monaitoring checks every quote.</li>
             <li><b>Notify.</b> One push per incident to chat, phone or email (Slack, Teams, Discord, Telegram, Matrix, Pushover, email, ntfy, Gotify, Apprise, webhooks), or one alert in PagerDuty, incident.io, Jira Service Management or Splunk On-Call that resolves itself, with the diagnosis in it, retried for up to 24 hours.</li>
@@ -1049,9 +1049,13 @@ bantime = 1h</pre></div>
           <p>Behind a reverse proxy, the block must happen where the guesser connects, which is at the proxy, not on the port of monaitoring.</p>
 
           <h3 id="cfg-probes">probes</h3>
-          <p>A list of HTTP checks. Discovered routes (see <a href="#discovery">discovery</a>) are added to these.</p>
           <p>
-            Each check is one GET. The status code of the answer decides; the page itself is not downloaded, so a camera
+            A list of checks. Most are websites (<code>http://</code> or <code>https://</code>). A check can also be a
+            <a href="#tcp-ping">port or a ping</a>, for things that are no website. Discovered routes
+            (see <a href="#discovery">discovery</a>) are added to these.
+          </p>
+          <p>
+            A check of a website is one GET (or a HEAD, see <code>method</code>). The status code of the answer decides; the page itself is not downloaded, so a camera
             stream or a live log page that never ends counts as up. This also means that a page which sends its status
             and then stops counts as up. Redirects are followed. The whole check has to finish within
             <code>timeout_s</code> (see <a href="#cfg-detectors">detectors</a>, or set it for one website). The latency
@@ -1089,13 +1093,16 @@ bantime = 1h</pre></div>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
               <tr><td><code>name</code></td><td>required</td><td>Unique name, shown in pushes and the dashboard.</td></tr>
-              <tr><td><code>url</code></td><td>required</td><td>URL to GET.</td></tr>
+              <tr><td><code>url</code></td><td>required</td><td><code>http://</code> or <code>https://</code>: a website. <code>tcp://host:port</code>: a <a href="#tcp-ping">port</a>. <code>ping://host</code>: a <a href="#tcp-ping">ping</a>. An IPv6 address goes in [brackets].</td></tr>
               <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of the incident when it fails. <code>minor</code> or <code>info</code> is also the highest that its <a href="#one-certificate">certificate</a> gets: it does not become critical.</td></tr>
               <tr><td><code>expect_status</code></td><td>none</td><td>Exact status required; otherwise anything up to <code>max_ok_status</code> is up. A number from 100 to 999.</td></tr>
               <tr><td><code>max_ok_status</code></td><td><code>399</code></td><td>Highest status that counts as up.</td></tr>
               <tr><td><code>expect_text</code></td><td>none</td><td>The page must hold this text, or the check fails with <code>the page does not say "…"</code>. 1 to 200 characters.</td></tr>
               <tr><td><code>reject_text</code></td><td>none</td><td>The page must not hold this text, or the check fails with <code>the page says "…"</code>. 1 to 200 characters.</td></tr>
               <tr><td><code>tls</code></td><td><code>verify</code></td><td><code>ignore</code> accepts any certificate and leaves the website out of the certificate check.</td></tr>
+              <tr><td><code>method</code></td><td><code>GET</code></td><td><code>GET</code> or <code>HEAD</code>. <code>HEAD</code> asks for the status only, so it cannot go with <code>expect_text</code> or <code>reject_text</code>. An app that does not know <code>HEAD</code> answers with an error such as 405: leave the key out then. There is no <code>POST</code>: a check must not change anything.</td></tr>
+              <tr><td><code>headers</code></td><td>none</td><td>Names and values to send with each check, at most 50. See <a href="#probe-headers">headers</a>.</td></tr>
+              <tr><td><code>headers_file</code></td><td>none</td><td>A file with one <code>Name: value</code> in each line, for tokens. See <a href="#probe-headers">headers</a>.</td></tr>
               <tr><td><code>timeout_s</code></td><td><code>detectors.probes.timeout_s</code> (10)</td><td>Time limit for this website. More than 0, at most 60. Websites are checked in rounds, and a round ends when its slowest check ends: while this website does not answer, news about the others come this much later. So keep it as short as you can.</td></tr>
               <tr><td><code>failures_to_open</code></td><td><code>detectors.probes.failures_to_open</code> (2)</td><td>Failed checks in a row before an incident of this website opens. 1 to 1000.</td></tr>
               <tr><td><code>container</code></td><td>none</td><td>Name of the container behind the URL, so that a failed check joins that container's <a href="#one-service">incident</a>. Only needed when monaitoring does not find it by itself. To see what it found, open an incident of this website and look at the line <code>served by:</code> in the probe history of its evidence.</td></tr>
@@ -1103,6 +1110,81 @@ bantime = 1h</pre></div>
               <tr><td><code>link</code></td><td>none</td><td>Where you open the service (<code>http</code>/<code>https</code> only). Shown on the dashboard, never probed; replaces the discovered <a href="#links">links</a>.</td></tr>
             </tbody>
           </table></div>
+          <p>
+            For <code>tcp://</code> and <code>ping://</code> only <code>name</code>, <code>url</code>,
+            <code>severity</code>, <code>timeout_s</code>, <code>failures_to_open</code>, <code>unit</code>,
+            <code>container</code> and <code>link</code> make sense. The keys about web pages are an error there.
+          </p>
+          <h4 id="tcp-ping">A port or a ping</h4>
+          <ul>
+            <li><b><code>tcp://host:port</code></b> is up when the port takes a connection within <code>timeout_s</code>. monaitoring closes it at once and sends nothing. It does not know whether the program behind it works. A failed check says <code>nothing answers at port 5432</code>, <code>no answer within 10 s</code> or <code>the name db.home cannot be resolved</code>.</li>
+            <li><b><code>ping://host</code></b> sends a ping (ICMP echo, IPv4 or IPv6). One lost ping is normal, so up to 3 are sent within <code>timeout_s</code> and one answer is enough. The latency shown is the time of the ping that was answered. monaitoring starts no program and needs no root, but the kernel must <a href="#ping-rights">allow it</a>. Some devices and firewalls do not answer pings: check a port then.</li>
+          </ul>
+          <p>Both open an incident after 2 failed checks in a row, like a website. The dashboard shows no link for them; add <code>link:</code> if the device has a web page.</p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: printer
+    url: ping://192.0.2.20
+    severity: minor
+  - name: nas
+    url: tcp://nas.home:445            # the port for Windows file shares
+    link: https://nas.home:5001/       # where you open it
+  - name: database
+    url: tcp://127.0.0.1:5432</pre></div>
+          <p>
+            A port check connects and hangs up, every minute. Some programs write a line into their log each time. The
+            services and containers of this computer are <a href="#detectors">watched anyway</a>, so a port check is mainly for
+            other devices.
+          </p>
+          <div class="note warn">
+            <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>
+            <p>
+              <b>Do not check port 3306 of a MySQL or MariaDB server on another computer.</b> It blocks a computer after 100
+              connections without a login, and every check is one. Then no program on this computer can reach the
+              database. Check that computer with <code>ping://</code>, or set <code>max_connect_errors</code> on it to a very high
+              number first, such as <code>1000000</code>. <code>monaitoring check-config</code> warns about it.
+            </p>
+          </div>
+          <h4 id="probe-headers">Headers: a page that needs a token</h4>
+          <p>
+            Many apps have a health page that answers only with a token. Put the token in a file that monaitoring
+            may read, one header in each line, and name the file:
+          </p>
+<div class="code"><pre data-lang="yaml">probes:
+  - name: app
+    url: https://app.home.example/api/health
+    headers_file: /etc/monaitoring/app-headers   # Authorization: Bearer &lt;your token&gt;</pre></div>
+          <ul>
+            <li>The file is read at every check, so a new token needs no restart. Empty lines and lines that start with <code>#</code> do not count.</li>
+            <li>If the file cannot be read, is empty or has a bad line, the page is not asked: the check fails and says so. <code>monaitoring check-config</code> names the line.</li>
+            <li><code>headers:</code> takes the same as a map in the config, for values that are no secret. A header that is in both comes from the file.</li>
+            <li><code>Host</code>, <code>Content-Length</code>, <code>Transfer-Encoding</code>, <code>Accept-Encoding</code> and <code>Connection</code> cannot be set.</li>
+            <li>The headers go only to the address that you wrote. A redirect to another host or another port, or from <code>https</code> to <code>http</code>, leaves them out. The move from <code>http://name/</code> to <code>https://name/</code> (usual ports) keeps them.</li>
+            <li>The values are secrets for monaitoring: they are not in messages, its log, its database or Settings, and they are removed from what the AI reads (values of 6 characters and more; not those of headers that hold no secret, such as <code>Accept</code>, <code>User-Agent</code>, <code>Content-Type</code> or <code>X-Forwarded-Host</code>). When a check fails, monaitoring sends the headers again to read the page for the AI. The AI's own web tool, <code>http_check</code>, never sends them.</li>
+          </ul>
+          <h4 id="ping-rights">May monaitoring send pings?</h4>
+          <p>
+            The kernel setting <code>net.ipv4.ping_group_range</code> says which groups of users may send a ping
+            without root. It counts for IPv4 and IPv6. See yours with <code>cat /proc/sys/net/ipv4/ping_group_range</code>:
+            <code>0 2147483647</code> means everybody, <code>1 0</code> means nobody.
+          </p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Where monaitoring runs</th><th>Pings</th></tr></thead>
+            <tbody>
+              <tr><td>NixOS, Debian 13, Ubuntu 26.04, Fedora 43</td><td>allowed</td></tr>
+              <tr><td>Debian 12, Ubuntu 24.04</td><td>not allowed until you set it</td></tr>
+              <tr><td>Container with the network of the host (our compose file)</td><td>like the host</td></tr>
+              <tr><td>Container with a network of its own</td><td>Docker allows it; Podman usually does not</td></tr>
+            </tbody>
+          </table></div>
+          <p>To allow it on the host:</p>
+<div class="code"><pre data-lang="sh">echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/99-ping.conf
+sudo sysctl --system</pre></div>
+          <p>
+            For a container with its own network, add this to its service in the compose file:
+            <code>sysctls: ["net.ipv4.ping_group_range=0 65535"]</code>, and create the container again. On the host,
+            no restart of monaitoring is needed after the command above. While pings are not allowed, a <code>ping://</code> check does nothing: it shows as unknown, raises
+            no alarm, and <code>check-config</code>, the log and Settings say why.
+          </p>
           <p>
             The top-level <code>links</code> map sets dashboard links per service name (a probe, a systemd unit such as
             <code>nas.service</code>, a container): one URL or a list of up to 10, <code>http</code> or <code>https</code>
@@ -1145,7 +1227,7 @@ links:
             <tbody>
               <tr><td colspan="3"><b>detectors.probes</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between probe rounds.</td></tr>
-              <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed GETs in a row before an incident opens. 1 to 1000.</td></tr>
+              <tr><td><code>failures_to_open</code></td><td><code>2</code></td><td>Failed checks in a row before an incident opens. 1 to 1000.</td></tr>
               <tr><td><code>timeout_s</code></td><td><code>10s</code></td><td>Time one check of one address may take as a whole: connecting, redirects and waiting for the status. A server that keeps sending a little at a time cannot stretch it. A slow page that answers in time is up. At most <code>1h</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.dns</b></td></tr>
               <tr><td><code>names</code></td><td><code>[]</code></td><td>Names this host must resolve through the system resolver. Empty by default, so an offline host never alerts on a made-up name.</td></tr>
@@ -1496,7 +1578,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
           <div class="table-wrap"><table>
             <thead><tr><th>Detector</th><th>Opens an incident when</th><th>Clears when</th></tr></thead>
             <tbody>
-              <tr><td><code>probes</code></td><td>2 failed GETs in a row (configured and discovered URLs)</td><td>the next success</td></tr>
+              <tr><td><code>probes</code></td><td>2 failed checks in a row: a website, a port (<code>tcp://</code>) or a ping (<code>ping://</code>), configured or discovered</td><td>the next success</td></tr>
               <tr><td><code>dns</code></td><td>a name fails through the system resolver (malformed replies are named)</td><td>it resolves</td></tr>
               <tr><td><code>systemd</code></td><td>a unit fails (hook or scan): a service, mount, automount, swap space, socket, path or timer (<a href="#mounts-timers">mounts, sockets and timers</a>). Or a service restarts 3 times in 10 min, or is not back 60 s after a crash (<a href="#self-restart">services that restart themselves</a>). Or a <a href="#timers">timer</a> does not start its job any more (minor). Or monaitoring cannot ask systemd for 5 minutes ("monaitoring cannot see systemd", major)</td><td>the unit is healthy; a timer works again; systemd answers again</td></tr>
               <tr><td><code>journal</code></td><td>a source logs 10 errors in 5 min (a message only if they are <a href="#log-errors">new</a>), or a line matches a pattern (a kill for lack of memory is left to <code>resources</code>, see there). A line may be up to 64 KiB long; a longer one is counted, but its text is not read. One read takes at most 16 MiB and 2,000 entries, the newest ones</td><td>fewer than 10 of its <a href="#log-errors">own lines</a> in 5 min, and no pattern, for 15 min, once the log has been read up to now</td></tr>
@@ -2286,7 +2368,7 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
             <li><b>What was found.</b> One line in the probe history, such as <code>served by: wiki.service (listens on 127.0.0.1:8080; last seen 2026-11-27 14:03)</code>. If nothing is found it says <code>served by: not found</code>, so that the model knows.</li>
             <li><b>A service that is down.</b> It no longer listens. So monaitoring looks at the listening ports at the start and every 5 minutes, and remembers what it saw for 30 days (at most 500 ports).</li>
             <li><b>The proxy.</b> After a 502, 503 or 504 through a proxy, or when a connection through the proxy fails: the state of the proxy and at most 40 lines of its log. First come errors that name the website, then up to 10 other errors, then other lines that name it. The proxy is what listens on port 80 or 443 of this computer.</li>
-            <li><b>What the page says.</b> If the last check got a wrong status or a wrong text, monaitoring opens the page once more (at most 10 s and 16 KiB, or 256 KiB to look for your text again; at most 3 pages). The first 500 characters of the text go into the evidence, without tags and scripts and with secrets removed. A page that is not text is not read. With <code>diagnosis.http_check: off</code> no page is opened.</li>
+            <li><b>What the page says.</b> If the last check got a wrong status or a wrong text (not for <code>method: HEAD</code>, a port or a ping), monaitoring opens the page once more (at most 10 s and 16 KiB, or 256 KiB to look for your text again; at most 3 pages). The first 500 characters of the text go into the evidence, without tags and scripts and with secrets removed. A page that is not text is not read. With <code>diagnosis.http_check: off</code> no page is opened.</li>
             <li><b>Certificates.</b> Who issued it, up to 5 names it is for, and the last 30 log lines of the service that renews it (<code>certbot</code>, <code>acme-*</code>, <code>lego</code> or <code>dehydrated</code>), if there is one. Caddy and Traefik renew certificates themselves: then it is what the proxy's log says about this certificate in the last 7 days. A certificate that no known authority signed gives no issuer and no names.</li>
             <li><b>Neighbours.</b> For a Compose service, the state of the other containers of its project (at most 20).</li>
           </ul>
@@ -3237,7 +3319,7 @@ scrape_configs:
               <tr><td><code>monaitoring_incident_events_total</code></td><td>counter</td><td><code>kind</code> (opened, reopened, flapping, escalated, updated, recovered, baseline, improved, expired), <code>severity</code></td><td>Incident lifecycle events from the engine.</td></tr>
               <tr><td><code>monaitoring_signals_total</code></td><td>counter</td><td><code>source</code> (probe, systemd, systemd-restart, systemd-timer, dns, tls, disk, journal, container, container-engine, monaitoring, <code>app:&lt;name&gt;</code>, ...), <code>status</code> (ok, failing)</td><td>Signals from detectors, the hook and apps.</td></tr>
               <tr><td><code>monaitoring_probe_success</code></td><td>gauge</td><td><code>probe</code></td><td>1 if the probe's last check succeeded, else 0 (like blackbox exporter's <code>probe_success</code>).</td></tr>
-              <tr><td><code>monaitoring_probe_checks_total</code></td><td>counter</td><td><code>probe</code>, <code>result</code> (success, failure)</td><td>HTTP probe requests.</td></tr>
+              <tr><td><code>monaitoring_probe_checks_total</code></td><td>counter</td><td><code>probe</code>, <code>result</code> (success, failure)</td><td>Checks of <code>probes</code>.</td></tr>
               <tr><td><code>monaitoring_probe_duration_seconds</code></td><td>histogram</td><td><code>probe</code></td><td>Time until the probe got its status, or gave up.</td></tr>
               <tr><td><code>monaitoring_tls_certificate_expiry_timestamp_seconds</code></td><td>gauge</td><td><code>target</code> (host:port)</td><td>When the certificate expires.</td></tr>
               <tr><td><code>monaitoring_detector_runs_total</code></td><td>counter</td><td><code>detector</code>, <code>outcome</code> (ok, error)</td><td>Detector checks; <code>error</code> means the check itself crashed.</td></tr>
@@ -3880,6 +3962,8 @@ EnvironmentFile=-/etc/traefik/monaitoring.env</pre></div>
             <li><b>Podman</b>: a restart policy alone does not start a container after a boot. Also enable the service that does: <code>sudo systemctl enable podman-restart.service</code>, or <code>systemctl --user enable podman-restart.service</code> and <code>loginctl enable-linger</code> for your own containers (<a href="https://docs.podman.io/en/latest/markdown/podman-run.1.html#restart-policy">Podman's manual</a>). It starts containers with <code>--restart=always</code>; newer versions of Podman also those with <code>unless-stopped</code> that you did not stop. It does not start <code>on-failure</code> ones. So set <code>--restart=always</code>, or use a <a href="https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html">Quadlet unit</a>.</li>
           </ul>
           <p>You stopped it on purpose? Press <b>Resolve</b>, or remove the container.</p>
+          <h4 id="ping-not-allowed">A ping check says that pings are not allowed</h4>
+          <p>The kernel does not let monaitoring send pings. The device is not at fault, so no alarm is raised for it. Allow pings (<a href="#ping-rights">how</a>), or check a port that the device has with <code>tcp://host:port</code>, such as 80, 443 or 631 for a printer.</p>
           <h4>A problem stays open although I removed the check</h4>
           <p>It closes at the next start, so restart monaitoring. A website that a proxy listed (<a href="#discovery">route discovery</a>) waits until it had no report for 24 hours, and nothing about websites closes while a proxy cannot be read (the log says <code>discovery failed</code>). Without a config file nothing is closed. See <a href="#stopped-watching">You stopped watching it</a>. You can also press <b>Resolve</b>.</p>
           <h4 id="stopped-got-message">I stopped a container and got a message</h4>

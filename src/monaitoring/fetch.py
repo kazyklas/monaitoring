@@ -46,6 +46,7 @@ async def fetch(
     params: Mapping[str, str] | None = None,
     json: object = None,
     enough: Callable[[httpx.Response, bytes], bool] | None = None,
+    private: Mapping[str, str] | None = None,
 ) -> httpx.Response:
     """One request, finished within `deadline_s` seconds, redirects included.
 
@@ -58,10 +59,16 @@ async def fetch(
     body (with that piece). When it says True, nothing more is read: for a caller that knows
     what it looks for, so that a stream that never ends does not take until the deadline.
 
+    `private` headers (tokens of a website check) are sent like `headers`, but only as long as
+    the redirects stay at the same host and port, or go from `http` to `https` on the
+    usual ports of one host. Elsewhere they are left out, and do not come back.
+
     A redirect gets the cookies that were set earlier in this call, by the usual rules for
     domain, path and `Secure`. They are forgotten when the call ends.
     """
     sent = dict(headers or {})
+    kept = dict(private or {})
+    sent.update(kept)
     if max_bytes:
         # Unpacked here, piece by piece: httpx would unpack a small "zip bomb" in one go.
         sent["Accept-Encoding"] = "identity"
@@ -80,7 +87,16 @@ async def fetch(
                     # Followed by hand: httpx reads the whole body of every redirect.
                     if follow_redirects and response.next_request is not None:
                         _keep_cookies(cookies, response)
+                        before = request.url
                         request = response.next_request
+                        if kept and _same_place(before, request.url):
+                            request.headers.update(kept)  # httpx drops some by itself
+                        elif kept:
+                            for name in kept:
+                                request.headers.pop(name, None)
+                                if name.lower() in client.headers:  # User-Agent
+                                    request.headers[name] = client.headers[name]
+                            kept = {}
                         cookies.set_cookie_header(request)  # leaves a caller's own alone
                         continue
                     answered = response
@@ -99,6 +115,16 @@ async def fetch(
         raise DeadlineExceeded(
             f"no complete answer within {deadline_s:g} s", request=request
         ) from None
+
+
+def _same_place(before: httpx.URL, after: httpx.URL) -> bool:
+    """Whether a redirect stays where private headers may go."""
+    if before.host != after.host:
+        return False
+    if before.scheme == after.scheme:
+        return before.port == after.port
+    # `port` is None for the usual port of the scheme.
+    return (before.scheme, after.scheme) == ("http", "https") and before.port == after.port is None
 
 
 def _keep_cookies(cookies: httpx.Cookies, response: httpx.Response) -> None:

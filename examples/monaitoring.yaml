@@ -58,7 +58,8 @@
 
 ## 2. What should be checked?
 ## systemd units, disks, memory, the journal, containers and the network are watched without
-## any setting. Add web pages to probe, and names this host must be able to resolve.
+## any setting. Add web pages, ports or devices to probe, and names this host must be able
+## to resolve.
 #probes:
 #  - name: jellyfin
 #    url: http://127.0.0.1:8096/health
@@ -68,6 +69,12 @@
 #    #reject_text: database error # the page must not hold this text
 #    #timeout_s: 30               # more patience for this one website
 #    #failures_to_open: 5         # failed checks in a row before an incident opens
+#    #method: GET                 # or HEAD: ask for the status only, without the two texts
+#    #headers_file: /etc/monaitoring/app-headers  # "Name: value" lines, for a token
+#  - name: database
+#    url: tcp://127.0.0.1:5432    # up when the port takes a connection; nothing is sent
+#  - name: printer
+#    url: ping://192.0.2.20       # needs net.ipv4.ping_group_range, see the docs
 #  - name: router
 #    url: https://192.0.2.1/
 #    tls: ignore                  # accept its own certificate; its date is not checked then

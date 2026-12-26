@@ -101,6 +101,9 @@ FILE_KEYS = {
         "models:\n  default:\n    provider: claude-code\n    command: /bin/sh\n"
         "    credentials_seed_file: {p}\n"
     ),
+    "probes[0].headers_file": (
+        "probes:\n  - name: a\n    url: http://a.test\n    headers_file: {p}\n"
+    ),
     "site_notes": "site_notes: {p}\n",
     "jobs[0].token_file": "jobs:\n  - name: a\n    token_file: {p}\n",
     "heartbeat.url_file": "heartbeat:\n  url_file: {p}\n",

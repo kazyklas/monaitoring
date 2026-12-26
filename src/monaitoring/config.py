@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import (
+    AnyUrl,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -31,6 +32,7 @@ from pydantic import (
     HttpUrl,
     PrivateAttr,
     StringConstraints,
+    UrlConstraints,
     ValidationError,
     ValidationInfo,
     field_serializer,
@@ -43,7 +45,7 @@ from .config_errors import ConfigError, unknown_keys
 from .files import MAX_SECRET_BYTES, read_limited, read_secret_file
 from .models import Severity
 from .short_forms import Words, written_out, written_seconds
-from .webhook_auth import parse_headers
+from .webhook_auth import HEADER_NAME, header_problem, parse_headers
 
 __all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
 
@@ -376,9 +378,79 @@ class AuthConfig(_Section):
         return self
 
 
+_HOST_NAME = re.compile(r"[^\s/?#@\[\]:%\\]+")
+# What only says something about a web page.
+_WEB_KEYS = (
+    "expect_status",
+    "max_ok_status",
+    "expect_text",
+    "reject_text",
+    "tls",
+    "method",
+    "headers",
+    "headers_file",
+)
+
+
+def _probe_url(value: object) -> object:
+    """`tcp://host:port` and `ping://host` in one form. All others are read by pydantic."""
+    if not isinstance(value, str | AnyUrl | HttpUrl):
+        return value
+    text = str(value).strip()
+    scheme, found, rest = text.partition(":")
+    scheme = scheme.lower()
+    if not found or scheme not in ("tcp", "ping"):
+        return value
+    example = "tcp://db.home:5432" if scheme == "tcp" else "ping://192.0.2.7"
+    broken = f"write it like {example} (an IPv6 address goes in [brackets])"
+    if not rest.startswith("//"):
+        raise ValueError(broken)
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+        host = parts.hostname or ""
+    except ValueError:
+        raise ValueError(broken) from None
+    netloc = parts.netloc
+    if "@" in netloc or parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError(f"leave out everything but the host and the port; {broken}")
+    if netloc.startswith("["):
+        if not _is_ip(host):
+            raise ValueError(broken)
+        host = f"[{host}]"
+    elif netloc.count(":") > 1 or not _HOST_NAME.fullmatch(host):
+        raise ValueError(broken)
+    else:
+        try:  # a name with other letters goes into the form that DNS knows
+            host = host.encode("idna").decode()
+        except UnicodeError:
+            raise ValueError("this is not a host name: a part of it is empty or too long") from None
+    if scheme == "tcp":
+        if not port:
+            raise ValueError(f"write the port too, like {example}")
+        return f"tcp://{host}:{port}"
+    if port is not None or netloc.endswith(":"):
+        raise ValueError("a ping has no port; leave it out, or use tcp://host:port")
+    return f"ping://{host}"
+
+
+def headers_text(path: Path) -> str | None:
+    """What a `headers_file` holds, with all its lines, so that their numbers are right.
+    None when it cannot be read."""
+    try:
+        return read_limited(path, MAX_SECRET_BYTES).decode("utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+
+
 class ProbeConfig(_Section):
     name: str = Field(min_length=1, max_length=100)
-    url: HttpUrl
+    # http(s)://, tcp://host:port (the port takes a connection) or ping://host
+    url: Annotated[
+        AnyUrl,
+        UrlConstraints(max_length=2083, allowed_schemes=["http", "https", "tcp", "ping"]),
+        BeforeValidator(_probe_url),
+    ]
     severity: Severity = Severity.MAJOR
     expect_status: int | None = Field(default=None, ge=100, le=999)  # None: up to max_ok_status
     max_ok_status: int = Field(default=399, ge=200, le=599)
@@ -390,6 +462,13 @@ class ProbeConfig(_Section):
     reject_text: str | None = Field(default=None, min_length=1, max_length=200)
     # ignore: for a device that signed its own certificate. It is then not checked at all.
     tls: Literal["verify", "ignore"] = "verify"
+    # HEAD asks for the status only. No POST: a check must not change anything.
+    method: Literal["GET", "HEAD"] = "GET"
+    # Sent with every check, for a page that needs a token. The values are secrets: they
+    # are left out of messages, logs and what the AI reads. `headers_file` has one
+    # `Name: value` in each line, is read at every check and wins over `headers`.
+    headers: dict[str, str] = Field(default_factory=dict, max_length=50)
+    headers_file: Path | None = None
     # None: the value of `detectors.probes`. One minute at most: news about all other websites
     # wait for the slowest check of a round, and a longer round would also come less often.
     timeout_s: float | None = Field(default=None, gt=0, le=60)
@@ -409,11 +488,50 @@ class ProbeConfig(_Section):
             raise ValueError("`unit` must be a .service unit")
         return f"{unit}.service"
 
+    @field_validator("method", mode="before")
+    @classmethod
+    def _capitals(cls, value: object) -> object:
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("headers")
+    @classmethod
+    def _sendable(cls, headers: dict[str, str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for name, value in headers.items():
+            if why := header_problem(name, value.strip(), probe=True):
+                # The name is shown only when it is one: else it may be a value.
+                shown = f"`{name}`: " if HEADER_NAME.fullmatch(name) else ""
+                raise ValueError(f"{shown}{why}")
+            if name.lower() in (other.lower() for other in out):
+                raise ValueError(f"`{name}` is there twice")
+            out[name] = value.strip()
+        return out
+
     @model_validator(mode="after")
     def _one_of(self) -> ProbeConfig:
         if self.unit and self.container:
             raise ValueError("a probe takes `unit` or `container`, not both")
+        if self.url.scheme in ("tcp", "ping"):
+            if extra := [k for k in _WEB_KEYS if k in self.model_fields_set]:
+                raise ValueError(f"`{extra[0]}` only works with http:// and https://; take it out")
+        if self.method == "HEAD" and (self.expect_text or self.reject_text):
+            raise ValueError(
+                "`method: HEAD` gets no page, so `expect_text` and `reject_text` cannot "
+                "work; take out `method` or the text"
+            )
         return self
+
+    def request_headers(self) -> dict[str, str] | None:
+        """The headers of a check, the file read now. None: the file cannot be used, and
+        the check must not ask without it."""
+        out = {name.lower(): (name, value) for name, value in self.headers.items()}
+        if self.headers_file is not None:
+            text = headers_text(self.headers_file)
+            found, bad = parse_headers(text or "", probe=True)
+            if bad or not found:  # no header at all: the file is being written
+                return None
+            out |= {name.lower(): (name, value) for name, value in found}
+        return dict(out.values())
 
 
 class ProbesDetector(_Section):
@@ -914,13 +1032,8 @@ class NotifierConfig(_Section):
         return _read_secret(None, self.secret_file)
 
     def headers_text(self) -> str | None:
-        """What `headers_file` holds, with all its lines, so that their numbers are right."""
-        if self.headers_file is None:
-            return None
-        try:
-            return read_limited(self.headers_file, MAX_SECRET_BYTES).decode("utf-8-sig")
-        except (OSError, UnicodeError):
-            return None
+        """What `headers_file` holds. None when there is none or it cannot be read."""
+        return None if self.headers_file is None else headers_text(self.headers_file)
 
     def secret_user_key(self) -> str | None:
         return _read_secret(self.user_key, self.user_key_file)
