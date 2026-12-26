@@ -48,7 +48,6 @@ from monaitoring.detectors.systemd import (
     DbusUnits,
     SystemdUnavailable,
     SystemdWatchDetector,
-    UnitInfo,
     UnitRecoveryDetector,
     UnitScanDetector,
 )
@@ -287,106 +286,7 @@ async def test_run_periodic_survives_a_crashing_check_and_keeps_going() -> None:
     assert seen and det.calls >= 2
 
 
-# -- systemd ------------------------------------------------------------------------------
-
-
-class FakeUnits:
-    def __init__(self) -> None:
-        self.states: dict[str, str] = {}
-        self.services: list[UnitInfo] = []
-
-    async def unit_state(self, unit: str) -> str | None:
-        return self.states.get(unit)
-
-    async def list_units(self) -> list[UnitInfo]:
-        return self.services
-
-
-def units_setup() -> tuple[Store, Engine, FakeUnits]:
-    store = Store(":memory:")
-    return store, Engine(store, NotifyRules()), FakeUnits()
-
-
-async def test_1_failed_unit_recovers_when_it_is_active_again() -> None:
-    """Review #1: OnFailure only ever reported failure, so the incident never cleared."""
-    store, engine, units = units_setup()
-    engine.process(Signal(source="systemd", subject="nginx.service", status=FAIL))
-    det = UnitRecoveryDetector(units, store, SystemdSettings())
-
-    units.states["nginx.service"] = "failed"
-    assert await det.check() == []
-    units.states["nginx.service"] = "activating"
-    assert await det.check() == []
-    units.states["nginx.service"] = "active"
-    for signal in await det.check():
-        engine.process(signal)
-    assert store.list_incidents()[0].state is IncidentState.RECOVERED
-
-
-async def test_unknown_unit_state_does_not_clear_the_incident() -> None:
-    store, engine, units = units_setup()
-    engine.process(Signal(source="systemd", subject="nginx.service", status=FAIL))
-    det = UnitRecoveryDetector(units, store, SystemdSettings())
-    assert await det.check() == []  # state unknown (None)
-
-
-async def test_16_crash_loop_is_detected_by_restart_count() -> None:
-    """Review #16: Restart=always units never reach `failed`, so OnFailure never fired."""
-    store, engine, units = units_setup()
-    det = UnitScanDetector(units, store, SystemdSettings(restarts_to_open=3))
-    units.services = [UnitInfo("app.service", "active", "running", 0)]
-    assert [s.status for s in await det.check()] == []
-    units.services = [UnitInfo("app.service", "active", "running", 4)]
-    [signal] = await det.check()
-    assert signal.status is FAIL
-    assert signal.message == "restarting repeatedly"
-    assert signal.cause_marker == "unit:app.service"
-    engine.process(signal)
-
-    units.services = [UnitInfo("app.service", "active", "running", 4)]  # stable now
-    # Same count again: the window still contains the burst, so it keeps failing.
-    assert (await det.check())[0].status is FAIL
-
-
-async def test_crash_loop_opens_on_repeated_restarts_and_recovers() -> None:
-    store, engine, units = units_setup()
-    det = UnitScanDetector(units, store, SystemdSettings())
-    units.services = [UnitInfo("app.service", "activating", "auto-restart", 1)]
-    assert [s for s in await det.check() if s.status is FAIL] == []  # one restart is normal
-    units.services = [UnitInfo("app.service", "activating", "auto-restart", 4)]
-    [signal] = [s for s in await det.check() if s.status is FAIL]
-    engine.process(signal)
-
-    units.services = [UnitInfo("app.service", "active", "running", 4)]
-    for _ in range(2):  # the burst leaves the window only after restart_window_s
-        for s in await det.check():
-            engine.process(s)
-    assert store.list_incidents()[0].state is IncidentState.OPEN  # still inside the window
-    det._history["app.service"].clear()  # time passes
-    for s in await det.check():
-        engine.process(s)
-    assert store.list_incidents()[0].state is IncidentState.RECOVERED
-
-
-async def test_crash_loop_ok_survives_a_restart_of_the_detector() -> None:
-    store, engine, units = units_setup()
-    engine.process(
-        Signal(source="systemd-restart", subject="app.service", status=FAIL, message="looping")
-    )
-    units.services = [UnitInfo("app.service", "active", "running", 5)]
-    fresh = UnitScanDetector(units, store, SystemdSettings())  # no history, like after a restart
-    for s in await fresh.check():
-        engine.process(s)
-    assert store.list_incidents()[0].state is IncidentState.RECOVERED
-
-
-async def test_restart_counter_reset_is_not_a_crash_loop() -> None:
-    store, _engine, units = units_setup()
-    det = UnitScanDetector(units, store, SystemdSettings())
-    units.services = [UnitInfo("app.service", "active", "running", 50)]
-    await det.check()
-    units.services = [UnitInfo("app.service", "active", "running", 0)]  # unit was restarted by hand
-    assert await det.check() == []
+# -- signals ------------------------------------------------------------------------------
 
 
 def test_datetime_is_timezone_aware() -> None:

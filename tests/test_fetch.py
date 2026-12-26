@@ -6,10 +6,14 @@ import zlib
 import httpx
 import pytest
 
-from monaitoring.config import DiscoveryConfig
+from monaitoring import forges
+from monaitoring.config import DiscoveryConfig, ProviderConfig
+from monaitoring.containers import ContainerClient
 from monaitoring.discovery import Discovery
 from monaitoring.fetch import INCOMPLETE, DeadlineExceeded, ResponseTooLarge, fetch
+from monaitoring.forges import ForgeApi, ForgeError, PullRequest
 from monaitoring.images import RegistryError, list_tags, parse_reference
+from monaitoring.providers import AnthropicProvider, OpenAIProvider, ProviderError
 
 OK_HEAD = b"HTTP/1.1 200 OK\r\n\r\n"
 
@@ -126,3 +130,59 @@ async def test_discovery_and_registry_survive_endless_answers(web_server, drip) 
     async with httpx.AsyncClient(transport=httpx.MockTransport(endless)) as client:
         with pytest.raises(RegistryError, match="failed: no complete answer within 15 s"):
             await list_tags(client, ref)
+
+
+# -- a reply that comes a few bytes at a time (httpx restarts its timeout with every byte, #37)
+
+
+HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000000\r\n\r\n"
+
+
+@pytest.fixture
+async def trickling(web_server, drip):  # type: ignore[no-untyped-def]
+    async def handle(path: str, writer: asyncio.StreamWriter) -> None:
+        writer.write(HEAD)
+        await drip(writer, b" ")
+
+    async with web_server(handle) as base:
+        yield base
+
+
+async def test_container_api(trickling: str) -> None:
+    client = ContainerClient(trickling, timeout_s=0.3)
+    with pytest.raises(httpx.ReadTimeout):
+        await client.ps()
+    assert client.problem == "no answer in 0.3 s"
+    await client.aclose()
+
+
+async def test_forge_api(trickling: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(forges, "OPEN_LIMIT_S", 0.3)
+    api = ForgeApi("github", trickling, ("owner", "repo"))
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(ForgeError, match="TimeoutError"):
+            await api.open(http, PullRequest("b", "main", "t", "x"), "t" * 20)
+
+
+def model(provider: str, url: str) -> ProviderConfig:
+    return ProviderConfig(
+        provider=provider,  # type: ignore[arg-type]
+        url=url,  # type: ignore[arg-type]
+        model="m",
+        timeout_s=0.3,
+    )
+
+
+async def test_openai_compatible_model_server(trickling: str) -> None:
+    async with httpx.AsyncClient() as http:
+        provider = OpenAIProvider(model("openai", trickling), http)
+        with pytest.raises(ProviderError, match="no answer from .* within 0.3 s"):
+            await provider.complete("s", [{"role": "user", "content": "q"}], json_output=False)
+
+
+async def test_anthropic(trickling: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k" * 20)
+    provider = AnthropicProvider(model("anthropic", trickling))
+    with pytest.raises(ProviderError, match="run took longer than 0.3 s"):
+        await provider.complete("s", [{"role": "user", "content": "q"}], json_output=False)

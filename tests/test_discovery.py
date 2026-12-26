@@ -1,5 +1,5 @@
-"""Service links (issue #17): public URLs from Caddy/Traefik routes and the config, matched to
-services by name and served on /api/services."""
+"""Discovery from Caddy and Traefik: the probes, and the service links (issue #17): public URLs
+from the routes and the config, matched to services by name and served on /api/services."""
 
 from datetime import UTC, datetime
 from pathlib import Path
