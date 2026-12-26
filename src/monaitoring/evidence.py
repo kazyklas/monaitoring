@@ -109,6 +109,9 @@ DRIVE_LINES = 20
 DISKS_S = 11.0  # for all full disks of one incident
 MEMORY_HEADING = "what uses the memory (without file cache):"
 TOO_SLOW = "(not collected: it took too long)"
+# For one part of the evidence. The reads have their own limits, shorter than this together;
+# this is for what has none, so that one source that never answers costs only its own part.
+PART_MOST_S = 90.0
 NOTHING_ABOUT_IT = "(no line about it in that time)"
 _PROXY = "(the proxy: errors, and lines that name the website)"
 _RENEWER = "(renews certificates: its last lines about them)"
@@ -549,7 +552,11 @@ class Collector:
         parts: dict[str, str] = {}
         for name in PARTS:
             try:
-                text = await steps[name]()
+                async with asyncio.timeout(PART_MOST_S):
+                    text = await steps[name]()
+            except TimeoutError:
+                log.warning("evidence %s took too long", name)
+                text = TOO_SLOW
             except Exception as exc:
                 log.warning("evidence %s failed: %s", name, type(exc).__name__)
                 text = f"(could not collect: {type(exc).__name__})"

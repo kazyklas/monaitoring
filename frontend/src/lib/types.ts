@@ -433,6 +433,10 @@ export interface IncidentDetail {
   evidence: Record<string, string>;
   messages: Message[];
   investigating: boolean;
+  /** When the evidence was collected. */
+  evidence_at: string | null;
+  /** It is being collected just now. */
+  collecting: boolean;
   /** Since when the AI works on a question, else null. */
   answering: string | null;
   /** The clock of the server when it answered. */

@@ -40,7 +40,8 @@ once per problem, with a few reminders for a serious one that nobody acknowledge
 - **Shows** a live dashboard on port 9130: services, what uses the memory and the processor, how
   memory, disks and temperatures went over the last days,
   incidents with their diagnosis and evidence, container images, a follow-up chat, and a list
-  of what is watched and what is not. A login for reading is optional (`auth.read: login`).
+  of what is watched and what is not. Without an AI the page of a problem still shows the end
+  of its log. A login for reading is optional (`auth.read: login`).
 - **Links** your NixOS configuration repository as context, and can open a pull request
   with a proposed fix for you to review (opt-in).
 - **Exports** Prometheus / OpenTelemetry metrics on `/metrics` (opt-in).

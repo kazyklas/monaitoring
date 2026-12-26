@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 
 import { fakeApi, incidentDetail, open } from "./support";
@@ -32,4 +32,22 @@ test("says nothing when everything fitted", async () => {
   open("/incidents/1");
   await screen.findAllByText("the key file is missing");
   expect(screen.queryByText(/The AI saw/)).toBeNull();
+});
+
+test("without an AI the card says when it was collected and has a button", async () => {
+  const ai = { enabled: false, deeper: false, deeper_left: null, deeper_limit: null };
+  const at = "2001-03-04T05:06:00Z";
+  const asked = fakeApi(() => ({ body: incidentDetail({ ai, evidence_at: at }) }));
+  open("/incidents/1");
+  await screen.findByText(/collected on this computer, nothing was sent/);
+  expect(screen.getByTitle(/2001/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Collect again" }));
+  await waitFor(() => expect(asked).toContain("/api/incidents/1/evidence"));
+});
+
+test("with an AI the card has no button of its own", async () => {
+  fakeApi(() => ({ body: incidentDetail({ evidence_at: "2001-03-04T05:06:00Z" }) }));
+  open("/incidents/1");
+  await screen.findByText(/all that was collected for the AI/);
+  expect(screen.queryByRole("button", { name: /Collect/ })).toBeNull();
 });

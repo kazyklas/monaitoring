@@ -278,6 +278,8 @@ class IncidentDetail(BaseModel):
     notifications: list[NotificationRecord]
     diagnoses: list[DiagnosisRecord] = []
     evidence: dict[str, str] = {}
+    evidence_at: datetime | None = None  # when it was collected
+    collecting: bool = False  # it is being collected just now
     messages: list[MessageRecord] = []
     investigating: bool = False
     answering: datetime | None = None  # since when the AI works on a question

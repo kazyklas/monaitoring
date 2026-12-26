@@ -204,6 +204,10 @@ ADDRESSES_S = 60  # this machine's addresses are read again after this long
 LISTENERS_EVERY_S = 300  # which service listens on which port
 EVIDENCE_AT_ONCE = 4  # so many incidents have their evidence collected at the same time
 OTHERS_EVIDENCE_WAIT_S = 30  # for the oldest ones of a common question
+# Without an AI: for so many problems within the window the evidence is collected by itself.
+# When a disk or the network is gone, dozens open at once; the others have a button.
+EVIDENCE_ALONE = 10
+EVIDENCE_ALONE_WINDOW_S = 300
 SELFCHECK_INTERVAL_S = 15
 CERTIFICATE_LOOK_S = 60  # between two looks that a failing website asks for
 STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
@@ -558,6 +562,8 @@ class Monitor:
         self.answering: dict[int, datetime] = {}  # incident: since when its question runs
         # A hundred problems at once must not start a hundred readers of the system log.
         self._collecting = asyncio.Semaphore(EVIDENCE_AT_ONCE)
+        self._gathering: set[int] = set()  # incidents whose evidence is collected just now
+        self._gathered: deque[float] = deque()  # monotonic: the collections started by itself
         self._tasks: set[asyncio.Task[None]] = set()
         # Looks at a unit the hook reports before believing it is down. Only with the scan,
         # which counts the restarts; without it every report is an incident.
@@ -1709,6 +1715,15 @@ class Monitor:
                 self.start_investigation(inc_id)
         else:
             self._enqueue(event)
+            # Without an AI (else `starts` took the other way): the page gets the end of
+            # the log all the same, and the message does not wait for it.
+            if starts and not event.quiet:
+                self._collect_by_itself(event.incident)
+            elif event.kind is EventKind.BASELINE and not self.diagnoser.enabled:
+                # What was broken before the first start, the worst first.
+                for incident_id in event.incident_ids:
+                    with contextlib.suppress(KeyError):
+                        self._collect_by_itself(self.store.get_incident(incident_id))
         self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
 
     def _settled(self, event: Event) -> None:
@@ -1722,8 +1737,12 @@ class Monitor:
             except KeyError:
                 continue
             self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
-            asks = self.diagnoser.enabled and not is_outage(incident)
-            if asks and self.store.latest_diagnosis(incident_id) is None:
+            if is_outage(incident):
+                continue
+            if not self.diagnoser.enabled:
+                if incident.severity is not Severity.INFO:
+                    self._collect_by_itself(incident)
+            elif self.store.latest_diagnosis(incident_id) is None:
                 self.start_investigation(incident_id)
 
     def _count_event(self, event: Event) -> None:
@@ -1762,6 +1781,60 @@ class Monitor:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    # -- evidence ------------------------------------------------------------------------
+
+    async def _collect_evidence(
+        self, incident_id: int, *, in_line: bool
+    ) -> tuple[Incident, dict[str, str], datetime]:
+        """Read the evidence of an incident. The caller saves it. `in_line` for what
+        monaitoring does by itself: at most `EVIDENCE_AT_ONCE` at the same time."""
+        self._gathering.add(incident_id)
+        try:
+            async with self._collecting if in_line else nullcontext():
+                now = utcnow()
+                incident = self.store.get_incident(incident_id, now)
+                return incident, await self.collector.collect(incident, now), now
+        finally:
+            self._gathering.discard(incident_id)
+
+    def _collect_by_itself(self, incident: Incident) -> None:
+        """For a setup without an AI: collect and save, within the limit."""
+        if incident.muted or is_outage(incident) or incident.id in self._gathering:
+            return
+        now = self._clock()
+        while self._gathered and now - self._gathered[0] >= EVIDENCE_ALONE_WINDOW_S:
+            self._gathered.popleft()
+        if len(self._gathered) >= EVIDENCE_ALONE:
+            log.debug("#%d: many problems at once, its evidence is not collected", incident.id)
+            return
+        self._gathered.append(now)
+        self.start_collection(incident.id, in_line=True)
+
+    def start_collection(self, incident_id: int, *, in_line: bool = False) -> bool:
+        """Collect and save the evidence in the background, without asking anybody. False
+        when that is already being done: the claim is synchronous, as for investigations."""
+        if incident_id in self._gathering or incident_id in self._running:
+            return False
+        self._gathering.add(incident_id)
+        self._spawn(self._collection(incident_id, in_line))
+        self.bus.publish("diagnosis", {"id": incident_id, "state": "collecting"})
+        return True
+
+    async def _collection(self, incident_id: int, in_line: bool) -> None:
+        try:
+            _, parts, when = await self._collect_evidence(incident_id, in_line=in_line)
+            self.store.save_evidence(incident_id, parts, when)
+        except Exception as exc:  # the checks and the messages go on without it
+            if isinstance(exc, KeyError) and exc.args == (incident_id,):
+                log.debug("#%d is gone; nothing to collect", incident_id)
+            elif isinstance(exc, sqlite3.DatabaseError) and is_storage_error(exc):
+                log.warning("could not save the evidence of #%d", incident_id)
+            else:
+                log.exception("could not collect the evidence of #%d", incident_id)
+        finally:
+            self._gathering.discard(incident_id)
+            self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
+
     def start_investigation(self, incident_id: int, *, tier: int | None = None) -> bool:
         """Claim the incident and start an investigation in the background. One per incident
         at a time; the claim is synchronous, so two callers can never both start one."""
@@ -1793,10 +1866,7 @@ class Monitor:
     ) -> None:
         auto = entry is not None  # else a person asked, who is never limited and never in line
         self.bus.publish("diagnosis", {"id": incident_id, "state": "collecting"})
-        async with self._collecting if auto else nullcontext():
-            now = utcnow()
-            incident = self.store.get_incident(incident_id, now)
-            parts = await self.collector.collect(incident, now)
+        incident, parts, now = await self._collect_evidence(incident_id, in_line=auto)
         if entry is not None and not entry.parts.done():
             entry.parts.set_result(parts)
         self.store.save_evidence(incident_id, parts, now)
@@ -2833,6 +2903,8 @@ def build_app(
             notifications=store.notifications_for(incident_id),
             diagnoses=store.diagnoses_for(incident_id),
             evidence=store.evidence_for(incident_id),
+            evidence_at=store.evidence_at(incident_id),
+            collecting=incident_id in monitor._gathering,
             messages=store.messages_for(incident_id),
             investigating=incident_id in monitor._running,
             answering=monitor.answering.get(incident_id),
@@ -2864,6 +2936,19 @@ def build_app(
             raise HTTPException(429, "tier 2 daily budget used up")
         if not monitor.start_investigation(incident_id, tier=tier):
             raise HTTPException(409, "an investigation is already running")
+        return Accepted()
+
+    @app.post("/api/incidents/{incident_id}/evidence", status_code=202)
+    async def collect_evidence(incident_id: int, monitor: MonitorDep, actor: ActorDep) -> Accepted:
+        """Collect (again) without an AI. With one, asking it collects."""
+        incident = _require(monitor, incident_id)
+        if monitor.diagnoser.enabled:
+            raise HTTPException(409, "an AI is set up: asking it collects the evidence again")
+        # Days later the system log says other things: what was read about the failure stays.
+        if incident.state is IncidentState.RESOLVED and monitor.store.evidence_at(incident_id):
+            raise HTTPException(409, "the problem is resolved; what was collected then is kept")
+        if not monitor.start_collection(incident_id):
+            raise HTTPException(409, "the evidence is already being collected")
         return Accepted()
 
     @app.post("/api/incidents/{incident_id}/messages", status_code=202)
