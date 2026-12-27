@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import gpu_sysfs
 from .aiuse import next_day
 from .containers import denied_advice
+from .detectors.publicname import FIXES, OFFLINE
 from .detectors.user_units import MOST_OPEN
 from .gpu import GpuState, words
 from .host import in_image
@@ -518,8 +519,9 @@ def _public_names(m: Monitor) -> dict[str, Any]:
     if not found.why:
         return _is("watching", detail)
     reason = " ".join(dict.fromkeys(found.why.values()))
-    fix = "Check the internet connection and detectors.network.address_service."
-    state: State = "failing" if len(found.why) == len(cfg.public_names) else "watching"
+    fix = " ".join(FIXES[w] for w in dict.fromkeys(found.why.values()) if w in FIXES)
+    none_judged = len(found.why) == len(cfg.public_names) and OFFLINE not in found.why.values()
+    state: State = "failing" if none_judged else "watching"
     return _is(state, detail, reason=reason, fix=fix)
 
 

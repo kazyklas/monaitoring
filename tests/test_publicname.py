@@ -140,6 +140,9 @@ async def test_a_restart_keeps_the_count_but_a_long_hole_does_not() -> None:
     await world.looks(3)
     world.detector = world.start()  # after a crash
     assert len(await world.looks()) == 1
+    publicname.forget(world.store)  # the name left the config, and came back
+    world.detector = world.start()
+    assert await world.looks() == []
     other = World()
     other.a = [OLD]
     await other.looks(3)

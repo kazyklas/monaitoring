@@ -72,7 +72,7 @@ def make_lookup(servers: list[str], port: int = 53) -> Lookup:
                 answer, _ = await dns.asyncquery.udp_with_fallback(
                     query, server, timeout=3, port=port
                 )
-            except (dns.exception.DNSException, OSError, ValueError):
+            except (dns.exception.DNSException, OSError, ValueError, EOFError):
                 continue  # the next resolver
             if answer.rcode() == dns.rcode.NXDOMAIN:
                 return []
@@ -145,6 +145,13 @@ NO_IPV6 = (
     "The name has only IPv6 addresses (AAAA), and this computer has no public IPv6 address "
     "to compare them with."
 )
+OFFLINE = "There is no connection to the internet."
+# What to do about each reason; being offline is told elsewhere.
+FIXES = {
+    NO_RESOLVER: "Check detectors.dns.public_resolvers.",
+    NO_SERVICE: "Check detectors.network.address_service.",
+    NO_IPV6: "Give the name an A record too.",
+}
 
 
 def home_networks(addresses: Iterable[str]) -> list[ipaddress.IPv6Network]:
@@ -235,6 +242,16 @@ def _text(look: Look, since: datetime) -> str:
     )
 
 
+def forget(store: Store) -> None:
+    """No name is configured: a name that is added again starts anew."""
+    try:
+        if store.meta(META) not in (None, "{}"):
+            store.set_meta(META, "{}")
+    except sqlite3.DatabaseError as exc:
+        if not is_storage_error(exc):
+            raise
+
+
 class PublicNameDetector:
     name = "publicname"
     sources = (f"{PUBLIC_NAME_SOURCE}:",)
@@ -272,7 +289,7 @@ class PublicNameDetector:
     async def check(self) -> list[Signal]:
         if self.outside is not None:
             if await self.outside.connection.current() in ("doubt", "down"):
-                self.why = {n: "There is no connection to the internet." for n in self.names}
+                self.why = {n: OFFLINE for n in self.names}
                 self.checked = True
                 return []
         found = await look_at(self.names, self.lookup, self.ask, self.own)

@@ -68,6 +68,7 @@ from .detectors import (
     ROUTE_GONE,
     TLS_IGNORED,
     Detector,
+    publicname,
     run_periodic,
     user_units,
 )
@@ -985,6 +986,8 @@ class Monitor:
                     det.network, det.dns.public_resolvers, self.store, outside=outside
                 )
             )
+        elif self.missing_config is None:  # defaults for a lost folder forget nothing
+            publicname.forget(self.store)
         if det.journal.enabled and self.journal.available:
             self.detectors.append(
                 JournalDetector(
