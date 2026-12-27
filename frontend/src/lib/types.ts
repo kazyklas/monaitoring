@@ -404,6 +404,8 @@ export interface Diagnosis {
   } | null;
   /** A later provider of the tier's chain, run because the one before failed. */
   fallback?: boolean;
+  /** "Was this right?", the owner's answer. */
+  verdict?: "right" | "wrong" | null;
 }
 
 export interface SignalRecord {
@@ -464,6 +466,10 @@ export interface IncidentDetail {
   now: string;
   ai: AiState;
   job_outputs?: JobOutput[];
+  /** "What was it?", in the owner's words; empty when nothing was written. */
+  owner_note?: string;
+  /** What is known about the last time the same problem came. */
+  last_time?: { incident_id: number; at: string; text: string } | null;
   /** What was done with links in messages. */
   link_presses?: { ts: string; action: "ack" | "mute8h"; until: string | null }[];
 }
@@ -657,6 +663,9 @@ export interface ModelUse {
   subscription: boolean;
   today: Use;
   month: Use;
+  /** The owner's answers to "Was this right?". */
+  right?: number;
+  wrong?: number;
 }
 
 export interface AiUse {

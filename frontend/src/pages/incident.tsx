@@ -44,6 +44,7 @@ const PART_LABELS: Record<string, string> = {
   resources: "Resources",
   drives: "Drives",
   history: "History",
+  owner_answers: "Your answers",
   same_time: "Same time",
   site_notes: "Site notes",
   nixos_config: "NixOS config",
@@ -147,6 +148,7 @@ export function IncidentPage() {
           {inc.host_event && <HostEventBadge ev={inc.host_event} openedAt={inc.opened_at} />}
         </div>
         <p className="text-sm break-words text-fg-2">{inc.title}</p>
+        {data.last_time && <LastTime last={data.last_time} />}
         <WhyQuiet data={data} />
         <DiskAdvice data={data} />
         {inc.host_event && (
@@ -251,6 +253,23 @@ export function IncidentPage() {
               hasEvidence={Object.keys(data.evidence).length > 0}
               busy={busy != null}
               onAsk={() => act("ask", () => api.post(`/api/incidents/${inc.id}/investigate`, { tier: 1 }))}
+              onVerdict={(diagnosis, verdict) =>
+                act("verdict", () =>
+                  api.post(`/api/incidents/${inc.id}/diagnoses/${diagnosis}/verdict`, { verdict }),
+                )
+              }
+            />
+          </Part>
+          <Part>
+            <WhatItWas
+              key={inc.id}
+              note={data.owner_note ?? ""}
+              wrong={latest?.verdict === "wrong"}
+              ai={ai.enabled}
+              onSave={async (text) => {
+                await api.post(`/api/incidents/${inc.id}/note`, { text });
+                await reload();
+              }}
             />
           </Part>
           <Part>
@@ -354,6 +373,7 @@ function DiagnosisCard({
   hasEvidence,
   busy,
   onAsk,
+  onVerdict,
 }: {
   latest: Diagnosis | undefined;
   running: boolean;
@@ -365,6 +385,7 @@ function DiagnosisCard({
   hasEvidence: boolean;
   busy: boolean;
   onAsk: () => void;
+  onVerdict: (diagnosis: number, verdict: "right" | "wrong" | null) => void;
 }) {
   const failed = [...diagnoses].reverse().find((d) => d.status === "failed");
   const newest = diagnoses[diagnoses.length - 1];
@@ -521,6 +542,25 @@ function DiagnosisCard({
             </ul>
           </div>
         )}
+        <div role="group" aria-label="Was this right?" className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="mr-1">Was this right?</span>
+          {(["right", "wrong"] as const).map((v) => {
+            const pressed = latest.verdict === v;
+            return (
+              <Button
+                key={v}
+                size="sm"
+                disabled={busy}
+                aria-pressed={pressed}
+                className={cn(pressed && "border-accent bg-accent-soft font-semibold hover:bg-accent-soft")}
+                onClick={() => onVerdict(latest.id, pressed ? null : v)}
+              >
+                {pressed && <Check />}
+                {v === "right" ? "Yes" : "No"}
+              </Button>
+            );
+          })}
+        </div>
         {diagnoses.length > 1 && (
           <details className="text-xs text-fg-2">
             <summary className="cursor-pointer">All runs ({diagnoses.length})</summary>
@@ -536,6 +576,111 @@ function DiagnosisCard({
               ))}
             </ul>
           </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Under the title: what the owner knows about the last time the same problem came. */
+function LastTime({ last }: { last: NonNullable<IncidentDetail["last_time"]> }) {
+  const at = new Date(last.at);
+  const day = at.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "long",
+    year: at.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+  return (
+    <p className="rounded-xl border border-border bg-surface-2 px-3.5 py-2 text-sm break-words [overflow-wrap:anywhere]">
+      <span className="font-semibold">Last time ({day}):</span> {last.text}{" "}
+      <Link to={`/incidents/${last.incident_id}`} className="num text-accent underline underline-offset-2">
+        See #{last.incident_id}
+      </Link>
+    </p>
+  );
+}
+
+/** One field for what the problem was, in the owner's words; also without an AI. Open
+ * after "No", else behind a small button, so that the page stays short. */
+function WhatItWas({
+  note,
+  wrong,
+  ai,
+  onSave,
+}: {
+  note: string;
+  wrong: boolean;
+  ai: boolean;
+  onSave: (text: string) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const editing = draft !== null || (wrong && !note);
+  async function save() {
+    setSaving(true);
+    setErr(null);
+    try {
+      await onSave(draft ?? "");
+      setDraft(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (!editing && !note) {
+    return (
+      <div>
+        <Button size="sm" onClick={() => setDraft("")}>
+          Write down what it was
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>What was it?</CardTitle>
+        {!editing && (
+          <Button size="sm" onClick={() => setDraft(note)}>
+            Change
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className="flex flex-col items-start gap-2 text-sm">
+        {editing ? (
+          <>
+            <textarea
+              aria-label="What was it?"
+              value={draft ?? ""}
+              onChange={(e) => setDraft(e.target.value)}
+              maxLength={500}
+              rows={3}
+              className="w-full min-w-0 rounded-xl border border-border bg-bg/50 px-3.5 py-2 outline-none focus:border-accent focus:shadow-glow"
+            />
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" disabled={saving || (!note && !draft?.trim())} onClick={() => void save()}>
+                Save
+              </Button>
+              {draft !== null && (note || !wrong) && (
+                <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(null)}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          </>
+        ) : (
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{note}</p>
+        )}
+        <p className="text-xs text-fg-2">
+          When the same problem comes back, you see this on its page and in its message
+          {ai ? ", and the AI gets it" : ""}. Clear the text and save to remove it.
+        </p>
+        {err && (
+          <p role="alert" className="text-bad">
+            {err}
+          </p>
         )}
       </CardContent>
     </Card>

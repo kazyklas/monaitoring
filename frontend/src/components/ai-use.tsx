@@ -73,6 +73,11 @@ function Name({ m }: { m: ModelUse }) {
         {!m.configured && " · no longer configured"}
         {m.subscription && " · subscription"}
       </div>
+      {!!(m.right || m.wrong) && (
+        <div>
+          {m.right ?? 0} right, {m.wrong ?? 0} wrong
+        </div>
+      )}
     </th>
   );
 }
