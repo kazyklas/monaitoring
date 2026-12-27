@@ -24,7 +24,15 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from ..models import POWER_MARKER, Severity, Signal, SignalStatus, one_line
+from ..models import (
+    BATTERY,
+    BATTERY_WEAR,
+    POWER_MARKER,
+    Severity,
+    Signal,
+    SignalStatus,
+    one_line,
+)
 from ..onethread import OneThread
 from ..store import Store, is_storage_error
 
@@ -33,8 +41,6 @@ log = logging.getLogger(__name__)
 FOLDER = Path("/sys/class/power_supply")
 META = "power_battery"
 NAME = "laptop"  # in /metrics, and no UPS may be called so
-SUBJECT = "Battery"
-WEAR = "Battery wear"
 LEARN_S = 7 * 86400.0
 UNPLUGGED_S = 300.0  # a shorter pull of the plug is no break and no message
 BACK_S = 3600.0  # plugged in again this long after a message: learning starts again
@@ -309,7 +315,7 @@ class Laptop:
             severity=severity,
             ts=self.now(),
             retitle=True,
-            cause_marker=f"{POWER_MARKER}{subject}" if subject == SUBJECT else None,
+            cause_marker=f"{POWER_MARKER}{subject}" if subject == BATTERY else None,
             details={"what_to_do": advice, "more": advice},
         )
 
@@ -382,7 +388,7 @@ class Laptop:
         if self._good < 2:
             return []
         state.update(told=False, critical=False)
-        return [self._ok(SUBJECT, "it runs on the charger again")]
+        return [self._ok(BATTERY, "it runs on the charger again")]
 
     def _on_battery(self, reading: Reading, critical: bool, plugged: bool) -> Signal:
         values = []
@@ -407,7 +413,7 @@ class Laptop:
         if not self.always:
             advice += _OFF_HINT
         severity = Severity.CRITICAL if critical else Severity.MAJOR
-        return self._failing(SUBJECT, ", ".join([what, *values]), message, advice, severity)
+        return self._failing(BATTERY, ", ".join([what, *values]), message, advice, severity)
 
     def _wear(self, reading: Reading, counts: float) -> list[Signal]:
         state = self._state
@@ -419,12 +425,12 @@ class Laptop:
             if health < WORN_CLEAR_PERCENT:
                 return []
             state["worn"] = None
-            return [self._ok(WEAR, "the battery holds enough")]
+            return [self._ok(BATTERY_WEAR, "the battery holds enough")]
         state["worn_s"] += counts
         if state["worn"]:
             try:
                 since = datetime.fromisoformat(state["worn"])
-                if self.store.resolved_by_hand(f"power:{WEAR}", since):
+                if self.store.resolved_by_hand(f"power:{BATTERY_WEAR}", since):
                     state["never"] = [*state["never"], reading.ident][-8:]
                     state["worn"] = None
             except sqlite3.DatabaseError as exc:
@@ -443,7 +449,7 @@ class Laptop:
             "to hear no more about this one."
         )
         message = "the battery is worn out"
-        return [self._failing(WEAR, headline, message, advice, Severity.MINOR)]
+        return [self._failing(BATTERY_WEAR, headline, message, advice, Severity.MINOR)]
 
     async def look(self, most_apart: float) -> list[Signal]:
         try:

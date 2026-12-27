@@ -27,7 +27,16 @@ from typing import Any
 from .. import ups
 from ..config import APCUPSD_PORT, NUT_PORT, ups_address
 from ..config import PowerDetector as PowerSettings
-from ..models import POWER_MARKER, Severity, Signal, SignalStatus, one_line, utcnow
+from ..models import (
+    BATTERY,
+    BATTERY_WEAR,
+    POWER_MARKER,
+    Severity,
+    Signal,
+    SignalStatus,
+    one_line,
+    utcnow,
+)
 from ..store import Store, is_storage_error
 from . import NOT_IN_CONFIG
 from . import battery as laptop_battery
@@ -218,7 +227,7 @@ class PowerDetector:
     def _drop_battery(self) -> None:
         """`battery: false`: what is open about it is closed."""
         state = self._read_meta(laptop_battery.META)
-        for key, subject in (("told", laptop_battery.SUBJECT), ("worn", laptop_battery.WEAR)):
+        for key, subject in (("told", BATTERY), ("worn", BATTERY_WEAR)):
             if state.get(key):
                 self._dropped.add(f"{SOURCE}:{subject}")
 

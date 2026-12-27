@@ -591,6 +591,7 @@ async def test_a_night_on_battery_is_two_messages_and_a_recovery(tmp_path: Path)
         EventKind.ESCALATED,
         EventKind.RECOVERED,
     ]
+    assert render(laptop.told[-1])[0] == "Recovered: Battery: on the charger again"
 
 
 async def test_after_a_message_it_learns_again_once_the_plug_is_back(tmp_path: Path) -> None:

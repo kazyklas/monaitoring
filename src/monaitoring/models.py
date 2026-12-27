@@ -60,6 +60,9 @@ OUTAGE_MARKER = "network"
 # UPS or laptop battery. Such a problem goes out at once: no model is asked, and no quiet
 # time after a boot.
 POWER_MARKER = "power:"
+# The subjects of a laptop battery (detectors/battery.py).
+BATTERY = "Battery"
+BATTERY_WEAR = "Battery wear"
 
 # The beginning of a cause marker that names one certificate (`cert:<fingerprint>`). Such a
 # marker is exact, so symptoms that carry it are one problem however far apart they come.
