@@ -56,11 +56,10 @@ class _Unusable(Exception):
 
 def _grouped(found: list[tuple[datetime, _Change]], label: str) -> list[Group]:
     """One line for what was changed in one go, as for the packages."""
-    groups: list[tuple[datetime, list[_Change]]] = []
+    groups: list[tuple[datetime, dict[_Change, None]]] = []  # a dict: each one once, in order
     for when, change in sorted(found, key=lambda item: item[0]):
-        changes = [] if not groups or when - groups[-1][0] > _GROUP_GAP else groups.pop()[1]
-        if change not in changes:
-            changes.append(change)
+        changes = {} if not groups or when - groups[-1][0] > _GROUP_GAP else groups.pop()[1]
+        changes[change] = None
         groups.append((when, changes))
     # Programs first: a long line is cut at its end.
     return [

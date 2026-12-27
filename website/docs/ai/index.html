@@ -199,9 +199,11 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
               <tr><td>openSUSE, SLES, as a normal service</td><td>the RPM database (<code>rpm -qa</code>), as only root may read the zypp history</td><td>Removed packages and old versions.</td></tr>
               <tr><td>NixOS</td><td>the system generations in <code>/nix/var/nix/profiles</code></td><td>Which packages changed.</td></tr>
               <tr><td>Silverblue, CoreOS, Bazzite (rpm-ostree)</td><td>not read yet</td><td>Updates of the system.</td></tr>
-              <tr><td>Snap, Flatpak</td><td>not read yet</td><td>Their updates.</td></tr>
+              <tr><td>Snap programs, on any system</td><td>the list of installed snaps from <code>/run/snapd.socket</code></td><td>Removed programs and old versions.</td></tr>
+              <tr><td>Flatpak programs, on any system</td><td>the <a href="/docs/words/#word-journal">system log</a></td><td>What is older than the log.</td></tr>
             </tbody>
           </table></div>
+          <p>Our container reads no Snap and Flatpak changes.</p>
           <p>When there is no list, the evidence says why: no updates, a file that cannot be read, or a system that monaitoring cannot read.</p>
         </section>
 

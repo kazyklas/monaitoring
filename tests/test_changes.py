@@ -428,6 +428,17 @@ async def test_snaps_installed_or_updated(tmp_path: Path, monkeypatch: pytest.Mo
     assert "the system's own updates cannot be read" in text  # no package log here
 
 
+async def test_as_many_snaps_as_the_answer_can_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Looking for doubles in a list took minutes here."""
+    date = "2026-12-27T01:00:00Z"
+    result = [{"name": f"a{i}", "install-date": date} for i in range(50_000)]
+    async with snapd(monkeypatch, 200, json.dumps({"result": result}).encode()):
+        [line] = (await changes(tmp_path)).lines
+    assert line.endswith(" more")
+
+
 @pytest.mark.parametrize(
     ("status", "body", "said"),
     [
