@@ -28,11 +28,11 @@ from .models import OTHER_UNITS, ServiceLink
 # Containers that are gone are remembered: `--rm` removes a container that crashed, and its
 # probe fails only after that. At most this many, the longest gone are forgotten first.
 GONE_LIMIT = 500
-UNIT_SOURCES = ("systemd", "systemd-restart", "journal", "oom", "crashes")
+UNIT_SOURCES = ("systemd", "systemd-restart", "systemd-user", "journal", "oom", "crashes")
 CONTAINER_PREFIXES = ("podman-", "docker-", "container-")
 _UP = ("running", "restarting", "paused")
 _ANY_ADDRESS = ("", "0.0.0.0", "::")
-_USER_UNIT = re.compile(r".+\.service \(user \d{1,10}\)")
+_USER_UNIT = re.compile(r".+\.(?:service|socket|mount|automount|swap|timer|path) \(user \d{1,10}\)")
 _PROXY_PORTS = (80, 443)
 # How a proxy in a container calls the computer it runs on.
 _HOST_OF_CONTAINERS = ("host.docker.internal", "host.containers.internal")
@@ -233,18 +233,15 @@ class Topology:
                     out.append((address, port))
         return sorted(out, key=lambda p: (p[1], p[0]))
 
-    def _listener_unit(self, unit: str) -> str | None:
-        """Like `_unit`, and a user's unit, which `listeners.py` names like its log. Its
-        log errors alone have no service, as before."""
-        if _USER_UNIT.fullmatch(unit):
-            return f"unit:{unit}"
-        return self._unit(unit)
-
     def _container(self, name: str) -> str:
         known = self._containers.get(name)
         return known.service if known is not None else f"container:{name}"
 
     def _unit(self, unit: str) -> str | None:
+        # A unit of a user, named like its log: its failure, its log, its crashes and the
+        # website that it serves are one service.
+        if _USER_UNIT.fullmatch(unit):
+            return f"unit:{unit}"
         if unit.endswith(OTHER_UNITS):  # what the log says about a mount is about that mount
             return f"unit:{unit}"
         if not unit.endswith(".service") or unit in SHARED_UNITS or unit.startswith("user@"):
@@ -298,7 +295,7 @@ class Topology:
             if len({e.unit for e in listening}) > 1:
                 return Served(None, url=url)
             entry = listening[0]
-            if service := self._listener_unit(entry.unit):
+            if service := self._unit(entry.unit):
                 seen = entry.seen.astimezone().strftime("%Y-%m-%d %H:%M")
                 at = f"[{entry.address}]" if ":" in entry.address else entry.address
                 return Served(service, f"listens on {at}:{entry.port}; last seen {seen}", url=url)
@@ -355,7 +352,7 @@ class Topology:
             published = [c for _, c in self._publishing.get(port, []) if c.ran]
             found += [c.service for c in _ran_last(published)]
             listening = _latest(self._usable(port))
-            found += [s for e in listening if (s := self._listener_unit(e.unit)) is not None]
+            found += [s for e in listening if (s := self._unit(e.unit)) is not None]
         return list(dict.fromkeys(found))[:MAX_PROXIES]
 
     def parts_of(self, service: str) -> tuple[list[str], list[str]]:

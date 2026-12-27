@@ -52,12 +52,13 @@ _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
 _MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+")
 _RECORD_MATCH_RE = re.compile(
     r"\+|_PID=1|MESSAGE_ID=[0-9a-f]{32}|UNIT=(?:shutdown|multi-user)\.target|JOB_TYPE=stop"
-    r"|_SYSTEMD_UNIT=systemd-logind\.service|_UID=0|SYSLOG_IDENTIFIER=sshd(?:-session)?"
+    r"|_SYSTEMD_UNIT=systemd-logind\.service|SYSLOG_IDENTIFIER=sshd(?:-session)?"
+    r"|_UID=\d{1,10}|_COMM=systemd"
 )
 _BOOT_RE = re.compile(r"-1|[0-9a-f]{32}")
 MATCH_FIELDS = frozenset(
     {"_TRANSPORT", "_SYSTEMD_USER_UNIT", "_SYSTEMD_OWNER_UID", "SYSLOG_IDENTIFIER"}
-    | {"CONTAINER_NAME"}
+    | {"CONTAINER_NAME", "USER_UNIT", "_UID", "_COMM"}
 )
 NIX_PROFILES = Path("/nix/var/nix/profiles")
 MAX_TEXT_OUTPUT_LINES = 20_000  # journalctl counts entries, one entry can have many lines
@@ -395,6 +396,9 @@ class Journal:
                 raise ValueError("invalid pattern")
             argv += ["--case-sensitive=false", f"--grep={grep}"]
         for match in matches:
+            if match == "+":  # "or" between two groups of matches
+                argv.append(match)
+                continue
             # The values are names from the log itself: one argument each, never a shell.
             field, equals, value = match.partition("=")
             if field not in MATCH_FIELDS or not equals or not 0 < len(value) <= 256:

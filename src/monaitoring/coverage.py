@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import gpu_sysfs
 from .aiuse import next_day
 from .containers import denied_advice
+from .detectors.user_units import MOST_OPEN
 from .gpu import GpuState, words
 from .host import in_image
 from .mounts import NETWORK_DRIVE, REMOVABLE_DRIVE
@@ -171,7 +172,7 @@ def _services(m: Monitor) -> dict[str, Any]:
             reason="systemd does not answer.",
             fix="Check that systemd and D-Bus run on this computer.",
         )
-    if _failed(m, "systemd-scan", "systemd-recovery", "systemd-timers"):
+    if _failed(m, "systemd-scan", "systemd-recovery", "systemd-timers", "user-units"):
         return _broken()
     if scan.watched is None:
         return _is("starting")
@@ -180,7 +181,36 @@ def _services(m: Monitor) -> dict[str, Any]:
         said.append(_count(scan.timers, "timer"))
     if scan.drives:
         said.append("1 drive or share" if scan.drives == 1 else f"{scan.drives} drives and shares")
-    return _is("watching", ", ".join(said))
+    return _of_users(m, ", ".join(said))
+
+
+def _of_users(m: Monitor, said: str) -> dict[str, Any]:
+    """What the row about services says about the services of normal users."""
+    found = _detector(m, "user-units")
+    if found is None:
+        return _is("watching", said)
+    switch = "set detectors.systemd.user_units to true"
+    if not found.journal.available:
+        reason = "The system log cannot be read, so services of users are not watched."
+        return _is("watching", said, reason, "Let monaitoring read the system log.")
+    if found.users is None:
+        if not found.logind_silent:
+            return _is("watching", said)  # not asked yet
+        reason = "logind does not answer, so services of users are not watched."
+        return _is("watching", said, reason, f"Check that systemd-logind runs, or {switch}.")
+    if not found.users:
+        reason = "No user may run services without being logged in."
+        fix = f"Run sudo loginctl enable-linger NAME for a user with services, or {switch}."
+        return _is("watching", said, reason, fix)
+    said += f", and the services of {_count(len(found.users), 'user')}"
+    if found.left_out:
+        reason = (
+            f"{_count(found.left_out, 'more broken service')} of users without an incident: "
+            f"each user can have at most {MOST_OPEN}."
+        )
+        fix = "Repair some, or list what you do not need in detectors.systemd.ignore_units."
+        return _is("watching", said, reason, fix)
+    return _is("watching", said)
 
 
 def _log(m: Monitor) -> dict[str, Any]:

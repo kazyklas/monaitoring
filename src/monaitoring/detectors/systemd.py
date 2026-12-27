@@ -21,6 +21,7 @@ import asyncio
 import fnmatch
 import logging
 import os
+import re
 import sqlite3
 import stat
 import time
@@ -111,6 +112,15 @@ BUILTIN_IGNORED = ("monaitoring-report@*.service",)
 
 # The kinds of units that can fail. Devices, scopes, slices and targets are left out.
 KINDS = (".service", *OTHER_UNITS)
+# Podman makes a service and a timer for the health check of every container, named after its
+# id. Up to 5.6 the service "fails" at every check of an unhealthy container, which the
+# container check reports itself.
+_HEALTHCHECK = re.compile(r"(?:libpod-healthcheck-)?[0-9a-f]{64}(?:-[0-9a-f]+)?\.(?:service|timer)")
+_MANAGER = re.compile(r"user@(\d{1,10})\.service")  # the systemd of one user
+HEALTHCHECK_NOT_WATCHED = (
+    "not watched any more: it is Podman's health check of a container, which the container "
+    "check watches"
+)
 # What no person set up or can repair: the kernel's own file systems (they fail in every
 # unprivileged container, and after a kernel update), and the audit socket in a container.
 _SYSTEM_MOUNTS = ("proc-", "sys-", "dev-", "run-")  # below /proc, /sys, /dev and /run
@@ -123,11 +133,16 @@ def is_ignored(unit: str, patterns: list[str]) -> bool:
     """True for units that are never reported and for units matching `ignore_units`."""
     if unit in _NOT_REPAIRABLE or (unit.endswith(".mount") and unit.startswith(_SYSTEM_MOUNTS)):
         return True
+    if _HEALTHCHECK.fullmatch(unit):
+        return True
     return any(fnmatch.fnmatchcase(unit, p) for p in (*BUILTIN_IGNORED, *patterns))
 
 
 def _why_ignored(key: str, patterns: list[str]) -> str | None:
-    return IN_IGNORE_UNITS if is_ignored(key.partition(":")[2], patterns) else None
+    unit = key.partition(":")[2]
+    if _HEALTHCHECK.fullmatch(unit):
+        return HEALTHCHECK_NOT_WATCHED
+    return IN_IGNORE_UNITS if is_ignored(unit, patterns) else None
 
 
 def unit_signal(
@@ -559,6 +574,8 @@ class UnitScanDetector:
         self.cfg = cfg
         self.interval_s = cfg.interval_s
         self.watched: int | None = None  # services of the last good scan, without ignored
+        # The users whose systemd ran at the last good scan, and when (monotonic) it began.
+        self.user_managers: tuple[frozenset[int], float] | None = None
         self.proxies: set[str] = set()  # reverse proxies that run as a unit
         self._history: dict[str, deque[tuple[datetime, int]]] = {}
         self._auto_restart_polls: dict[str, int] = {}
@@ -614,13 +631,23 @@ class UnitScanDetector:
         if self._first_try is None:
             self._first_try = time.monotonic()
         try:
+            began = time.monotonic()
             listed = await self.source.list_units()  # a failed call is not the baseline
             vanished = await self._describe(listed)
         except SystemdUnavailable:
             self._missed = True
+            self.user_managers = None
             self.looping = set()  # not known now, so a resolve by hand is allowed
             return []
         units = [u for u in listed if u.name.endswith(".service")]
+        self.user_managers = (
+            frozenset(
+                int(m[1])
+                for u in units
+                if (m := _MANAGER.fullmatch(u.name)) and u.active_state in ("active", "reloading")
+            ),
+            began,
+        )
         others = [
             u
             for u in listed

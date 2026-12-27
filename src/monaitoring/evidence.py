@@ -90,7 +90,7 @@ PROBE_ROWS = 60
 HISTORY = 5
 SAME_TIME = timedelta(minutes=5)  # before or after: "began at the same time"
 SAME_TIME_LINES = 10
-UNIT_SOURCES = ("systemd", "systemd-restart", "systemd-timer", "journal")
+UNIT_SOURCES = ("systemd", "systemd-restart", "systemd-timer", "systemd-user", "journal")
 BOOT_LINES = 100  # of the boot before a restart
 # What is collected for websites on top of the rest may take this long, all together.
 WEB_BUDGET_S = 15.0

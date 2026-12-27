@@ -960,7 +960,7 @@ class DemoMonitor(Monitor):
 
     def coverage(self, names: bool = True) -> Coverage:
         watched = {
-            "services": "46 services, 5 timers, 3 drives and shares",
+            "services": "46 services, 5 timers, 3 drives and shares, and the services of 1 user",
             "log": "errors and known problems",
             "containers": f"{len(IMAGES)} containers",
             "images": f"{len(IMAGES)} images, newer ones looked for",
