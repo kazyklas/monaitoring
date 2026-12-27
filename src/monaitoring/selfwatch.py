@@ -48,6 +48,7 @@ CANNOT = {
     "sensors": "check the temperatures and fans",
     "pressure": "check swap and system pressure",
     "network": "check the network",
+    "publicname": "check whether names point to this home",
     "journal": "check the system log for errors",
     "journal-watch": "check that the system log can be read",
     "containers": "check the containers",

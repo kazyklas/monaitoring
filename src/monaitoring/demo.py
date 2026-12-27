@@ -108,6 +108,7 @@ SERVICES = [
     ("printer", "ping://printer.example.org", None, 3),  # a device, no web page
 ]
 DNS_NAMES = ["example.org"]
+PUBLIC_NAMES = ["home.example.org"]
 GPU = "NVIDIA GeForce RTX 3060"
 MUTED = "probe:syncthing"
 CERT = "nas.example.org:443"
@@ -487,6 +488,7 @@ def config(server: ServerConfig) -> Config:
             ],
             "detectors": {
                 "dns": {"names": DNS_NAMES},
+                "network": {"public_names": PUBLIC_NAMES},
                 "resources": {"disks": ["/", "/srv/backup", "/srv/photos"]},
             },
             "notify_rules": {
@@ -908,6 +910,9 @@ class DemoMonitor(Monitor):
     def dns_looks(self) -> Mapping[str, tuple[datetime, bool]]:
         return {name: (self.now(), True) for name in self.config.detectors.dns.names}
 
+    def address_looks(self) -> Mapping[str, tuple[datetime, bool]]:
+        return {name: (self.now(), True) for name in PUBLIC_NAMES}
+
     def pressure_available(self) -> bool:
         return True
 
@@ -997,6 +1002,7 @@ class DemoMonitor(Monitor):
             "certificates": "2 certificates",
             "dns": f"1 name: {DNS_NAMES[0]}",
             "network": "the default route and the internet through enp3s0",
+            "public_name": f"1 name: {PUBLIC_NAMES[0]}",
             "disks": "/, /srv/backup, /srv/photos",
             "storage": "1 RAID array, errors of 2 file systems",
             "drives": "3 drives",

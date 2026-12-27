@@ -91,6 +91,8 @@ from .detectors.network import META_NAME as CONNECTION_META
 from .detectors.network import NetworkDetector
 from .detectors.power import PowerDetector, UpsView
 from .detectors.pressure import PressureDetector
+from .detectors.publicname import INTERVAL_S as ADDRESS_EVERY_S
+from .detectors.publicname import PublicNameDetector
 from .detectors.resources import OOM_SOURCE, OOM_TTL_S, ResourcesDetector
 from .detectors.sensors import SensorsDetector
 from .detectors.storage import EVENT_PREFIX, EVENT_TTL_S, StorageDetector
@@ -250,6 +252,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     CrashesDetector,
     PressureDetector,
     NetworkDetector,
+    PublicNameDetector,
     JournalDetector,
     JournalWatchDetector,
     ContainerDetector,
@@ -976,6 +979,12 @@ class Monitor:
                     memory=self.connection_memory,
                 )
             )
+        if det.network.enabled and det.network.public_names:
+            self.detectors.append(
+                PublicNameDetector(
+                    det.network, det.dns.public_resolvers, self.store, outside=outside
+                )
+            )
         if det.journal.enabled and self.journal.available:
             self.detectors.append(
                 JournalDetector(
@@ -1264,6 +1273,7 @@ class Monitor:
         known = {s for cls in DETECTOR_CLASSES for s in getattr(cls, "sources", ())}
         # Checks that are on but have nothing to look at do not run.
         empty = {"probe:": det.probes.enabled, "tls:": det.tls.enabled, "dns:": det.dns.enabled}
+        empty["address:"] = det.network.enabled
         apps = {a.name for a in self.config.apps}
         kept_long = {
             (incident_id, key)
@@ -1578,6 +1588,10 @@ class Monitor:
                 except Exception:  # the website's own result must not be lost with it
                     log.exception("the certificate check for %s failed", target)
         return found
+
+    def address_looks(self) -> Mapping[str, tuple[datetime, bool]]:
+        looks = (d.looks for d in self.detectors if isinstance(d, PublicNameDetector))
+        return next(looks, {})
 
     def dns_looks(self) -> Mapping[str, tuple[datetime, bool]]:
         """DNS name -> when it was looked up last and whether that worked."""
@@ -3873,6 +3887,9 @@ def _checked(monitor: Monitor) -> dashboard.Checked:
         probe_every_s=det.probes.interval_s if det.probes.enabled else None,
         dns_every_s=det.dns.interval_s if det.dns.enabled else None,
         dns_looks=monitor.dns_looks(),
+        public_names=det.network.public_names,
+        address_every_s=ADDRESS_EVERY_S if det.network.enabled else None,
+        address_looks=monitor.address_looks(),
     )
 
 

@@ -48,6 +48,7 @@ ACTIVE = [IncidentState.OPEN, IncidentState.DIAGNOSED]
 KINDS = {
     "probe": "probe",
     "dns": "dns",
+    "address": "address",
     "systemd": "unit",
     "systemd-restart": "unit",
     "systemd-user": "unit",
@@ -152,12 +153,15 @@ class ServiceSummary(BaseModel):
 
 @dataclass(frozen=True)
 class Checked:
-    """Which websites and DNS names are looked at, and how often."""
+    """Which websites, DNS names and public names are looked at, and how often."""
 
     probe_every_s: float | None = 60  # None: the check is switched off
     dns_every_s: float | None = 60
     # DNS name -> when it was looked up last and whether that worked
     dns_looks: Mapping[str, tuple[datetime, bool]] = field(default_factory=dict)
+    public_names: list[str] = field(default_factory=list)  # that must point to this home
+    address_every_s: float | None = None
+    address_looks: Mapping[str, tuple[datetime, bool]] = field(default_factory=dict)
 
 
 def _result(now: datetime, look: tuple[datetime, bool] | None, every_s: float) -> bool | None:
@@ -415,6 +419,25 @@ def services(
                 name=name,
                 key=key,
                 kind="dns",
+                status=status,
+                open_incident=inc_id,
+                last_checked=look[0] if look else None,
+                own_check=every is not None,
+            )
+        )
+    every = checked.address_every_s
+    for name in checked.public_names:
+        if every is None and not pages:
+            break
+        key = f"address:{name}"
+        seen.add(key)
+        look = checked.address_looks.get(name)
+        status, inc_id = status_for(key, None if every is None else _result(now, look, every))
+        out.append(
+            ServiceSummary(
+                name=name,
+                key=key,
+                kind="address",
                 status=status,
                 open_incident=inc_id,
                 last_checked=look[0] if look else None,
