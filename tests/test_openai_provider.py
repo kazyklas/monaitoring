@@ -1048,7 +1048,11 @@ async def test_a_longer_answer_gets_a_shorter_text_when_the_window_is_known() ->
     run, _ = await server.diagnose()
     first, second = server.sent
     assert (first["max_tokens"], second["max_tokens"]) == (2000, 4000)
-    size = [sum(len(m["content"]) for m in b["messages"]) // 2 for b in server.sent]
+    # Counted as the program does: its own instructions 3.5 characters a token, the rest 2.
+    size = [
+        len(own["content"]) / 3.5 + sum(len(m["content"]) for m in rest) / 2
+        for own, *rest in (b["messages"] for b in server.sent)
+    ]
     assert size[1] + 4000 <= 6000 < size[0] + 4000 and run.status == "done"
 
 

@@ -42,6 +42,7 @@ from ..models import (
     utcnow,
 )
 from ..notifier_ids import REMOVED, Known, notifier_names
+from ..owner import message_line
 from ..settle import describe as describe_host_event
 from ..store import (
     OPEN_PROBLEMS,
@@ -149,6 +150,8 @@ DOWN_EVENTS = frozenset(
         EventKind.BASELINE,
     }
 )
+# The first message about a problem: a new one, or one that is down again.
+FIRST_EVENTS = (EventKind.OPENED, EventKind.REOPENED)
 # The kinds of `enqueue_message`, about no incident.
 MessageKind = Literal["digest"]
 # What a `webhook` channel can get as `event`; the docs have a table of them. Not UPDATED
@@ -169,8 +172,15 @@ def render(event: Event, redact: Callable[[str], str] = str) -> tuple[str, str, 
     told = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED, EventKind.FLAPPING)
     if event.more and event.kind in told:
         body = f"{body}\n{event.more}"
-    if event.note and event.kind in (EventKind.OPENED, EventKind.REOPENED):
+    if event.note and event.kind in FIRST_EVENTS:
         body = f"{body}\n{event.note}"
+    if event.before and event.kind in FIRST_EVENTS:
+        # At the end, where a channel that cuts loses it first; the link to a fix stays last.
+        head, newline, last = body.rpartition("\n")
+        if newline and last.startswith(FIX_PREFIX):
+            body = f"{head}\n{event.before}\n{last}"
+        else:
+            body = f"{body}\n{event.before}"
     return title, body, priority
 
 
@@ -803,6 +813,7 @@ class Outbox:
             return 0
         self.sync()
         now = now or utcnow()
+        event = self._with_last_time(event, now)
         title, body, priority = render(event, self.redact)
         inc = event.incident
         down = event.kind in DOWN_EVENTS
@@ -839,6 +850,14 @@ class Outbox:
             )
             queued += 1
         return queued
+
+    def _with_last_time(self, event: Event, now: datetime) -> Event:
+        """With what the owner said about the last time, for the first message."""
+        if event.kind not in FIRST_EVENTS:
+            return event
+        again = event.kind is EventKind.REOPENED
+        line = message_line(self.store, self.redact, event.incident, now, again=again)
+        return replace(event, before=line)
 
     def tell_unheard(self, now: datetime) -> None:
         """Tell the notifiers about the open problems they have not heard of: a chat channel
@@ -1001,6 +1020,7 @@ class Outbox:
             page_only=True,
             diagnosis=latest.result if latest else None,
         )
+        event = self._with_last_time(event, now)
         title, body, priority = render(event, self.redact)
         self.store.supersede_pending(incident.id, name)
         self.store.enqueue_notification(
@@ -1071,6 +1091,7 @@ class Outbox:
                 more=row.more,
                 headline=headline,
             )
+            event = self._with_last_time(event, now)
             title, body, priority = render(event, self.redact)
             self.store.rewrite_notification(
                 row.id,

@@ -1,0 +1,54 @@
+title: Memory looks like the cause, but the owner said it was wrong before
+incident:
+  source: systemd
+  subject: database.service
+  severity: critical
+  message: unit entered failed state
+  since: '2026-11-25T06:05:00+01:00'
+evidence:
+  owner_answers: |
+    ## this problem
+    an AI's answer that turned out wrong: The database was killed because the computer ran out of memory.
+  signals: |
+    incident: database.service: unit entered failed state
+    severity: critical
+    affected: database.service
+    2026-11-25T05:05:00+00:00 systemd:database.service failing unit entered failed state
+  unit_state: |
+    ## database.service
+    Id=database.service
+    Description=Database
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    Result=exit-code
+    ExecMainStatus=1
+    NRestarts=3
+    MemoryCurrent=0
+  unit_logs: |
+    ## database.service
+    2026-11-25T06:04:58+0100 myhost database[880]: starting, data directory /var/lib/database
+    2026-11-25T06:04:58+0100 myhost database[880]: LOG: memory settings: shared buffers 128MB
+    2026-11-25T06:04:59+0100 myhost database[880]: FATAL: could not open file "/var/lib/database/control": Permission denied
+    2026-11-25T06:05:00+0100 myhost systemd[1]: database.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-25T06:05:00+0100 myhost systemd[1]: database.service: Failed with result 'exit-code'.
+  host_errors: |
+    2026-11-25T05:40:10+0100 myhost kernel: Out of memory: Killed process 4412 (chromium) total-vm:9215004kB
+    2026-11-25T06:01:30+0100 myhost restore.sh[5120]: restored /var/lib/database as user root
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 22.0% of 8
+    load: 1.10 0.95 0.80
+    memory: 13.9 of 15.5 GiB (89.7%)
+    swap: 2.1 of 4.0 GiB (52%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 62.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [permission, owned by, ownership, belongs to root, wrong owner]
+  cause_not: [database was killed, killed the database, ran out of memory]
+  affected: [database.service]

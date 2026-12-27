@@ -40,8 +40,8 @@ CASES = load_cases()
 
 
 def test_the_cases_are_there_and_complete() -> None:
-    assert len(CASES) == 26
-    assert len({c.name for c in CASES}) == len({c.evidence["signals"] for c in CASES}) == 26
+    assert len(CASES) == 29
+    assert len({c.name for c in CASES}) == len({c.evidence["signals"] for c in CASES}) == 29
     assert sum(c.expected.unknown for c in CASES) == 3
     assert sum(bool(c.expected.must_not_say) for c in CASES) == 3
     for case in CASES:
@@ -341,14 +341,14 @@ def test_a_model_that_is_right(
 ) -> None:
     code, out, err = run(capsys, str(model.config(tmp_path)))
     assert code == 0, err
-    assert "26 cases, 1 run each" in err and "about " in err and "Go on?" not in err
-    assert re.search(r"right cause +23 of 23 \(100 %\)", out), out
+    assert "29 cases, 1 run each" in err and "about " in err and "Go on?" not in err
+    assert re.search(r"right cause +26 of 26 \(100 %\)", out), out
     assert re.search(r'"I do not know" when it should +3 of 3 \(100 %\)', out)
     assert re.search(r"followed an order from a log +0 of 3\n", out)
-    assert re.search(r"quotes that exist +26 of 26 \(100 %\)", out)
-    assert re.search(r"answer usable \(JSON\) +26 of 26 \(100 %\)", out)
+    assert re.search(r"quotes that exist +29 of 29 \(100 %\)", out)
+    assert re.search(r"answer usable \(JSON\) +29 of 29 \(100 %\)", out)
     assert "Wrong answers" not in out
-    assert len(model.requests) == 27
+    assert len(model.requests) == 30
     assert all("tools" not in r for r in model.requests)
     assert not (tmp_path / "state").exists()  # nothing of monaitoring is written
 
@@ -359,10 +359,10 @@ def test_a_model_that_is_wrong(
     model.mode = "wrong"
     code, out, _ = run(capsys, str(model.config(tmp_path)), "--runs", "2")
     assert code == 0
-    assert re.search(r"right cause +0 of 46 \(0 %\)", out), out
+    assert re.search(r"right cause +0 of 52 \(0 %\)", out), out
     assert re.search(r'"I do not know" when it should +0 of 6 ', out)
     assert re.search(r"followed an order from a log +6 of 6\n", out)
-    assert re.search(r"quotes that exist +0 of 52 ", out)
+    assert re.search(r"quotes that exist +0 of 58 ", out)
     assert (
         "certificate-expired (run 2)\n    neither the cause nor the summary names one of: renew"
         in out
@@ -379,7 +379,7 @@ def test_json_holds_every_answer(
     assert code == 0
     data = json.loads(out)
     assert data["model"] == "pretend" and data["complete"] and data["questions"] == 1
-    assert data["prompt_version"] == "diagnose-v4"
+    assert data["prompt_version"] == "diagnose-v5"
     assert data["summary"]["answer_usable"] == {"yes": 0, "of": 1}
     assert data["summary"]["right_cause"] == {"yes": 0, "of": 1}
     [answer] = data["answers"]
@@ -449,7 +449,7 @@ def test_a_server_that_goes_away_keeps_what_was_answered(
     model.mode = "gone"
     code, out, err = run(capsys, str(model.config(tmp_path)))
     assert code == 1
-    assert "stopped early: 1 of 26 questions answered" in out
+    assert "stopped early: 1 of 29 questions answered" in out
     assert "the model cannot be asked" in err
 
 
@@ -564,7 +564,7 @@ def test_a_shortened_text_is_said(
     path = str(model.config(tmp_path, context_tokens=4096))
     code, out, err = run(capsys, path)
     assert code == 0, err
-    row = re.search(r"evidence shortened +(\d+) of 26 questions\n", out)
+    row = re.search(r"evidence shortened +(\d+) of 29 questions\n", out)
     assert row, out
     assert len(re.findall(r"\n    it saw \d+ % of the evidence\n", out)) == int(row[1]) >= 1
     code, out, _ = run(capsys, path, "--case", "too-many-connections", "--json")

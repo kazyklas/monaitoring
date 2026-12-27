@@ -173,6 +173,7 @@ from .models import (
 from .nixos_repo import NixosRepo
 from .notifier_ids import known_notifiers, notifier_names
 from .notifiers import DEFAULT_APIS, Outbox, build_notifiers
+from .owner import NOTE_CHARS, LastTime, last_time
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
@@ -2637,6 +2638,14 @@ class Question(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
 
 
+class VerdictRequest(BaseModel):
+    verdict: Literal["right", "wrong"] | None
+
+
+class OwnerNote(BaseModel):
+    text: str = Field(max_length=NOTE_CHARS)
+
+
 class InvestigateRequest(BaseModel):
     tier: int | None = Field(default=None, ge=1, le=2)
 
@@ -3078,6 +3087,12 @@ def build_app(
             deeper_limit=esc.daily_budget,
         )
 
+    def _last_time(monitor: Monitor, incident: Incident) -> LastTime | None:
+        found = last_time(monitor.store, incident)
+        if found is not None:  # redacted again: a secret file may have gained a value
+            found.text = monitor.redaction()(found.text)
+        return found
+
     @app.get("/api/incidents/{incident_id}")
     async def get_incident(incident_id: int, monitor: MonitorDep) -> IncidentDetail:
         incident = _require(monitor, incident_id)
@@ -3096,6 +3111,8 @@ def build_app(
             now=monitor.now(),
             ai=_ai_state(monitor),
             link_presses=store.link_presses(incident_id),
+            owner_note=store.owner_note(incident_id),
+            last_time=_last_time(monitor, incident),
             job_outputs=monitor.jobs.outputs(
                 [s for k, s, _ in store.subjects_of(incident_id) if k.startswith(f"{JOB_SOURCE}:")],
                 incident.opened_at - timedelta(minutes=5),
@@ -3158,6 +3175,40 @@ def build_app(
         monitor.bus.publish("message", {"id": incident_id})
         monitor._spawn(monitor.ask(incident_id, text))
         return Accepted()
+
+    @app.post("/api/incidents/{incident_id}/diagnoses/{diagnosis_id}/verdict", status_code=204)
+    async def answer_right_or_wrong(
+        incident_id: int,
+        diagnosis_id: int,
+        body: VerdictRequest,
+        monitor: MonitorDep,
+        actor: ActorDep,
+    ) -> None:
+        """ "Was this right?" about one explanation; `null` takes the answer back."""
+        _require(monitor, incident_id)
+        store = monitor.store
+        found = [d for d in store.diagnoses_for(incident_id) if d.id == diagnosis_id]
+        if not found:
+            raise HTTPException(404, "this problem has no such explanation; reload the page")
+        if found[0].status != "done" or not found[0].result:
+            raise HTTPException(409, "there is no finished explanation here to answer about")
+        members = store.same_answer(found[0])
+        store.set_verdict([ident for ident, _ in members], body.verdict)
+        for _, problem in members:
+            monitor.bus.publish("incident", {"id": problem})
+
+    @app.post("/api/incidents/{incident_id}/note", status_code=204)
+    async def what_it_was(
+        incident_id: int, body: OwnerNote, monitor: MonitorDep, actor: ActorDep
+    ) -> None:
+        """ "What was it?", in the owner's words; an empty text removes it."""
+        _require(monitor, incident_id)
+        # Redacted before it is stored, like a question; cut after that.
+        text = monitor.collector.redactor()(body.text).strip()[:NOTE_CHARS]
+        problems = monitor.store.explained_together(incident_id)
+        monitor.store.set_owner_note(problems, text)
+        for problem in problems:
+            monitor.bus.publish("incident", {"id": problem})
 
     @app.get("/api/usage")
     async def get_usage(monitor: MonitorDep) -> dashboard.UsageReport:

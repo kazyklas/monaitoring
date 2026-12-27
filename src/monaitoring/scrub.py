@@ -113,6 +113,10 @@ def _message(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]
     return {"text": redact(row["text"])}
 
 
+def _note(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
+    return {"text": redact(row["text"])}
+
+
 def _diagnosis(store: Store, redact: Redactor, row: sqlite3.Row) -> dict[str, str]:
     out = {"error": redact(row["error"])} if row["error"] else {}
     for column in ("result", "tool_calls", "quote_check"):
@@ -142,6 +146,7 @@ TABLES: tuple[tuple[str, str, Clean], ...] = (
     ("evidence", "1", _evidence),
     ("messages", "1", _message),
     ("diagnoses", "1", _diagnosis),
+    ("owner_notes", "1", _note),
     ("probe_results", "error IS NOT NULL", _probe),
 )
 

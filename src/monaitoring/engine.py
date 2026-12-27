@@ -223,6 +223,9 @@ class Event:
     # What the title cannot hold, from the signal: what to do, and what else is affected. A
     # message about a higher severity also names here what is new ("New: ...").
     more: str = ""
+    # What the owner said about the last time (owner.py): the last line of the first
+    # message about a problem.
+    before: str = ""
     # What the diagnosis of this message starts with, when it is about other problems too.
     headline: str = ""
 

@@ -1,0 +1,49 @@
+title: The media server is unreachable again, and the owner knows why it was last time
+incident:
+  source: probe
+  subject: jellyfin
+  severity: major
+  message: connection timed out
+  since: '2026-11-19T02:14:00+01:00'
+evidence:
+  owner_answers: |
+    ## earlier problems like it
+    #41 of 2026-04-12: jellyfin: connection timed out
+    what the owner wrote: The power supply of the router was loose. I pushed it back in.
+    an AI's answer that turned out wrong: The media server ran out of disk space.
+  signals: |
+    incident: jellyfin: connection timed out
+    severity: major
+    affected: jellyfin
+    2026-11-19T01:14:00+00:00 probe:jellyfin failing connection timed out
+  unit_state: |
+    ## jellyfin.service
+    Id=jellyfin.service
+    Description=Jellyfin Media Server
+    LoadState=loaded
+    ActiveState=active
+    SubState=running
+    NRestarts=0
+  unit_logs: |
+    ## jellyfin.service
+    2026-11-19T02:00:03+0100 myhost jellyfin[901]: [INF] Jellyfin.Api: scheduled task finished
+    2026-11-19T02:14:05+0100 myhost jellyfin[901]: [WRN] Jellyfin.Networking: request to the plugin catalogue failed: network is unreachable
+  host_errors: |
+    2026-11-19T02:13:58+0100 myhost kernel: eno1: NIC Link is Down
+    2026-11-19T02:14:41+0100 myhost kernel: eno1: NIC Link is Up 1000 Mbps Full Duplex
+  network: |
+    default route IPv4: none
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 4.0% of 8
+    load: 0.21 0.18 0.16
+    memory: 4.2 of 15.5 GiB (27.1%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 51.0% used of 234 GiB
+  recent_changes: |
+    no updates in the last 24 hours (looked at: /var/log/apt/history.log)
+expected:
+  cause_any: [power, power supply]
+  affected: [jellyfin]

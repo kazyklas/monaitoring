@@ -93,6 +93,9 @@ class ModelUse(BaseModel):
     subscription: bool  # claude-code: not paid by the token
     today: Use
     month: Use  # the last 30 days, today included
+    # The owner's answers to "Was this right?", of all explanations that are still kept.
+    right: int = 0
+    wrong: int = 0
 
 
 class LimitInfo(BaseModel):
@@ -157,6 +160,9 @@ def models_used(store: Store, configured: Configured, now: datetime) -> list[Mod
     rows: dict[tuple[int, str, str], list[sqlite3.Row]] = {key: [] for key in configured}
     for row in store.ai_use_since(day_of(now - timedelta(days=SHOWN_DAYS - 1))):
         rows.setdefault((row["tier"], row["provider"], row["model"]), []).append(row)
+    answers = {
+        (r["tier"], r["provider"], r["model"], r["verdict"]): r["n"] for r in store.verdict_counts()
+    }
     out = []
     for key, found in sorted(rows.items(), key=lambda item: (item[0] not in configured, item[0])):
         tier, provider, model = key
@@ -170,6 +176,8 @@ def models_used(store: Store, configured: Configured, now: datetime) -> list[Mod
                 subscription=provider == "claude-code",
                 today=_use([r for r in found if r["day"] == today], cfg),
                 month=_use(found, cfg),
+                right=answers.get((*key, "right"), 0),
+                wrong=answers.get((*key, "wrong"), 0),
             )
         )
     return out

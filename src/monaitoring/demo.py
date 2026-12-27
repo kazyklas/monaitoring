@@ -247,7 +247,23 @@ OPEN = [
     ),
 ]
 
+# What the owner wrote the last time the backup disk was full, so that today's problem
+# shows it.
+BEFORE = "The old pictures of the camera were copied there twice. I deleted one copy."
+
 OLD = [
+    Story(
+        "disk",
+        "/srv/backup",
+        "disk /srv/backup is 95% full",
+        ago=40 * DAY + 200,
+        lasted=90,
+        summary="The backup disk is almost full.",
+        cause="Something large was copied to the disk.",
+        logs=("/srv/backup 95% used", "rsync: sent 410G bytes"),
+        fix=("sudo du -xh --max-depth=2 /srv/backup | sort -h | tail",),
+        verify=("df -h /srv/backup",),
+    ),
     Story(
         "probe",
         "nextcloud",
@@ -1261,6 +1277,8 @@ class DemoMonitor(Monitor):
                 steps.append((when, -1, functools.partial(self._digest, when)))
         for _, _, step in sorted(steps, key=lambda s: (s[0], s[1])):
             step()
+        old = self.store.list_incidents(service="disk:/srv/backup")[-1]  # the oldest
+        self.store.set_owner_note([old.id], BEFORE)
         self.store.set_mute(MUTED, FOREVER, "admin-token")
         # The second model was asked some days ago, so that Settings has an amount to show.
         second = self.config.models.escalation

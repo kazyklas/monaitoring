@@ -430,6 +430,17 @@ MIGRATIONS: list[str] = [
     );
     DELETE FROM image_checks WHERE newer_major IS NOT NULL;
     """,
+    # v23: "Was this right?" The owner's answer to an explanation, and what a problem was
+    # in the owner's own words. Both are asked for by the next problem like it, so the
+    # answered explanations have a small index of their own.
+    """
+    ALTER TABLE diagnoses ADD COLUMN verdict TEXT;
+    CREATE INDEX diagnoses_verdict ON diagnoses(incident_id) WHERE verdict IS NOT NULL;
+    CREATE TABLE owner_notes (
+        incident_id INTEGER PRIMARY KEY REFERENCES incidents(id) ON DELETE CASCADE,
+        text TEXT NOT NULL
+    );
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -442,6 +453,11 @@ PATTERNS_PER_SOURCE = 500
 PATTERNS_KEPT = 20_000
 LEARNING_STARTED = "journal_learning_started"  # in `meta`
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
+# The problems that the owner said something about; small, and both sides have an index.
+_ANSWERED = (
+    "(SELECT incident_id FROM owner_notes UNION"
+    " SELECT incident_id FROM diagnoses WHERE verdict IS NOT NULL)"
+)
 OLD_NAMES = "notifier-names"  # the mark in `cleanups` of migration v11
 OPEN_PROBLEMS = "open_problems"  # the message kind: the list a new notifier gets
 REMINDER = "reminder"  # the message kind: problems that are still open
@@ -1968,6 +1984,112 @@ class Store:
         )
         return int(row["n"]) if row else 0
 
+    # -- what the owner says about it ----------------------------------------------------
+
+    def same_answer(self, diagnosis: DiagnosisRecord) -> list[tuple[int, int]]:
+        """(explanation, problem) of all that got this explanation: a common question
+        (together.py) stores one for each of its problems. What the owner says about one
+        counts for all. The second AI is asked about one of them, and its answer is alone."""
+        first = _group_of(diagnosis)
+        if first is None:
+            return [(diagnosis.id, diagnosis.incident_id)]
+        rows = self._all(
+            "SELECT id, incident_id FROM diagnoses WHERE started_at=?"
+            " AND json_extract(result,'$.group.first')=? ORDER BY incident_id",
+            (_ts(diagnosis.started_at), first),
+        )
+        return [(r["id"], r["incident_id"]) for r in rows]
+
+    def explained_together(self, incident_id: int) -> list[int]:
+        """The problems whose newest explanation is the same common one: what the owner
+        writes about one of them is about all. Asked about again on its own, a problem
+        stands alone from then on."""
+        done = [d for d in self.diagnoses_for(incident_id) if d.status == "done" and d.result]
+        first = _group_of(done[-1]) if done else None
+        common = [d for d in done if d.tier == 1 and _group_of(d) == first]
+        if first is None or not common:
+            return [incident_id]
+        return [
+            problem
+            for ident, problem in self.same_answer(common[-1])
+            if not self._one(
+                "SELECT 1 FROM diagnoses WHERE incident_id=? AND id>? AND status='done'"
+                " AND json_extract(result,'$.group.first') IS NOT ?",
+                (problem, ident, first),
+            )
+        ]
+
+    def set_verdict(self, diagnosis_ids: list[int], verdict: str | None) -> None:
+        with self._tx() as c:
+            c.executemany(
+                "UPDATE diagnoses SET verdict=? WHERE id=?",
+                [(verdict, ident) for ident in diagnosis_ids],
+            )
+
+    def set_owner_note(self, incident_ids: list[int], text: str) -> None:
+        """What these problems were, in the owner's words. An empty text removes it."""
+        with self._tx() as c:
+            if not text:
+                c.executemany(
+                    "DELETE FROM owner_notes WHERE incident_id=?", [(i,) for i in incident_ids]
+                )
+                return
+            c.executemany(
+                "INSERT INTO owner_notes(incident_id, text) SELECT id, ? FROM incidents WHERE id=?"
+                " ON CONFLICT(incident_id) DO UPDATE SET text=excluded.text",
+                [(text, i) for i in incident_ids],
+            )
+
+    def owner_note(self, incident_id: int) -> str:
+        row = self._one("SELECT text FROM owner_notes WHERE incident_id=?", (incident_id,))
+        return str(row["text"]) if row else ""
+
+    def last_time(self, fingerprint: str, before: int) -> sqlite3.Row | None:
+        """The newest older problem of this fingerprint about which the owner said
+        something: `id`, `opened_at`, `note`, and `cause` of an explanation called right.
+        It starts from what was answered, which stays small however often a problem comes."""
+        return self._one(
+            "SELECT i.id, i.opened_at, n.text AS note, (SELECT json_extract(d.result,"
+            " '$.probable_cause') FROM diagnoses d WHERE d.incident_id=i.id"
+            " AND d.verdict='right' ORDER BY d.id DESC LIMIT 1) AS cause"
+            f" FROM {_ANSWERED} a JOIN incidents i ON i.id=a.incident_id"
+            " LEFT JOIN owner_notes n ON n.incident_id=i.id"
+            " WHERE i.fingerprint=? AND i.id<? AND (n.text IS NOT NULL OR cause!='')"
+            " ORDER BY i.id DESC LIMIT 1",
+            (fingerprint, before),
+        )
+
+    def answered_like(self, incident: Incident, limit: int) -> list[sqlite3.Row]:
+        """Older problems about which the owner said something: the same fingerprint
+        first, then the same source and subject with another message. Newest first."""
+        keys = [key for key, _, _ in self.subjects_of(incident.id)]
+        return self._all(
+            "SELECT i.id, i.title, i.opened_at FROM"
+            f" {_ANSWERED} a JOIN incidents i ON i.id=a.incident_id"
+            " WHERE i.id<? AND (i.fingerprint=? OR EXISTS (SELECT 1 FROM incident_subjects s"
+            f" WHERE s.incident_id=i.id AND s.key IN ({','.join('?' * len(keys))})))"
+            " ORDER BY i.fingerprint!=?, i.id DESC LIMIT ?",
+            (incident.id, incident.fingerprint, *keys, incident.fingerprint, limit),
+        )
+
+    def answered_diagnoses(self, incident_id: int) -> list[DiagnosisRecord]:
+        """The explanations that the owner called right or wrong, newest first."""
+        rows = self._all(
+            "SELECT * FROM diagnoses WHERE incident_id=? AND verdict IS NOT NULL ORDER BY id DESC",
+            (incident_id,),
+        )
+        return [_diagnosis(r) for r in rows]
+
+    def verdict_counts(self) -> list[sqlite3.Row]:
+        """By model: how often the owner said "right" and "wrong". One common question
+        counts once, however many problems it explained."""
+        return self._all(
+            "SELECT tier, provider, model, verdict, COUNT(DISTINCT CASE WHEN"
+            " json_extract(result,'$.group.first') IS NULL THEN CAST(id AS TEXT) ELSE"
+            " started_at || ' ' || json_extract(result,'$.group.first') END) AS n"
+            " FROM diagnoses WHERE verdict IS NOT NULL GROUP BY tier, provider, model, verdict"
+        )
+
     def mark_left_out(
         self, incident_id: int, provider: str, model: str, when: datetime, text: str, limit: int
     ) -> None:
@@ -3250,6 +3372,12 @@ def _host_event(row: sqlite3.Row) -> HostEvent:
     )
 
 
+def _group_of(diagnosis: DiagnosisRecord) -> int | None:
+    """The first problem of the common question that this explanation is from (together.py)."""
+    first: int | None = ((diagnosis.result or {}).get("group") or {}).get("first")
+    return first
+
+
 def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:
     return DiagnosisRecord(
         id=row["id"],
@@ -3266,6 +3394,7 @@ def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:
         tool_calls=json.loads(row["tool_calls"] or "[]"),
         quote_check=json.loads(row["quote_check"]) if row["quote_check"] else None,
         fallback=bool(row["fallback"]),
+        verdict=row["verdict"],
     )
 
 

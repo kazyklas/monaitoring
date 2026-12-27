@@ -20,6 +20,7 @@ window.DOCS_IDS = {
   "ai-usage": "/docs/ai/",
   "ai-use": "/docs/trouble-ai/",
   "ai-website": "/docs/ai/",
+  "ai-wrong": "/docs/ai/",
   "alerts": "/docs/alerts/",
   "anthropic": "/docs/ai-models/",
   "api": "/docs/api/",

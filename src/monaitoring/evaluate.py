@@ -41,7 +41,7 @@ from .diagnosis import (
     reader_lines,
     seen_of,
 )
-from .evidence import cut_lines
+from .evidence import WRITTEN, cut_lines
 from .models import Incident, IncidentState, Severity, fingerprint, incident_title, one_line
 from .providers import NeedsRoom, Provider, ProviderError, TextCut, ask_for_a_word
 from .redact import Redactor
@@ -99,7 +99,7 @@ class Case(_Strict):
         out = {}
         for name, text in self.evidence.items():
             text = redact(text.rstrip("\n"))
-            out[name] = text if name == "site_notes" else cut_lines(text)
+            out[name] = text if name in WRITTEN else cut_lines(text)
         return out
 
 
