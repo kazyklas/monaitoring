@@ -28,7 +28,15 @@ from ..config import VpnDetector as VpnSettings
 from ..config import tunnel_address
 from ..connection import Outside
 from ..containers import own_addresses
-from ..models import OUTAGE_MARKER, Severity, Signal, SignalStatus, one_line, utcnow
+from ..models import (
+    LOGIN_ENDS,
+    OUTAGE_MARKER,
+    Severity,
+    Signal,
+    SignalStatus,
+    one_line,
+    utcnow,
+)
 from ..onethread import OneThread
 from ..store import Store, is_storage_error
 from . import NOT_IN_CONFIG, netcheck
@@ -38,7 +46,7 @@ log = logging.getLogger(__name__)
 
 SOURCE = "vpn"
 TAILSCALE = "Tailscale"
-LOGIN = "Tailscale login"
+LOGIN = LOGIN_ENDS
 META = "vpn_tailscale"
 LOOKS = 3  # failed looks in a row before a tunnel is a problem
 LOGGED_OUT_S = 300.0  # renewing a login passes through "logged out"

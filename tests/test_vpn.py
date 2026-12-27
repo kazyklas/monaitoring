@@ -23,6 +23,7 @@ from monaitoring.detectors import netcheck
 from monaitoring.detectors.vpn import VpnDetector
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import OUTAGE_MARKER, Severity, Signal
+from monaitoring.notifiers import render
 from monaitoring.store import Store
 
 START = datetime(2027, 3, 1, 12, tzinfo=UTC)
@@ -216,7 +217,9 @@ async def test_the_login_that_ends_is_told_early_and_again_when_close(tmp_path: 
         assert watch.open() == [("vpn:Tailscale login", Severity.MAJOR)]
         fake.answer = status(**ends_in(days=180))
         await watch.look()
-        assert [e.kind for e in watch.events] == [EventKind.RECOVERED]
+        [event] = watch.events
+        assert event.kind is EventKind.RECOVERED
+        assert render(event)[0] == "Recovered: Tailscale login: renewed"
 
 
 async def test_a_key_that_lives_a_week_is_no_problem_from_its_first_day(tmp_path: Path) -> None:

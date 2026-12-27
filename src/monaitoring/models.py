@@ -296,6 +296,9 @@ def is_power_failure(incident: Incident) -> bool:
     return (incident.cause_marker or "").startswith(POWER_MARKER)
 
 
+LOGIN_ENDS = "Tailscale login"  # subject: the key of this computer ends (detectors/vpn.py)
+
+
 def asks_no_model(incident: Incident) -> bool:
     """No model is asked by itself: the message says all there is and must not wait."""
     return is_outage(incident) or is_power_failure(incident) or is_login(incident)
