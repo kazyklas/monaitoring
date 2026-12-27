@@ -26,9 +26,10 @@ from .store import Store
 
 # Above what the page can save: all logs at their longest, also in other alphabets.
 MAX_CASE_BYTES = 4 * 1024 * 1024
-# What a literal block of YAML cannot hold as it is: other line ends and control characters.
+# What a literal block of YAML cannot hold as it is: control characters, other line ends,
+# halves of a character, the byte order mark and what is no character.
 _NOT_IN_A_BLOCK = re.compile(
-    "[^\t\n\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\U00010000-\U0010ffff]"
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufeff\ufffe\uffff]"
 )
 _OWN = "## this problem\n"
 _EARLIER = "## earlier problems like it\n"
