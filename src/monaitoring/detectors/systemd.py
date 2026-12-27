@@ -163,6 +163,7 @@ def unit_signal(
         details=details if words.what_to_do else {},
         retitle=bool(words.message),
         baseline=baseline,
+        outside=words.outside,
     )
 
 

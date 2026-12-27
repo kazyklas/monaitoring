@@ -1,0 +1,249 @@
+"""One message for a power failure (#95).
+
+While this computer runs on battery, and 10 minutes after the power is back, something outside
+of it that begins to fail opens no incident of its own: the router, the switch and the NAS
+are dark for the same reason. It is noted in the history of the power incident, once for
+each thing. Every check says its failure again at each look, so what still fails when the
+hold ends is told then. Nothing is lost, it only waits.
+
+The hold is kept in one `meta` row, so that it survives a restart. The power detector says
+when it begins and ends; `Monitor._process` asks it.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import socket
+import sqlite3
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .connection import way_out
+from .containers import own_addresses
+from .models import OUTAGE_MARKER, Signal, SignalRecord, SignalStatus, one_line
+from .store import Store, is_storage_error
+
+META = "power_hold"
+HOLD_S = 600.0  # after the power is back
+SAVE_S = 60.0  # the end is written this often, not every look
+MOST_HELD = 200
+NAMED = 5  # things named in "Recovered"
+RESOLV = Path("/etc/resolv.conf")
+UPSTREAM = Path("/run/systemd/resolve/resolv.conf")
+# Name servers of this computer that only pass questions on.
+_STUBS = frozenset({"127.0.0.53", "127.0.0.54", "127.0.0.11"})
+# Interfaces behind which containers and virtual machines of this computer are.
+_OWN_NETWORKS = ("docker", "br-", "podman", "cni", "veth", "virbr", "lxc", "lxd", "incus")
+
+
+def on_this_computer(address: str) -> bool:
+    """Whether an IP address is this computer, or one of its containers or virtual machines.
+    Only the kernel is asked, nothing is sent."""
+    text = address.partition("%")[0]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_unspecified or str(ip) in own_addresses():
+        return True
+    try:
+        name = socket.if_indextoname(way_out(text))
+    except (OSError, ValueError):  # there is no way: not one of ours
+        return False
+    return name == "lo" or name.startswith(_OWN_NETWORKS)
+
+
+def _name_servers(path: Path) -> list[str]:
+    try:
+        lines = path.read_text(errors="replace")[:65536].splitlines()
+    except OSError:
+        return []
+    return [w[1] for line in lines if len(w := line.split()) > 1 and w[0] == "nameserver"]
+
+
+def resolver_elsewhere() -> bool:
+    """Whether the name server of this computer is another computer."""
+    servers = _name_servers(RESOLV)
+    if servers and set(servers) <= _STUBS:
+        servers = _name_servers(UPSTREAM)
+    return not servers or any(not on_this_computer(s) for s in servers)
+
+
+def meanwhile_line(records: Sequence[SignalRecord], until: datetime | None) -> str:
+    """For "Recovered" of a power failure: what else failed, else "". Read from the history
+    of the incident, so it is the same after a restart. `until`: when the hold ends, None
+    when it is over."""
+    notes = [r for r in records if "held" in r.details]
+    if not notes:
+        return ""
+    # An incident that was opened again has the notes of the power failure before too.
+    latest = max(str(r.details.get("episode", "")) for r in notes)
+    names: dict[str, None] = {}
+    away: dict[str, datetime] = {}  # "network:internet" -> since when
+    away_for: float | None = None
+    for record in notes:
+        if str(record.details.get("episode", "")) != latest:
+            continue
+        key = str(record.details["held"])
+        if record.status is SignalStatus.FAILING:
+            names[one_line(record.subject, 80)] = None
+            if record.subject == "internet":
+                since = record.details.get("since")
+                try:
+                    away[key] = datetime.fromisoformat(str(since))
+                except ValueError:
+                    away[key] = record.ts
+        elif key in away:
+            away_for = (record.ts - away.pop(key)).total_seconds()
+    listed = list(names)
+    more = f" and {len(listed) - NAMED} more" if len(listed) > NAMED else ""
+    text = f"Also without an answer in that time: {', '.join(listed[:NAMED])}{more}."
+    if away_for is not None:
+        text += f" No internet for {max(1, round(away_for / 60))} min."
+    if until is not None:
+        text += f" You hear of what is not back {HOLD_S / 60:.0f} minutes after the power."
+    return text
+
+
+class PowerHold:
+    def __init__(self, store: Store, now: Callable[[], datetime]) -> None:
+        self.store = store
+        self.now = now
+        self.until: datetime | None = None
+        self.told = False  # a message about this power failure went out
+        self.incident: int | None = None  # where the held things are noted
+        self.began = ""  # which power failure the notes are of
+        # key -> what is to be noted
+        self.held: dict[str, dict[str, Any]] = {}
+        self._written = ""
+        self._written_until: datetime | None = None
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            text = self.store.meta(META)
+            if not text:
+                return
+            data = json.loads(text)
+            until = data["until"] and datetime.fromisoformat(data["until"])
+            held = {str(k): dict(v) for k, v in list(data["held"].items())[:MOST_HELD]}
+            incident = data["incident"]
+            began = str(data["began"])
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return  # damaged: nothing is held
+        self.until = until if until and until.tzinfo else None
+        self.told = bool(data.get("told"))
+        self.incident = incident if isinstance(incident, int) else None
+        self.held, self.began = held, began
+        self._written, self._written_until = text, self.until
+
+    def save(self) -> None:
+        """When something changed. The end that only moves on is written once a minute."""
+        until = self.until
+        written = self._written_until
+        if until and written and abs((until - written).total_seconds()) < SAVE_S:
+            until = self._written_until
+        data = {
+            "until": until and until.isoformat(),
+            "told": self.told,
+            "began": self.began,
+            "incident": self.incident,
+            "held": self.held,
+        }
+        text = json.dumps(data)
+        if text == self._written or (not self._written and self.until is None):
+            return
+        try:
+            self.store.set_meta(META, text)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return  # again at the next change or look
+        self._written, self._written_until = text, until
+
+    def holding(self) -> bool:
+        if self.until is None:
+            return False
+        now = self.now()
+        # A clock that was set back must not make the hold last for hours.
+        return now < self.until <= now + timedelta(seconds=HOLD_S + SAVE_S)
+
+    def looked(self, on_battery: bool, told: bool) -> None:
+        """After each look of the power detector. `told`: a power failure is reported."""
+        if on_battery:
+            if not self.holding():  # a new power failure
+                self.told, self.incident, self.held = False, None, {}
+                self.began = self.now().isoformat()
+            self.until = self.now() + timedelta(seconds=HOLD_S)
+        self.told = self.told or (told and self.holding())
+        # A pull of the plug that was over before anybody was told: nothing to wait for.
+        if not on_battery and not self.told:
+            self.until = None
+        self.save()
+
+    def outage(self, signal: Signal, outside: Callable[[Signal], bool]) -> bool:
+        """Whether this failure waits; it is then noted. `outside` asks the checks."""
+        if signal.cause_marker != OUTAGE_MARKER and not outside(signal):
+            return False
+        key = signal.key
+        if key not in self.held and len(self.held) < MOST_HELD:
+            internet = key == "network:internet"
+            self.held[key] = {
+                "subject": signal.subject,
+                "source": signal.source,
+                "ts": signal.ts.isoformat(),
+                "message": "no connection" if internet else "no answer",
+                "since": signal.details.get("since") if internet else None,
+                "back": None,
+                "noted": False,
+                "back_noted": False,
+            }
+            self.save()
+        return True
+
+    def answers(self, signal: Signal) -> None:
+        """An "ok" of something that was held."""
+        entry = self.held.get(signal.key)
+        if entry is not None and not entry["back"]:
+            entry["back"] = signal.ts.isoformat()
+            self.save()
+
+    def note(self, incident_id: int) -> None:
+        """Write what is held into the history of the power incident."""
+        if self.incident != incident_id:
+            self.incident = incident_id
+            for entry in self.held.values():
+                entry["noted"] = entry["back_noted"] = False
+        for key, entry in self.held.items():
+            details = {"held": key, "episode": self.began}
+            if entry["since"]:
+                details["since"] = entry["since"]
+            due = [("noted", entry["ts"], SignalStatus.FAILING, entry["message"])]
+            if entry["back"]:
+                due.append(("back_noted", entry["back"], SignalStatus.OK, "answers again"))
+            for flag, at, status, message in due:
+                if entry[flag]:
+                    continue
+                signal = Signal(
+                    source=entry["source"],
+                    subject=entry["subject"],
+                    status=status,
+                    message=message,
+                    ts=datetime.fromisoformat(at),
+                    details=details,
+                )
+                try:
+                    self.store.add_signal(signal, incident_id)
+                except sqlite3.DatabaseError as exc:
+                    if not is_storage_error(exc):
+                        raise
+                    return  # again with the next look
+                entry[flag] = True
+        self.save()

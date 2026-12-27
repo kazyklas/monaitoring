@@ -77,12 +77,14 @@ from .models import (
     has_happened,
     incident_title,
     is_outage,
+    is_power_failure,
     normalise_message,
     one_line,
     waits_for_summary,
     without_earlier_note,
 )
 from .mounts import MISSING_MARKER, mount_unit
+from .powerhold import HOLD_S, meanwhile_line
 from .settle import CRITICAL_AFTER, Settle
 from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
 
@@ -152,6 +154,14 @@ def outage_line(store: Store, incident: Incident, now: datetime) -> str:
     return text
 
 
+def power_line(store: Store, incident: Incident, now: datetime) -> str:
+    """What else failed during a power failure, for its "Recovered" (powerhold.py)."""
+    if not is_power_failure(incident) or incident.recovered_at is None:
+        return ""
+    until = incident.recovered_at + timedelta(seconds=HOLD_S)
+    return meanwhile_line(store.signals_for(incident.id), until if now < until else None)
+
+
 def _source(key: str, subject: str) -> str:
     return key[: len(key) - len(subject) - 1]
 
@@ -217,6 +227,8 @@ class Event:
     quiet: bool = False
     # RECOVERED of an internet outage: the one line that says when and how much.
     outage: str = ""
+    # RECOVERED of a power failure: what else was away.
+    meanwhile: str = ""
     # A line for the message of a new problem, e.g. why no AI explanation comes with it.
     # BASELINE: the title of the incident about a restart, if the summary covers one.
     note: str = ""
@@ -1119,6 +1131,7 @@ class Engine:
                     notify=not muted and not waits,
                     page_only=muted or waits,
                     outage=outage_line(self.store, updated, now),
+                    meanwhile=power_line(self.store, updated, now),
                 )
             )
         return out
@@ -1151,6 +1164,7 @@ class Engine:
                     notify=True,
                     chat_only=True,
                     outage=outage_line(self.store, incident, now),
+                    meanwhile=power_line(self.store, incident, now),
                 )
             )
         self.store.set_night_recovered(later)

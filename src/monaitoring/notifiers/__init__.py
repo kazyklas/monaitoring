@@ -25,7 +25,7 @@ import httpx
 
 from .. import __version__, message_links
 from ..config import NotifierConfig, NotifyRules
-from ..engine import Event, EventKind, outage_line
+from ..engine import Event, EventKind, outage_line, power_line
 from ..logsources import is_user_container
 from ..models import (
     BATTERY,
@@ -277,6 +277,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                 title = f"{affected}: on line again"
             elif inc.affected == [LOGIN_ENDS]:  # "ends in 2 days" reads as if it still did
                 title = f"{LOGIN_ENDS}: renewed"
+            if event.meanwhile:
+                text = f"{text}. {event.meanwhile}"
             return f"Recovered: {title}", text, "low"
         case EventKind.ESCALATED:
             return (
@@ -1639,6 +1641,7 @@ class Outbox:
                 incident,
                 notify=True,
                 outage=outage_line(self.store, incident, now),
+                meanwhile=power_line(self.store, incident, now),
             )
             title, body, priority = render(event, self.redact)
             out.append(
