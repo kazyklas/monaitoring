@@ -254,6 +254,7 @@ class HttpProbeDetector:
             else:
                 raise group
         if self.devices is not None:
+            await self._look_up(probes)
             signals = await self.devices.judge([self._seen(p) for p in probes], signals)
         if self.outside is None:
             return signals
@@ -269,6 +270,16 @@ class HttpProbeDetector:
             here = host in ("localhost", socket.gethostname().lower())
             return not (here or host.endswith(".localhost"))
         return not all(on_this_computer(a) for a in found)
+
+    async def _look_up(self, probes: list[ProbeConfig]) -> None:
+        """The addresses of silent names that are not known, as after a restart: without
+        one, a check by name and a check by address would be two devices."""
+        hosts = set()
+        for probe in probes:
+            host, found = self._known(str(probe.url))
+            if host and not found and self._reached.get(probe.name) is False:
+                hosts.add(host)
+        await asyncio.gather(*(self.names(host) for host in hosts))
 
     def _known(self, url: str) -> tuple[str, list[str]]:
         """(host, its addresses as far as they are known): nothing is looked up."""

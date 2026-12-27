@@ -121,6 +121,19 @@ def home(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     return make
 
 
+async def test_after_a_restart_the_name_of_a_silent_device_is_asked_for(home: Any) -> None:
+    class Asked(Names):
+        async def __call__(self, name: str) -> str | None:
+            self.found[name] = [NAS]
+            return None
+
+    house: Home = home(FOUR)
+    house.detector.names = Asked({})  # nothing is known yet
+    house.dark |= {NAS, "nas.test"}
+    await house.round()
+    assert len(house.open()) == 1
+
+
 async def test_a_device_that_is_off_is_one_problem_with_one_message(home: Any) -> None:
     # The ping is not first in the config: it has the title all the same.
     house: Home = home([*FOUR[1:], FOUR[0]])
