@@ -110,6 +110,9 @@ class Signal(BaseModel):
     # about none or not about one certain drive. Only compared by the engine, so that all
     # that one drive does is one incident: never shown, never sent anywhere.
     drive: tuple[str, ...] = ()
+    # About something on another computer, such as a network mount: it waits while this one
+    # runs on battery (powerhold.py).
+    outside: bool = False
 
     @property
     def key(self) -> str:

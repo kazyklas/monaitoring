@@ -46,6 +46,7 @@ _USER = re.compile(r"^(/*)[^/\s@]*:(?!/)\S*@")
 class Words:
     message: str = ""  # empty: nothing is known, the usual message
     what_to_do: str = ""
+    outside: bool = False  # a mount of a folder of another computer
 
 
 def clean_what(what: str) -> str:
@@ -81,7 +82,8 @@ def words(unit: str, props: Mapping[str, object], redact: Callable[[str], str] =
     where, what = shown("Where"), shown("What")
     then = f"Then run: {_restart(unit)}. The reason: {_log_of(unit)}"
     if kind == "mount" and where:
-        if on_network(str(props.get("Type"))) and what:
+        network = on_network(str(props.get("Type")))
+        if network and what:
             message = f"the network drive {what} could not be mounted on {where}"
             do = f"Check that the server is on and can be reached. {then}"
         else:
@@ -90,7 +92,7 @@ def words(unit: str, props: Mapping[str, object], redact: Callable[[str], str] =
         triggered = props.get("TriggeredBy")
         if isinstance(triggered, list) and any(str(t).endswith(".automount") for t in triggered):
             do += f". It is also tried again when a program next opens {where}"
-        return Words(message, f"{do}.")
+        return Words(message, f"{do}.", outside=network)
     if kind == "automount" and where:
         return Words(
             f"the automatic mount on {where} failed, so opening that folder mounts nothing",

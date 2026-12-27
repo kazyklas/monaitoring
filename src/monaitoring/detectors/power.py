@@ -37,6 +37,7 @@ from ..models import (
     one_line,
     utcnow,
 )
+from ..powerhold import PowerHold
 from ..store import Store, is_storage_error
 from . import NOT_IN_CONFIG
 from . import battery as laptop_battery
@@ -205,6 +206,7 @@ class PowerDetector:
         self.known: dict[str, dict[str, Any]] = {}
         self._load()
         self._failed = self._read_meta(FAILED_META)
+        self.hold = PowerHold(store, lambda: self.now())
         self.laptop: laptop_battery.Laptop | None = None
         if cfg.battery is False:
             self._drop_battery()
@@ -506,6 +508,7 @@ class PowerDetector:
             self._battery(most_apart), *(self.ask(s.kind, s.host, s.port) for s in due)
         )
         self._resolved_by_hand()
+        told = self._told()
         out: list[Signal] = list(battery)
         looks: list[tuple[Server, ups.Answer]] = list(zip(due, answers, strict=True))
         # All are learned first: whether a name is needed depends on how many there are.
@@ -557,7 +560,29 @@ class PowerDetector:
         if self.on_battery:
             self.interval_s = min(ON_BATTERY_S, self.cfg.interval_s)
         self.checked = True
+        # Only a look that really saw it on battery makes the hold longer: a UPS that stops
+        # answering is waited for no longer than one that says the power is back.
+        fresh = any(
+            s.fresh and s.reading is not None and on_battery(s.reading.flags)
+            for s in self._seen.values()
+        )
+        fresh = fresh or bool(self.laptop and self.laptop.on_battery)
+        self.hold.looked(fresh, told or self._told(), self._power_is_back())
         return out
+
+    def _power_is_back(self) -> bool:
+        """Whether something says so now, and nothing that ran on battery has gone silent."""
+        seen = [s for s in self._seen.values() if s.reading is not None]
+        if any(on_battery(s.reading.flags) for s in seen if s.reading):
+            return False
+        ups_line = any(s.fresh and s.reading and "OL" in s.reading.flags for s in seen)
+        reading = self.laptop.reading if self.laptop else None
+        return ups_line or bool(reading and reading.plugged)
+
+    def _told(self) -> bool:
+        """Whether a power failure is reported just now."""
+        ups_told = any("" in e["said"] for e in self.known.values())
+        return ups_told or bool(self.laptop and self.laptop.told)
 
     async def _battery(self, most_apart: float) -> list[Signal]:
         return [] if self.laptop is None else await self.laptop.look(most_apart)
@@ -571,17 +596,6 @@ class PowerDetector:
     def on_battery(self) -> bool:
         """A UPS, or a laptop that stays plugged in."""
         return self._ups_on_battery() or bool(self.laptop and self.laptop.on_battery)
-
-    def router_note(self) -> str:
-        """For the message that the internet is gone, while the power may have failed."""
-        if self._ups_on_battery():
-            return "The UPS runs on battery, so the router probably has no power either."
-        if self.laptop and self.laptop.on_battery:
-            return (
-                "This computer runs on its battery. If the power has failed, the router has "
-                "none either."
-            )
-        return ""
 
     def _ups_on_battery(self) -> bool:
         """As the last look says, or the last one that reached it a few minutes ago."""

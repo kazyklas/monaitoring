@@ -8,24 +8,40 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 import yaml
 
-from monaitoring import coverage, ups
-from monaitoring.config import Config, ConfigError, NotifyRules, SettleConfig, parse_config
+from monaitoring import app as app_module
+from monaitoring import coverage, powerhold, ups
+from monaitoring.app import Monitor
+from monaitoring.config import (
+    Config,
+    ConfigError,
+    NotifyRules,
+    ProbeConfig,
+    SettleConfig,
+    parse_config,
+)
 from monaitoring.config import CrashesDetector as CrashesSettings
 from monaitoring.config import PowerDetector as Settings
-from monaitoring.detectors import battery
+from monaitoring.detectors import battery, resources
 from monaitoring.detectors.crashes import CrashesDetector
+from monaitoring.detectors.dns import SystemResolver
+from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.power import PowerDetector
+from monaitoring.detectors.systemd import unit_signal
+from monaitoring.detectors.unitwords import words
 from monaitoring.engine import Engine, Event, EventKind
-from monaitoring.models import Severity, Signal, SignalStatus, asks_no_model, utcnow
+from monaitoring.models import OUTAGE_MARKER, Severity, Signal, SignalStatus, asks_no_model, utcnow
+from monaitoring.mounts import Mount
 from monaitoring.notifiers import render
 from monaitoring.settle import Settle
 from monaitoring.store import Store
@@ -398,7 +414,7 @@ def test_the_addresses() -> None:
         parse_config({"detectors": {"power": {"nut": ["http://nas.test"]}}})
 
 
-async def test_the_dashboard_the_metrics_and_the_internet_message(tmp_path: Path) -> None:
+async def test_the_dashboard_and_the_metrics(tmp_path: Path) -> None:
     async with nut_server(Nut()) as nut:
         config = Config.model_validate(
             {
@@ -425,22 +441,6 @@ async def test_the_dashboard_the_metrics_and_the_internet_message(tmp_path: Path
                 assert sample in text
             [area] = [a for a in coverage.collect(monitor).areas if a.id == "power"]
             assert (area.state, area.detail) == ("watching", "rack")
-
-            await monitor.emit(
-                Signal(
-                    source="network",
-                    subject="internet",
-                    status=SignalStatus.FAILING,
-                    message="no connection",
-                    details={"more": "Look at the router."},
-                )
-            )
-            [incident] = monitor.store.list_incidents()
-            [record] = monitor.store.signals_for(incident.id)
-            assert record.details["more"] == (
-                "Look at the router. "
-                "The UPS runs on battery, so the router probably has no power either."
-            )
 
 
 # -- the battery of a laptop ----------------------------------------------------------------
@@ -751,4 +751,276 @@ async def test_the_laptop_on_the_dashboard_and_in_the_metrics(
         [area] = [a for a in coverage.collect(monitor).areas if a.id == "power"]
         assert (area.state, area.detail) == ("watching", "laptop battery: messages are on")
         assert monitor.power_lines()[0].startswith("Battery of this computer (LNV-45N1): on")
-        assert "This computer runs on its battery" in monitor.power.router_note()
+
+
+# -- one message for a power failure (powerhold.py) --------------------------------------
+
+
+class Home:
+    """A server on a UPS: the whole program without its loops. The clock of the power
+    detector is moved by hand."""
+
+    def __init__(self, tmp_path: Path, client: httpx.AsyncClient, store: Store) -> None:
+        config = Config.model_validate(
+            {
+                "server": {"state_dir": str(tmp_path)},
+                "probes": [
+                    {"name": "near", "url": "http://127.0.0.1:9"},
+                    {"name": "far", "url": "http://192.0.2.10"},
+                ],
+                "detectors": {"power": {"apcupsd": False, "battery": False}},
+            }
+        )
+        self.monitor = Monitor(config, store, client)
+        assert self.monitor.power is not None
+        self.power = self.monitor.power
+        self.later = timedelta()
+        self.power.now = lambda: utcnow() + self.later
+
+    def power_is(self, state: str) -> None:
+        self.power.ask = _says(state)
+
+    async def look(self, later: float = 10) -> None:
+        self.later += timedelta(seconds=later)
+        self.power.clock = lambda: self.later.total_seconds() + 1000
+        await self.monitor.emit_together(await self.power.check())
+
+    async def fails(self, source: str, subject: str, **more: object) -> None:
+        await self._emit(source, subject, SignalStatus.FAILING, **more)
+
+    async def answers(self, source: str, subject: str) -> None:
+        await self._emit(source, subject, SignalStatus.OK)
+
+    async def _emit(self, source: str, subject: str, status: SignalStatus, **more: object) -> None:
+        await self.monitor.emit(
+            Signal(source=source, subject=subject, status=status, **more)  # type: ignore[arg-type]
+        )
+
+    def open(self) -> list[str]:
+        """What has an incident, besides the UPS."""
+        found = self.monitor.store.list_incidents()
+        return sorted(s for i in found for s in i.affected if not s.startswith("UPS"))
+
+    def recovered(self) -> str:
+        """The body of "Recovered" of the UPS, a few minutes after its second look."""
+        sent = self.monitor.engine.sweep(utcnow() + self.later + timedelta(seconds=130))
+        [event] = [e for e in sent if e.kind is EventKind.RECOVERED]
+        return render(event)[1]
+
+
+def _says(state: str) -> Callable[[str, str, int], Awaitable[ups.Answer]]:
+    async def ask(kind: str, host: str, port: int) -> ups.Answer:
+        if state == "silent":
+            return ups.Answer(failure=ups.ABSENT)
+        unit = ups.Reading("rack", "", frozenset(state.split()), 80, 900, 20)
+        return ups.Answer(units=(unit,))
+
+    return ask
+
+
+@contextlib.asynccontextmanager
+async def home(tmp_path: Path, store: Store | None = None) -> AsyncIterator[Home]:
+    async with httpx.AsyncClient() as client:
+        yield Home(tmp_path, client, store or Store(":memory:"))
+
+
+async def _power_fails(house: Home) -> None:
+    house.power_is("OB DISCHRG")
+    await house.look()
+    await house.look()
+
+
+async def _power_is_back(house: Home) -> None:
+    house.power_is("OL CHRG")
+    await house.look()
+    await house.look()
+
+
+async def test_only_what_is_outside_waits_for_a_power_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module, "resolver_elsewhere", lambda: True)
+    async with home(tmp_path) as house:
+        await _power_fails(house)
+        props = {"Where": "/mnt/nas", "What": "nas:/x", "Type": "nfs4"}
+        await house.monitor.emit(
+            unit_signal("mnt-nas.mount", "x", words("mnt-nas.mount", props), ts=utcnow())
+        )
+        for source, subject in (("probe", "far"), ("dns", "example.org"), ("vpn", "wg0")):
+            await house.fails(source, subject)
+        await house.fails("network", "internet")
+        await house.fails("disk", "/mnt/media", outside=True)
+        assert house.open() == []
+        await house.fails("probe", "near")
+        await house.fails("disk", "/")
+        await house.fails("systemd", "app.service")
+        await house.fails("probe", "far", severity=Severity.INFO)
+        assert house.open() == ["/", "app.service", "far", "near"]
+
+
+async def test_what_is_back_in_time_is_only_named_in_the_recovery(tmp_path: Path) -> None:
+    async with home(tmp_path) as house:
+        await _power_fails(house)
+        since = (utcnow() - timedelta(minutes=12)).isoformat()
+        await house.fails("network", "internet", details={"since": since})
+        for name in ("router", "switch", "nas", "printer", "camera", "tv", "phone", "pi"):
+            await house.fails("network", name)
+            await house.fails("network", name)  # every look says it again
+        await house.fails("probe", "far", cause_marker=OUTAGE_MARKER, message="HTTP 500")
+        await house.answers("network", "internet")
+        assert house.open() == []
+        await _power_is_back(house)
+        body = house.recovered()
+        assert (
+            "Also failed in that time: internet, router, switch, nas, printer and 4 more. "
+            "No internet for 12 min. What is still broken in 10 minutes gets its own message."
+        ) in body
+        assert "far" not in body  # it only failed with the internet
+        [incident] = house.monitor.store.list_incidents()
+        history = [r.message for r in house.monitor.store.signals_for(incident.id)]
+        assert "HTTP 500" in history and "answers again" in history
+
+
+async def test_what_is_not_back_after_ten_minutes_is_told_once(tmp_path: Path) -> None:
+    async with home(tmp_path) as house:
+        await house.fails("network", "cable of eth9")  # before: stays as it was
+        await _power_fails(house)
+        await house.fails("network", "cable of eth9")
+        await house.fails("probe", "far")
+        await _power_is_back(house)
+        await house.look(500)
+        await house.fails("probe", "far")
+        assert house.open() == ["cable of eth9"]
+        await house.look(120)
+        await house.fails("probe", "far")
+        await house.fails("probe", "far")
+        assert house.open() == ["cable of eth9", "far"]
+        assert [i.affected for i in house.monitor.store.list_incidents()].count(["far"]) == 1
+
+
+async def test_a_hold_ends_two_hours_after_the_power_failed(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    async with home(tmp_path, store) as house:
+        await _power_fails(house)
+        for _ in range(11):
+            await house.look(600)
+        await house.fails("network", "nas")
+        assert house.open() == []
+        await house.look(600)
+        await house.look()  # still on battery: that is no new power failure
+        await house.fails("network", "nas")
+        assert house.open() == ["nas"]
+        later = house.later
+    async with home(tmp_path, store) as house:  # nor is it after a restart
+        house.later = later
+        await _power_fails(house)
+        await house.fails("probe", "far")
+        assert house.open() == ["far", "nas"]
+        await _power_is_back(house)
+        await house.fails("network", "switch")
+        assert "switch" in house.open()
+        await _power_fails(house)  # a new one
+        await house.fails("network", "printer")
+        assert "printer" not in house.open()
+
+
+async def test_the_hold_survives_a_restart(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    async with home(tmp_path, store) as house:
+        await _power_fails(house)
+        await _power_is_back(house)
+        # The end is written in full here, not the one of up to a minute before.
+        assert house.power.hold.until is not None
+        kept = json.loads(store.meta("power_hold") or "{}")["until"]
+        assert kept == house.power.hold.until.isoformat()
+    async with home(tmp_path, store) as house:  # also after kill -9
+        await house.fails("probe", "far")
+        assert house.open() == []
+
+
+async def test_a_ups_that_stops_answering_on_battery_is_believed_for_ten_minutes(
+    tmp_path: Path,
+) -> None:
+    async with home(tmp_path) as house:
+        await _power_fails(house)
+        house.power_is("silent")
+        for _ in range(10):
+            await house.look(55)
+        await house.fails("probe", "far")
+        assert house.open() == []
+        await house.look(60)
+        await house.fails("probe", "far")
+        assert house.open() == ["far"]
+
+
+async def test_a_power_cut_that_was_never_told_holds_nothing(tmp_path: Path) -> None:
+    async with home(tmp_path) as house:
+        house.power_is("OB")
+        await house.look()  # one look is no message
+        house.power_is("OL")
+        await house.look()
+        await house.fails("probe", "far")
+        assert house.open() == ["far"]
+
+
+def test_which_website_and_name_server_are_on_another_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = SystemResolver()
+    names.found = {"nas.test": ["192.0.2.20"], "me.test": ["127.0.0.1"]}
+    probes = [
+        ProbeConfig(name=n, url=u)  # type: ignore[arg-type]
+        for n, u in (
+            ("lo", "http://localhost:1"),
+            ("nas", "http://nas.test"),
+            ("me", "http://me.test"),
+            ("unknown", "http://printer.test"),
+        )
+    ]
+    web = HttpProbeDetector(probes, None, Store(":memory:"), names=names)  # type: ignore[arg-type]
+    assert [web.elsewhere(p.name) for p in probes] == [False, True, False, True]
+
+    own, upstream = tmp_path / "resolv.conf", tmp_path / "upstream.conf"
+    monkeypatch.setattr(powerhold, "RESOLV", own)
+    monkeypatch.setattr(powerhold, "UPSTREAM", upstream)
+    own.write_text("nameserver 127.0.0.1\n")
+    assert not powerhold.resolver_elsewhere()
+    own.write_text("nameserver 127.0.0.53\n")  # systemd-resolved passes on to the router
+    upstream.write_text("nameserver 192.0.2.1\n")
+    assert powerhold.resolver_elsewhere()
+
+
+def test_a_folder_of_another_computer_is_outside() -> None:
+    table = {
+        "/": Mount("/", "8:1", "/", "ext4", "/dev/sda1"),
+        "/mnt/nas": Mount("/mnt/nas", "0:50", "/", "nfs4", "nas:/x"),
+    }
+    assert resources._on_network("/mnt/nas/films", table)
+    assert not resources._on_network("/mnt/disk", table)
+
+
+HELD = {"subject": "nas", "source": "probe", "ts": "2026-01-03T12:00:00+00:00", "message": "gone"}
+HELD |= {"outage": False, "since": None, "back": None, "noted": False, "back_noted": False}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"until": "2026-01-03T12:00:00"},
+        {"began": ""},
+        {"held": {"probe:nas": {"subject": "nas"}}},
+        {"held": {"probe:nas": HELD | {"ts": "soon"}}},
+        {"held": {"probe:nas": HELD | {"back": "2026-01-03T12:00:00"}}},
+    ],
+)
+def test_a_damaged_row_holds_nothing_and_breaks_nothing(damage: dict[str, object]) -> None:
+    store = Store(":memory:")
+    now = datetime(2026, 1, 3, 12, tzinfo=UTC)
+    row = {"until": (now + timedelta(minutes=5)).isoformat(), "told": True, "back": False}
+    row |= {"began": now.isoformat(), "incident": 1, "held": {}} | damage
+    store.set_meta(powerhold.META, json.dumps(row))
+    hold = powerhold.PowerHold(store, lambda: now)
+    assert not hold.holding() and hold.held == {}
+    hold.looked(on_battery=True, told=True, back=False)
+    hold.note(1)
+    assert hold.holding()

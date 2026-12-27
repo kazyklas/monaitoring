@@ -195,8 +195,10 @@
               <tr><td>The UPS says its battery must be replaced (2 looks)</td><td>minor</td></tr>
               <tr><td>The UPS is overloaded (2 looks), or its load is 90 % or more for 5 minutes</td><td>minor</td></tr>
               <tr><td>A UPS that answered before is silent for 5 minutes, or NUT lost contact with it. The same for a written address that never answers.</td><td>minor, "UPS connection"</td></tr>
+              <tr><td>Something on another computer fails during a power failure</td><td>No message of its own. The "Recovered" message names it, and names only the internet for a website that failed with it.</td></tr>
             </tbody>
           </table></div>
+          <p>When the power fails, your router or NAS often goes dark too. While on battery, and for 10 minutes after, such a new failure waits, but at most 2 hours after the power failed. What is still down then is told as usual. This works for a <a href="#laptop">laptop</a> as well.</p>
           <p>With more than one UPS, each message carries its name. A battery calibration is not a power failure.</p>
           <p>The power message does not wait for the AI or for a <a href="/docs/quiet/#settle">boot or rebuild</a>. Only a <a href="/docs/quiet/#pause">pause that you start</a> and <a href="/docs/quiet/#quiet-hours">quiet hours</a> hold it. <b>Put the router and modem on the UPS too, or no message can leave.</b></p>
           <p>If the battery ran out, the <a href="#crashes">restart</a> message says when the power failed and how full the battery was.</p>

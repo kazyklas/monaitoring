@@ -477,6 +477,10 @@ class Laptop:
     # -- what is shown ------------------------------------------------------------------------
 
     @property
+    def told(self) -> bool:
+        return bool(self._state["told"])
+
+    @property
     def armed(self) -> bool:
         """Messages are sent."""
         return self.always or bool(self._state["armed"] or self._state["told"])

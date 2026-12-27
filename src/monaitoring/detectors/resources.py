@@ -22,7 +22,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 
@@ -42,7 +42,7 @@ from ..disks import (
 from ..host import Journal, Vitals, VitalsReader, in_image
 from ..memstat import read_vmstat
 from ..models import Severity, Signal, SignalStatus, one_line, utcnow
-from ..mounts import MISSING_MARKER, Missing, mount_unit, printable, within
+from ..mounts import MISSING_MARKER, Missing, Mount, mount_unit, on_network, printable, within
 from ..oomkills import (
     GREP,
     KERNEL_GREP,
@@ -81,7 +81,10 @@ def _since_boot() -> float:
 
 
 def _disk_problems(
-    problems: list[DiskProblem], now: datetime, marks: dict[str, tuple[str, ...]]
+    problems: list[DiskProblem],
+    now: datetime,
+    marks: dict[str, tuple[str, ...]],
+    shared: set[str],
 ) -> list[Signal]:
     """A path that hangs or cannot be read, under the same key as a full disk. One that has
     not answered yet says nothing: not fine, and not broken."""
@@ -95,6 +98,7 @@ def _disk_problems(
             ts=now,
             retitle=True,
             drive=marks.get(p.path, ()),
+            outside=p.path in shared,
         )
         for p in problems
         if p.kind not in ("waiting", "missing")
@@ -123,6 +127,14 @@ def _words_of_missing(m: Missing) -> tuple[str, Severity, str]:
     if m.drive == "connected":
         return "is not mounted, but the drive is connected", Severity.MAJOR, do
     return "is not mounted any more", Severity.MAJOR, do
+
+
+def _on_network(path: str, table: dict[str, Mount]) -> bool:
+    """Whether a path is on a file system of another computer."""
+    for point in (path, *map(str, PurePosixPath(path).parents)):
+        if found := table.get(point):
+            return on_network(found.kind)
+    return False
 
 
 def _named(users: list[str]) -> str:
@@ -252,6 +264,7 @@ class ResourcesDetector:
         self.proc = proc
         self._kill_count: int | None = None
         self.last: Vitals | None = None  # what the last check read
+        self._shared: set[str] = set()  # paths that are folders of another computer
         # Kernel kills waiting for their journal line: (when counted, how many).
         self._unnamed: list[tuple[datetime, int]] = []
 
@@ -262,7 +275,7 @@ class ResourcesDetector:
         self._move_mute(v, now)
         self._look_below(v)
         out = self._disks(v, now, at)
-        out += _disk_problems(v.disk_problems, now, self._drives)
+        out += _disk_problems(v.disk_problems, now, self._drives, self._shared)
         out += await self._memory(v, now, at)
         out += await self._oom(now)
         # Last: a Resolve that is pressed while this check waits must still count.
@@ -275,6 +288,7 @@ class ResourcesDetector:
         here = [(d.path, False) for d in v.disks]
         here += [(p.path, True) for p in v.disk_problems if p.kind in ("no-answer", "error")]
         table = mount_table(container=container) if here else {}
+        self._shared = {name for name, _ in here if _on_network(name, table)}
         moved, self._moved = self._moved, {}
         for name, exact in here:
             devices = mounted_devices(name, table, container=container, exact=exact)

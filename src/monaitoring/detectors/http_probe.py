@@ -7,6 +7,7 @@ import asyncio
 import codecs
 import ipaddress
 import logging
+import socket
 import time
 import urllib.request
 from collections.abc import Awaitable, Callable
@@ -20,6 +21,7 @@ from ..config import ProbeConfig
 from ..connection import Outside, is_public
 from ..fetch import INCOMPLETE, PEER, DeadlineExceeded, fetch
 from ..models import OUTAGE_MARKER, Severity, Signal, SignalStatus, utcnow
+from ..powerhold import on_this_computer
 from ..store import Store
 from ..trust import refusal
 from . import NOT_IN_CONFIG, netcheck
@@ -217,6 +219,23 @@ class HttpProbeDetector:
         self.interval_s = held_interval(self._configured_s, self.outside, "probe:")
         return with_internet(self.outside.connection, signals)
 
+    def elsewhere(self, name: str) -> bool:
+        """Whether a website or device is on another computer, as far as the checks know
+        its address: nothing is looked up for this."""
+        url = next((str(p.url) for p in self.probes if p.name == name), "")
+        host = (urlsplit(url).hostname or "").partition("%")[0]
+        try:
+            found = [str(ipaddress.ip_address(host))]
+        except ValueError:
+            if peer := self._peers.get(url):
+                found = [peer]
+            else:
+                found = getattr(self.names, "found", {}).get(host, [])
+        if not found:
+            here = host in ("localhost", socket.gethostname().lower())
+            return not (here or host.endswith(".localhost"))
+        return not all(on_this_computer(a) for a in found)
+
     async def _needs_the_internet(self, outside: Outside, url: str) -> bool:
         """Whether a URL can fail because the internet is gone. It leads out of the own
         network: a public address in it, or the last good answer came from one, or its name
@@ -268,7 +287,7 @@ class HttpProbeDetector:
             return False, status, f"HTTP {status}"
         if page is not None and (error := page.problem(resp, timeout_s)) is not None:
             return False, status, error
-        if self.outside is not None and not self._proxied:
+        if not self._proxied:
             if peer := resp.extensions.get(PEER):
                 self._peers[url] = peer
         return True, status, None
@@ -309,7 +328,7 @@ class HttpProbeDetector:
                 if answer is None:  # pings are not allowed: nothing is known about the device
                     return []
                 ok, error = answer.error is None, answer.error
-                if ok and self.outside is not None and answer.peer:
+                if ok and answer.peer:
                     self._peers[url] = answer.peer
             elif (headers := probe.request_headers()) is None:
                 ok, error = False, NO_HEADERS

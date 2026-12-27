@@ -168,6 +168,7 @@ from .models import (
     UserState,
     asks_no_model,
     is_outage,
+    is_power_failure,
     one_line,
     utcnow,
 )
@@ -175,6 +176,7 @@ from .nixos_repo import NixosRepo
 from .notifier_ids import known_notifiers, notifier_names
 from .notifiers import DEFAULT_APIS, Outbox, build_notifiers
 from .owner import NOTE_CHARS, LastTime, last_time
+from .powerhold import resolver_elsewhere
 from .providers import (
     ClaudeCodeProvider,
     McpSessions,
@@ -1648,9 +1650,6 @@ class Monitor:
         # `subject` stay as they are: they are the identity of the problem.
         redact = self.redaction()
         details = redact.data(signal.details)
-        if signal.key == INTERNET_KEY and signal.status is SignalStatus.FAILING:
-            if self.power is not None and (more := self.power.router_note()):
-                details["more"] = f"{details.get('more', '')} {more}".strip()
         if signal.status is SignalStatus.FAILING and signal.key in self._configured:
             details = details | {CONFIGURED: True}
         signal = signal.model_copy(
@@ -1660,11 +1659,63 @@ class Monitor:
                 "details": details,
             }
         )
-        events = self.engine.process(signal)
+        if self._waits_for_power(signal):
+            events = []
+        else:
+            events = self.engine.process(signal)
+        if signal.source == "power":
+            self._note_held()
         self.metrics.signals.labels(signal.source, signal.status.value).inc()
         if signal.status is SignalStatus.FAILING or events:
             self.bus.publish("signal", {"key": signal.key, "status": signal.status.value})
         return events
+
+    # -- a power failure (powerhold.py) --------------------------------------------------
+
+    def _waits_for_power(self, signal: Signal) -> bool:
+        """While the power is gone, a new failure of something outside of this computer
+        opens nothing: it is noted in the power incident."""
+        if self.power is None or signal.severity is Severity.INFO:
+            return False
+        hold = self.power.hold
+        if signal.status is SignalStatus.OK:
+            hold.answers(signal)
+            return False
+        if not hold.holding() or signal.source == "power":
+            return False
+        if self.store.find_active_by_key(signal.key, info=False) is not None:
+            return False  # it failed before: as always
+        if not hold.outage(signal, self._outside):
+            return False
+        self._note_held()
+        return True
+
+    def _outside(self, signal: Signal) -> bool:
+        """Whether it is about something outside of this computer."""
+        if signal.source in ("network", "vpn"):
+            return True
+        if signal.source == "dns":
+            return resolver_elsewhere()
+        if signal.source == "probe" and self.probe_detector is not None:
+            return self.probe_detector.elsewhere(signal.subject)
+        return signal.outside
+
+    def _note_held(self) -> None:
+        """Into the history of the power incident, when there is one by now."""
+        if self.power is None or not (self.power.hold.held and self.power.hold.holding()):
+            return
+        found = self.power.hold.incident  # recovered by now
+        try:
+            for incident_id, _key, _subject in self.store.active_failing_keys("power:"):
+                if is_power_failure(self.store.get_incident(incident_id)):
+                    found = incident_id
+                    break
+        except sqlite3.DatabaseError as exc:  # the message of the power failure still goes
+            if not is_storage_error(exc):
+                raise
+            return
+        if found is not None:
+            self.power.hold.note(found)
 
     # -- monaitoring itself --------------------------------------------------------------
 
