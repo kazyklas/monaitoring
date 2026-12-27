@@ -699,3 +699,20 @@ def test_a_muted_baseline_unit_is_left_out_of_the_summary() -> None:
     engine.process(baseline_signal("old.service"))
     [summary] = engine.sweep(T0 + timedelta(seconds=15))
     assert summary.subjects == ("old.service",)
+
+
+def test_two_folders_of_one_silent_server_are_one_problem_at_any_time() -> None:
+    engine = Engine(Store(":memory:"), NotifyRules())
+    for minutes, folder in ((0, "/mnt/a"), (600, "/mnt/b")):
+        engine.process(
+            Signal(
+                source="disk",
+                subject=folder,
+                status=SignalStatus.FAILING,
+                message=f"disk {folder} does not answer",
+                cause_marker="device:192.0.2.20",
+                ts=datetime.now(UTC) + timedelta(minutes=minutes),
+            )
+        )
+    [incident] = engine.store.list_incidents()
+    assert incident.affected == ["/mnt/a", "/mnt/b"]

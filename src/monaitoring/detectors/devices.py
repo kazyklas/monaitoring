@@ -28,7 +28,7 @@ from pathlib import Path
 from .. import tailscale
 from ..config import VpnDetector as VpnSettings
 from ..config import tunnel_address
-from ..connection import Neighbours, Outside, read_neighbours, route_to
+from ..connection import Neighbours, Outside, is_public, read_neighbours, route_to
 from ..models import DEVICE_MARKER, OUTAGE_MARKER, TUNNEL_MARKER, Signal, SignalStatus
 from ..onethread import OneThread
 from ..powerhold import on_this_computer
@@ -48,6 +48,9 @@ _IFF_LOOPBACK = 0x8
 _IFF_NOARP = 0x80
 _REACHABLE = 0x02
 _DEAD = 0x01 | 0x20  # INCOMPLETE, FAILED: it was asked and did not answer
+# The kernel believes an answer for up to 45 s: before this, "the card still answers" can be
+# what is left of the time when the device ran.
+REACHABLE_AFTER_S = 60.0
 
 CARD_SILENT = "Its network card does not answer, so it is switched off, asleep or not connected."
 CARD_ANSWERS = (
@@ -109,6 +112,8 @@ class Devices:
         self._table: OneThread[str] = OneThread("device neighbours")
         self._via: dict[str, str] = {}  # check -> interface of its last good answer
         self._up: dict[str, float] = {}  # check -> since when its device is reached
+        self._answered: dict[str, float] = {}  # check -> when it was reached last
+        self._started = clock()  # as good as an answer: what came before is not known
         self._tunnel_up: dict[str, float] = {}  # interface -> since when it answers
         self._markers: dict[str, str] = {}  # address -> marker, of the silent ones
 
@@ -132,30 +137,40 @@ class Devices:
                 pass  # no way: nothing is remembered
         return out
 
-    def _card(self, addresses: tuple[str, ...]) -> str:
-        """What the neighbour table says, for addresses in a network of this computer."""
+    def _card(self, addresses: tuple[str, ...]) -> tuple[str, bool]:
+        """(what the neighbour table says, whether an address is in a network of this
+        computer). Only for such an address does the table say anything."""
         table = self.neighbours()
         found: set[str] = set()
+        here = False
         for address in addresses:
             index, gateway = self.route(address)
             if not index or gateway:
                 continue
+            here = True
             flags = self.sys_net / socket.if_indextoname(index) / "flags"
             if int(flags.read_text().strip(), 16) & (_IFF_NOARP | _IFF_LOOPBACK):
                 continue  # such as a tunnel: there is no card to ask for
             wanted = str(ipaddress.ip_address(address.partition("%")[0]))
             states = [s for i, a, s in table if i == index and a == wanted]
             if any(s & _REACHABLE for s in states):
-                return CARD_ANSWERS
+                return CARD_ANSWERS, here
             found.add(CARD_SILENT if all(s & _DEAD for s in states) else "")
-        return CARD_SILENT if found == {CARD_SILENT} else ""
+        return CARD_SILENT if found == {CARD_SILENT} else "", here
 
-    async def _sentence_of_card(self, addresses: tuple[str, ...]) -> str:
+    async def _advice(self, addresses: tuple[str, ...], answered_at: float) -> str:
+        """About a silent device. "" for what is somebody else's, out on the internet."""
+        sentence, here = "", False
         try:
-            return await self._table.run(lambda: self._card(addresses), 3.0)
+            sentence, here = await self._table.run(lambda: self._card(addresses), 3.0)
         except (OSError, ValueError, struct.error, TimeoutError, RuntimeError) as exc:
             log.debug("cannot read the neighbour table: %s", exc)
-            return ""
+        if sentence == CARD_ANSWERS and self.clock() - answered_at < REACHABLE_AFTER_S:
+            sentence = ""
+        if sentence:
+            return sentence
+        here = here or any(not is_public(a) for a in addresses)
+        return "Check that it is switched on." if here else ""
 
     # -- tunnels ------------------------------------------------------------------------
 
@@ -201,10 +216,14 @@ class Devices:
 
     # -- the round ----------------------------------------------------------------------
 
-    def _open_marker(self, candidates: list[str]) -> str:
+    def _open_marker(self, names: list[str], candidates: list[str]) -> str:
         """The marker that an open incident has already, so that it stays the same when the
         addresses that are known change, as after a restart. Else the first."""
         try:
+            for name in names:
+                found = self.store.find_active_by_key(f"probe:{name}")
+                if found and (found.cause_marker or "").startswith(DEVICE_MARKER):
+                    return found.cause_marker or ""
             for marker in candidates:
                 if self.store.find_active_by_marker(marker, _NEVER):
                     return marker
@@ -221,8 +240,9 @@ class Devices:
         try:
             looked = await self._thread.run(lambda: self._look(wanted), 3.0)
         except (OSError, TimeoutError, RuntimeError) as exc:
+            # Nobody knows which addresses are this computer's: nothing is put together.
             log.debug("cannot ask the kernel about the devices: %s", exc)
-            looked = _Looked()
+            return signals
 
         for check in checks:
             if check.reached and (
@@ -250,7 +270,9 @@ class Devices:
         asked: dict[str, bool | None] = {}  # interface -> whether it answers
         marked: dict[str, list[Seen]] = {}  # marker -> the failing checks that get it
         cards: dict[str, tuple[str, ...]] = {}  # marker -> addresses of its devices
+        self._answered = {k: v for k, v in self._answered.items() if k in names}
         self._markers = {}
+        answered: dict[str, float] = {}  # marker -> when one of its devices answered last
         for device in devices:
             addresses = sorted({a for c in device for a in c.addresses})
             way = next((self._via[c.name] for c in device if c.name in self._via), "") or next(
@@ -260,6 +282,8 @@ class Devices:
             if any(c.reached for c in device):
                 for check in device:
                     self._up.setdefault(check.name, now)
+                    if check.reached:
+                        self._answered[check.name] = now
                 if tunnel:
                     self._tunnel_up.setdefault(tunnel, now)
                 continue
@@ -278,13 +302,17 @@ class Devices:
                 marker = OUTAGE_MARKER if down else f"{TUNNEL_MARKER}{tunnel}"
             else:
                 candidates = [*addresses, *sorted({c.host for c in device})]
-                marker = self._open_marker([f"{DEVICE_MARKER}{x}" for x in candidates])
+                marker = self._open_marker(
+                    [c.name for c in device], [f"{DEVICE_MARKER}{x}" for x in candidates]
+                )
+            last = max(self._answered.get(c.name, self._started) for c in device)
+            answered[marker] = max(last, answered.get(marker, last))
             for address in addresses:
                 self._markers[address] = marker
             found = [c for c in device if c.name in failing and c.reached is False]
             if found:
                 marked.setdefault(marker, []).extend(found)
-                cards[marker] = tuple(addresses)
+                cards[marker] = cards.get(marker, ()) + tuple(addresses)
 
         changed: dict[str, Signal] = {}
         leads: list[str] = []
@@ -293,13 +321,18 @@ class Devices:
             lead = group[0].name
             leads.append(lead)
             worst = max((failing[c.name].severity for c in group), key=lambda s: s.rank)
-            after = await self._after(marker, cards[marker])
+            after = ""
+            if marker.startswith(TUNNEL_MARKER):
+                after = "Check the tunnel and the computer or router at its other end."
+            elif marker.startswith(DEVICE_MARKER):
+                after = await self._advice(cards[marker], answered[marker])
             for check in group:
                 signal = failing[check.name]
                 others = [c.name for c in group if c.name != check.name]
                 details = dict(signal.details)
-                if marker != OUTAGE_MARKER:
-                    details["more"] = " ".join(filter(None, (_before(marker, others), after)))
+                text = " ".join(filter(None, (_before(marker, others), after)))
+                if marker != OUTAGE_MARKER and text:
+                    details["more"] = text
                 update: dict[str, object] = {"cause_marker": marker, "details": details}
                 if check.name == lead:
                     update["severity"] = worst  # else the next one is "worse" at once
@@ -332,13 +365,6 @@ class Devices:
         for check in checks:
             out.setdefault(root(f"h {check.host}"), []).append(check)
         return list(out.values())
-
-    async def _after(self, marker: str, addresses: tuple[str, ...]) -> str:
-        if marker.startswith(TUNNEL_MARKER):
-            return "Check the tunnel and the computer or router at its other end."
-        if marker.startswith(DEVICE_MARKER):
-            return await self._sentence_of_card(addresses) or "Check that it is switched on."
-        return ""
 
 
 def _remote(host: str) -> bool:

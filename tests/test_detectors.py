@@ -41,7 +41,7 @@ from monaitoring.config import JournalDetector as JournalSettings
 from monaitoring.config import PressureDetector as PressureSettings
 from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import SystemdDetector as SystemdSettings
-from monaitoring.detectors import run_periodic
+from monaitoring.detectors import resources, run_periodic
 from monaitoring.detectors import systemd as systemd_module
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.dns import DnsDetector, SystemResolver
@@ -65,6 +65,7 @@ from monaitoring.host import Journal, Vitals, VitalsReader
 from monaitoring.memstat import SwapRate
 from monaitoring.memusers import describe_memory_users
 from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
+from monaitoring.mounts import Mount
 from monaitoring.oomkills import GREP
 from monaitoring.redact import Redactor
 from monaitoring.store import Store
@@ -2388,6 +2389,32 @@ class FakeReader:
             uptime_s=1,
             last_switch=None,
         )
+
+
+async def test_a_network_folder_that_hangs_belongs_to_its_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = {
+        point: Mount(point, "0:50", "/", "nfs4", "nas:/x", super_options=frozenset({f"addr={a}"}))
+        for point, a in (("/mnt/nas", "192.0.2.20"), ("/mnt/own", "127.0.0.1"))
+    }
+    monkeypatch.setattr(resources, "mount_table", lambda **kw: table)
+
+    class Hung(FakeReader):
+        async def read(self) -> Vitals:
+            problems = [
+                DiskProblem(path=p, kind="no-answer", reason="does not answer") for p in table
+            ]
+            return (await super().read()).model_copy(update={"disk_problems": problems})
+
+    det = ResourcesDet(
+        ResourcesDetector(oom=False),
+        [],
+        reader=Hung(1),  # type: ignore[arg-type]
+        marker_of=lambda address: f"device:{address}",
+    )
+    marks = {s.subject: s.cause_marker for s in await det.check() if s.source == "disk"}
+    assert marks["/mnt/nas"] == "device:192.0.2.20" and marks["/mnt/own"] is None
 
 
 async def test_resources_flags_full_disk_and_high_memory() -> None:
