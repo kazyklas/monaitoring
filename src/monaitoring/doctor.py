@@ -1037,7 +1037,7 @@ class _Look:
     # -- what is watched ----------------------------------------------------------------------
 
     def check_held(self) -> None:
-        """A pause, or the quiet time after a boot: why no message comes just now."""
+        """A pause, quiet hours or the quiet time after a boot: why no message comes."""
         if self.held is None or self.held.get("active") is not True:
             return
         cause = self.held.get("cause")
@@ -1045,6 +1045,11 @@ class _Look:
         try:
             until = f"{datetime.fromisoformat(self.held['until']).astimezone():%H:%M}"
         except (KeyError, TypeError, ValueError):
+            return
+        if kind == "quiet_hours":
+            text = f"only critical problems are sent until {until} (quiet hours)."
+            fix = "Nothing to do. What still fails then comes in one message."
+            self.add("areas", "held", "ok", "messages", text, fix, "settle")
             return
         if kind == "pause":
             why = "monaitoring is paused"
@@ -1054,6 +1059,11 @@ class _Look:
             why += " a short time ago"
             fix = "Nothing to do. What still fails then comes in one message."
         text = f"held until {until}, because {why}. Problems are recorded."
+        try:
+            night = f"{datetime.fromisoformat(self.held['quiet_until']).astimezone():%H:%M}"
+            text += f" Quiet hours go on until {night}: only critical problems are sent."
+        except (KeyError, TypeError, ValueError):
+            pass
         self.add(
             "areas", "held", "warn", "messages", text, fix, "pause" if kind == "pause" else "settle"
         )

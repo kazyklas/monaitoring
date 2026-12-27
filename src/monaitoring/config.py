@@ -1227,12 +1227,29 @@ class NotifyRules(_Section):
     delivery_ttl_s: int = Field(default=_DAY, ge=60, le=_MONTH)
     # "Seen" and "Mute 8 h" in messages, without a login (message_links.py).
     action_links: bool = True
+    # "22:00-07:00", local time: below critical nothing is sent then (settle.py).
+    quiet_hours: str | None = None
     # When an open problem that nobody acknowledged is said again, counted from the last
     # message that said it is down. An empty list: never.
     remind_critical: list[RemindAfter] = Field(
         default_factory=lambda: [_HOUR, 6 * _HOUR, _DAY, 3 * _DAY, _WEEK], max_length=10
     )
     remind_major: list[RemindAfter] = Field(default_factory=lambda: [_DAY, _WEEK], max_length=10)
+
+    @field_validator("quiet_hours", mode="before")
+    @classmethod
+    def _two_times(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        clock = r"([01]?\d|2[0-3]):([0-5]\d)"
+        found = re.fullmatch(rf"\s*{clock}\s*-\s*{clock}\s*", str(value))
+        if found:
+            h1, m1, h2, m2 = (int(x) for x in found.groups())
+            if (h1, m1) != (h2, m2):
+                return f"{h1:02}:{m1:02}-{h2:02}:{m2:02}"
+        raise ValueError(
+            'write two different times as start-end, for example "22:00-07:00" (24-hour clock)'
+        )
 
     @field_validator("remind_critical", "remind_major")
     @classmethod

@@ -123,7 +123,7 @@ class HostEvent(BaseModel):
     explains incidents that follow it."""
 
     id: int
-    kind: str  # "boot", "rebuild" or "pause"
+    kind: str  # "boot", "rebuild", "pause", or "quiet_hours" (made up, never stored)
     ts: AwareDatetime
     detail: str  # "host boot", "NixOS rebuild to generation 42", ...; for a pause the reason
     until: AwareDatetime | None = None  # only a pause: when it ends

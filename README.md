@@ -15,7 +15,8 @@ and shows the log lines that prove it.
   to watch.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Sends one message per problem.** A broken service, its container and its website are one
-  problem, not three. After a boot it waits until the computer has settled.
+  problem, not three. After a boot it waits until the computer has settled. In quiet hours
+  that you choose, only critical problems reach you.
 - **Explains the problem** with an AI that you choose: a local model, the API of Anthropic,
   OpenAI and others, or your Claude subscription. It says what broke, why, and which commands
   fix it. Every log line that it quotes is checked. Without an AI you still see the log and
@@ -110,7 +111,7 @@ Every key has a default. The annotated example is
 | Update, back up, move, remove | [upkeep](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/upkeep/) |
 | Install (package, container, NixOS, source) | [install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/install/) |
 | What is watched | [websites](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/websites/), [checks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/), [disks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/disks/), [containers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/containers/), [jobs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/jobs/) |
-| Messages: when, where, how often | [alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/alerts/), [notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/notifiers/) |
+| Messages: when, where, how often | [alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/alerts/), [quiet hours](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/quiet/), [notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/notifiers/) |
 | AI: how it works, which model, what it costs | [ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai/), [models](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai-models/) |
 | Every setting | [config](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/config/) |
 | Security, reverse proxy, login | [access](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/access/), [security](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/security/), [proxy](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/proxy/) |

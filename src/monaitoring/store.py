@@ -447,6 +447,10 @@ OPEN_PROBLEMS = "open_problems"  # the message kind: the list a new notifier get
 REMINDER = "reminder"  # the message kind: problems that are still open
 # A waiting message of one of these kinds tells its notifier about the incident anyway.
 _TELLS_DOWN = ("opened", "reopened", "escalated", "flapping", "improved", "baseline")
+# What waits in the queue during quiet hours: alerts, lists and "Recovered". An on-call tool
+# still gets every end of a problem at once.
+WAIT_AT_NIGHT = (*_TELLS_DOWN, OPEN_PROBLEMS, REMINDER, "recovered")
+PAGES_WAIT_AT_NIGHT = _TELLS_DOWN
 RESTART_DAYS = 2  # only the last 24 h are shown
 VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
 # After a failed write, saving counts as working again only if this much new data fits and
@@ -489,7 +493,10 @@ AI_COUNTS = (
 
 PAUSE_MAX = timedelta(days=1)  # the longest pause that can be started
 PAUSE_OWED = "pause_owed"  # meta: the pause whose summary is still to be made
-PAUSE_HELD = "pause_held"  # meta: what that summary must look at
+PAUSE_HELD = "pause_held"  # meta: what that summary, or the one of quiet hours, must look at
+NIGHT_OWED = "night_owed"  # meta: "start end" of quiet hours whose summary is still to be made
+NIGHT_RECOVERED = "night_recovered"  # meta: "Recovered" that waits for the end of quiet hours
+NIGHT_RECOVERED_KEPT = 500
 
 
 def is_storage_error(exc: BaseException) -> bool:
@@ -1535,9 +1542,30 @@ class Store:
             self.set_meta(PAUSE_HELD, json.dumps({"held": sorted(held), "worse": sorted(worse)}))
 
     def pause_told(self) -> None:
+        """The summary of what a pause or quiet hours held is made."""
         with self.one_write():
             self.set_meta(PAUSE_OWED, "")
             self.set_meta(PAUSE_HELD, "")
+            self.set_meta(NIGHT_OWED, "")
+
+    def night_owed(self) -> tuple[datetime, datetime] | None:
+        """(start, end) of quiet hours that held something and have no summary yet."""
+        raw = self.meta(NIGHT_OWED)
+        if not raw:
+            return None
+        since, until = raw.split(" ")
+        return datetime.fromisoformat(since), datetime.fromisoformat(until)
+
+    def set_night_owed(self, since: datetime, until: datetime) -> None:
+        if not self.meta(NIGHT_OWED):
+            self.set_meta(NIGHT_OWED, f"{_ts(since)} {_ts(until)}")
+
+    def night_recovered(self) -> list[int]:
+        return [int(i) for i in (self.meta(NIGHT_RECOVERED) or "").split()]
+
+    def set_night_recovered(self, ids: list[int]) -> None:
+        if ids != self.night_recovered():
+            self.set_meta(NIGHT_RECOVERED, " ".join(str(i) for i in ids[-NIGHT_RECOVERED_KEPT:]))
 
     def host_event(self, event_id: int) -> HostEvent | None:
         row = self._one("SELECT * FROM host_events WHERE id=?", (event_id,))
@@ -2101,18 +2129,24 @@ class Store:
                 (incident_id, notifier),
             ).rowcount
 
-    def held_notifications(self, now: datetime, incident_id: int | None = None) -> list[HeldRow]:
+    def held_notifications(
+        self, now: datetime, incident_id: int | None = None, *, night: bool = False
+    ) -> list[HeldRow]:
         """Rows still waiting for their first attempt. A row that is due may be on its way
-        out, so it is never among them."""
+        out, so it is never among them; at `night` (quiet hours) most that are due wait."""
+        waits = "next_attempt_at>?"
+        params: list[Any] = [_ts(now)]
+        if night:
+            sql, kinds = _nothing_critical(_TELLS_DOWN)
+            waits = f"({waits} OR {sql})"
+            params += kinds
         query = (
             "SELECT id, incident_id, kind, notifier, payload FROM notifications"
-            " WHERE state='pending'"
-            " AND next_attempt_at>? AND attempts=0 AND incident_id IS NOT NULL"
+            f" WHERE state='pending' AND {waits} AND attempts=0 AND incident_id IS NOT NULL"
         )
-        params: tuple[Any, ...] = (_ts(now),)
         if incident_id is not None:
             query += " AND incident_id=?"
-            params += (incident_id,)
+            params.append(incident_id)
         return [
             HeldRow(
                 r["id"],
@@ -2121,7 +2155,7 @@ class Store:
                 r["notifier"],
                 str(json.loads(r["payload"] or "{}").get("more") or ""),
             )
-            for r in self._all(query + " ORDER BY id", params)
+            for r in self._all(query + " ORDER BY id", tuple(params))
         ]
 
     def rewrite_notification(
@@ -2278,6 +2312,7 @@ class Store:
         *,
         notifier: str | None = None,
         new_since: datetime | None = None,
+        only_critical: Sequence[str] = (),
     ) -> list[OutboxRow]:
         """The oldest pending row per (notifier, incident), if it is due.
 
@@ -2285,6 +2320,7 @@ class Store:
         the last message a notifier delivers for an incident is always the latest one.
         Rows that failed less often come first: one that always fails cannot hold up the
         others. With `new_since`, only rows never tried that became due after that time.
+        Of the kinds in `only_critical`, only rows about a critical problem.
         """
         where = "next_attempt_at<=?"
         params: list[Any] = []
@@ -2296,6 +2332,10 @@ class Store:
         if new_since is not None:
             where += " AND attempts=0 AND next_attempt_at>?"
             params.append(_ts(new_since))
+        if only_critical:
+            sql, kinds = _nothing_critical(only_critical)
+            where += f" AND NOT {sql}"
+            params += kinds
         rows = self._all(
             "SELECT * FROM notifications WHERE id IN (SELECT MIN(id) FROM notifications"
             f" WHERE {heads} GROUP BY notifier, incident_id) AND {where}"
@@ -3010,6 +3050,19 @@ def _keep_runs(c: sqlite3.Connection, name: str) -> None:
         "DELETE FROM job_runs WHERE job=? AND id NOT IN"
         " (SELECT id FROM job_runs WHERE job=? ORDER BY id DESC LIMIT ?)",
         (name, name, JOB_RUNS_KEPT),
+    )
+
+
+def _nothing_critical(kinds: Sequence[str]) -> tuple[str, list[str]]:
+    """SQL and its parameters: a notification of these kinds that is about nothing critical,
+    neither its incident nor one in its list of problems."""
+    marks = ",".join("?" for _ in kinds)
+    return (
+        f"(kind IN ({marks}) AND NOT EXISTS (SELECT 1 FROM incidents"
+        " WHERE id=notifications.incident_id AND severity='critical')"
+        " AND NOT EXISTS (SELECT 1 FROM json_each(notifications.payload, '$.incidents') AS named"
+        " WHERE json_extract(named.value, '$.severity')='critical'))",
+        list(kinds),
     )
 
 

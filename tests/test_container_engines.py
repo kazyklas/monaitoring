@@ -230,6 +230,12 @@ class Quiet:
     def holding(self, now: datetime) -> bool:
         return not self.over
 
+    def settling_for(self, severity: object, now: datetime) -> bool:
+        return not self.over
+
+    def night(self, now: datetime) -> None:
+        return None
+
     def paused(self, now: datetime) -> None:
         return None
 

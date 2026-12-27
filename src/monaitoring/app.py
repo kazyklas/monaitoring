@@ -355,7 +355,7 @@ class Monitor:
         ttl = {f"app:{a.name}:": a.expire_after_s for a in config.apps if a.expire_after_s}
         # Boots, NixOS rebuilds and pauses: hold notifications meanwhile. Polled once
         # here, before any detector runs, so the first scan already counts as settling.
-        self.settle = Settle(config.settle, store)
+        self.settle = Settle(config.settle, store, quiet_hours=config.notify_rules.quiet_hours)
         # Which container, unit and probe are one service: they share an incident.
         self.addresses = _cached_addresses()
         self.topology = Topology(
@@ -387,6 +387,7 @@ class Monitor:
         self.outbox.redact = self.redact
         self.outbox.gate = self.still_down
         self.outbox.offline = self.offline
+        self.outbox.hush = lambda now: self.settle.night(now) is not None
         self.outbox.public_url = self.public_url
         self.outbox.sign_link = self.auth.sign_link
         # `told`: whom the start already warned that the database cannot be written.
@@ -402,7 +403,7 @@ class Monitor:
         self._app_tokens = {_hash(a.token): a for a in config.apps}
         self._app_hits: dict[str, deque[float]] = {}
         self.bus = EventBus()
-        self._settle_active = False
+        self._settle_shown: tuple[bool, str] = (False, "")
         with _storage_may_fail("look for a boot or rebuild"):
             self.poll_settle(utcnow())
         self.journal = Journal()
@@ -620,10 +621,11 @@ class Monitor:
         """Look for a new boot or rebuild; tell the dashboard when the banner changes, also
         at the end of a pause."""
         new = self.settle.poll(now)
-        active = self.settle.active(now)
-        if new or active != self._settle_active:
-            self.bus.publish("settle", {"active": active})
-        self._settle_active = active
+        status = self.settle.status(now)
+        shown = (status.active, status.cause.kind if status.cause else "")
+        if new or shown != self._settle_shown:
+            self.bus.publish("settle", {"active": status.active})
+        self._settle_shown = shown
 
     async def _unit_names(self) -> list[str]:
         assert self.units is not None
@@ -771,14 +773,19 @@ class Monitor:
         return self.connection is not None and self.connection.state in ("doubt", "down")
 
     async def still_down(self, incident_id: int) -> str:
-        """News of an internet outage that could not be sent during it. Once it is over it
-        must not wake anyone, and "no connection" is no longer true: the message about the
-        end says all of it."""
+        """Whether a message that says "down" is still true when it can go out.
+
+        Not for a problem that somebody closed by hand while its message waited for a broken
+        channel: they know of it, and no "Recovered" follows. Nor for an internet outage that
+        could not be told during it. Once it is over it must not wake anyone: the message
+        about the end says all of it."""
         connection = self.connection
         try:
             incident = self.store.get_incident(incident_id)
         except KeyError:
             return "send"
+        if incident.state is IncidentState.RESOLVED and self.store.failing_keys(incident_id):
+            return "drop"  # what closes by itself has nothing left that fails
         if connection is None or not is_outage(incident):
             return "send"
         if INTERNET_KEY not in self.store.failing_keys(incident_id):
@@ -1717,7 +1724,8 @@ class Monitor:
         newer is held up behind it. A failure that is only seen again (UPDATED) sends nothing
         itself: the push keeps waiting, with what has joined the incident since."""
         inc_id = event.incident.id
-        self._count_event(event)
+        if event.kind is not EventKind.BASELINE or event.notify:
+            self._count_event(event)
         if event.kind is not EventKind.BASELINE:
             self._release(inc_id, None, send=event.kind is not EventKind.UPDATED)
         if event.kind is EventKind.BASELINE and event.settle is not None:
@@ -1734,7 +1742,9 @@ class Monitor:
         )
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
-            fresh = event.kind is EventKind.OPENED or latest is None
+            known = latest.result if latest else None
+            # An "opened" can be late: the problem was held, and is explained already.
+            fresh = latest is None or (event.kind is EventKind.OPENED and known is None)
             # Hold only while a diagnosis is actually on its way; a reopen of an incident
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
@@ -1745,11 +1755,9 @@ class Monitor:
                 left_out = self.diagnoser.left_out_now(utcnow()) or ""
             if event.notify and left_out:
                 self._enqueue(replace(event, note=left_out))
-            elif event.notify and coming and wait > 0:
-                self._enqueue(event, utcnow() + timedelta(seconds=wait))
             elif event.notify:
-                known = latest.result if latest and not fresh else None
-                self._enqueue(event.with_diagnosis(known, event.incident))
+                later = utcnow() + timedelta(seconds=wait) if coming and wait > 0 else None
+                self._enqueue(event.with_diagnosis(known, event.incident), later)
             if fresh and not event.quiet:  # settling: diagnosed when the period ends
                 self.start_investigation(inc_id)
         else:
@@ -1768,14 +1776,16 @@ class Monitor:
     def _settled(self, event: Event) -> None:
         """The settle period ended and these incidents are still failing: one summary to the
         chat channels, then normal per-incident behaviour. On-call tools get a page per
-        incident (they never take summaries), and the diagnosis held back starts now."""
+        incident (they never take summaries), and the diagnosis held back starts now. An
+        event that sends nothing (quiet hours go on) only starts the diagnoses."""
         self._enqueue(event)
         for incident_id in event.incident_ids:
             try:
                 incident = self.store.get_incident(incident_id)
             except KeyError:
                 continue
-            self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
+            if event.notify:
+                self._enqueue(Event(EventKind.OPENED, incident, notify=False, page_only=True))
             if asks_no_model(incident):
                 continue
             if not self.diagnoser.enabled:
@@ -2126,9 +2136,7 @@ class Monitor:
         headline = f"{len(failing)} problems have probably one cause: " if len(failing) > 1 else ""
         pages = {n.name for n in self.outbox.notifiers.values() if n.pages}
         waiting = [
-            i
-            for i in failing
-            if any(r.notifier not in pages for r in self.store.held_notifications(now, i.id))
+            i for i in failing if any(r.notifier not in pages for r in self.outbox.held(now, i.id))
         ]
         if waiting:
             teller = waiting[0]
@@ -2157,6 +2165,7 @@ class Monitor:
         after: dict[str, Any] | None,
         *,
         headline: str = "",
+        now: datetime | None = None,
     ) -> None:
         if after is None:
             return
@@ -2164,7 +2173,10 @@ class Monitor:
             return
         incident = self.store.get_incident(incident_id)
         notify = incident.user_state is UserState.DOWN and not incident.muted
-        notify &= self.settle.paused(utcnow()) is None
+        now = now or utcnow()
+        night = self.settle.night(now) is not None
+        notify &= self.settle.paused(now) is None
+        notify &= incident.severity is Severity.CRITICAL or not night
         event = Event(
             EventKind.IMPROVED, incident, notify=notify, diagnosis=after, headline=headline
         )
@@ -2400,11 +2412,14 @@ class Monitor:
     def tell_new_notifiers(self, now: datetime) -> None:
         """After the events of a sweep were handed on. Not while the host settles or a
         pause holds messages (the summary comes first), and not while a push still waits
-        for the database."""
-        settling = self.settle.holding(now)
-        if time.monotonic() >= self._lists_from and not settling and not self._unqueued:
+        for the database. In quiet hours only reminders of critical problems."""
+        if time.monotonic() < self._lists_from or self._unqueued:
+            return
+        if not self.settle.holding(now):
             self.outbox.tell_unheard(now)
             self.outbox.remind(now)  # after the lists: they say the same
+        elif not self.settle.settling(now):
+            self.outbox.remind(now, critical_only=True)
 
     async def prune_forever(self) -> None:
         r = self.config.retention

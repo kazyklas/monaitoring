@@ -41,7 +41,10 @@ from ..notifier_ids import REMOVED, Known, notifier_names
 from ..settle import describe as describe_host_event
 from ..store import (
     OPEN_PROBLEMS,
+    PAGES_WAIT_AT_NIGHT,
     REMINDER,
+    WAIT_AT_NIGHT,
+    HeldRow,
     OutboxRow,
     Reminding,
     Store,
@@ -175,6 +178,15 @@ def _title_lines(titles: list[str], width: int = LIST_TITLE_CHARS) -> list[str]:
     return lines
 
 
+def _lasted(length: timedelta | None) -> str:
+    """How long a problem lasted: "95 min", but not "420 min"."""
+    minutes = max(1, round(length.total_seconds() / 60)) if length else 1
+    if minutes < 120:
+        return f"{minutes} min"
+    hours = round(minutes / 60)
+    return f"{hours} h" if hours < 48 else f"{round(hours / 24)} days"
+
+
 def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
     """Return (title, body, priority) for an event."""
     inc = event.incident
@@ -199,6 +211,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                     "Open monaitoring to see what to do about each.",
                 ]
                 return summary, "\n".join(lines), urgent
+            if event.settle is not None and event.settle.kind == "quiet_hours":
+                return _quiet_summary(event, redact, width, affected, urgent)
             if event.settle is not None and event.note:
                 others = [one_line(redact(t), 200) for t in event.titles if t != event.note]
                 body = "This message waited until the computer had started."
@@ -231,12 +245,14 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
         case EventKind.RECOVERED:
             if event.outage:
                 return "Internet is back", event.outage, "low"
-            since = inc.recovered_at - inc.down_since if inc.recovered_at else None
-            mins = max(1, round(since.total_seconds() / 60)) if since else 1
+            took = _lasted(inc.recovered_at - inc.down_since if inc.recovered_at else None)
+            text = f"Recovered after {took}"
+            if event.chat_only and inc.recovered_at:  # this message waited for the morning
+                text = f"Recovered at {inc.recovered_at.astimezone():%H:%M}, after {took}"
             if is_power_failure(inc):
                 # The title is about the battery as it was: still low while it charges again.
                 title = f"{affected}: on line again"
-            return f"Recovered: {title}", f"Recovered after {mins} min", "low"
+            return f"Recovered: {title}", text, "low"
         case EventKind.ESCALATED:
             return (
                 f"Worse: {title}",
@@ -265,6 +281,26 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
             if event.diagnosis:
                 return title, _diagnosis_body(event, affected), urgent
             return title, _plain_body(inc, affected), urgent
+
+
+def _quiet_summary(
+    event: Event, redact: Callable[[str], str], width: int, affected: str, priority: str
+) -> tuple[str, str, str]:
+    """What the quiet hours held: with the explanation when there is only one problem."""
+    assert event.settle is not None
+    since, until = event.settle.ts, event.settle.until
+    n = len(event.incident_ids)
+    title = (
+        f"Quiet since {since.astimezone():%H:%M}: "
+        f"{n} problem{'s are' if n != 1 else ' is'} still open"
+    )
+    lines = _title_lines([one_line(redact(t), 200) for t in event.titles], width)
+    if n == 1 and event.diagnosis:
+        lines.append(_diagnosis_body(event, affected))
+    if until is not None:
+        lines.append(f"Quiet hours ended at {until.astimezone():%H:%M}.")
+    lines.append("Open monaitoring to see what to do about " + ("it." if n == 1 else "each."))
+    return title, "\n".join(lines), priority
 
 
 def _plain_body(incident: Incident, affected: str) -> str:
@@ -722,6 +758,9 @@ class Outbox:
         self.gate: Callable[[int], Awaitable[str]] | None = None
         # Set by the monitor: nothing outside answers just now, and that is told already.
         self.offline: Callable[[], bool] = lambda: False
+        # Set by the monitor: quiet hours. No warning about a channel goes out, and what is
+        # queued already waits too, unless it is about something critical.
+        self.hush: Callable[[datetime], bool] = lambda _: False
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -762,7 +801,7 @@ class Outbox:
         for notifier in self.notifiers.values():
             if inc.severity.rank < notifier.min_severity.rank:
                 continue
-            if notifier.pages and event.kind.value not in PAGE_KINDS:
+            if notifier.pages and (event.chat_only or event.kind.value not in PAGE_KINDS):
                 continue
             if not notifier.pages and not event.notify:
                 continue
@@ -817,10 +856,14 @@ class Outbox:
             if not i.muted and i.severity.rank >= notifier.min_severity.rank
         ]
 
-    def remind(self, now: datetime) -> None:
+    def remind(self, now: datetime, *, critical_only: bool = False) -> None:
         """Say the open problems again whose time has come (reminder.py), all in one
         message for each chat channel and webhook. On-call tools repeat by themselves.
-        Called by the sweep."""
+        Called by the sweep. `critical_only` in quiet hours: the others stay due."""
+
+        def at_night(c: Reminding) -> bool:
+            return c.incident.severity is Severity.CRITICAL and not c.incident.ack_by
+
         self.sync()
         last = self.store.last_reminder_at()
         # `abs`: after the clock was set back, the old time must not hold them for long.
@@ -830,7 +873,11 @@ class Outbox:
         due: list[Reminding] = []
         done: dict[int, datetime] = {}
         started = False
+        for_later = set()
         for c in self.store.reminding(now):
+            if critical_only and not at_night(c):
+                for_later.add(c.incident.id)
+                continue
             soon = [t for t in times_left(c, self.rules) if t <= now + MERGE]
             if not soon or c.incident.id in held or not self._may_remind(c, now):
                 continue
@@ -843,8 +890,8 @@ class Outbox:
         for name, notifier in self.notifiers.items():
             if notifier.pages:
                 continue
-            # A reminder that still waits is taken into this one.
-            waiting = self.store.pending_reminders(name)
+            # A reminder that still waits is taken into this one, but not one for the morning.
+            waiting = [w for w in self.store.pending_reminders(name) if for_later.isdisjoint(w[2])]
             older = [
                 c
                 for _, created_at, listed in waiting
@@ -968,6 +1015,11 @@ class Outbox:
         self._listed[notifier.name] = (row, [i.id for i in incidents])
         return row
 
+    def held(self, now: datetime, incident_id: int | None = None) -> list[HeldRow]:
+        """The alerts that nobody got yet: they wait for the AI, or for the end of quiet
+        hours."""
+        return self.store.held_notifications(now, incident_id, night=self.hush(now))
+
     def rewrite_held(
         self,
         incident_id: int,
@@ -980,15 +1032,18 @@ class Outbox:
     ) -> None:
         """Write the waiting alert of an incident again from the incident as it is now, with
         the diagnosis if there is one. `send` makes it due now; else it keeps waiting. Too
-        late once a row is due.
+        late once a row is due, except in quiet hours.
 
         With `brief`, chat channels and webhooks get that line in place of the diagnosis;
         on-call tools get the diagnosis as always."""
         now = utcnow()
-        held = self.store.held_notifications(now, incident_id)
+        held = self.held(now, incident_id)
         if not held:
             return
         incident = self.store.get_incident(incident_id)
+        if diagnosis is None and self.hush(now):  # it can wait long after the AI answered
+            latest = self.store.latest_diagnosis(incident_id)
+            diagnosis = latest.result if latest else None
         for row in held:
             notifier = self.notifiers.get(row.notifier)
             short = bool(brief) and not (notifier is not None and notifier.pages)
@@ -1016,7 +1071,7 @@ class Outbox:
 
     def drop_held(self, incident_id: int) -> None:
         """Forget the waiting alert of an incident: nobody was told yet."""
-        for row in self.store.held_notifications(utcnow(), incident_id):
+        for row in self.held(utcnow(), incident_id):
             self.store.drop_notification(row.id)
 
     def mute_held(self) -> None:
@@ -1024,7 +1079,7 @@ class Outbox:
         told, so that the alert still goes out when the mute ends and the problem is there."""
         self.sync()
         now = utcnow()
-        held = self.store.held_notifications(now)
+        held = self.held(now)
         for incident_id in {row.incident_id for row in held}:
             if not self.store.is_muted(incident_id, now):
                 continue
@@ -1142,8 +1197,8 @@ class Outbox:
         works some minutes before the other one is tried again."""
         if state.since is None or not state.failing(now):
             return
-        if self.offline():
-            return  # the internet is gone: the next failed try decides again
+        if self.offline() or self.hush(now):
+            return  # the internet is gone, or it is night: the next failed try decides again
         others = [
             name
             for name, notifier in self.notifiers.items()
@@ -1232,7 +1287,14 @@ class Outbox:
                         break
                 # After a failure one message is tried first, and only then the rest.
                 limit = 1 if state.failures else 50
-                rows = self.store.due_notifications(now, limit, notifier=name, new_since=since)
+                waits = PAGES_WAIT_AT_NIGHT if notifier.pages else WAIT_AT_NIGHT
+                rows = self.store.due_notifications(
+                    now,
+                    limit,
+                    notifier=name,
+                    new_since=since,
+                    only_critical=waits if self.hush(now) else (),
+                )
                 if not rows:
                     break
                 blocked = False

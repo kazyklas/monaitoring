@@ -167,7 +167,7 @@
             <li>Without a saved log of the boot before, the message only says "it seems". Set <code>Storage=persistent</code> for journald (<a href="/docs/#requirements">requirements</a>).</li>
             <li>A hardware error in the first 5 minutes after a restart joins the restart alert.</li>
             <li>Lines about one drive are one alert, such as <code>drive sdc</code> (<a href="/docs/disks/#one-drive">one drive, one alert</a>).</li>
-            <li>The message about a restart comes with the summary after the <a href="/docs/alerts/#settle">quiet time</a>. Restarts within an hour are one alert.</li>
+            <li>The message about a restart comes with the summary after the <a href="/docs/quiet/#settle">quiet time</a>. Restarts within an hour are one alert.</li>
             <li>The first run only remembers, so old crashes are not reported.</li>
             <li>In a container, the record of a kernel crash is not visible. The restart is still seen.</li>
             <li>monaitoring must be able to read the system log (group <code>systemd-journal</code>). From a memory dump it never reads the command line or environment, where passwords can be.</li>
@@ -198,7 +198,7 @@
             </tbody>
           </table></div>
           <p>With more than one UPS, each message carries its name. A battery calibration is not a power failure.</p>
-          <p>The power message does not wait for the AI or for a <a href="/docs/alerts/#settle">boot or rebuild</a>. Only a <a href="/docs/alerts/#pause">pause</a> holds it. <b>Put the router and modem on the UPS too, or no message can leave.</b></p>
+          <p>The power message does not wait for the AI or for a <a href="/docs/quiet/#settle">boot or rebuild</a>. Only a <a href="/docs/quiet/#pause">pause</a> holds it. <b>Put the router and modem on the UPS too, or no message can leave.</b></p>
           <p>If the battery ran out, the <a href="#crashes">restart</a> message says when the power failed and how full the battery was.</p>
           <p>For a UPS that is gone for good, press <b>Resolve</b> on "UPS connection". Also remove its address from the config.</p>
         </section>

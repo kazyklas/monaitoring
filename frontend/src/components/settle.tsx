@@ -1,4 +1,4 @@
-import { FlaskConical, Hourglass, RotateCw } from "lucide-react";
+import { FlaskConical, Hourglass, Moon, RotateCw } from "lucide-react";
 import { useEffect } from "react";
 import { Link } from "react-router";
 import { PAUSE_CHANGED, PauseBanner } from "@/components/pause";
@@ -57,7 +57,26 @@ function DemoBanner() {
   );
 }
 
-/** Shown on every page while notifications are held: a pause, a boot or a rebuild. */
+/** Quiet hours, which are wanted: no warning colour. */
+function QuietLine({ until, after }: { until: string; after: boolean }) {
+  return (
+    <div
+      role="status"
+      className="mb-4 flex items-start gap-3 rounded-2xl border border-border bg-surface px-4 py-2.5 text-sm"
+    >
+      <Moon className="mt-0.5 size-4 shrink-0 text-fg-2" aria-hidden />
+      <span className="min-w-0 text-fg-2">
+        {after ? "After that it is quiet" : "Quiet"} until{" "}
+        <span className="num font-medium text-fg" title={full(until)}>
+          {clock(until)}
+        </span>
+        : only critical problems are sent.
+      </span>
+    </div>
+  );
+}
+
+/** Shown on every page while notifications are held: a pause, a boot, a rebuild or quiet hours. */
 export function SettleBanner() {
   const { data, reload } = useLiveQuery<SettleStatus>("/api/settle", ["settle"]);
   useEffect(() => {
@@ -73,27 +92,38 @@ export function SettleBanner() {
         {pause && <PauseBanner pause={pause} />}
       </>
     );
-  if (pause) return <PauseBanner pause={pause} />;
+  const after = data?.quiet_until ? <QuietLine until={data.quiet_until} after /> : null;
+  if (pause)
+    return (
+      <>
+        <PauseBanner pause={pause} />
+        {after}
+      </>
+    );
   if (!data?.active || !data.cause || !data.until) return null;
+  if (data.cause.kind === "quiet_hours") return <QuietLine until={data.until} after={false} />;
   const what = data.cause.kind === "boot" ? "after boot" : "after a NixOS rebuild";
   return (
-    <div
-      role="status"
-      className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-2.5 text-sm"
-    >
-      <Hourglass className="size-4 shrink-0 text-warn" aria-hidden />
-      <span className="font-medium">Settling {what}</span>
-      <span className="text-fg-2">
-        <span title={full(data.cause.ts)}>
-          {data.cause.detail} at {clock(data.cause.ts)}.
-        </span>{" "}
-        Incidents open as usual; notifications and diagnosis resume at{" "}
-        <span className="num font-medium text-fg" title={full(data.until)}>
-          {clock(data.until)}
+    <>
+      <div
+        role="status"
+        className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-2.5 text-sm"
+      >
+        <Hourglass className="size-4 shrink-0 text-warn" aria-hidden />
+        <span className="font-medium">Settling {what}</span>
+        <span className="text-fg-2">
+          <span title={full(data.cause.ts)}>
+            {data.cause.detail} at {clock(data.cause.ts)}.
+          </span>{" "}
+          Incidents open as usual; {data.quiet_until ? "diagnosis resumes" : "notifications and diagnosis resume"} at{" "}
+          <span className="num font-medium text-fg" title={full(data.until)}>
+            {clock(data.until)}
+          </span>
+          {data.notify_critical ? " (critical incidents are sent now)" : ""}.
+          {data.quiet_until ? "" : " What is still failing then is sent in one summary."}
         </span>
-        {data.notify_critical ? " (critical incidents are sent now)" : ""}. What is still failing then
-        is sent in one summary.
-      </span>
-    </div>
+      </div>
+      {after}
+    </>
   );
 }

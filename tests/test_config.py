@@ -14,6 +14,7 @@ from monaitoring.config import (
     load_config,
     load_server_address,
     parse_config,
+    parse_config_text,
     unknown_keys,
 )
 from monaitoring.config import JournalDetector as JournalSettings
@@ -831,3 +832,12 @@ def test_new_sections_are_no_longer_unknown(caplog: pytest.LogCaptureFixture) ->
     assert "unknown key" not in caplog.text
     with pytest.raises(ConfigError):
         parse_config({"digest": {"at": "25:00"}})
+
+
+def test_quiet_hours_are_two_different_times_also_without_quotes() -> None:
+    assert parse_config({}).notify_rules.quiet_hours is None
+    cfg = parse_config_text("notify_rules: {quiet_hours: 22:00-7:00}")
+    assert cfg.notify_rules.quiet_hours == "22:00-07:00"
+    for wrong in ("22:00", "22:00-22:00", "night", "22:00-25:00"):
+        with pytest.raises(ConfigError, match='for example "22:00-07:00"'):
+            parse_config_text(f"notify_rules: {{quiet_hours: {wrong}}}")

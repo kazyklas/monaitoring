@@ -141,10 +141,10 @@ also shows names and error texts: that is for your own eyes.</pre></div>
           </ol>
 
           <h3 id="paused">No message, although something is broken</h3>
-          <p>Look at the top of the dashboard. "Paused until ..." means that somebody started a <a href="/docs/alerts/#pause">pause</a>. Press <b>End the pause</b> or run <code>sudo /usr/local/bin/monaitoring resume</code>.</p>
+          <p>Look at the top of the dashboard. "Paused until ..." means that somebody started a <a href="/docs/quiet/#pause">pause</a>. Press <b>End the pause</b> or run <code>sudo /usr/local/bin/monaitoring resume</code>.</p>
 
           <h3 id="after-boot">No message after a boot or a <code>nixos-rebuild switch</code></h3>
-          <p>monaitoring waits on purpose: 15 minutes after a boot and 5 after a switch (<a href="/docs/alerts/#settle">quiet time</a>). The dashboard says when messages resume. What is still failing then comes in one summary. To send critical ones at once, set <code>settle.notify_critical: true</code> (<a href="/docs/config/#cfg-settle">all settings</a>).</p>
+          <p>monaitoring waits on purpose: 15 minutes after a boot and 5 after a switch (<a href="/docs/quiet/#settle">quiet time</a>). The dashboard says when messages resume. What is still failing then comes in one summary. To send critical ones at once, set <code>settle.notify_critical: true</code> (<a href="/docs/config/#cfg-settle">all settings</a>).</p>
 
           <h3 id="read-log">Read the log of monaitoring</h3>
           <p>Many answers on these pages say "the log". This is how you read it:</p>

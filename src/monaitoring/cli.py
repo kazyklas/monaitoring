@@ -885,7 +885,10 @@ def _resume(args: argparse.Namespace) -> int:
     answer = _ask_pause(args, "DELETE", None)
     if answer is None:
         return 1
-    if answer:
+    cause = answer.get("cause") if answer else None
+    if isinstance(cause, dict) and cause.get("kind") == "quiet_hours":
+        print("The pause is over. It is quiet hours: what is not critical is sent after them.")
+    elif answer:
         print("The pause is over. What is still broken is sent in one message.")
     else:
         print("monaitoring was not paused.")

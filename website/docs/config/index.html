@@ -380,6 +380,7 @@ links:
               <tr><td><code>delivery_ttl_s</code></td><td><code>1d</code></td><td>How long a message is tried before it is dropped and shown in <code>/api/health</code>, <code>1m</code> to <code>30d</code>.</td></tr>
               <tr><td><code>remind_critical</code></td><td><code>[1h, 6h, 1d, 3d, 7d]</code></td><td>When an open <code>critical</code> problem that nobody acknowledged is <a href="/docs/alerts/#reminders">said again</a>. At most 10 times, each <code>10m</code> to <code>366d</code>; <code>[]</code>: never.</td></tr>
               <tr><td><code>remind_major</code></td><td><code>[1d, 7d]</code></td><td>The same for <code>major</code> problems.</td></tr>
+              <tr><td><code>quiet_hours</code></td><td>not set</td><td><code>"22:00-07:00"</code>: in this time only <code>critical</code> problems are sent (<a href="/docs/quiet/#quiet-hours">Quiet hours</a>). Local time of the computer.</td></tr>
               <tr><td><code>action_links</code></td><td><code>true</code></td><td>Put <b>Seen</b> and <b>Mute 8 h</b> into messages (<a href="/docs/notifiers/#message-buttons">Answer from the phone</a>). <code>false</code>: no channel gets them.</td></tr>
             </tbody>
           </table></div>
@@ -387,7 +388,7 @@ links:
 
         <section>
           <h2 id="cfg-settle">settle</h2>
-          <p>The quiet period after a host boot or a NixOS rebuild (<a href="/docs/alerts/#settle">how it works</a>).</p>
+          <p>The quiet period after a host boot or a NixOS rebuild (<a href="/docs/quiet/#settle">how it works</a>).</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
