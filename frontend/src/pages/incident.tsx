@@ -881,7 +881,7 @@ function Evidence({
               key={i}
               ref={i === last ? end : undefined}
               className={cn(
-                "px-1 whitespace-pre-wrap break-all",
+                "px-1 whitespace-pre-wrap wrap-anywhere",
                 ln.startsWith("## ") && "pt-1 font-semibold text-fg",
                 ERROR_LINE.test(ln) && "border-l-2 border-bad bg-bad/10",
               )}
