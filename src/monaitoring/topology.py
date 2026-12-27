@@ -126,7 +126,7 @@ class Topology:
         self.hostname = hostname.lower()
         self.links = links  # of the proxy: upstream "host:port" -> public addresses
         self.job_units = job_units  # job -> the service that runs it (`Jobs.units`)
-        self.container_units = container_units  # container of a user -> its unit (label)
+        self.container_units = container_units  # container of a user -> its unit, "" for none
         self._listeners: dict[int, list[Listener]] = {}
         self._loadable: frozenset[str] = frozenset()
         self._containers: OrderedDict[str, _Container] = OrderedDict()
@@ -207,8 +207,12 @@ class Topology:
         if source == "container":
             return self._container(subject)
         if source in ("user-container", "journal", "crashes") and is_user_container(subject):
-            unit = self.container_units().get(subject)
-            return self._unit(unit) if unit else f"user-container:{subject}"
+            known = self.container_units()
+            if unit := known.get(subject):
+                return self._unit(unit)
+            # One that Podman never wrote about (Docker without root) joins nothing.
+            ours = source == "user-container" or subject in known
+            return f"user-container:{subject}" if ours else None
         if source in ("journal", "crashes") and (name := container_of(subject)):
             # Two engines have a container of this name, and the log does not say whose line
             # it was: it joins neither. A crash is named by the id of its container.

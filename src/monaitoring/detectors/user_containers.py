@@ -143,7 +143,8 @@ class UserContainersDetector:
         self._told = self._load()
         self._pending: dict[str, int] = {}
         self.running = 0  # for "What is watched"
-        self.units_of: dict[str, str] = {}  # subject -> unit of its label (topology.py)
+        # For topology.py: every container by its subject, with the unit of its label or "".
+        self.units_of: dict[str, str] = {}
 
     def not_watched(self, key: str) -> str | None:
         subject = key.partition(":")[2]
@@ -376,8 +377,7 @@ class UserContainersDetector:
         for (number, name), c in sorted(self._containers.items(), key=lambda item: item[1].last):
             subject = f"{name} (container, user {number})"
             key = f"{SOURCE}:{subject}"
-            if c.unit_label:
-                self.units_of[subject] = f"{c.unit_label} (user {number})"
+            self.units_of[subject] = f"{c.unit_label} (user {number})" if c.unit_label else ""
             if c.personal or self._ignored(name, subject):
                 continue
             if c.id in engine:  # listed by an engine: only that check counts
