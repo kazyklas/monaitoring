@@ -158,7 +158,7 @@ def case_file(folder: Path, name: str = "case.yaml", **changes: object) -> Path:
         ("a: [", "is not YAML"),
         ("a: &x [1]\nb: *x", "references (*name) are not allowed"),
         ("[1]", "is not a case"),
-        ("x" * (casefile.MAX_CASE_BYTES + 1), "is larger than 1 MB"),
+        ("x" * (casefile.MAX_CASE_BYTES + 1), "is larger than 4 MB"),
         ({"note": "x"}, "unknown key note"),
         ({"expected": {"cause_an": []}}, "unknown key expected.cause_an"),
         ({"incident": {}}, "the key incident.source is missing"),

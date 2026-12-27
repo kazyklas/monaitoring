@@ -1,11 +1,12 @@
-"""`monaitoring eval`: ask a model about made-up problems with known answers, and count.
+"""`monaitoring eval`: ask a model about problems with known answers, and count.
 
 Each case in `evals/` is one incident with its evidence, in the form `evidence.py` makes it,
 and what a right answer holds. The question is the one of a real first diagnosis: the same
 system prompt, the same request, shortened the same way to what the model can read, the same
 reading of the answer and the same check of the quotes (`diagnosis.py`). The read-only tools
 are off, as they would look at this computer.
-Scoring is plain code, no second model. Nothing here needs a running monaitoring.
+Scoring is plain code, no second model. Nothing here needs a running monaitoring. A real
+problem that its page saved (`casefile.py`) is asked in the same way.
 """
 
 from __future__ import annotations

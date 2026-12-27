@@ -24,7 +24,8 @@ from .evidence import PARTS, cut_line
 from .models import Incident, Severity, one_line
 from .store import Store
 
-MAX_CASE_BYTES = 1024 * 1024
+# Above what the page can save: all logs at their longest, also in other alphabets.
+MAX_CASE_BYTES = 4 * 1024 * 1024
 # What a literal block of YAML cannot hold as it is: other line ends and control characters.
 _NOT_IN_A_BLOCK = re.compile(
     "[^\t\n\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufefe\uff00-\ufffd\U00010000-\U0010ffff]"
@@ -196,12 +197,12 @@ def read_case(path: Path, name: str) -> Case:
     except OSError as exc:
         raise CaseError(f"cannot be read ({type(exc).__name__})") from None
     if len(data) > MAX_CASE_BYTES:
-        raise CaseError("is larger than 1 MB")
+        raise CaseError("is larger than 4 MB")
     try:
         document = yaml.load(data.decode("utf-8"), _NoReferences)
     except yaml.MarkedYAMLError as exc:
         line = f" in line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
-        raise CaseError(f"is not YAML: {exc.problem}{line}") from None
+        raise CaseError(f"is not YAML: {one_line(str(exc.problem), 100)}{line}") from None
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         raise CaseError(f"is not YAML: {one_line(str(exc), 100)}") from None
     if not isinstance(document, dict):
