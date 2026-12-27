@@ -72,6 +72,7 @@ ON_PURPOSE = "If you took it out on purpose, press Resolve on the incident."
 MEMORY_CLEAR_POINTS = 5
 DISK_CLEAR_POINTS = 2
 DISK_CLEAR_FREE = 1.05  # of disk_free_gb
+ASK_AGAIN_S = 6 * 3600.0  # what the container engines could free; Podman reads every file for it
 
 
 def _since_boot() -> float:
@@ -229,7 +230,8 @@ class ResourcesDetector:
         self.state_dir = state_dir
         self.units = units  # the properties of a systemd unit
         self.freeable = freeable  # bytes the engines on a disk could free, and their names
-        self._asked: dict[str, asyncio.Task[tuple[int, str]]] = {}  # full disk -> that question
+        # A full disk -> when they were asked, and that question.
+        self._asked: dict[str, tuple[float, asyncio.Task[tuple[int, str]]]] = {}
         self._missed: dict[str, tuple[int, datetime]] = {}  # name -> (checks, since when)
         self._serial = 0  # of the list of disks that was counted last
         self._contexts: dict[int, Context] = {}  # pid -> what the kernel said before its kill
@@ -307,7 +309,7 @@ class ResourcesDetector:
         self._held = {k: h for k, h in self._held.items() if k in keys or k == "memory:ram"}
         self._broken |= {p.path for p in v.disk_problems if p.kind in ("no-answer", "error")}
         for path in [p for p in self._asked if f"disk:{p}" not in keys]:
-            self._asked.pop(path).cancel()
+            self._asked.pop(path)[1].cancel()
         self._broken |= {m.name for m in v.disks_missing if m.reported}
         if v.disks_watched is not None:
             self._broken &= set(v.disks_watched)
@@ -322,7 +324,7 @@ class ResourcesDetector:
             )
             # Read-only and almost full cannot wait.
             other = any(f.marker != FULL_MARKER for f in found)
-            self._ask_the_engines(d.path, full=bool(found) and not other, over=not clearly)
+            self._ask_the_engines(d.path, at, full=bool(found) and not other, over=not clearly)
             almost_full = d.percent >= CRITICAL_PERCENT and d.free_bytes < CRITICAL_FREE
             failing = self._look(
                 f"disk:{d.path}",
@@ -347,17 +349,21 @@ class ResourcesDetector:
                 self._broken.add(d.path)
         return out
 
-    def _ask_the_engines(self, path: str, *, full: bool, over: bool) -> None:
-        """Asked once, when the disk is first over the limit, so that the answer is there
-        when the disk is told. Nothing waits for it."""
-        if over and (task := self._asked.pop(path, None)):
-            task.cancel()
+    def _ask_the_engines(self, path: str, at: float, *, full: bool, over: bool) -> None:
+        """Asked when the disk is first over the limit, so that the answer is there when the
+        disk is told. Nothing waits for it. A disk that is full for days may get worse: that
+        message must not say what could be freed on the first day."""
+        known = self._asked.get(path)
+        if known and (over or at - known[0] >= ASK_AGAIN_S):
+            known[1].cancel()
+            del self._asked[path]
         if full and self.freeable is not None and path not in self._asked:
-            task = self._asked[path] = asyncio.create_task(_answer(self.freeable(path)))
+            task = asyncio.create_task(_answer(self.freeable(path)))
             task.add_done_callback(_log_failure)
+            self._asked[path] = at, task
 
     def _can_free(self, path: str) -> str:
-        task = self._asked.get(path)
+        _at, task = self._asked.get(path, (0.0, None))
         if task is None or not task.done() or task.cancelled() or task.exception() is not None:
             return ""
         found, engines = task.result()
@@ -366,7 +372,7 @@ class ResourcesDetector:
         return f"{engines} can free {size(found)}: look at Images in the dashboard."
 
     async def aclose(self) -> None:
-        tasks = list(self._asked.values())
+        tasks = [task for _at, task in self._asked.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

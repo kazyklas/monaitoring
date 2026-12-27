@@ -14,6 +14,7 @@ import pytest
 from monaitoring import diskusage, enginedisk, images
 from monaitoring.config import ImagesConfig, ResourcesDetector
 from monaitoring.containers import ContainerInfo
+from monaitoring.detectors.resources import ASK_AGAIN_S
 from monaitoring.detectors.resources import ResourcesDetector as ResourcesDet
 from monaitoring.diskusage import DiskWalker
 from monaitoring.images import DiskUse, Images
@@ -230,19 +231,27 @@ async def test_what_the_engine_does_not_say_in_time_is_one_line(
 @pytest.mark.parametrize(("free", "said"), [(38 * GIB, True), (GIB - 1, False)])
 async def test_the_message_of_a_full_disk_says_what_can_be_freed(free: int, said: bool) -> None:
     asked: list[str] = []
+    frees = [free, 2 * GIB]
 
     async def freeable(disk: str) -> tuple[int, str]:
         asked.append(disk)
-        return free, "Docker"
+        return frees.pop(0), "Docker"
 
     cfg = ResourcesDetector(oom=False, disk_for_s=60)
     skew = [0.0]
     det = ResourcesDet(cfg, ["/"], reader=FakeReader(91), freeable=freeable, clock=lambda: skew[0])  # type: ignore[arg-type]
     assert not [s for s in await det.check() if s.source == "disk"]
-    await _until(lambda: all(t.done() for t in det._asked.values()))
+    await _until(lambda: all(t.done() for _at, t in det._asked.values()))
     for skew[0] in (61.0, 91.0):
         [signal] = [s for s in await det.check() if s.source == "disk"]
         sentence = "Docker can free 38.0 GiB: look at Images in the dashboard."
         assert signal.details.get("more") == (sentence if said else None)
     assert asked == ["/"]
+    # A disk that is full for days may get worse: the number of the first day is old then.
+    later = 91.0 + ASK_AGAIN_S
+    for skew[0] in (later, later + 45, later + 90):
+        found = [s for s in await det.check() if s.source == "disk"]
+        await _until(lambda: all(t.done() for _at, t in det._asked.values()))
+    assert asked == ["/", "/"]
+    assert found[0].details["more"] == "Docker can free 2.0 GiB: look at Images in the dashboard."
     await det.aclose()
