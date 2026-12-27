@@ -82,7 +82,7 @@ auth:
   read: login                         # ask for the admin token before anything is shown</pre></div>
           <p>Then open <code>http://192.0.2.10:9130</code>, with your address. The page asks for the <a href="#login">admin token</a> once on each device.</p>
           <p><b>Without <code>auth.read: login</code>, everybody who can reach the port can read everything:</b> names, addresses and log lines. monaitoring warns you in <code>check-config</code>, the log, <b>Settings</b> and a bar on the dashboard. If you want it that way, write <code>auth.read: open</code>. Changing something always needs the admin token.</p>
-          <p><b>This is for your own network. Do not open the port to the internet.</b> The page is plain <code>http</code>, so somebody on the way can read the token. From outside, use a <a href="/docs/proxy/#proxy">reverse proxy</a> with HTTPS, or a VPN.</p>
+          <p><b>This is for your own network. Do not open the port to the internet.</b> The page is plain <code>http</code>, so somebody on the way can read the token. From outside, use a <a href="/docs/proxy/#proxy">reverse proxy</a> with HTTPS, or a VPN. monaitoring can tell you when your <a href="/docs/checks/#public-name">name no longer points to your home</a>.</p>
           <p>If nothing answers, the firewall may block the port. Allow it for your own network only, with your network and your network card:</p>
 <div class="code"><pre data-lang="sh">sudo ufw allow from 192.0.2.0/24 to any port 9130 proto tcp      # Ubuntu, Debian with ufw
 # Fedora and others with firewalld:

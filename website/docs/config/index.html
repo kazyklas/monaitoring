@@ -305,6 +305,8 @@ links:
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between checks while all is fine. While the connection fails it is 15 s. <code>1s</code> to <code>7d</code>.</td></tr>
               <tr><td><code>internet</code></td><td><code>true</code></td><td>Connect outside to tell <a href="/docs/checks/#internet">no internet</a> from a broken server. <code>false</code>: never contact anybody outside.</td></tr>
               <tr><td><code>internet_addresses</code></td><td><code>[]</code></td><td>Instead of <code>1.1.1.1</code> and <code>9.9.9.9</code>: up to 8 addresses, no names, port 443 if none.</td></tr>
+              <tr><td><code>public_names</code></td><td><code>[]</code></td><td>Up to 20 names that must <a href="/docs/checks/#public-name">point to this home</a>. Empty: nothing is asked.</td></tr>
+              <tr><td><code>address_service</code></td><td><code>https://1.1.1.1/cdn-cgi/trace</code></td><td>Who tells your address: a web address that answers with the address alone, or with a line <code>ip=…</code>.</td></tr>
               <tr><td><code>vpn_interfaces</code></td><td><code>[]</code></td><td>Interfaces that must exist and be up, e.g. <code>tailscale0</code>, <code>wg0</code>. To check the other side too, use <code>detectors.vpn.tunnels</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.vpn</b></td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch Tailscale and <a href="/docs/checks/#vpn">tunnels</a>.</td></tr>

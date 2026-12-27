@@ -9,13 +9,17 @@ import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import dns.message
 import dns.rcode
 import dns.rrset
+import httpx
 import pytest
 
+from monaitoring import dashboard
+from monaitoring.app import Monitor, _checked
 from monaitoring.config import Config, NotifyRules
 from monaitoring.config import NetworkDetector as Settings
 from monaitoring.detectors import publicname
@@ -260,3 +264,34 @@ def test_a_model_never_reads_the_addresses() -> None:
     assert scrub is not None
     said = scrub(f"{OLD}, {HOME}. 2001:db8:1:2::/64 but 18.8.8.80 stays")
     assert said == "(address), (address). (address) but 18.8.8.80 stays"
+
+
+async def test_the_app_shows_a_tile_and_keeps_the_addresses_from_a_model(tmp_path: Path) -> None:
+    config = Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "detectors": {"network": {"public_names": [NAME], "internet": False}},
+        }
+    )
+    store = Store(":memory:")
+    async with httpx.AsyncClient() as client:
+        monitor = Monitor(config, store, client, None)
+        (detector,) = [d for d in monitor.detectors if isinstance(d, PublicNameDetector)]
+        world = World(store)
+        world.a = [OLD]
+        await world.looks(3)
+        detector.lookup, detector.ask = world.detector.lookup, world.detector.ask
+        detector.now = world.detector.now
+        (signal,) = await detector.check()
+        (event,) = monitor.engine.process(signal)
+        evidence = await monitor.collector.collect(event.incident, world.at)
+        said = " ".join(evidence.values())
+        assert "(address)" in said and OLD not in said and HOME not in said
+        (area,) = [a for a in monitor.coverage(names=False).areas if a.id == "public_name"]
+        assert area.state == "watching" and NAME not in area.detail
+        (tile,) = [s for s in _services(monitor) if s.kind == "address"]
+        assert tile.name == NAME and tile.status == "down"
+
+
+def _services(monitor: Monitor) -> list[Any]:
+    return dashboard.services(monitor.store, monitor.now(), [], [], checked=_checked(monitor))

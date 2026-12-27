@@ -99,6 +99,7 @@
               <tr><td><code>jobs</code></td><td>a <a href="/docs/jobs/#jobs">job</a> failed, is late or runs too long. It does nothing without jobs, and has no settings under <code>detectors</code>.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a website certificate has under 14 days left (minor), under 3 days left or is refused (major), or has expired (critical). One certificate is <a href="/docs/alerts/#one-certificate">one message</a>.</td><td>it is renewed everywhere</td></tr>
               <tr><td><code>network</code>: internet</td><td>nothing outside answers 3 times in a row, for 45 s or more (critical). See <a href="#internet">below</a>.</td><td>2 good looks in a row</td></tr>
+              <tr><td><code>network</code>: public name</td><td>a name in <code>public_names</code> has not pointed to this home for 30 minutes (major). See <a href="#public-name">below</a>.</td><td>the next look that is right</td></tr>
               <tr><td><code>network</code>: cable</td><td>the cable is slower than before, or its link is lost 3 times in an hour. Or at least 100 packets in an hour are damaged, and more than 1 in 10,000 (minor).</td><td>the speed is back, or an hour without a new one. <b>Resolve</b> accepts the new speed.</td></tr>
               <tr><td><code>network</code></td><td>an interface in <code>vpn_interfaces</code> is down (major). Or there is no default route and the internet is not watched (critical).</td><td>it is back</td></tr>
               <tr><td><code>vpn</code></td><td><a href="#vpn">Tailscale</a> or a <a href="/docs/words/#word-tunnel">tunnel</a> is down, or the login of Tailscale ends.</td><td>it works again</td></tr>
@@ -191,6 +192,14 @@
             <li><b>Stays quiet</b> until the internet has worked once. A second working connection, such as Wi-Fi next to a cable, also keeps it quiet.</li>
             <li><b>AI.</b> No AI is asked by itself. You can still ask on the problem's page.</li>
           </ul>
+
+          <h3 id="public-name">Does your name point to your home?</h3>
+          <p>With <a href="/docs/words/#word-dynamic-dns">dynamic DNS</a> a name follows your home address. When that stops, nobody reaches you from outside. Name it here:</p>
+<div class="code"><pre data-lang="yaml">detectors:
+  network:
+    public_names: [home.example.org]</pre></div>
+          <p>Every 10 minutes monaitoring asks the public DNS for the name and an outside service for your address. You get one message when they differ for 30 minutes, with both addresses. <code>monaitoring doctor</code> says it at once.</p>
+          <p>A name behind a proxy or tunnel, such as Cloudflare, never points to your home: leave it out. The same is true when this computer sends everything through a VPN.</p>
 
           <h3 id="vpn">VPN: Tailscale and tunnels</h3>
           <p>So you hear about it before you are away and cannot reach home.</p>
