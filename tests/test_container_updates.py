@@ -388,6 +388,10 @@ async def test_a_kill_for_lack_of_memory_is_the_same_incident(
         for _ in range(3):
             await later(watch, clock, 60)
         assert watch.open() == {}  # the kill is over with the container's problem
+        # One that is read late, before "Recovered" went out, is no new problem either.
+        [event] = watch.engine.process(kill.model_copy(update={"ts": clock.now()}))
+        assert not event.notify
+        assert watch.open() == {}
 
 
 async def test_without_control_groups_it_says_so_and_0_switches_it_off(
