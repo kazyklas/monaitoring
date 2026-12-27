@@ -189,6 +189,8 @@ async def test_a_kill_between_the_engine_and_the_save_neither_loses_nor_doubles(
     world.now += 1
     for signal in await world.detector.check():
         world.engine.process(signal)  # and no handed_over()
+    world.now += 1
+    assert len(await world.detector.check()) == 1
     again = World(old, store=store)
     assert len(await again.look()) == 1  # sent again, into the same incident
     assert len(store.active_failing_keys("systemd-user:")) == 1

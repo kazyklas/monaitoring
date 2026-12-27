@@ -215,6 +215,8 @@ class UserUnitsDetector:
     # -- a check ----------------------------------------------------------------------------
 
     async def check(self) -> list[Signal]:
+        # What the last check said counts only when the engine took it (`handed_over`).
+        self._pending = {}
         if not self.journal.available or not self.boot:
             self.users = frozenset()
             return []
