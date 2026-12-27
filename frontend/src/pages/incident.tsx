@@ -265,6 +265,7 @@ export function IncidentPage() {
               key={inc.id}
               note={data.owner_note ?? ""}
               wrong={latest?.verdict === "wrong"}
+              together={latest?.result?.group?.count ?? 1}
               ai={ai.enabled}
               onSave={async (text) => {
                 await api.post(`/api/incidents/${inc.id}/note`, { text });
@@ -605,11 +606,14 @@ function LastTime({ last }: { last: NonNullable<IncidentDetail["last_time"]> }) 
 function WhatItWas({
   note,
   wrong,
+  together,
   ai,
   onSave,
 }: {
   note: string;
   wrong: boolean;
+  /** How many problems the explanation is about: the text counts for all of them. */
+  together: number;
   ai: boolean;
   onSave: (text: string) => Promise<void>;
 }) {
@@ -675,7 +679,9 @@ function WhatItWas({
         )}
         <p className="text-xs text-fg-2">
           When the same problem comes back, you see this on its page and in its message
-          {ai ? ", and the AI gets it" : ""}. Clear the text and save to remove it.
+          {ai ? ", and the AI gets it" : ""}.
+          {together > 1 && ` It counts for all ${together} problems of this explanation.`}
+          {note && " Clear the text and save to remove it."}
         </p>
         {err && (
           <p role="alert" className="text-bad">

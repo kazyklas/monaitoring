@@ -3192,7 +3192,7 @@ def build_app(
             raise HTTPException(404, "this problem has no such explanation; reload the page")
         if found[0].status != "done" or not found[0].result:
             raise HTTPException(409, "there is no finished explanation here to answer about")
-        members = store.belong_together(incident_id, found[0])
+        members = store.same_answer(found[0])
         store.set_verdict([ident for ident, _ in members], body.verdict)
         for _, problem in members:
             monitor.bus.publish("incident", {"id": problem})
@@ -3205,7 +3205,7 @@ def build_app(
         _require(monitor, incident_id)
         # Redacted before it is stored, like a question; cut after that.
         text = monitor.collector.redactor()(body.text).strip()[:NOTE_CHARS]
-        problems = [problem for _, problem in monitor.store.belong_together(incident_id)]
+        problems = monitor.store.explained_together(incident_id)
         monitor.store.set_owner_note(problems, text)
         for problem in problems:
             monitor.bus.publish("incident", {"id": problem})

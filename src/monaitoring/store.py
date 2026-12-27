@@ -1986,28 +1986,38 @@ class Store:
 
     # -- what the owner says about it ----------------------------------------------------
 
-    def belong_together(
-        self, incident_id: int, diagnosis: DiagnosisRecord | None = None
-    ) -> list[tuple[int, int]]:
-        """(explanation, problem) of those that one common question explained, so that what
-        the owner says about one counts for all. Without `diagnosis`: the newest common
-        question the problem was in. Alone: the explanation (0 for none) with the problem."""
-        if diagnosis is None:
-            row = self._one(
-                "SELECT * FROM diagnoses WHERE incident_id=? AND tier=1 AND status='done'"
-                " AND json_extract(result,'$.group.first') IS NOT NULL ORDER BY id DESC LIMIT 1",
-                (incident_id,),
-            )
-            diagnosis = _diagnosis(row) if row else None
-        group = (diagnosis.result or {}).get("group") if diagnosis else None
-        if diagnosis is None or not group:
-            return [(diagnosis.id if diagnosis else 0, incident_id)]
+    def same_answer(self, diagnosis: DiagnosisRecord) -> list[tuple[int, int]]:
+        """(explanation, problem) of all that got this explanation: a common question
+        (together.py) stores one for each of its problems. What the owner says about one
+        counts for all. The second AI is asked about one of them, and its answer is alone."""
+        first = _group_of(diagnosis)
+        if first is None:
+            return [(diagnosis.id, diagnosis.incident_id)]
         rows = self._all(
             "SELECT id, incident_id FROM diagnoses WHERE started_at=?"
             " AND json_extract(result,'$.group.first')=? ORDER BY incident_id",
-            (_ts(diagnosis.started_at), group["first"]),
+            (_ts(diagnosis.started_at), first),
         )
         return [(r["id"], r["incident_id"]) for r in rows]
+
+    def explained_together(self, incident_id: int) -> list[int]:
+        """The problems whose newest explanation is the same common one: what the owner
+        writes about one of them is about all. Asked about again on its own, a problem
+        stands alone from then on."""
+        done = [d for d in self.diagnoses_for(incident_id) if d.status == "done" and d.result]
+        first = _group_of(done[-1]) if done else None
+        common = [d for d in done if d.tier == 1 and _group_of(d) == first]
+        if first is None or not common:
+            return [incident_id]
+        return [
+            problem
+            for ident, problem in self.same_answer(common[-1])
+            if not self._one(
+                "SELECT 1 FROM diagnoses WHERE incident_id=? AND id>? AND status='done'"
+                " AND json_extract(result,'$.group.first') IS NOT ?",
+                (problem, ident, first),
+            )
+        ]
 
     def set_verdict(self, diagnosis_ids: list[int], verdict: str | None) -> None:
         with self._tx() as c:
@@ -2034,9 +2044,7 @@ class Store:
         row = self._one("SELECT text FROM owner_notes WHERE incident_id=?", (incident_id,))
         return str(row["text"]) if row else ""
 
-    def last_time(
-        self, fingerprint: str, before: int, leave_out: Sequence[int] = ()
-    ) -> sqlite3.Row | None:
+    def last_time(self, fingerprint: str, before: int) -> sqlite3.Row | None:
         """The newest older problem of this fingerprint about which the owner said
         something: `id`, `opened_at`, `note`, and `cause` of an explanation called right.
         It starts from what was answered, which stays small however often a problem comes."""
@@ -2047,14 +2055,11 @@ class Store:
             f" FROM {_ANSWERED} a JOIN incidents i ON i.id=a.incident_id"
             " LEFT JOIN owner_notes n ON n.incident_id=i.id"
             " WHERE i.fingerprint=? AND i.id<? AND (n.text IS NOT NULL OR cause!='')"
-            f" AND i.id NOT IN ({','.join('?' * len(leave_out))})"
             " ORDER BY i.id DESC LIMIT 1",
-            (fingerprint, before, *leave_out),
+            (fingerprint, before),
         )
 
-    def answered_like(
-        self, incident: Incident, leave_out: Sequence[int], limit: int
-    ) -> list[sqlite3.Row]:
+    def answered_like(self, incident: Incident, limit: int) -> list[sqlite3.Row]:
         """Older problems about which the owner said something: the same fingerprint
         first, then the same source and subject with another message. Newest first."""
         keys = [key for key, _, _ in self.subjects_of(incident.id)]
@@ -2063,9 +2068,8 @@ class Store:
             f" {_ANSWERED} a JOIN incidents i ON i.id=a.incident_id"
             " WHERE i.id<? AND (i.fingerprint=? OR EXISTS (SELECT 1 FROM incident_subjects s"
             f" WHERE s.incident_id=i.id AND s.key IN ({','.join('?' * len(keys))})))"
-            f" AND i.id NOT IN ({','.join('?' * len(leave_out))})"
             " ORDER BY i.fingerprint!=?, i.id DESC LIMIT ?",
-            (incident.id, incident.fingerprint, *keys, *leave_out, incident.fingerprint, limit),
+            (incident.id, incident.fingerprint, *keys, incident.fingerprint, limit),
         )
 
     def answered_diagnoses(self, incident_id: int) -> list[DiagnosisRecord]:
@@ -3366,6 +3370,12 @@ def _host_event(row: sqlite3.Row) -> HostEvent:
         detail=row["detail"],
         until=_dt(row["until"]),
     )
+
+
+def _group_of(diagnosis: DiagnosisRecord) -> int | None:
+    """The first problem of the common question that this explanation is from (together.py)."""
+    first: int | None = ((diagnosis.result or {}).get("group") or {}).get("first")
+    return first
 
 
 def _diagnosis(row: sqlite3.Row) -> DiagnosisRecord:

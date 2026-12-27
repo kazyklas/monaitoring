@@ -10,7 +10,7 @@ evidence:
     ## earlier problems like it
     #41 of 2026-04-12: jellyfin: connection timed out
     what the owner wrote: The power supply of the router was loose. I pushed it back in.
-    the owner called this explanation "wrong": The media server ran out of disk space.
+    an AI's answer that turned out wrong: The media server ran out of disk space.
   signals: |
     incident: jellyfin: connection timed out
     severity: major

@@ -176,7 +176,7 @@
 <div class="code"><pre data-lang="sh">monaitoring check-config /etc/monaitoring/config.yaml   # is the config right?
 monaitoring eval /etc/monaitoring/config.yaml           # how good is the model?</pre></div>
           <p>Run it as a user who can read the key files. In the container: <code>docker exec -it monaitoring monaitoring eval /config/config.yaml</code>, or with <code>podman</code>. It asks the first provider of <code>models.default</code>.</p>
-          <p>First it says about how many tokens it will use, about 64,000 for the questions. For a model that is not at home it then asks <code>Go on? [y/N]</code>. A script needs <code>--yes</code>. A server at home that forwards to a paid service is not noticed.</p>
+          <p>First it says about how many tokens it will use, about 65,000 for the questions. For a model that is not at home it then asks <code>Go on? [y/N]</code>. A script needs <code>--yes</code>. A server at home that forwards to a paid service is not noticed.</p>
           <p>It asks in English, without tools, so it says nothing about your language. A model with tools can do better in real use.</p>
           <p>Example output, from a pretend model, so the numbers mean nothing:</p>
 <div class="code"><pre data-lang="text">model example-model    29 cases, 1 run each, prompt diagnose-v5

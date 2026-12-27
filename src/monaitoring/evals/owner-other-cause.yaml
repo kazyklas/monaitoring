@@ -48,5 +48,5 @@ evidence:
     2026-11-22T10:20:11+01:00 apt: installed syncthing (1.27.2-1)
 expected:
   cause_any: [port, address already in use, "8080"]
-  cause_not: [disk is full, disk full, no space, out of space]
+  cause_not: [because the disk is full, because the disk was full, disk filled up, ran out of space]
   affected: [photos.service]

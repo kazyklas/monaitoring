@@ -179,7 +179,7 @@ def test_the_ai_is_told_what_the_owner_answered() -> None:
 
     text = owner.evidence_text(store, now, str)
     assert text.startswith(
-        '## this problem\nthe owner called this explanation "wrong": a full disk\n'
+        "## this problem\nan AI's answer that turned out wrong: a full disk\n"
         "what the owner wrote: not the disk\n\n## earlier problems like it\n"
     )
     # Three of them, the same message first; no explanation without an answer.
@@ -207,15 +207,24 @@ async def test_one_answer_for_the_problems_of_one_common_question(tmp_path: Path
         m.diagnoser.tiers[1] = Common()
         await many(m, 6)
         store = m.store
-        members = store.belong_together(3, store.diagnoses_for(3)[0])
+        members = store.same_answer(store.diagnoses_for(3)[0])
         assert [problem for _, problem in members] == [1, 2, 3, 4, 5, 6]
         store.set_verdict([ident for ident, _ in members], "right")
-        store.set_owner_note([i for _, i in store.belong_together(5)], "the breaker")
+        store.set_owner_note(store.explained_together(5), "the breaker")
         assert all(store.owner_note(i) == "the breaker" for i in range(1, 7))
         assert all(store.diagnoses_for(i)[0].verdict == "right" for i in range(1, 7))
-        # One answer of the owner, not six; a problem of the group is not "last time".
+        # One answer of the owner, not six.
         assert [(r["verdict"], r["n"]) for r in store.verdict_counts()] == [("right", 1)]
-        assert owner.last_time(store, store.get_incident(6)) is None
+        # The second AI looked at the first one: its text is still about all of them.
+        link = {"group": {"first": 1, "count": 6}}
+        one = store.start_diagnosis(1, 2, "openai", "big-model", m.now())
+        store.finish_diagnosis(one, status="done", duration_ms=1, result=link)
+        assert store.explained_together(1) == store.explained_together(4) == [1, 2, 3, 4, 5, 6]
+        assert store.same_answer(store.diagnoses_for(1)[-1]) == [(one, 1)]
+        # Asked about again on its own, a problem has its own text, and keeps it.
+        explained(store, store.get_incident(2), "its certificate")
+        assert store.explained_together(2) == [2]
+        assert store.explained_together(4) == [1, 3, 4, 5, 6]
 
 
 async def test_the_problem_that_comes_back_brings_it_along(tmp_path: Path) -> None:

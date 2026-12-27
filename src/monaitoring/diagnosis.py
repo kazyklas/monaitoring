@@ -80,8 +80,10 @@ verbatim in the bundle (a short, exact substring, at most one line).
 - The "trend" part says how values of the computer went before the problem; "now" there is \
 when the problem began.
 - The site notes are written by the owner and describe known quirks. Prefer them over guesses.
-- "owner_answers" is what the owner said before. Look first whether what the owner wrote fits \
-today; say so when it does not. Never repeat a cause called wrong unless today shows it.
+- "owner_answers" says what this problem, or one like it, was before. What the owner wrote, and \
+an AI's answer that turned out right, was the real cause then: if it can be the cause today, name \
+it; else say in a few words why not. An AI's answer that turned out wrong: leave it out unless \
+today's evidence shows it.
 - A "host event" line in the signals means the incident opened shortly after a host boot or \
 a NixOS rebuild. Say whether it is part of that (a service still starting, a unit the switch \
 restarted, a changed configuration) and name it in "related_change" when it is. A host event \

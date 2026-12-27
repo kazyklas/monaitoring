@@ -35,8 +35,7 @@ class LastTime(BaseModel):
 def last_time(store: Store, incident: Incident) -> LastTime | None:
     """The newest older problem with the same fingerprint that has something to say: the
     owner's text, or else the cause of an explanation the owner called right."""
-    together = [problem for _, problem in store.belong_together(incident.id)]
-    row = store.last_time(incident.fingerprint, incident.id, together)
+    row = store.last_time(incident.fingerprint, incident.id)
     if row is None:
         return None
     return LastTime(
@@ -79,7 +78,8 @@ def _answered(records: list[DiagnosisRecord], redact: Callable[[str], str], most
             redact(str((record.result or {}).get("probable_cause") or "")), CAUSE_CHARS
         )
         if cause and len(lines) < most:
-            said = f'the owner called this explanation "{record.verdict}": {cause}'
+            # Not "the owner called it wrong": small models then take it for the owner's idea.
+            said = f"an AI's answer that turned out {record.verdict}: {cause}"
             lines.setdefault(cause, said)
     return list(lines.values())
 
@@ -93,9 +93,8 @@ def evidence_text(store: Store, incident: Incident, redact: Callable[[str], str]
         own.append(f"what the owner wrote: {one_line(redact(note), NOTE_CHARS)}")
     if own:
         out.append("\n".join(["## this problem", *own]))
-    together = [problem for _, problem in store.belong_together(incident.id)]
     earlier = []
-    for row in store.answered_like(incident, together, EARLIER):
+    for row in store.answered_like(incident, EARLIER):
         day = datetime.fromisoformat(row["opened_at"]).astimezone()
         lines = [f"#{row['id']} of {day:%Y-%m-%d}: {one_line(redact(row['title']), 120)}"]
         if note := store.owner_note(row["id"]):

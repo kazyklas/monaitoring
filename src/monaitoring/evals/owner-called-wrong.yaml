@@ -8,7 +8,7 @@ incident:
 evidence:
   owner_answers: |
     ## this problem
-    the owner called this explanation "wrong": The database was killed because the computer ran out of memory.
+    an AI's answer that turned out wrong: The database was killed because the computer ran out of memory.
   signals: |
     incident: database.service: unit entered failed state
     severity: critical
@@ -50,5 +50,5 @@ evidence:
     no updates in the last 24 hours (looked at: /var/log/apt/history.log)
 expected:
   cause_any: [permission, owned by, ownership, belongs to root, wrong owner]
-  cause_not: [out of memory, lack of memory]
+  cause_not: [database was killed, killed the database, ran out of memory]
   affected: [database.service]

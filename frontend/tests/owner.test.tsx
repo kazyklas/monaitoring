@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 
 import { fakeApi, incidentDetail, open } from "./support";
 
-function run(verdict: "right" | "wrong" | null) {
+function run(verdict: "right" | "wrong" | null, group?: { first: number; count: number }) {
   const result = {
     summary: "the disk is full",
     probable_cause: "c",
@@ -14,6 +14,7 @@ function run(verdict: "right" | "wrong" | null) {
     suggested_fix: [],
     verify: [],
     affected: [],
+    group,
   };
   return { id: 7, tier: 1, model: "m", status: "done", result, verdict, tool_calls: [], quote_check: null };
 }
@@ -44,9 +45,10 @@ test("a press stores the answer, a second press takes it back", async () => {
 });
 
 test("the field is open after No, and behind a button else", async () => {
-  fakeApi(() => ({ body: incidentDetail({ diagnoses: [run("wrong")] }) }));
+  fakeApi(() => ({ body: incidentDetail({ diagnoses: [run("wrong", { first: 1, count: 6 })] }) }));
   open("/incidents/1");
   expect(await screen.findByRole("textbox", { name: "What was it?" })).toBeTruthy();
+  expect(screen.getByText(/It counts for all 6 problems of this explanation\./)).toBeTruthy();
 });
 
 test("without an AI the field is behind a button", async () => {
