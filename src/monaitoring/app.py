@@ -45,7 +45,7 @@ from starlette.types import ASGIApp
 from . import __version__, aiuse, clock, coverage, dashboard, listeners, message_links, together
 from . import digest as digest_mod
 from .auth import SESSION_S, Auth, bearer, check_same_origin, counted_as
-from .clients import Clients, app_clients
+from .clients import Clients, app_clients, ignore_late_answers
 from .config import (
     JOB_LIMITS,
     JOB_NAME,
@@ -2802,6 +2802,7 @@ def create_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        asyncio.get_running_loop().set_exception_handler(ignore_late_answers)
         # A client that was handed in does all three jobs, and stays the caller's to close.
         clients = (
             Clients(http_client, http_client, http_client, http_client)

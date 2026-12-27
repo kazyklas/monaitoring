@@ -15,7 +15,7 @@ import httpx
 import pytest
 import yaml
 
-from monaitoring.config import ContainersDetector
+from monaitoring.config import ENGINE_SOCKETS
 from monaitoring.containers import ContainerClient
 from monaitoring.detectors import systemd
 
@@ -76,7 +76,7 @@ async def test_the_socket_proxy_passes_the_question_about_events_that_is_really_
 
 def test_the_compose_file_needs_no_setting_and_never_blocks_monaitoring() -> None:
     compose = yaml.safe_load((CONTAINER / "compose.yaml").read_text())
-    assert ContainersDetector().sockets[0] == "/run/proxy/api.sock"
+    assert ENGINE_SOCKETS[0] == "/run/proxy/api.sock"
     # podman-compose waits for ever for a proxy that fails, whatever `required` says.
     assert "depends_on" not in compose["services"]["monaitoring"]
     assert (

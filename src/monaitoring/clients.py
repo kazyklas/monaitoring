@@ -12,6 +12,7 @@ its own to rely on: each caller sets one for its request.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -77,6 +78,17 @@ def new_client(**options: Any) -> httpx.AsyncClient:
     client = httpx.AsyncClient(**{"verify": http_trust(), "event_hooks": hooks, **options})
     client.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     return client
+
+
+def ignore_late_answers(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """What the loop of the app does with an error in a callback: what asyncio does, except for
+    one that is none. anyio waits for a unix socket with `add_reader(socket, future.set_result)`.
+    When a request to a container engine is given up in the moment in which its answer arrives,
+    for example at a stop, that future is cancelled already, and asyncio would write a traceback
+    although nothing is wrong."""
+    late = isinstance(context.get("exception"), asyncio.InvalidStateError)
+    if not (late and "Future.set_result" in str(context.get("message"))):
+        loop.default_exception_handler(context)
 
 
 @dataclass(frozen=True)

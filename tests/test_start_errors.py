@@ -30,11 +30,12 @@ from .helpers import free_port
 # Ctrl+C as at a terminal, also when the tests run in the background (there it is ignored).
 CTRL_C_WORKS = "import signal\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n"
 # The real program, only with a short wait between two tries. It never asks the Tailscale
-# of this computer, also when it starts without a config.
+# or the containers of this computer, also when it starts without a config.
 PROGRAM = CTRL_C_WORKS + (
     "import sys\n"
-    "from monaitoring import auth, cli, storage_alarm, tailscale\n"
+    "from monaitoring import auth, cli, config, storage_alarm, tailscale\n"
     "tailscale.SOCKET = '/nonexistent/tailscaled.sock'\n"
+    "config.ENGINE_SOCKETS = ('/nonexistent/engine.sock',)\n"
     "storage_alarm.OPEN_RETRY_S = auth.RETRY_S = 0.05\n"
     "cli.main(sys.argv[1:])\n"
 )
