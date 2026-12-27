@@ -484,7 +484,10 @@ class LoginsDetector:
         failed = [row for row in memory["failed"] if row[0] <= now.timestamp()]
         ends = time.monotonic() + COUNT_S
         while now - counted >= HOUR and time.monotonic() < ends:
-            number, more = 0, False
+            # For the whole hour: the lines of one connection can be in two pieces.
+            tried: set[str] = set()
+            worked: set[str] = set()
+            more = False
             slow = time.monotonic() + COUNT_S  # a log this slow is not read to the end
             for piece in range(PIECES):
                 if time.monotonic() > slow:
@@ -512,11 +515,12 @@ class LoginsDetector:
                 # `--until` takes a second more, which the next piece has.
                 end = until.timestamp() * 1e6
                 entries = [e for e in entries if int(e["ts"]) < end]
-                tried, worked = await asyncio.to_thread(failed_connections, entries)
-                number += len(tried - worked)
+                piece_tried, piece_worked = await asyncio.to_thread(failed_connections, entries)
+                tried |= piece_tried
+                worked |= piece_worked
             self._count_failures = 0
             counted += HOUR
-            failed = [*failed, [int(counted.timestamp()), number, more]][-24:]
+            failed = [*failed, [int(counted.timestamp()), len(tried - worked), more]][-24:]
             memory["counted"], memory["failed"] = counted.isoformat(), failed
 
     def failed_line(self, now: datetime) -> str:

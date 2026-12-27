@@ -383,8 +383,8 @@ async def test_journalctl_gets_the_pattern_and_the_fields(monkeypatch: pytest.Mo
 
 
 async def test_failed_logins_are_counted_as_connections_that_did_not_get_in() -> None:
-    def said(message: str, **more: Any) -> dict[str, str]:
-        return line(message, 3 * 3600, **more)
+    def said(message: str, ago: float = 3 * 3600, **more: Any) -> dict[str, str]:
+        return line(message, ago, **more)
 
     journal = FakeJournal(
         # What OpenSSH 10 writes: for a password, and for a key that it does not know.
@@ -394,9 +394,10 @@ async def test_failed_logins_are_counted_as_connections_that_did_not_get_in() ->
         said("Connection closed by invalid user x 203.0.113.7 port 40001 [preauth]"),
         said("Connection closed by authenticating user root 2001:db8::1 port 40002 [preauth]"),
         said("Disconnecting invalid user a b 198.51.100.1 port 3: Too many failures [preauth]"),
-        # A key agent that offers some keys in vain, a port scan and a program's own line.
-        said("Failed publickey for anna from 203.0.113.8 port 40003 ssh2: RSA SHA256:abc"),
-        said("Accepted publickey for anna from 203.0.113.8 port 40003 ssh2: RSA SHA256:def"),
+        # A key agent that offers some keys in vain (here over the border of two reads), a port
+        # scan and a program's own line.
+        said("Failed publickey for anna from 203.0.113.8 port 40003 ssh2: RSA SHA256:abc", 9001),
+        said("Accepted publickey for anna from 203.0.113.8 port 40003 ssh2: RSA SHA256:def", 8999),
         said("Connection closed by 203.0.113.9 port 40004 [preauth]"),
         said("Invalid user y from 203.0.113.9 port 40005", uid="1000"),
     )
