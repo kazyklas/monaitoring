@@ -58,6 +58,7 @@ CANNOT = {
     "jobs": "check whether backups and other jobs ran",
     "logins": "check for logins from new networks",
     "user-units": "check for services of normal users",
+    "user-containers": "check for containers of normal users",
     "upkeep": "check the clock, a needed restart and the end of support",
     "updates": "check for waiting updates",
     "power": "watch the UPS",

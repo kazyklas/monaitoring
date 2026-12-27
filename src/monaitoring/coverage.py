@@ -298,6 +298,23 @@ def _engine_incident(m: Monitor, engines: Engines) -> dict[str, Any] | None:
 
 
 def _containers(m: Monitor) -> dict[str, Any]:
+    """With the containers of normal users, which are read from the log, not from an engine."""
+    said = _engine_containers(m)
+    found = _detector(m, "user-containers")
+    if found is None or said["state"] == "off":
+        return said
+    if _failed(m, "user-containers"):
+        return _broken()
+    if not found.running:
+        return said
+    users = f"{_count(found.running, 'container')} of normal users"
+    if said["state"] in ("missing", "unset"):  # no engine of the system: these are all
+        return _is("watching", users)
+    said["detail"] = f"{said['detail']}, {users}" if said["detail"] else users
+    return said
+
+
+def _engine_containers(m: Monitor) -> dict[str, Any]:
     if not m.config.detectors.containers.enabled or m.containers is None:
         return _off("detectors.containers.enabled")
     engines = m.containers

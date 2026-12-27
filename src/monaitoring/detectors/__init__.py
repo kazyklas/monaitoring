@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 NOT_IN_CONFIG = "not watched any more: it is not in the config"
 IN_IGNORE_UNITS = "not watched any more: it is in ignore_units"
 CHECK_OFF = "not watched any more: this check is switched off or cannot run here"
+IN_IGNORE_CONTAINERS = "not watched any more: it is in detectors.containers.ignore"
 APP_GONE = "not watched any more: this app is not in the config"
 ROUTE_GONE = "not watched any more: the proxy has had no route for it for 24 hours"
 HOST_IGNORED = "not watched any more: it is in the ignore list of discovery"

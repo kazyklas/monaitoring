@@ -54,6 +54,7 @@ _RECORD_MATCH_RE = re.compile(
     r"\+|_PID=1|MESSAGE_ID=[0-9a-f]{32}|UNIT=(?:shutdown|multi-user)\.target|JOB_TYPE=stop"
     r"|_SYSTEMD_UNIT=systemd-logind\.service|SYSLOG_IDENTIFIER=sshd(?:-session)?"
     r"|_UID=\d{1,10}|_COMM=systemd"
+    r"|PODMAN_TYPE=container|PODMAN_EVENT=[a-z_]{1,30}"
 )
 _BOOT_RE = re.compile(r"-1|[0-9a-f]{32}")
 MATCH_FIELDS = frozenset(
@@ -470,9 +471,11 @@ class Journal:
         boot: str | None = None,
         lines: int = 2000,
         grep: str | None = None,
+        long: tuple[str, ...] = (),
     ) -> list[dict[str, str]]:
         """Only these fields of the entries, oldest first, with `ts` and `_BOOT_ID`. The
-        other fields are never read: a core dump entry holds passwords."""
+        other fields are never read: a core dump entry holds passwords. A value is cut at 1024
+        characters, one of a field in `long` at `MAX_MESSAGE_BYTES`."""
         if self.exe is None:
             raise JournalError("journalctl not found")
         most = max(1, min(lines, 5000))
@@ -503,7 +506,7 @@ class Journal:
                 raise ValueError("invalid match")
             argv.append(match)
         out = await self._output(argv, MAX_JSON_LINE, most)
-        records = await asyncio.to_thread(_json_records, out.lines, fields)
+        records = await asyncio.to_thread(_json_records, out.lines, fields, long)
         if out.lines and not records:  # no answer is not the same as no entries
             raise JournalError("journalctl gave an answer that cannot be read")
         return records
@@ -599,7 +602,7 @@ def _json_entries(raw_lines: list[bytes | LongLine]) -> tuple[list[dict[str, str
 
 
 def _json_records(
-    raw_lines: list[bytes | LongLine], fields: tuple[str, ...]
+    raw_lines: list[bytes | LongLine], fields: tuple[str, ...], long: tuple[str, ...] = ()
 ) -> list[dict[str, str]]:
     records: list[dict[str, str]] = []
     for line in raw_lines:
@@ -612,7 +615,9 @@ def _json_records(
         if not isinstance(raw, dict):
             continue
         entry = {
-            name: clean(value)[:1024] if isinstance(value := raw.get(name), str) else ""
+            name: clean(value)[: MAX_MESSAGE_BYTES if name in long else 1024]
+            if isinstance(value := raw.get(name), str)
+            else ""
             for name in (*fields, "_BOOT_ID")
         }
         entry["ts"] = str(raw.get("__REALTIME_TIMESTAMP") or "0")
