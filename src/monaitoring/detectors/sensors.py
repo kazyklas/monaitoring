@@ -11,7 +11,9 @@ What counts (all of it for `for_s` without a gap):
   limit that the device reports;
 - a sensor is at or above the owner's own number (`limits`), which replaces the rules above;
 - a fan of `fans` stands still;
-- a learned fan stands still although the processor is as warm as it was when the fan turned.
+- a learned fan stands still although the processor is 5 degrees warmer than the coolest it
+  was while the fan turned. Between the two nothing is said: a controller that starts a fan
+  higher than it stops it leaves a healthy one standing there, for example after a restart.
 
 A fan is learned after 14 days of watching in which it turned at every look. It is forgotten
 when it stops colder than ever before (it may stop on purpose), when its alert is resolved
@@ -68,6 +70,18 @@ LEARN_S = 14 * 86400  # of watching, in which a fan turned at every look
 STOP_S = 30.0
 FORGET_S = 30 * 86400  # of watching without the fan
 SAVE_EVERY_S = 600.0
+
+
+def _processor_warmth(temperatures: list[Temperature]) -> float | None:
+    """The hottest the processor is now, without a `Tctl` that is higher on purpose."""
+    return max(
+        (
+            t.celsius
+            for t in temperatures
+            if t.group == "processor" and not t.aside and t.celsius is not None
+        ),
+        default=None,
+    )
 
 
 def boot_clock() -> float:
@@ -364,14 +378,7 @@ class SensorsDetector:
             passed = now - self._looked
         self._looked = now
         self._still = {k: v for k, v in self._still.items() if now - v[1] <= gap}
-        warm = max(
-            (
-                t.celsius
-                for t in temperatures
-                if t.group == "processor" and not t.aside and t.celsius is not None
-            ),
-            default=None,
-        )
+        warm = _processor_warmth(temperatures)
         # Named fans have their own rule, and ignored ones none.
         for key in list(self.known):
             if key in self.cfg.fans or self.ignored(key, re.sub("@[^/]*", "", key)):
@@ -534,24 +541,24 @@ class SensorsDetector:
                 message=entry if rpm == 0 else "",
                 sentence="Check that nothing blocks it, and replace it if it does not turn.",
             )
+        warm = _processor_warmth(temperatures)
         learned = {k for k, f in self.known.items() if f.learned}
         opened = {n.partition(":")[2] for n in self.on if n.startswith("turned:")}
         for key in sorted(learned | opened):
             rpm = next((f.rpm for f in fans if f.key == key), None)
-            warm = self._still.get(key)
             hot = None
             if rpm is not None and rpm > 0:
                 hot = False
             elif rpm == 0 and f"turned:{key}" in self.on:
-                hot = True
-            elif rpm == 0 and warm is not None and warm[2] is not None:
-                # Colder than ever during this stop: `_learn` has forgotten it already.
-                hot = True if now - warm[0] >= max(for_s, STOP_S) else None
+                hot = True  # told: it stays until the fan turns, at any temperature
+            elif rpm == 0 and warm is not None:
+                # Colder than `low`, `_learn` forgets it. Just above, it may wait to start.
+                hot = warm >= self.known[key].low + MARGIN_C
             out[f"turned:{key}"] = Check(
                 FAN_SUBJECT,
                 hot=hot,
                 cool=None if rpm is None else rpm > 0,
-                hold_s=0.0,  # the time of the stop is counted above
+                hold_s=max(for_s, STOP_S),  # counted from when it is that warm
                 rank=1,
                 severity=Severity.MINOR,
                 message=key if rpm == 0 else "",

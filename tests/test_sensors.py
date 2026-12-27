@@ -865,6 +865,7 @@ class Fanned(Run):
         self.detector.known["nct6798/fan1"].turned = 14 * 86400 - 60
         await self.minutes(1)
         assert self.detector.fans[0].always
+        self.warm(60)  # it turned at 50, so a stop is told from 55
 
     def fan(self, rpm: int) -> None:
         put(self.chip, "fan1", rpm)
@@ -887,6 +888,7 @@ async def test_a_fan_is_learned_after_14_watched_days_and_a_restart_does_not_beg
     assert not run.detector.fans[0].always and run.detector.learning == 1
     await run.minutes(40)  # a restart loses at most the 10 minutes since the last write
     assert run.detector.fans[0].always and run.detector.learning == 0
+    run.warm(60)
     run.fan(0)
     assert await run.minutes(5) == []
     [opened] = await run.minutes(1)
@@ -904,7 +906,7 @@ async def test_a_fan_is_learned_after_14_watched_days_and_a_restart_does_not_beg
     run.fan(900)
     await run.minutes(6)
     assert len(run.recovered()) == 1
-    run.warm(50)
+    run.warm(60)
     run.fan(0)  # it turned again without a Resolve, so it stays learned
     await run.minutes(6)
     assert "used to turn without a stop" in run.detector._why("nct6798/fan1")
@@ -925,6 +927,21 @@ async def test_a_fan_that_stops_colder_than_ever_may_stop_and_is_learned_again(
     await run.minutes(1)
     run.fan(0)
     assert await run.minutes(20) == []
+
+
+async def test_a_fan_waiting_to_start_is_not_told_until_it_is_5_degrees_warmer(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.restart()  # the controller begins with "off" and waits for more warmth
+    run.warm(52)
+    run.fan(0)
+    assert await run.minutes(20) == []
+    assert run.detector.known["nct6798/fan1"].learned
+    run.warm(55)
+    assert await run.minutes(5) == []
+    assert len(await run.minutes(1)) == 1
 
 
 async def test_one_look_with_0_and_a_look_without_a_value_change_nothing(tmp_path: Path) -> None:
@@ -953,7 +970,7 @@ async def test_one_look_with_0_and_a_look_without_a_value_change_nothing(tmp_pat
 
 async def test_resolve_after_the_fan_turned_again_counts_too(tmp_path: Path) -> None:
     machine = Machine(tmp_path)
-    machine.chip("k10temp", [("Tctl", 50, None)])
+    cpu = machine.chip("k10temp", [("Tctl", 50, None)])
     chip = machine.chip("nct6798", fans=[("", 900)])
     now = [1000.0]
     async with live_server(make_config(tmp_path)) as live:
@@ -975,6 +992,7 @@ async def test_resolve_after_the_fan_turned_again_counts_too(tmp_path: Path) -> 
         await minutes(2)
         detector.known["nct6798/fan1"].learned = True
         put(chip, "fan1", 0)
+        put(cpu, "temp1", 60_000)
         await minutes(8)
         put(chip, "fan1", 900)
         await minutes(7)  # recovered, and the button is still there

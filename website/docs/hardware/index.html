@@ -86,7 +86,7 @@
               <tr><td>Memory, a drive, a network card or another card</td><td>At most 5 degrees below the limit that the device reports. A device without a limit never alerts.</td><td>major</td></tr>
               <tr><td>A sensor in <code>limits</code></td><td>At or above your number (30 to 125 °C). This replaces the rules above for that sensor.</td><td>major</td></tr>
               <tr><td>A fan in <code>fans</code></td><td>It does not turn.</td><td>major</td></tr>
-              <tr><td>A <a href="#fan-names">learned fan</a></td><td>It does not turn, and the processor is as warm as it was when the fan turned.</td><td>minor</td></tr>
+              <tr><td>A <a href="#fan-names">learned fan</a></td><td>It does not turn, and the processor is 5 degrees warmer than the coolest it was while the fan turned.</td><td>minor</td></tr>
             </tbody>
           </table></div>
           <p>All that is too hot is <b>one alert</b>, "The computer is too hot", named after the worst part. A fan that stands still joins it. Alone it is called "A fan stands still". A problem ends when the value stays 5 degrees below the opening number for 5 minutes. A value that cannot be read changes nothing.</p>
@@ -104,8 +104,8 @@
 
           <h3 id="fan-names">Fans</h3>
           <p>Many fans stop on purpose when it is cool. So monaitoring first learns which fans always turn. This takes 14 days of running, without a stop of the fan. It also needs a temperature of the processor. <b>All sensors and fans</b> then says <b>always turns</b>.</p>
-          <p>You are told when such a fan stands still for 5 minutes (<code>for_s</code>), and the processor is not colder than it ever was while the fan turned. <b>If it may stop, press Resolve.</b> It is then learned again.</p>
-          <p>A fan that stops while the processor is colder than that is learned again, too. A fan that is gone for 30 days of running is forgotten.</p>
+          <p>You are told when such a fan stands still for 5 minutes (<code>for_s</code>), and the processor is at least 5 degrees warmer than the coolest it was while the fan turned. <b>If it may stop, press Resolve.</b> It is then learned again.</p>
+          <p>A fan that stops while the processor is colder than that coolest value is learned again, too. A fan that is gone for 30 days of running is forgotten.</p>
           <p>For a fan that must <b>never</b> stop, write its name into the config. A stop of 5 minutes is then told at any temperature:</p>
 <div class="code"><pre data-lang="yaml">detectors:
   sensors:
