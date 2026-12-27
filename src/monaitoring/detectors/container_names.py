@@ -10,7 +10,8 @@ name. So the name is what counts, not the id:
 
 A record holds `id`, `since` (when the name began), `ref` and `image` (what it runs),
 `compose`, `checked` (the details were read, so `--rm` is ruled out), `stopped`, `gone`
-(when it was last listed), `told` and `at` (since when, where that matters). They are saved in the `meta` row of the detector.
+(when it was last listed), `told` and `at` (since when, where that matters). They are saved in
+the `meta` row of the detector.
 Waits are counted with the monotonic clock and start again after a restart: a computer
 that slept did not wait.
 """
