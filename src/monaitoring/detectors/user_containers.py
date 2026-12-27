@@ -94,6 +94,7 @@ class _Container:
     cgroup_unit: str = ""  # who ran the command that started or ended it
     image: str = ""
     personal: bool = False
+    labelled: bool = False  # its labels were read
 
     @property
     def last(self) -> int:
@@ -338,9 +339,12 @@ class UserContainersDetector:
         if unit := entry.get("_SYSTEMD_USER_UNIT", ""):
             if entry.get("PODMAN_EVENT") in ("start", "died"):
                 c.cgroup_unit = unit
-        if image := entry.get("PODMAN_IMAGE", ""):
+        image = entry.get("PODMAN_IMAGE", "")
+        if image and not c.image:  # once for each container: redacting takes time
             c.image = one_line(self.redact(image[:1024]), IMAGE_CHARS)
-        if labels := entry.get("PODMAN_LABELS", ""):
+        labels = entry.get("PODMAN_LABELS", "")
+        if labels and not c.labelled:
+            c.labelled = True
             try:
                 found = as_dict(json.loads(labels))
             except (ValueError, RecursionError):
@@ -399,7 +403,6 @@ class UserContainersDetector:
                 bad
                 and held
                 and not c.attached
-                and not c.restarted
                 and (not c.began or c.at - c.began >= RAN_S * 1_000_000)
             )
             if looping:
@@ -435,7 +438,9 @@ class UserContainersDetector:
                 count[number] = count.get(number, 0) + 1
             if new:
                 self._pending[told] = now_us if told != key else at
-            out.append(self._failing(number, name, c, message, now))
+            out.append(
+                self._failing(number, name, c, message, at if told == key else c.health_at, now)
+            )
         self._close_not_heard(open_, watched, now)
         self._forget(open_)
         return out
@@ -470,7 +475,7 @@ class UserContainersDetector:
             self.close(open_incident[0], key, subject, f"the container was {what}")
 
     def _failing(
-        self, number: int, name: str, c: _Container, message: str, now: datetime
+        self, number: int, name: str, c: _Container, message: str, at: int, now: datetime
     ) -> Signal:
         subject = f"{name} (container, user {number})"
         todo = (
@@ -479,7 +484,8 @@ class UserContainersDetector:
         )
         marker = f"container:{subject}"
         unit = c.unit_label or c.cgroup_unit
-        if unit and (c.unit_label or self.units.failed_near(number, unit, c.at, UNIT_NEAR_S)):
+        near = c.kind == "died" and self.units.failed_near(number, unit, c.at, UNIT_NEAR_S)
+        if unit and (c.unit_label or near):
             marker = f"unit:{unit} (user {number})"  # the unit and its container: one problem
         details: dict[str, object] = {"what_to_do": todo, "more": todo, "image": c.image}
         if c.kind == "died":
@@ -493,7 +499,7 @@ class UserContainersDetector:
             ts=now,
             cause_marker=marker,
             details=details,
-            baseline=c.at < self._began if c.kind == "died" else c.health_at < self._began,
+            baseline=at < self._began,
         )
 
     def _close_not_heard(
