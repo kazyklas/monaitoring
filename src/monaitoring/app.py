@@ -105,7 +105,7 @@ from .detectors.timers import SOURCE as TIMER_SOURCE
 from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
-from .detectors.upkeep import UpkeepDetector
+from .detectors.upkeep import UpdatesDetector, UpkeepDetector
 from .detectors.user_units import UserUnitsDetector
 from .detectors.vpn import VpnDetector
 from .diagnosis import Diagnoser, DiagnosisResult, GroupAnswer
@@ -187,6 +187,7 @@ from .store import PAUSE_MAX, Store, is_storage_error
 from .tools import ToolBox
 from .topology import Topology
 from .unit_hook import UNKNOWN_REASON, UnitReports, exit_info, reason
+from .updates import UpdatesReader
 from .usage import UsageReader, gpu_processes
 from .volumes import Reader as StorageReader
 from .watchdog import Watchdog
@@ -255,6 +256,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     PowerDetector,
     VpnDetector,
     UpkeepDetector,
+    UpdatesDetector,
     LoginsDetector,
     JobsDetector,
 )
@@ -476,6 +478,7 @@ class Monitor:
         self.drives: DrivesDetector | None = None
         self.sensors: SensorsDetector | None = None
         self.upkeep: UpkeepDetector | None = None
+        self.updates: UpdatesDetector | None = None
         self.power: PowerDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
@@ -1045,6 +1048,16 @@ class Monitor:
                 image=in_image(),
             )
             self.detectors.append(self.upkeep)
+            self.updates = UpdatesDetector(
+                det.upkeep,
+                self.store,
+                close=self._close_quietly,
+                reader=UpdatesReader(self.config.server.state_dir.resolve() / "updates"),
+                clock_wrong=self.upkeep.clock_line,
+                redact=self.redact,
+                image=in_image(),
+            )
+            self.detectors.append(self.updates)
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
 
@@ -2292,6 +2305,7 @@ class Monitor:
             jobs_line=self.jobs.digest_line(now),
             restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
             support_line=self.upkeep.support_line(now) if self.upkeep else "",
+            updates_line=self.updates.line(now) if self.updates else "",
             pause=self.settle.paused(now),
         )
         digest_id = self.store.add_digest(now, title, body, data)
@@ -3099,6 +3113,7 @@ def build_app(
             host=monitor.host_name(),
             restart=monitor.upkeep.restart_line(monitor.now()) if monitor.upkeep else "",
             support=monitor.upkeep.support_line(monitor.now()) if monitor.upkeep else "",
+            updates=monitor.updates.line(monitor.now()) if monitor.updates else "",
             ups=monitor.ups_views(),
             checked=_checked(monitor),
         )

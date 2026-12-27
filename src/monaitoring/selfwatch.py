@@ -59,6 +59,7 @@ CANNOT = {
     "logins": "check for logins from new networks",
     "user-units": "check for services of normal users",
     "upkeep": "check the clock, a needed restart and the end of support",
+    "updates": "check for waiting updates",
     "power": "watch the UPS",
     "vpn": "check the VPN",
     # loops

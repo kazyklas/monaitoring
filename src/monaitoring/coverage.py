@@ -565,7 +565,7 @@ def _upkeep(m: Monitor) -> dict[str, Any]:
     cfg = m.config.detectors.upkeep
     if not cfg.enabled:
         return _off("detectors.upkeep.enabled")
-    if _failed(m, "upkeep"):
+    if _failed(m, "upkeep", "updates"):
         return _broken()
     found = m.upkeep
     if found is None or not found.looked:
@@ -578,8 +578,18 @@ def _upkeep(m: Monitor) -> dict[str, Any]:
     if found.release is not None:
         end = found.release.end
         said.append(f"the end of support ({end.day} {end:%B %Y})")
+    missing = ""
+    if (updates := m.updates) is not None and cfg.updates:
+        if updates.answer is not None:
+            said.append("security updates" if updates.security_waiting is not None else "updates")
+        elif updates.seen.built is not None:
+            said.append("the age of the packages")
+        missing = updates.why
+        if missing and not _WITH_NAMES.get():  # what apt or dnf said may name packages
+            missing = missing.partition(":")[0].rstrip(".") + "."
     if not said:
-        return _is("missing", reason="Nothing about this computer's upkeep can be read here.")
+        nothing = "Nothing about this computer's upkeep can be read here."
+        return _is("missing", reason=missing or nothing)
     if found.sync is not None and not found.sync.synchronized and not found.synced_before():
         return _is(
             "watching",
@@ -588,7 +598,7 @@ def _upkeep(m: Monitor) -> dict[str, Any]:
             "watches it. That is normal in some virtual machines.",
             "To synchronize it, run: sudo timedatectl set-ntp true",
         )
-    return _is("watching", ", ".join(said))
+    return _is("watching", ", ".join(said), missing)
 
 
 def _resources(m: Monitor) -> tuple[dict[str, Any] | None, Any]:

@@ -436,6 +436,14 @@ class StateCollector(Collector):
                 value=int(upkeep.restart_needed),
             )
 
+        updates = getattr(m, "updates", None)
+        if updates is not None and updates.security_waiting is not None:
+            yield GaugeMetricFamily(
+                "monaitoring_host_security_updates_waiting",
+                "Security updates that wait to be installed.",
+                value=updates.security_waiting,
+            )
+
         pending, failed = store.notification_counts()
         yield GaugeMetricFamily(
             "monaitoring_notifications_pending",

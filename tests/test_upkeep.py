@@ -225,7 +225,7 @@ async def test_a_clock_that_was_never_synchronized_is_only_named(tmp_path: Path)
         await world.look()
     assert world.open() == []
     said = coverage._upkeep(
-        type("M", (), {"config": Config(), "upkeep": world.detector, "selfwatch": NoFailures()})()  # type: ignore[arg-type]
+        type("M", (), {"config": Config(), "upkeep": world.detector, "updates": None, "selfwatch": NoFailures()})()  # type: ignore[arg-type]
     )
     assert "not synchronized" in said["reason"]
     assert "set-ntp true" in said["fix"]

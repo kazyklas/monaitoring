@@ -760,7 +760,7 @@ class ContainersDetector(_Section):
 
 
 class UpkeepDetector(_Section):
-    """A wrong clock, a restart that is needed, the end of security updates."""
+    """A wrong clock, a needed restart, waiting and ending security updates."""
 
     enabled: bool = True
     interval_s: float = Field(default=_HOUR, ge=60, le=86400)
@@ -768,6 +768,9 @@ class UpkeepDetector(_Section):
     # A needed restart becomes a problem after this many days; 0: never.
     restart_after_days: int = Field(default=30, ge=0, le=3650)
     support_end: bool = True
+    updates: bool = True
+    # A waiting security update becomes a problem after this many days; 0: never.
+    updates_after_days: int = Field(default=14, ge=0, le=3650)
 
 
 class LoginsDetector(_Section):

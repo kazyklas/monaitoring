@@ -246,6 +246,7 @@ class Overview(BaseModel):
     hints: list[str] = []  # what is left to set up (no config, no access to the log or D-Bus)
     restart: str = ""  # why a restart is needed and since when
     support: str = ""  # when the security updates of this system end, from 60 days before
+    updates: str = ""  # updates that wait, or that were not looked for
     ups: list[UpsView] = []  # every UPS that is known
 
 
@@ -491,6 +492,7 @@ def overview(
     host: str | None = None,
     restart: str = "",
     support: str = "",
+    updates: str = "",
     ups: list[UpsView] | None = None,
     checked: Checked | None = None,
 ) -> Overview:
@@ -525,6 +527,7 @@ def overview(
         hints=hints or [],
         restart=restart,
         support=support,
+        updates=updates,
     )
 
 
