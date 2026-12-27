@@ -197,7 +197,8 @@ async def test_a_loop_of_automatic_restarts_is_one_incident_but_podman_restart_i
             for n, w in enumerate(("died", "restart", "start"))
         ]
     world = World(*by_hand, *loop)
-    [signal] = await world.look()
+    # A loop is told at once: its newest event is never older than the list of logged-in users.
+    [signal] = [s for s, _ in await world.check()]
     assert (signal.key, signal.message) == (KEY, "container restarted 3 times in 10 min")
     world.detector.cfg.restart_window_s = 0  # type: ignore[misc]
     [(signal, _)] = await world.check(wait=60)

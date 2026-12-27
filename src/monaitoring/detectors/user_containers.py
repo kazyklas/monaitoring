@@ -70,6 +70,7 @@ UNIT_NEAR_S = 300  # a unit that failed this close to the end of its container
 YIELD_EVERY = 500
 MOST_OPEN = 20  # of one user
 MOST_CONTAINERS = 200  # of one user, in memory
+MOST_RESTARTS = 1000  # of one container, in memory: the largest restarts_to_open
 MOST_TOLD = 400  # in `meta`
 IMAGE_CHARS = 200
 
@@ -202,6 +203,7 @@ class UserContainersDetector:
             for log_read in (self._events, self._checks):
                 if log_read in self._health:
                     self._health.remove(log_read)
+                log_read.since = None  # nothing was missed: nobody was watched
             return
         if self._events.lost:  # after a long sleep: read the whole boot again
             self._events.lost = False
@@ -318,7 +320,7 @@ class UserContainersDetector:
                 if c.kind == "died" and not c.cleaned:
                     c.restarted = True
                     if at not in c.restarts:
-                        c.restarts = sorted([*c.restarts, at])[-self.cfg.restarts_to_open :]
+                        c.restarts = sorted([*c.restarts, at])[-MOST_RESTARTS:]
             elif event == "cleanup":
                 c.cleaned = c.cleaned or c.kind == "died"
             elif event == "attach":
@@ -426,8 +428,8 @@ class UserContainersDetector:
                 continue
             new = at > self._told.get(told, 0) if told == key else new_episode
             if told == key:
-                if not (new or key in open_) or not asked:
-                    continue
+                if not (new or key in open_) or not (asked or looping):
+                    continue  # a loop writes all the time: never older than the list
                 if not running:  # a logout: what failed then is never told
                     if new:
                         self._pending[key] = at

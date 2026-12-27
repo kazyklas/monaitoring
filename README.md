@@ -9,7 +9,7 @@ and shows the log lines that prove it.
 
 ## What it does
 
-- **Finds problems by itself**, with plain code and no AI: services and containers that fail,
+- **Finds problems by itself**, with plain code and no AI: services and containers that fail (also those of normal users),
   also those of normal users, full or dying disks, memory, heat, the internet and VPN
   connection, waiting security updates, crashes, power failures and
   [more](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/). You only add the

@@ -277,6 +277,8 @@ window.DOCS_IDS = {
   "restart-needed": "/docs/checks/",
   "restore": "/docs/upkeep/",
   "retention": "/docs/config/",
+  "rootless": "/docs/containers/",
+  "rootless-socket": "/docs/containers/",
   "router-silent": "/docs/trouble-checks/",
   "secret-file": "/docs/trouble-start/",
   "security": "/docs/security/",
