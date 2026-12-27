@@ -836,6 +836,9 @@ class Monitor:
         self.connection = Connection(self.connection_memory, cfg.internet_addresses)
         return Outside(self.connection)
 
+    async def _freeable_on(self, disk: str) -> tuple[int, str]:
+        return await self.disk_walker.freeable(disk)
+
     def _build_detectors(self) -> None:
         det = self.config.detectors
         outside = self._connection()
@@ -871,6 +874,8 @@ class Monitor:
                     store=self.store,
                     close=self._close_quietly,
                     units=getattr(self.units, "unit_properties", None),
+                    # The sentence names the Images page.
+                    freeable=self._freeable_on if self.images is not None else None,
                     state_dir=str(self.config.server.state_dir),
                     # Its own CPU samples, but the dashboard's disks.
                     reader=VitalsReader(
@@ -2935,6 +2940,9 @@ def create_app(
                 source.close()
             await monitor.usage.aclose()
             await monitor.gpu_reader.aclose()
+            for detector in monitor.detectors:
+                if isinstance(detector, ResourcesDetector):
+                    await detector.aclose()
             if monitor.images is not None:
                 await monitor.images.aclose()
             if monitor.containers is not None:

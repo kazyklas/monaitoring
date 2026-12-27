@@ -79,6 +79,7 @@
             <li><b>Left out:</b> network drives, automounts, loop devices, removable and USB drives that are not in <code>/etc/fstab</code>, and mounts of containers, snaps and system folders such as <code>/tmp</code>. At most 64 disks.</li>
             <li><b>To add one</b>, name it next to <code>auto</code>: <code>disks: [auto, "/mnt/nas"]</code>. To leave one out, use <code>disks_ignore</code> (<a href="/docs/config/#cfg-detectors">settings</a>).</li>
           </ul>
+          <p>Docker or Podman may fill a disk. The evidence then says <a href="/docs/containers/#images-disk">which part of them</a>.</p>
           <p>One disk is one problem, the worst first. Disks that become read-only within 5 minutes are one message.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Problem</th><th>When</th><th>Severity</th></tr></thead>

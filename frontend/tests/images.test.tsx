@@ -51,6 +51,18 @@ test("the version column never leaves an unknown looking up to date", async () =
   expect(column[4]).toBe("-");
 });
 
+const nothingElse = {
+  command: "sudo docker",
+  adding: false,
+  too_slow: false,
+  volumes_bytes: null,
+  volumes_count: 0,
+  volumes: [],
+  written: [],
+  logs: [],
+  logs_more: 0,
+};
+
 test("the card says what can be freed, and nothing is shown without a number", async () => {
   const report: Partial<ImagesReport> = {
     enabled: true,
@@ -68,6 +80,7 @@ test("the card says what can be freed, and nothing is shown without a number", a
         build_cache_bytes: null,
         prune_images: "sudo docker image prune -a",
         prune_cache: null,
+        ...nothingElse,
       },
     ],
   };
@@ -79,4 +92,45 @@ test("the card says what can be freed, and nothing is shown without a number", a
   expect(screen.getByText("sudo docker image prune -a")).toBeTruthy();
   expect(screen.queryByText(/builder prune/)).toBeNull();
   expect(asked).toContain("/api/images?disk=true");
+});
+
+test("volumes, written files and logs are told, and no command removes all volumes", async () => {
+  const report: Partial<ImagesReport> = {
+    enabled: true,
+    counts: { up_to_date: 0, update_available: 0, pinned: 0, local: 0, unchecked: 0, unknown: 0 },
+    recreate_count: 0,
+    images: [],
+    disk: [
+      {
+        ...nothingElse,
+        engine: "Docker",
+        own_user: false,
+        counting: false,
+        refused: false,
+        images_bytes: null,
+        unused_bytes: null,
+        build_cache_bytes: null,
+        prune_images: null,
+        prune_cache: null,
+        adding: true,
+        volumes_bytes: 3 * 1024 ** 3,
+        volumes_count: 4,
+        volumes: [{ name: "photos_data", size_bytes: 2 * 1024 ** 3, project: "photos" }],
+        written: [{ name: "web", size_bytes: 1024 ** 3, running: false }],
+        logs: ["a", "b", "c", "d", "e"],
+        logs_more: 9,
+      },
+    ],
+  };
+  fakeApi((path) => (path.startsWith("/api/images") ? { body: report } : undefined));
+  open("/images");
+  await screen.findByText(/photos_data/);
+  const page = document.body.textContent!;
+  expect(page).toContain("Still adding up");
+  expect(page).toContain("photos_data: 2.0 GiB (Compose project photos)");
+  expect(page).toContain("web: 1.0 GiB (stopped)");
+  expect(page).toContain("a, b, c, d, e and 9 more.");
+  expect(page).toContain("sudo docker volume rm NAME");
+  expect(page).toContain("gone for good");
+  expect(page).not.toContain("volume prune");
 });

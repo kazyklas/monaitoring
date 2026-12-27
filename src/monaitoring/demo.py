@@ -50,7 +50,7 @@ from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
 from .host import Vitals
-from .images import DiskUse, Images, build_rows, parse_version
+from .images import DiskUse, Images, UnusedVolume, Writer, build_rows, parse_version
 from .jobs import Jobs
 from .limits import WrongGuesses
 from .memstat import Pressure, PressureStat, PressureValues
@@ -1504,6 +1504,18 @@ class DemoMonitor(Monitor):
                 images_bytes=48 * 1024**3,
                 unused_bytes=31 * 1024**3,
                 prune_images="sudo podman image prune -a",
+                command="sudo podman",
+                volumes_bytes=14 * 1024**3,
+                volumes_count=3,
+                volumes=[
+                    UnusedVolume(
+                        name="immich_model-cache", size_bytes=9 * 1024**3, project="immich"
+                    ),
+                    UnusedVolume(name="old-database", size_bytes=4 * 1024**3, project=""),
+                    UnusedVolume(name="4f1c9a0b7d2e", size_bytes=1024**3, project=""),
+                ],
+                written=[Writer(name="paperless", size_bytes=6 * 1024**3, running=True)],
+                logs=["jellyfin", "traefik"],
             )
         }
         images.refreshed_at = now

@@ -567,13 +567,6 @@ class ContainerClient:
         data = (await self._get("/images/json")).json()
         return [i for i in data if isinstance(i, dict)] if isinstance(data, list) else []
 
-    async def system_df(self) -> dict[str, Any]:
-        """What images, containers and volumes take on the disk."""
-        data = (await self._get("/system/df")).json()
-        if not isinstance(data, dict):
-            raise ValueError("unexpected answer to /system/df")
-        return data
-
     async def image_disk_use(self) -> dict[str, Any]:
         """`/system/df` for images and the build cache only: without `type` Docker also walks
         through every volume, which can take minutes. Podman ignores it."""
@@ -584,6 +577,23 @@ class ContainerClient:
             raise ValueError("unexpected answer to /system/df")
         return data
 
+    async def volume_disk_use(self) -> dict[str, Any]:
+        """`/system/df` for containers and volumes: the engine walks through all their files,
+        which can take many minutes. It stops when we give up. Podman ignores `type`.
+        Without `verbose`, Docker's version after 1.52 sends only the sums."""
+        only = {"type": ["container", "volume"], "verbose": "1"}
+        data = (await self._get_within(DF_TIMEOUT_S, "/system/df", only)).json()
+        if not isinstance(data, dict):
+            raise ValueError("unexpected answer to /system/df")
+        return data
+
+    async def libpod_inspect(self, container_id: str) -> dict[str, Any]:
+        """Podman's own details of a container."""
+        if not valid_name(container_id):
+            raise ValueError("invalid container name")
+        path = f"/v4.0.0/libpod/containers/{quote(container_id, safe='')}/json"
+        return as_dict((await self._get(path)).json())
+
     async def inspect(self, name: str) -> dict[str, Any]:
         if not valid_name(name):
             raise ValueError("invalid container name")
@@ -593,10 +603,7 @@ class ContainerClient:
     async def stopped_by_user(self, container_id: str) -> bool:
         """Podman's own details: whether it was stopped or killed through Podman. The field
         is left out when it is false."""
-        if not valid_name(container_id):
-            raise ValueError("invalid container name")
-        path = f"/v4.0.0/libpod/containers/{quote(container_id, safe='')}/json"
-        state = as_dict(as_dict((await self._get(path)).json()).get("State"))
+        state = as_dict((await self.libpod_inspect(container_id)).get("State"))
         if not state:
             raise ValueError("the container details have no State")
         return state.get("StoppedByUser") is True

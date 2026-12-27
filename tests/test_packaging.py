@@ -67,6 +67,9 @@ async def test_the_socket_proxy_passes_the_question_about_events_that_is_really_
         await client.image_disk_use()
     [allowed] = re.findall(r"acl reads path (.+)", text)
     assert asked.pop().path in allowed.split()  # `path` leaves the query out
+    with suppress(ValueError):
+        await client.volume_disk_use()
+    assert asked.pop().path in allowed.split()
     await client.events("0123456789abcdef" * 4)
     await client.aclose()
     assert re.search(query, asked[0].query.decode())

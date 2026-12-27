@@ -14,6 +14,17 @@ listening() { ss -ltnH | awk '{print $4}' | sort -u; }
 cleanup() { "${compose[@]}" down -v >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
+# Docker Hub answers "502 Bad Gateway" now and then, which says nothing about this file.
+three_times() {
+  local n
+  for n in 1 2 3; do
+    "$@" && return
+    sleep $((n * 10))
+  done
+  return 1
+}
+
+three_times "${compose[@]}" pull -q socket-proxy
 before=$(listening)
 # The monaitoring service is left out: the check must not need its image.
 "${compose[@]}" up -d --wait socket-proxy
@@ -38,7 +49,7 @@ expect() {
   [ "$got" = "$want" ] || { echo "expected $want" >&2; exit 1; }
 }
 
-docker pull -q "$curl_image"
+three_times docker pull -q "$curl_image"
 expect 200 9130 9130 GET '/containers/json?all=true'
 expect 200 9130 9130 GET /images/json
 expect 200 9130 9130 GET /system/df

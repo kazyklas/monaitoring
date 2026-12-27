@@ -271,7 +271,8 @@ from monaitoring.diskusage import DiskWalker
 async def main() -> None:
     engines = Engines(parse_config({}).detectors.containers.sockets)
     for path in ("/", "/data"):
-        print("\n".join(await DiskWalker([path], engines).describe(path)))
+        walker = DiskWalker([path], engines)
+        print("\n".join(await walker.describe(path) + await walker.engine_lines(path)))
 
 
 asyncio.run(main())

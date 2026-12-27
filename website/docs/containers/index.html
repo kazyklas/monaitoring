@@ -216,10 +216,29 @@ WantedBy=default.target</pre></div>
           </table></div>
 
           <h3 id="images-disk">Free disk space</h3>
-          <p>From 1 GiB of images that no container uses, the page shows how much they take and the command that frees it. A build cache of that size gets its own command. monaitoring deletes nothing.</p>
+          <p>The page shows what takes disk space in Docker or Podman. monaitoring deletes nothing.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Row</th><th>Shown from</th><th>What you see</th></tr></thead>
+            <tbody>
+              <tr><td>Images that no container uses</td><td>1 GiB</td><td>the size and the command</td></tr>
+              <tr><td>Build cache</td><td>1 GiB</td><td>the size and the command</td></tr>
+              <tr><td>Volumes that no container uses</td><td>1 GiB in total</td><td>the three biggest, with their Compose project if the engine says it</td></tr>
+              <tr><td>Written inside containers</td><td>1 GiB in one container</td><td>the container and the size</td></tr>
+              <tr><td>Logs without a limit</td><td>one container</td><td>five names. This alone sends no message.</td></tr>
+            </tbody>
+          </table></div>
 <div class="code"><pre data-lang="sh">sudo docker image prune -a      # Podman: sudo podman image prune -a
 sudo docker builder prune -a    # Podman: sudo podman builder prune -a</pre></div>
           <p><b>The first command removes every image that no container uses.</b> They are downloaded again when you need them, but one that you built yourself has to be built again.</p>
+          <p><b>A volume holds data.</b> Look first, and remove one volume by its name. What is in it is gone for good.</p>
+<div class="code"><pre data-lang="sh">sudo docker volume ls -f dangling=true
+sudo docker volume rm NAME</pre></div>
+          <p>What is written inside a container is lost at its next update. Give that folder a volume. <code>sudo docker diff NAME</code> lists the files.</p>
+          <p>A log without a limit grows until the disk is full. For Docker, set a limit in <code>/etc/docker/daemon.json</code>, or with <code>logging:</code> in Compose. It only counts for containers that are made anew.</p>
+<div class="code"><pre data-lang="json">{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}</pre></div>
+          <p>For Podman, set <code>log_size_max = 10485760</code> below <code>[containers]</code> in <code>containers.conf</code>.</p>
+          <p>The engine reads every file to add up volumes and containers. So the page asks only when you open it, at most every 6 hours. After 60 seconds it stops and shows you <code>docker system df -v</code>.</p>
+          <p><b>A full disk:</b> if Docker or Podman keeps its files there, the evidence says what takes the space. With this page switched on, the message adds what can be freed: unused images and build cache, from 1 GiB.</p>
 
           <h3 id="images-versions">Which version names are understood</h3>
           <div class="table-wrap"><table>

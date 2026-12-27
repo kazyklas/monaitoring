@@ -27,12 +27,15 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 
-from .containers import Engines
+from . import enginedisk
+from .containers import DF_TIMEOUT_S, ContainerClient, ContainerInfo, Engines
 from .disks import DiskList
 from .host import NIX_PROFILES, in_image, nixos_generations
+from .images import BIGGEST_VOLUMES, LOGS_S, build_cache, disk_use, unused_images
 from .journaloutput import run_bounded
 from .mounts import HOST, printable, read_mounts, within
 from .mounts import above as mounts_above
@@ -43,6 +46,10 @@ log = logging.getLogger(__name__)
 WALK_S = 10.0
 GOOD_FOR_S = 300.0
 EXTRAS_S = 10.0  # for what is read without a walk
+ENGINE_S = 15.0  # for what the engines say about one disk
+ENGINE_LINES = 8
+WORTH = 100 * 2**20  # less than this is not told of a full disk
+MOST_NAMED = 5
 TOP = 20  # folders in the answer
 NAMED = 5  # folders that could not be read, or were not finished, by name
 TURN = 50  # folders of one top folder, then comes the next
@@ -418,6 +425,7 @@ class DiskWalker:
         self.clock = clock
         self.walk = walk
         self._done: dict[str, tuple[float, list[str]]] = {}  # path -> (when, the answer)
+        self._said: dict[str, tuple[float, list[str]]] = {}  # the same, of the engines
         self._walks: dict[str, tuple[Walk, asyncio.Future[None]]] = {}  # that run or hang
 
     def _missing(self) -> list[str]:
@@ -441,6 +449,113 @@ class DiskWalker:
         if name in self._missing():
             return name
         return self.root(self._watched()[name])
+
+    async def engine_lines(self, name: str) -> list[str]:
+        """What the engines that keep their files on this disk say takes space on it: those
+        folders only root can walk. At most ENGINE_LINES lines, within ENGINE_S."""
+        path = self._watched().get(name)
+        if path is None or self.containers is None:
+            return []
+        root = self.root(path)
+        if (known := self._said.get(root)) and self.clock() - known[0] < GOOD_FOR_S:
+            return known[1]
+        parts: dict[str, asyncio.Task[Any]] = {}
+        engines: list[tuple[str, str]] = []  # who, and the key of its parts
+        late: list[str] = []
+        try:
+            async with asyncio.timeout(ENGINE_S) as limit:
+                for client in list(self.containers.clients):
+                    await self._ask_engine(client, root, parts, engines)
+                if parts:
+                    await asyncio.wait(parts.values())
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            if not parts:  # not even the list of containers came
+                late.append("the container engine")
+        finally:
+            for task in parts.values():
+                task.cancel()
+        said: dict[str, Any] = {}
+        for what, task in parts.items():
+            if not task.done() or task.cancelled():
+                late.append(what)
+            elif isinstance(exc := task.exception(), (httpx.HTTPError, ValueError)):
+                log.debug("evidence: no %s (%s)", what, type(exc).__name__)
+            else:
+                said[what] = task.result()  # raises what is a bug of ours
+        lines = [line for who, key in engines for line in _engine_said(who, key, said)]
+        if late:
+            lines = lines[: ENGINE_LINES - 1]
+            named = ", ".join(_without_number(what) for what in late)
+            lines.append(f"(not answered in time: {named})")
+        elif lines:  # an engine that was slow is asked again
+            self._said[root] = self.clock(), lines[:ENGINE_LINES]
+        return lines[:ENGINE_LINES]
+
+    async def freeable(self, name: str) -> tuple[int, str]:
+        """The bytes of unused images and build cache of the engines on the disk of `name`,
+        and who has them."""
+        path = self._watched().get(name)
+        if path is None or self.containers is None:
+            return 0, ""
+        root = self.root(path)
+        total = 0
+        who: dict[str, None] = {}
+        async with asyncio.timeout(DF_TIMEOUT_S):
+            for client in list(self.containers.clients):
+                if await self._on_this_disk(client, root) is None:
+                    continue
+                found = disk_use(client.engine, False, await client.image_disk_use())
+                if bytes_ := (found.unused_bytes or 0) + (found.build_cache_bytes or 0):
+                    total += bytes_
+                    who[client.engine] = None
+        return total, " and ".join(who)
+
+    async def _on_this_disk(self, client: ContainerClient, root: str) -> list[ContainerInfo] | None:
+        """The containers of an engine whose files are on the disk of `root`, or None."""
+        try:
+            containers = await client.ps()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if client.engine not in ENGINE_DIRS:
+            return None
+        folder = await enginedisk.data_folder(client, containers)
+        if not folder and not client.entry.startswith("/run/user/"):
+            folder = ENGINE_DIRS[client.engine]
+        return containers if folder and await self._holds(root, folder) else None
+
+    async def _ask_engine(
+        self,
+        client: ContainerClient,
+        root: str,
+        parts: dict[str, asyncio.Task[Any]],
+        engines: list[tuple[str, str]],
+    ) -> None:
+        """Starts the questions for one engine, when its files are on the disk of `root`."""
+        containers = await self._on_this_disk(client, root)
+        if containers is None:
+            return
+        own_user = client.entry.startswith("/run/user/")
+        who = f"{client.engine} of one user" if own_user else client.engine
+        key = f"{who} {len(engines)}"
+        engines.append((who, key))
+        parts[f"{key} images"] = asyncio.create_task(client.image_disk_use())
+        parts[f"{key} logs"] = asyncio.create_task(
+            enginedisk.unlimited_logs(client, containers, LOGS_S)
+        )
+        parts[f"{key} volumes and containers"] = asyncio.create_task(client.volume_disk_use())
+
+    async def _holds(self, root: str, folder: str) -> bool:
+        """Whether an engine's folder is on the disk of `root`."""
+        if in_image():
+            # The computer's folder is below /host, where it is there at all.
+            device = await await_stat(HOST + folder)
+            return holds_containers(root) if device is None else await self._on_disk(root, device)
+        # Another user's home cannot be looked into: the folder above it is on the same disk.
+        while (device := await await_stat(folder)) is None and folder != "/":
+            folder = os.path.dirname(folder)
+        return device is not None and await self._on_disk(root, device)
 
     async def describe(self, name: str) -> list[str]:
         """The answer about one of `paths`, within about ten seconds."""
@@ -506,7 +621,6 @@ class DiskWalker:
                 if device is None:
                     return out
                 out += await self._journal(device)
-                out += await self._engine(device, path)
                 out += await self._generations(device)
         except TimeoutError:
             out.append("(more was not read: it took too long)")
@@ -536,33 +650,6 @@ class DiskWalker:
             return []
         return [f"system log: {found[1]} (sudo journalctl --vacuum-size=500M makes it smaller)"]
 
-    async def _engine(self, device: int, path: str) -> list[str]:
-        if self.containers is None or not self.containers.available:
-            return []
-        try:
-            await self.containers.ps()  # says which engines they are
-        except (httpx.HTTPError, ValueError) as exc:
-            log.debug("no disk use of containers (%s)", type(exc).__name__)
-            return []
-        out: list[str] = []
-        for client in self.containers.used():
-            folder = ENGINE_DIRS.get(client.engine)
-            if folder is None or client.problem is not None:
-                continue
-            if client.entry.startswith("/run/user/"):
-                continue  # a user's Podman keeps its files elsewhere
-            if in_image():
-                here = holds_containers(path)
-            else:
-                here = await self._on_disk(folder, device)
-            if not here:
-                continue
-            try:
-                out += describe_df(client.engine, await client.system_df())
-            except (httpx.HTTPError, ValueError) as exc:  # also an older proxy that refuses it
-                log.debug("no disk use of containers (%s)", type(exc).__name__)
-        return out
-
     async def _generations(self, device: int) -> list[str]:
         if not await self._on_disk("/nix/store", device):
             return []
@@ -575,6 +662,49 @@ class DiskWalker:
         ]
 
 
+def _without_number(part: str) -> str:
+    return re.sub(r" \d+ ", " ", part)
+
+
+def _engine_said(who: str, key: str, said: dict[str, Any]) -> list[str]:
+    """The lines about one engine, of what it answered in time."""
+    sums: list[str] = []
+    images = said.get(f"{key} images")
+    if images is not None:
+        total, unused = unused_images(images)
+        if total is not None and total >= WORTH:
+            left = f" ({size(unused)} not in use)" if unused and unused >= WORTH else ""
+            sums.append(f"images {size(total)}{left}")
+        if (cache := build_cache(images)) and cache >= WORTH:
+            sums.append(f"build cache {size(cache)}")
+    data = said.get(f"{key} volumes and containers") or {}
+    written = enginedisk.written(data) or []
+    if (inside := sum(c[1] for c in written)) >= WORTH:
+        sums.append(f"containers {size(inside)}")
+    volumes = enginedisk.volumes(data) or []
+    if (total := sum(v[1] for v in volumes)) >= WORTH:
+        left_over = sum(v[1] for v in volumes if v[3])
+        left = f" ({size(left_over)} not in use)" if left_over >= WORTH else ""
+        sums.append(f"volumes {size(total)}{left}")
+    out = [f"{who}: {', '.join(sums)}"] if sums else []
+    biggest = [v for v in volumes[:BIGGEST_VOLUMES] if v[1] >= WORTH]
+    if biggest:
+        named = ", ".join(
+            f"{printable(n)} {size(b)}" + (" (no container uses it)" if unused else "")
+            for n, b, _project, unused in biggest
+        )
+        out.append(f"{who}: biggest volumes (they hold data, remove one only by name): {named}")
+    if writers := [f"{n} {size(b)}" for n, b, _running in written if b >= WORTH]:
+        out.append(f"{who}: written inside containers: {_few(writers)}")
+    if names := said.get(f"{key} logs"):
+        out.append(f"{who}: logs without a size limit: {_few(names)}")
+    return out
+
+
+def _few(said: list[str]) -> str:
+    return _some(said[:MOST_NAMED], len(said))
+
+
 def await_stat(path: str) -> asyncio.Future[int | None]:
     """The device of a path, asked in a thread of its own: it may hang."""
 
@@ -585,40 +715,3 @@ def await_stat(path: str) -> asyncio.Future[int | None]:
             return None
 
     return in_thread(device, f"stat {path}")
-
-
-def _number(value: object) -> int:
-    return value if isinstance(value, int) and value > 0 else 0
-
-
-def describe_df(engine: str, data: dict[str, object]) -> list[str]:
-    """One line of `/system/df`, as Docker and Podman answer it. Docker has two ways to say it:
-    since API 1.52 a sum for each kind, and the lists before, which are going to be left out."""
-
-    def rows(key: str) -> list[dict[str, object]]:
-        found = data.get(key)
-        return [r for r in found if isinstance(r, dict)] if isinstance(found, list) else []
-
-    def volume(row: dict[str, object]) -> int:
-        used = row.get("UsageData")
-        return _number(used.get("Size")) if isinstance(used, dict) else 0
-
-    shared_once = _number(data.get("LayersSize"))
-    listed = {
-        "images": shared_once or sum(_number(r.get("Size")) for r in rows("Images")),
-        "containers": sum(_number(r.get("SizeRw")) for r in rows("Containers")),
-        "volumes": sum(map(volume, rows("Volumes"))),
-        "build cache": sum(_number(r.get("Size")) for r in rows("BuildCache")),
-    }
-    words = []
-    for (what, amount), key in zip(listed.items(), _SUMS, strict=True):
-        unused = 0
-        if isinstance(summed := data.get(key), dict):
-            amount, unused = _number(summed.get("TotalSize")), _number(summed.get("Reclaimable"))
-        if amount or what != "build cache":
-            not_used = f" ({size(unused)} not in use)" if unused >= 2**20 else ""
-            words.append(f"{what} {size(amount)}{not_used}")
-    return [f"{engine}: {', '.join(words)}; {engine.lower()} system df -v shows each"]
-
-
-_SUMS = ("ImageUsage", "ContainerUsage", "VolumeUsage", "BuildCacheUsage")

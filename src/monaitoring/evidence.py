@@ -117,7 +117,7 @@ SWAP_WORTH = 100 * 2**20
 TRAFFIC_WORTH = 2**20  # bytes per second
 DISK_LINES = 15
 DRIVE_LINES = 20
-DISKS_S = 11.0  # for all full disks of one incident
+DISKS_S = 17.0  # for all full disks of one incident
 MEMORY_HEADING = "what uses the memory (without file cache):"
 TOO_SLOW = "(not collected: it took too long)"
 # For one part of the evidence. The reads have their own limits, shorter than this together;
@@ -1249,8 +1249,10 @@ class Collector:
         try:
             async with asyncio.timeout(DISKS_S):
                 for path in paths.values():
-                    found = await walker.describe(path)
-                    out += [f"what takes the space on {path}:", *found[:DISK_LINES]]
+                    found, said = await asyncio.gather(
+                        walker.describe(path), walker.engine_lines(path)
+                    )
+                    out += [f"what takes the space on {path}:", *found[:DISK_LINES], *said]
         except TimeoutError:
             out.append(TOO_SLOW)
         return out

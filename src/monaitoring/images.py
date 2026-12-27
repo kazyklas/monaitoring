@@ -30,7 +30,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from functools import partial
@@ -40,6 +40,7 @@ from urllib.parse import urljoin
 import httpx
 from pydantic import BaseModel
 
+from . import enginedisk
 from .config import ImagesConfig
 from .containers import (
     LOOK_AGAIN_S,
@@ -735,6 +736,23 @@ class ImageRow(BaseModel):
 
 DISK_AGAIN = timedelta(hours=1)  # how old the answer may be when somebody looks
 SMALL = 1024**3  # less than this is not worth a command
+ADD_UP_AGAIN = timedelta(hours=6)  # volumes and containers: the engine reads all their files
+LOGS_S = 15.0
+BIGGEST_VOLUMES = 3
+MOST_WRITERS = 10
+MOST_LOGS = 5
+
+
+class UnusedVolume(BaseModel):
+    name: str
+    size_bytes: int
+    project: str  # of Compose, "" for none
+
+
+class Writer(BaseModel):
+    name: str
+    size_bytes: int  # written inside it, and lost at its next update
+    running: bool
 
 
 class DiskUse(BaseModel):
@@ -750,6 +768,49 @@ class DiskUse(BaseModel):
     build_cache_bytes: int | None = None
     prune_images: str | None = None
     prune_cache: str | None = None
+    command: str = ""  # "sudo docker", "podman": how to ask this engine
+    adding: bool = False  # volumes and containers are being added up
+    too_slow: bool = False  # the engine took too long over that
+    volumes_bytes: int | None = None  # of the volumes that no container has
+    volumes_count: int = 0
+    volumes: list[UnusedVolume] = []  # the biggest
+    written: list[Writer] = []
+    logs: list[str] = []  # containers whose log has no limit
+    logs_more: int = 0
+
+
+def _command(engine: str, own_user: bool) -> str:
+    return engine.lower() if own_user else f"sudo {engine.lower()}"
+
+
+@dataclass(frozen=True)
+class _AddedUp:
+    """The answer to the second question, as far as it has come."""
+
+    volumes: tuple[tuple[str, int, str], ...] = ()
+    written: tuple[tuple[str, int, bool], ...] = ()
+    logs: tuple[str, ...] = ()
+    too_slow: bool = False
+    done: bool = False  # the engine was asked about containers and volumes
+
+    def into(self, out: DiskUse) -> DiskUse:
+        total = sum(size for _name, size, _project in self.volumes)
+        big = self.volumes[:BIGGEST_VOLUMES] if total >= SMALL else ()
+        return out.model_copy(
+            update={
+                "too_slow": self.too_slow,
+                "volumes_bytes": total if big else None,
+                "volumes_count": len(self.volumes) if big else 0,
+                "volumes": [UnusedVolume(name=n, size_bytes=s, project=p) for n, s, p in big],
+                "written": [
+                    Writer(name=n, size_bytes=s, running=r)
+                    for n, s, r in self.written[:MOST_WRITERS]
+                    if s >= SMALL
+                ],
+                "logs": list(self.logs[:MOST_LOGS]),
+                "logs_more": max(0, len(self.logs) - MOST_LOGS),
+            }
+        )
 
 
 def _count(value: object) -> int | None:
@@ -808,8 +869,8 @@ def build_cache(data: dict[str, Any]) -> int | None:
 
 
 def disk_use(engine: str, own_user: bool, data: dict[str, Any]) -> DiskUse:
-    out = DiskUse(engine=engine, own_user=own_user)
-    command = engine.lower() if own_user else f"sudo {engine.lower()}"
+    command = _command(engine, own_user)
+    out = DiskUse(engine=engine, own_user=own_user, command=command)
     total, unused = unused_images(data)
     if total is not None and unused is not None and unused >= SMALL:
         out.images_bytes, out.unused_bytes = total, unused
@@ -921,6 +982,11 @@ class Images:
         self.disk: dict[str, DiskUse] = {}
         self._disk_at: dict[str, datetime] = {}
         self._counting: dict[str, asyncio.Task[None]] = {}
+        # The same for volumes, written files and logs, one engine at a time.
+        self.added: dict[str, _AddedUp] = {}
+        self._added_at: dict[str, datetime] = {}
+        self._adding: dict[str, asyncio.Task[None]] = {}
+        self._one_at_a_time = asyncio.Lock()
         self.checks: dict[str, Check] = {
             key: Check(*values) for key, values in store.image_checks().items()
         }
@@ -940,6 +1006,8 @@ class Images:
         self.engines = {x.key: x.client for x in listings if x.containers is not None}
         self.disk = {k: v for k, v in self.disk.items() if k in self.engines}
         self._disk_at = {k: v for k, v in self._disk_at.items() if k in self.engines}
+        self.added = {k: v for k, v in self.added.items() if k in self.engines}
+        self._added_at = {k: v for k, v in self._added_at.items() if k in self.engines}
         done = await asyncio.gather(*(self._read(x) for x in listings))
         errors = [text for _rows, text in done if text]
         found = [
@@ -992,15 +1060,65 @@ class Images:
         The wall clock, so that the hours of a sleep count."""
         now = utcnow()
         for key, client in self.engines.items():
-            at = self._disk_at.get(key)
-            if key in self._counting or (at is not None and abs(now - at) < DISK_AGAIN):
-                continue
             if client.engine not in ("Docker", "Podman"):
                 continue
-            self._disk_at[key] = now  # also when a bug of ours ends the question
-            task = asyncio.create_task(self._count_one(key, client))
-            self._counting[key] = task
-            task.add_done_callback(partial(self._counted, key))
+            self._count_images(key, client, now)
+            added = self._added_at.get(key)
+            if key not in self._adding and (added is None or abs(now - added) >= ADD_UP_AGAIN):
+                self._added_at[key] = now
+                task = asyncio.create_task(self._add_up(key, client))
+                self._adding[key] = task
+                task.add_done_callback(partial(self._finished, self._adding, key))
+
+    def _count_images(self, key: str, client: ContainerClient, now: datetime) -> None:
+        at = self._disk_at.get(key)
+        if key in self._counting or (at is not None and abs(now - at) < DISK_AGAIN):
+            return
+        self._disk_at[key] = now  # also when a bug of ours ends the question
+        task = asyncio.create_task(self._count_one(key, client))
+        self._counting[key] = task
+        task.add_done_callback(partial(self._finished, self._counting, key))
+
+    async def _add_up(self, key: str, client: ContainerClient) -> None:
+        """The second question: log settings first, which is quick, then the sizes."""
+        if first := self._counting.get(key):
+            await asyncio.wait([first])
+        async with self._one_at_a_time:
+            before = self.added.get(key, _AddedUp())
+            try:
+                containers = await client.ps()
+            except (httpx.HTTPError, ValueError) as exc:
+                self._add_up_soon(key, exc)
+                return
+            logs = tuple(await enginedisk.unlimited_logs(client, containers, LOGS_S))
+            self.added[key] = replace(before, logs=logs)
+            answered = self.disk.get(key)
+            if answered is not None and answered.refused:
+                self.added[key] = _AddedUp(logs=logs, done=True)
+                return
+            if self.on_change is not None and logs != before.logs:
+                self.on_change()
+            try:
+                data = await client.volume_disk_use()
+            except (httpx.HTTPError, ValueError) as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", 0)
+                # A socket proxy ends a question after the same time with 504.
+                slow = isinstance(exc, httpx.TimeoutException) or status == 504
+                self.added[key] = _AddedUp(logs=logs, too_slow=slow, done=True)
+                if not slow and status != 403:
+                    self._add_up_soon(key, exc)
+                return
+            self.added[key] = _AddedUp(
+                volumes=tuple(enginedisk.unused_volumes(data) or ()),
+                written=tuple(enginedisk.written(data) or ()),
+                logs=logs,
+                done=True,
+            )
+
+    def _add_up_soon(self, key: str, exc: Exception) -> None:
+        """An engine that was stopped or restarted: ask again when the images are asked."""
+        log.debug("images: no volumes or containers (%s)", type(exc).__name__)
+        self._added_at[key] = utcnow() - ADD_UP_AGAIN + DISK_AGAIN
 
     async def _count_one(self, key: str, client: ContainerClient) -> None:
         own_user = client.entry.startswith("/run/user/")
@@ -1019,8 +1137,10 @@ class Images:
         else:
             self.disk[key] = answer
 
-    def _counted(self, key: str, task: asyncio.Task[None]) -> None:
-        del self._counting[key]
+    def _finished(
+        self, tasks: dict[str, asyncio.Task[None]], key: str, task: asyncio.Task[None]
+    ) -> None:
+        del tasks[key]
         if task.cancelled():
             return
         if exc := task.exception():
@@ -1029,21 +1149,43 @@ class Images:
             self.on_change()
 
     async def aclose(self) -> None:
-        tasks = list(self._counting.values())
+        tasks = [*self._counting.values(), *self._adding.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _disk_report(self) -> list[DiskUse]:
         out = []
-        for key in dict.fromkeys([*self.disk, *self._counting]):
+        for key in dict.fromkeys([*self.disk, *self._counting, *self.added, *self._adding]):
+            client = self.engines.get(key)
             found = self.disk.get(key)
             if found is None:
-                client = self.engines.get(key)
-                if client is not None:
-                    own_user = client.entry.startswith("/run/user/")
-                    out.append(DiskUse(engine=client.engine, own_user=own_user, counting=True))
-            elif found.refused or found.prune_images or found.prune_cache:
+                if client is None:
+                    continue
+                own_user = client.entry.startswith("/run/user/")
+                found = DiskUse(
+                    engine=client.engine,
+                    own_user=own_user,
+                    command=_command(client.engine, own_user),
+                    counting=key in self._counting,
+                )
+            added = self.added.get(key)
+            if added is not None:
+                found = added.into(found)
+            found.adding = key in self._adding and (added is None or not added.done)
+            if any(
+                (
+                    found.counting,
+                    found.refused,
+                    found.adding,
+                    found.too_slow,
+                    found.prune_images,
+                    found.prune_cache,
+                    found.volumes,
+                    found.written,
+                    found.logs,
+                )
+            ):
                 out.append(found)
         return out
 
