@@ -108,6 +108,94 @@ function StatusBadge({ row }: { row: ImageRow }) {
   );
 }
 
+// Volumes hold data, so no command here removes more than the one volume somebody names.
+function MoreDisk({ d }: { d: DiskUse }) {
+  const root = d.own_user ? "" : "sudo ";
+  const logPath = d.engine === "Docker" ? "{{.LogPath}}" : "{{.HostConfig.LogConfig.Path}}";
+  return (
+    <>
+      {d.adding && (
+        <p className="text-fg-2">Still adding up the volumes and what containers wrote...</p>
+      )}
+      {d.too_slow && (
+        <>
+          <p>Adding up the volumes took too long. See them yourself with:</p>
+          <CopyLine text={`${d.command} system df -v`} />
+        </>
+      )}
+      {d.volumes_bytes != null && (
+        <>
+          <p>
+            Volumes that no container uses: {bytes(d.volumes_bytes)} in {d.volumes_count}. A volume
+            holds data.
+          </p>
+          <ul className="list-disc pl-5">
+            {d.volumes.map((v) => (
+              <li key={v.name} className="break-all">
+                {v.name}: {bytes(v.size_bytes)}
+                {v.project && ` (Compose project ${v.project})`}
+              </li>
+            ))}
+          </ul>
+          <CopyLine text={`${d.command} volume ls -f dangling=true`} />
+          <CopyLine text={`${d.command} volume rm NAME`} />
+          <p className="text-xs text-fg-2">
+            Look first, and remove one volume by its name. What is in it is gone for good.
+          </p>
+        </>
+      )}
+      {d.written.length > 0 && (
+        <>
+          <p>
+            Written inside containers. It is lost at the next update of the container, so such a
+            folder needs a volume.
+          </p>
+          <ul className="list-disc pl-5">
+            {d.written.map((w) => (
+              <li key={w.name} className="break-all">
+                {w.name}: {bytes(w.size_bytes)}
+                {!w.running && " (stopped)"}
+              </li>
+            ))}
+          </ul>
+          <CopyLine text={`${d.command} diff NAME`} />
+        </>
+      )}
+      {d.logs.length > 0 && (
+        <>
+          <p className="break-words">
+            Logs without a size limit: {d.logs.join(", ")}
+            {d.logs_more > 0 && ` and ${d.logs_more} more`}.
+          </p>
+          {d.engine === "Docker" ? (
+            <>
+              <p className="text-xs text-fg-2">
+                Set a limit in /etc/docker/daemon.json, or with logging: in Compose:
+              </p>
+              <CopyLine
+                text={'{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}'}
+              />
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-fg-2">
+                Set a limit in containers.conf, below [containers]:
+              </p>
+              <CopyLine text="log_size_max = 10485760" />
+            </>
+          )}
+          <p className="text-xs text-fg-2">
+            A limit only counts for containers that are made anew. The size of one log:
+          </p>
+          <CopyLine
+            text={`${d.command} inspect -f '${logPath}' NAME | xargs ${root}ls -lh`}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
 // What can be freed. monaitoring deletes nothing: it says the command.
 function DiskCard({ disk }: { disk: DiskUse[] }) {
   if (disk.length === 0) return null;
@@ -141,6 +229,7 @@ function DiskCard({ disk }: { disk: DiskUse[] }) {
               </>
             )}
             {d.prune_cache && <CopyLine text={d.prune_cache} />}
+            <MoreDisk d={d} />
           </div>
         ))}
       </CardContent>

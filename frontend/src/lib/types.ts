@@ -762,6 +762,19 @@ export interface DiskUse {
   build_cache_bytes: number | null;
   prune_images: string | null;
   prune_cache: string | null;
+  /** How to ask this engine: "sudo docker", "podman". */
+  command: string;
+  /** Volumes and containers are still being added up. */
+  adding: boolean;
+  too_slow: boolean;
+  /** Of the volumes that no container has. */
+  volumes_bytes: number | null;
+  volumes_count: number;
+  volumes: { name: string; size_bytes: number; project: string }[];
+  written: { name: string; size_bytes: number; running: boolean }[];
+  /** Containers whose log has no size limit. */
+  logs: string[];
+  logs_more: number;
 }
 
 /** `GET /api/host/history`; times are seconds since 1970. */

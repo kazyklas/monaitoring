@@ -1101,7 +1101,9 @@ def test_no_number_instead_of_a_wrong_or_a_small_one() -> None:
         got = disk_use("Podman", True, {"LayersSize": 9 * GIB, "Images": [row]})
         assert got.unused_bytes is None and got.prune_images is None
     small = {"LayersSize": GIB, "Images": [used("a", 0, 1, 1)], "BuildCache": [{"Size": 5}]}
-    assert disk_use("Podman", True, small) == DiskUse(engine="Podman", own_user=True)
+    assert disk_use("Podman", True, small) == DiskUse(
+        engine="Podman", own_user=True, command="podman"
+    )
     own = disk_use("Podman", True, {"LayersSize": 9 * GIB, "Images": [used("a", 0, 9, 0)]})
     assert own.prune_images == "podman image prune -a"
 
@@ -1120,6 +1122,8 @@ async def test_the_page_does_not_wait_for_the_disk_use() -> None:
             await hangs.wait()
         if request.url.host == "proxy.test":
             return httpx.Response(403)
+        if request.url.path == "/containers/json":
+            return httpx.Response(200, json=[])
         return httpx.Response(
             200, json={"ImageUsage": {"TotalSize": 9 * GIB, "Reclaimable": 2 * GIB}}
         )
@@ -1144,7 +1148,7 @@ async def test_the_page_does_not_wait_for_the_disk_use() -> None:
         got = {d.counting: d for d in images.report().disk if not d.refused}
         assert got[False].unused_bytes == 2 * GIB and True in got
         assert [d.refused for d in images.report().disk].count(True) == 1
-        assert sorted(asked) == [
+        assert sorted(a for a in asked if "type=image" in a) == [
             f"{name}.test type=image&type=build-cache" for name in ("fine", "proxy", "slow")
         ]
         # An engine that was away for one list is asked again, not only after an hour.

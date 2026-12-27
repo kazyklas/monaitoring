@@ -667,7 +667,8 @@ class ToolBox:
         if path not in self.disks.paths:
             allowed = ", ".join(self.disks.paths)
             raise ToolError(f"path must be one of the watched disks: {allowed}")
-        return "\n".join(await self.disks.describe(path))
+        found, said = await asyncio.gather(self.disks.describe(path), self.disks.engine_lines(path))
+        return "\n".join(found + said)
 
     async def _t_nixos_list_files(self, args: dict[str, Any]) -> str:
         assert self.nixos is not None

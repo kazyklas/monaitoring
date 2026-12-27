@@ -53,7 +53,7 @@ from ..oomkills import (
     why,
 )
 from ..store import Store, is_storage_error
-from ..usage import container_names, label, owner_of
+from ..usage import container_names, label, owner_of, size
 from ..volumes import drive_marks, mount_table, mounted_devices
 from .held import Held
 from .journalwatch import LogPosition, LogRead, logged_at
@@ -180,6 +180,19 @@ def _state_of_disk(d: DiskUsage, found: list[Finding], now: datetime) -> Signal:
     )
 
 
+async def _answer(question: Awaitable[tuple[int, str]]) -> tuple[int, str]:
+    try:
+        return await question
+    except (httpx.HTTPError, ValueError, OSError, TimeoutError) as exc:
+        log.debug("disk: no answer from the container engines (%s)", type(exc).__name__)
+        return 0, ""
+
+
+def _log_failure(task: asyncio.Task[tuple[int, str]]) -> None:
+    if not task.cancelled() and (failure := task.exception()) is not None:
+        log.error("asking the container engines failed", exc_info=failure)
+
+
 class ResourcesDetector:
     name = "resources"
     sources = ("disk:", "memory:", f"{OOM_SOURCE}:")
@@ -201,6 +214,7 @@ class ResourcesDetector:
         state_dir: str = "",
         close: Callable[[int, str, str, str], None] | None = None,
         units: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
+        freeable: Callable[[str], Awaitable[tuple[int, str]]] | None = None,
         clock: Callable[[], float] = _since_boot,
     ) -> None:
         self.clock = clock
@@ -214,6 +228,8 @@ class ResourcesDetector:
         self.close = close  # ends the incident of a subject without "recovered"
         self.state_dir = state_dir
         self.units = units  # the properties of a systemd unit
+        self.freeable = freeable  # bytes the engines on a disk could free, and their names
+        self._asked: dict[str, asyncio.Task[tuple[int, str]]] = {}  # full disk -> that question
         self._missed: dict[str, tuple[int, datetime]] = {}  # name -> (checks, since when)
         self._serial = 0  # of the list of disks that was counted last
         self._contexts: dict[int, Context] = {}  # pid -> what the kernel said before its kill
@@ -290,6 +306,8 @@ class ResourcesDetector:
         keys = {f"disk:{d.path}" for d in v.disks}
         self._held = {k: h for k, h in self._held.items() if k in keys or k == "memory:ram"}
         self._broken |= {p.path for p in v.disk_problems if p.kind in ("no-answer", "error")}
+        for path in [p for p in self._asked if f"disk:{p}" not in keys]:
+            self._asked.pop(path).cancel()
         self._broken |= {m.name for m in v.disks_missing if m.reported}
         if v.disks_watched is not None:
             self._broken &= set(v.disks_watched)
@@ -304,6 +322,7 @@ class ResourcesDetector:
             )
             # Read-only and almost full cannot wait.
             other = any(f.marker != FULL_MARKER for f in found)
+            self._ask_the_engines(d.path, full=bool(found) and not other, over=not clearly)
             almost_full = d.percent >= CRITICAL_PERCENT and d.free_bytes < CRITICAL_FREE
             failing = self._look(
                 f"disk:{d.path}",
@@ -318,6 +337,8 @@ class ResourcesDetector:
             if failing is not None:
                 self._broken.discard(d.path)
                 signal = _state_of_disk(d, found, now)
+                if sentence := self._can_free(d.path):
+                    signal.details["more"] = sentence
                 # A full disk says nothing about its drive.
                 if not found or found[0].marker != FULL_MARKER:
                     signal.drive = self._drives.get(d.path, ())
@@ -325,6 +346,30 @@ class ResourcesDetector:
             if other:
                 self._broken.add(d.path)
         return out
+
+    def _ask_the_engines(self, path: str, *, full: bool, over: bool) -> None:
+        """Asked once, when the disk is first over the limit, so that the answer is there
+        when the disk is told. Nothing waits for it."""
+        if over and (task := self._asked.pop(path, None)):
+            task.cancel()
+        if full and self.freeable is not None and path not in self._asked:
+            task = self._asked[path] = asyncio.create_task(_answer(self.freeable(path)))
+            task.add_done_callback(_log_failure)
+
+    def _can_free(self, path: str) -> str:
+        task = self._asked.get(path)
+        if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+            return ""
+        found, engines = task.result()
+        if found < 1024**3:
+            return ""
+        return f"{engines} can free {size(found)}: look at Images in the dashboard."
+
+    async def aclose(self) -> None:
+        tasks = list(self._asked.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _memory(self, v: Vitals, now: datetime, at: float) -> list[Signal]:
         if v.memory_percent is None:

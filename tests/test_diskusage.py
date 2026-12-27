@@ -17,14 +17,11 @@ from monaitoring.diskusage import (
     TURN,
     DiskWalker,
     Walk,
-    describe_df,
     describe_walk,
     disk_root,
     holds_containers,
     walk_folders,
 )
-
-from .conftest import FakeClient, engines_of
 
 GIB = 2**30
 MIB = 2**20
@@ -273,48 +270,3 @@ def test_inside_a_container_the_volumes_say_where_the_engine_keeps_its_files(
     assert holds_containers("/", str(mounts)) and holds_containers("/data", str(mounts))
     assert not holds_containers("/mnt/films", str(mounts))
     assert not holds_containers("/", str(tmp_path / "missing"))
-
-
-async def test_the_engine_is_named_from_inside_a_container(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    class Engine(FakeClient):
-        async def ps(self) -> list[object]:  # type: ignore[override]
-            self.engine = "Docker"
-            return []
-
-        async def system_df(self) -> dict[str, object]:
-            return {"LayersSize": 48 * GIB}
-
-    monkeypatch.setattr("monaitoring.diskusage.ENGINE_DIRS", {"Docker": str(tmp_path / "none")})
-    monkeypatch.setattr("monaitoring.diskusage.holds_containers", lambda path: True)
-    walker = DiskWalker([str(tmp_path)], engines_of(Engine()), journalctl="/bin/false", root=str)
-    assert "Docker: images" not in str(await walker.describe(str(tmp_path)))
-    monkeypatch.setenv("MONAITORING_IMAGE_CONFIG", "/config/config.yaml")
-    walker = DiskWalker([str(tmp_path)], engines_of(Engine()), journalctl="/bin/false", root=str)
-    assert "Docker: images 48.0 GiB" in str(await walker.describe(str(tmp_path)))
-
-
-def test_the_answers_of_docker_and_of_an_empty_engine() -> None:
-    lists = {
-        "LayersSize": 2 * GIB,
-        "Containers": [{"SizeRw": MIB * 200}],
-        "Volumes": [{"UsageData": {"Size": GIB}}, {"UsageData": None}],
-        "BuildCache": None,
-    }
-    [line] = describe_df("Docker", lists)
-    assert line.startswith("Docker: images 2.0 GiB, containers 0.2 GiB, volumes 1.0 GiB; ")
-    # Docker 29 (API 1.52) sends sums too, and is going to leave the lists out.
-    sums = {
-        "ImageUsage": {"TotalCount": 9, "TotalSize": 3 * GIB, "Reclaimable": GIB},
-        "ContainerUsage": {"TotalSize": 0},
-        "VolumeUsage": {"TotalSize": 4 * GIB, "Reclaimable": 0},
-        "BuildCacheUsage": {"TotalSize": 5 * GIB, "Reclaimable": 5 * GIB},
-    }
-    said = (
-        "images 3.0 GiB (1.0 GiB not in use), containers 0 MiB, volumes 4.0 GiB, "
-        "build cache 5.0 GiB (5.0 GiB not in use)"
-    )
-    for answer in (sums, lists | sums):
-        assert said in describe_df("Docker", answer)[0]
-    assert "images 0 MiB" in describe_df("Podman", {})[0]
