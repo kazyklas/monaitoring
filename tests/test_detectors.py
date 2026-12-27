@@ -1545,6 +1545,7 @@ async def test_monitor_starts_with_a_silent_bus(
             "power",
             "vpn",
             "upkeep",
+            "updates",
             "jobs",
         ]
 

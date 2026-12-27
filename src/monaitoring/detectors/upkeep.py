@@ -1,16 +1,19 @@
 """What is easy to forget on a computer that runs in a corner: a wrong clock, a restart that
-is needed, and a system whose security updates end.
+is needed, security updates that wait, and a system whose security updates end.
 
-No program is started and no request is sent for this (but `rpm`, see restart.py): files, one
-question on the system bus, and what the answers that come anyway say (clock.py). A wrong
-clock is a problem at once; a restart only after `restart_after_days`, the end of support only
-when it has passed. Until then both are a line on the dashboard and in the daily summary.
+No request is sent for this: files, one question on the system bus, and what the answers that
+come anyway say (clock.py). The only programs are `rpm` (restart.py), and `apt-get` or `dnf`
+for the waiting updates (updates.py), which only look. A wrong clock is a problem at once; a
+restart only after `restart_after_days`, waiting updates after `updates_after_days`, the end
+of support only when it has passed. Until then they are a line on the dashboard and in the
+daily summary.
 """
 
 from __future__ import annotations
 
 import asyncio
 import csv
+import json
 import logging
 import platform
 from collections.abc import Awaitable, Callable
@@ -22,8 +25,9 @@ from pathlib import Path
 from ..clock import WRONG_S, Measurements, Timedate, span
 from ..config import UpkeepDetector as UpkeepSettings
 from ..models import Severity, Signal, SignalStatus, utcnow
-from ..restart import SAME_BOOT, Found, RestartReader
+from ..restart import SAME_BOOT, Found, RestartReader, _shown
 from ..store import Store
+from ..updates import NoAnswer, Seen, UpdatesReader, Waiting, os_release
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +39,24 @@ LOST_AFTER_S = 3600  # of uptime, before "not synchronized any more" counts
 WARN_DAYS = 60
 RECHECK_S = 300  # a clock found wrong is looked at again soon, so that it is told soon
 PROVEN = "wrong_while_synchronized"  # in the details of a report
+UPDATES_META = "upkeep_updates"  # {name: the day it was first seen waiting}
+UPDATES_FIRST_S = 600.0  # nothing is asked while the computer may still be starting
+ASK_AGAIN = timedelta(days=1)
+LOOKED_LINE_DAYS = 14  # not looked for updates this long: a line
+LOOKED_DAYS = 30  # and this long: a problem
+_TRIES = 3  # in a row; then only once a day
+_KEPT = 500  # names in UPDATES_META
+_CLOCK_OFF_S = 86400  # a clock this wrong makes every number of days wrong
+_APT_TODO = (
+    "Run: sudo apt update && sudo apt upgrade. If apt keeps some of them back, run: "
+    "sudo apt full-upgrade. To have it done by itself, run: "
+    "sudo apt install unattended-upgrades"
+)
+_DNF_TODO = "Run: sudo dnf upgrade"
+_NIX_TODO = (
+    "Update the packages (nix flake update, or nix-channel --update), then run "
+    "nixos-rebuild switch. system.autoUpgrade can do this by itself."
+)
 _FILE_BYTES = 64 * 1024
 
 SET_NTP = "sudo timedatectl set-ntp true"
@@ -55,6 +77,10 @@ def _day(value: date) -> str:
     return f"{value.day} {value:%B %Y}"
 
 
+def _count(number: int, what: str) -> str:
+    return f"{number} {what}{'' if number == 1 else 's'}"
+
+
 def _read(path: Path) -> str:
     """The start of a regular file, or "". Never blocks on a pipe."""
     if not path.is_file():
@@ -65,18 +91,13 @@ def _read(path: Path) -> str:
 
 
 def read_release(
-    os_release: tuple[Path, ...] = (Path("/etc/os-release"), Path("/usr/lib/os-release")),
+    release_files: tuple[Path, ...] = (Path("/etc/os-release"), Path("/usr/lib/os-release")),
     distro_info: Path = Path("/usr/share/distro-info"),
 ) -> Release | None:
     """The release and when its security updates end. From `SUPPORT_END`, else for Debian
     and Ubuntu from the table of the package distro-info-data. None: no date is known. There
     is no table of our own: it would be wrong a year later."""
-    text = next(filter(None, map(_read, os_release)), "")
-    values = {
-        key: value.strip().strip("\"'")
-        for key, sep, value in (line.partition("=") for line in text.splitlines())
-        if sep
-    }
+    values = os_release(*release_files)
     version = values.get("VERSION_ID", "")
     name = values.get("NAME", "").removesuffix(" GNU/Linux").removesuffix(" Linux")
     name = f"{name[:40]} {version[:20]}".strip() or "This system"
@@ -372,3 +393,226 @@ class UpkeepDetector:
             message = f"{name} gets no security updates any more"
             return [self._signal("support", message, advice=advice)]
         return [self._signal("support", f"{name} still gets security updates", ok=True)]
+
+
+class UpdatesDetector:
+    """Security updates that wait, and a system that does not look for updates any more.
+
+    A check of its own, so that a slow apt does not hold up the clock, and so that nothing is
+    asked in the first 10 minutes. No answer is never read as "nothing waits"."""
+
+    name = "updates"
+    sources = ()  # "upkeep:updates" belongs to the sources of UpkeepDetector
+    first_delay_s = UPDATES_FIRST_S
+
+    def __init__(
+        self,
+        cfg: UpkeepSettings,
+        store: Store,
+        *,
+        close: Callable[[int, str, str, str], None],
+        reader: UpdatesReader,
+        offset: Callable[[], float | None] = lambda: None,  # of the clock, if it is known
+        redact: Callable[[str], str] = str,
+        image: bool = False,  # in the container: it sees only its own packages
+        now: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self.cfg = cfg
+        self.interval_s = cfg.interval_s
+        self.store = store
+        self.close = close
+        self.reader = reader
+        self.offset = offset
+        self.redact = redact
+        self.image = image
+        self.now = now
+        self.seen = Seen()
+        self.answer: Waiting | None = None  # the last one that came
+        self.why = ""  # why nothing is known, for "What is watched"
+        self.ages: dict[str, int] = {}  # days that each counted update waits
+        self._asked: tuple[tuple[int, ...], datetime] | None = None
+        self._tried = self.now()
+        self._failures = 0
+        self._logged = ""
+
+    # -- what is shown ---------------------------------------------------------------
+
+    @property
+    def security_waiting(self) -> int | None:
+        if self.answer is None or self.answer.security is None:
+            return None
+        return len(self.answer.security)
+
+    def _clock_off(self) -> bool:
+        return abs(self.offset() or 0) >= _CLOCK_OFF_S
+
+    def _unlooked(self, now: datetime) -> int:
+        """Days since the system last looked; on NixOS the age of its packages."""
+        if self._clock_off():
+            return 0
+        if self.seen.built is not None:
+            return max(0, (now.astimezone().date() - self.seen.built).days)
+        return max(0, (now - self.seen.looked).days) if self.seen.looked else 0
+
+    def line(self, now: datetime) -> str:
+        days = self._unlooked(now)
+        if self.seen.built is not None:
+            if days < LOOKED_DAYS:
+                return ""
+            built = _day(self.seen.built)
+            return f"The packages of this system are from {built} ({days} days old)."
+        said = []
+        if days >= LOOKED_LINE_DAYS:
+            said.append(f"This computer has not looked for updates for {days} days.")
+        if self.answer is not None and self.ages:
+            number = len(self.ages)
+            verb = "is" if number == 1 else "are"
+            longest = max(self.ages.values())
+            since = ""
+            if longest:  # "at least": it may have waited before the first look
+                oldest = "the oldest " if number > 1 else ""
+                since = f", {oldest}for at least {_count(longest, 'day')}"
+            security = self.answer.security
+            if security is None:
+                said.append(
+                    f"{_count(number, 'update')} {verb} waiting{since}. This system does not "
+                    "say which of them are security updates."
+                )
+            else:
+                names = ", ".join(_shown(sorted(security)))
+                other = len(set(self.answer.names) - set(security))
+                more = f", and {_count(other, 'other update')}" if other else ""
+                waiting = f"{_count(number, 'security update')} {verb} waiting"
+                said.append(f"{waiting}{since} ({names}){more}.")
+        return " ".join(said)
+
+    # -- the check -------------------------------------------------------------------
+
+    async def check(self) -> list[Signal]:
+        self.interval_s = self.cfg.interval_s
+        if not self.cfg.updates or self.image:
+            self.why = ""
+            if self.cfg.updates:
+                self.why = (
+                    "In a container only its own packages can be seen, so waiting updates are "
+                    "not looked at."
+                )
+            self._forget("waiting updates are not watched any more")
+            return []
+        self.seen = await asyncio.to_thread(self.reader.look)
+        if self.seen.system is None:
+            self.why = "monaitoring cannot tell which updates wait on this kind of system."
+            self._forget("waiting updates cannot be read on this system")
+            return []
+        if self.seen.why:
+            self.why, self.answer, self.ages = self.seen.why, None, {}
+            return []
+        if self.seen.system == "nixos":
+            self.why = ""
+        else:
+            await self._ask()
+        now = self.now()
+        self._note(now)
+        return self._judge(now)
+
+    def _forget(self, note: str) -> None:
+        self.seen, self.answer, self.ages, self._asked = Seen(), None, {}, None
+        self._close(note)
+
+    def _close(self, note: str) -> None:
+        for incident_id, key, name in self.store.active_failing_keys(f"{SOURCE}:updates"):
+            self.close(incident_id, key, name, note)
+
+    async def _ask(self) -> None:
+        now = self.now()
+        if self._failures >= _TRIES:
+            due = not timedelta() <= now - self._tried < ASK_AGAIN
+        else:
+            last = self._asked
+            due = (
+                self._failures > 0
+                or last is None
+                or last[0] != self.seen.stamps
+                or not timedelta() <= now - last[1] < ASK_AGAIN
+            )
+        if not due:
+            return
+        try:
+            self.answer = await self.reader.ask(self.seen)
+        except NoAnswer as exc:
+            self._failures += 1
+            self._tried = now
+            said = " ".join(self.redact(str(exc)).split())[:200]  # apt writes several lines
+            self.why = f"Waiting updates could not be read: {said}"
+            if said != self._logged:
+                log.warning("%s", self.why)
+                self._logged = said
+            return
+        self._asked = (self.seen.stamps, now)
+        self._failures, self._logged, self.why = 0, "", ""
+
+    def _note(self, now: datetime) -> None:
+        """Since when each update waits. A newer fix for the same package keeps the day."""
+        if self.answer is None:
+            self.ages = {}
+            return
+        counted = self.answer.names if self.answer.security is None else self.answer.security
+        stored: dict[str, str] = {}
+        with suppress(ValueError):
+            found = json.loads(self.store.meta(UPDATES_META) or "{}")
+            if isinstance(found, dict):
+                stored = {str(k): str(v) for k, v in found.items()}
+        today = now.astimezone().date()
+        right = not self._clock_off()
+        kept: dict[str, str] = {}
+        self.ages = {}
+        for name in sorted(counted, key=lambda n: (n not in stored, n)):
+            first = _date(stored.get(name, ""))
+            self.ages[name] = max(0, (today - first).days) if first and right else 0
+            if len(kept) >= _KEPT or (first is None and not right):
+                continue
+            if first is None or (right and first > today):
+                first = today
+            kept[name] = first.isoformat()
+        if kept != stored:
+            self.store.set_meta(UPDATES_META, json.dumps(kept, sort_keys=True))
+
+    def _judge(self, now: datetime) -> list[Signal]:
+        limit = self.cfg.updates_after_days
+        if not limit:
+            self._close("waiting updates are not reported any more")
+            return []
+        if self._clock_off():
+            return []
+        nixos = self.seen.built is not None
+        days = self._unlooked(now)
+        old = sum(1 for age in self.ages.values() if age >= limit)
+        if days >= LOOKED_DAYS:
+            message = f"not looked for in {days} days"
+            if nixos:
+                message = f"the packages are {days} days old"
+        elif old:
+            unknown = self.answer is not None and self.answer.security is None
+            what = "update" if unknown else "security update"
+            verb = "has" if old == 1 else "have"
+            waited = f"{_count(limit, 'day')} or longer"
+            message = f"{_count(old, what)} {verb} been waiting for {waited}"
+        elif not nixos and (self.answer is None or self._failures):
+            return []  # nothing, or nothing since the change, was answered: no all-clear
+        else:
+            return [self._signal("no update has waited long", ok=True)]
+        todo = {"apt": _APT_TODO, "dnf": _DNF_TODO, "nixos": _NIX_TODO}[str(self.seen.system)]
+        return [self._signal(message, advice=f"{self.line(now)} {todo}")]
+
+    def _signal(self, message: str, *, advice: str = "", ok: bool = False) -> Signal:
+        return Signal(
+            source=SOURCE,
+            subject="updates",
+            status=SignalStatus.OK if ok else SignalStatus.FAILING,
+            message=message,
+            severity=Severity.MINOR,
+            ts=self.now(),
+            retitle=not ok,
+            new_numbers=not ok,
+            details={"what_to_do": advice, "more": advice} if advice else {},
+        )

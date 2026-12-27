@@ -23,6 +23,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -40,7 +41,7 @@ from .dashboard import FailingNotifier
 from .detectors.drives import DriveView
 from .detectors.power import UpsView
 from .detectors.tls import CertStatus
-from .detectors.upkeep import UpkeepDetector
+from .detectors.upkeep import UpdatesDetector, UpkeepDetector
 from .diagnosis import DiagnosisResult, quote_check
 from .discovery import AddressSource, Discovery
 from .disks import DiskUsage, judge, words
@@ -75,6 +76,7 @@ from .selfwatch import Selfwatch
 from .settle import Settle, SettleStatus
 from .store import Store
 from .tools import SPECS, ToolSpec
+from .updates import Seen, UpdatesReader, Waiting
 from .usage import Entry, Usage
 
 log = logging.getLogger(__name__)
@@ -862,6 +864,7 @@ class DemoMonitor(Monitor):
         self.nixos = _Nixos(self.now())  # type: ignore[assignment]
         self.drives = None
         self.upkeep = self._upkeep()
+        self.updates = self._updates()
         self.power = None
         self.probe_detector = None
         self._running = set()
@@ -955,6 +958,18 @@ class DemoMonitor(Monitor):
         found.running = "6.12.8-amd64"  # made up too, not the kernel of this computer
         return found
 
+    def _updates(self) -> UpdatesDetector:
+        """Security updates that wait. Nothing is read and nothing is run."""
+        reader = UpdatesReader(Path("unused"), apt="unused", dnf="unused")
+        found = UpdatesDetector(
+            self.config.detectors.upkeep, self.store, close=self._close_quietly, reader=reader
+        )
+        security = ("curl", "libcurl4", "openssl")
+        found.seen = Seen("apt", looked=self.now() - timedelta(hours=5))
+        found.answer = Waiting((*security, "bash", "tzdata"), security)
+        found.ages = {"curl": 5, "libcurl4": 5, "openssl": 2}
+        return found
+
     def hints(self) -> list[str]:
         return []  # everything is set up
 
@@ -979,7 +994,7 @@ class DemoMonitor(Monitor):
             "gpu": f"temperature of {GPU}",
             "ai": "a model and a second model",
             "messages": "2 channels: phone, mail",
-            "upkeep": "the clock, a needed restart",
+            "upkeep": "the clock, a needed restart, security updates",
             "power": "rack",
             "vpn": "Tailscale, wg0",
             "jobs": "3 jobs",

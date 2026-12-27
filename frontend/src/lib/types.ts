@@ -295,6 +295,8 @@ export interface Overview {
   restart?: string;
   /** When the security updates end, from 60 days before; "" before that. */
   support?: string;
+  /** Updates that wait, or that were not looked for; "" when there is nothing to say. */
+  updates?: string;
   ups?: Ups[];
 }
 

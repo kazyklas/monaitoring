@@ -94,7 +94,7 @@ export function OverviewPage() {
             </section>
           )}
           <Part>
-            <HostPanel vitals={data.vitals} host={data.host} restart={data.restart} support={data.support} />
+            <HostPanel vitals={data.vitals} host={data.host} restart={data.restart} support={data.support} updates={data.updates} />
           </Part>
           <Part>
             <ImagesCard />
@@ -436,11 +436,13 @@ function HostPanel({
   host,
   restart,
   support,
+  updates,
 }: {
   vitals: Vitals | null;
   host: string;
   restart?: string;
   support?: string;
+  updates?: string;
 }) {
   return (
     <Card>
@@ -512,7 +514,7 @@ function HostPanel({
                 </div>
               )}
             </dl>
-            {[restart, support].filter(Boolean).map((line) => (
+            {[restart, updates, support].filter(Boolean).map((line) => (
               <p
                 key={line}
                 className="min-w-0 rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-xs break-words"

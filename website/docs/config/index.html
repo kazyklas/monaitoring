@@ -272,11 +272,13 @@ links:
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Sensors and fans that are not wanted, with <code>*</code>: <code>["nct6798/*"]</code>. They are not shown either.</td></tr>
               <tr><td><code>fans</code></td><td><code>[]</code></td><td>Fans that must always turn: <code>["nct6798/fan2"]</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.upkeep</b> (see <a href="/docs/checks/#upkeep">Clock, restart and end of support</a>)</td></tr>
-              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the clock, a needed restart and the end of support.</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the clock, a needed restart, waiting updates and the end of support.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>1h</code></td><td>Time between checks. <code>1m</code> to <code>1d</code>. The first one is 2 minutes after the start.</td></tr>
               <tr><td><code>clock</code></td><td><code>true</code></td><td>Check the clock.</td></tr>
               <tr><td><code>restart_after_days</code></td><td><code>30</code></td><td>A needed restart is a problem after this many days. <code>0</code>: never; the Overview and the summary still show it. 0 to 3650.</td></tr>
               <tr><td><code>support_end</code></td><td><code>true</code></td><td>Warn about the end of security updates.</td></tr>
+              <tr><td><code>updates</code></td><td><code>true</code></td><td>Watch <a href="/docs/checks/#updates">waiting security updates</a>.</td></tr>
+              <tr><td><code>updates_after_days</code></td><td><code>14</code></td><td>A waiting security update is a problem after this many days. <code>0</code>: never. 0 to 3650.</td></tr>
               <tr><td colspan="3"><b>detectors.power</b> (see <a href="/docs/hardware/#ups">Battery backup (UPS)</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the UPS.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between looks. <code>5s</code> to <code>5m</code>. While a UPS runs on battery it is 10 seconds.</td></tr>

@@ -225,10 +225,15 @@ async def test_a_clock_that_was_never_synchronized_is_only_named(tmp_path: Path)
         await world.look()
     assert world.open() == []
     said = coverage._upkeep(
-        type("M", (), {"config": Config(), "upkeep": world.detector, "selfwatch": NoFailures()})()  # type: ignore[arg-type]
+        _monitor(world.detector)  # type: ignore[arg-type]
     )
     assert "not synchronized" in said["reason"]
     assert "set-ntp true" in said["fix"]
+
+
+def _monitor(upkeep: UpkeepDetector) -> object:
+    said = {"config": Config(), "upkeep": upkeep, "updates": None, "selfwatch": NoFailures()}
+    return type("M", (), said)()
 
 
 class NoFailures:
