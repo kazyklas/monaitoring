@@ -48,7 +48,7 @@ ACTIVE = [IncidentState.OPEN, IncidentState.DIAGNOSED]
 KINDS = {
     "probe": "probe",
     "dns": "dns",
-    "address": "address",
+    "address": "public name",
     "systemd": "unit",
     "systemd-restart": "unit",
     "systemd-user": "unit",
@@ -437,7 +437,7 @@ def services(
             ServiceSummary(
                 name=name,
                 key=key,
-                kind="address",
+                kind=KINDS["address"],
                 status=status,
                 open_incident=inc_id,
                 last_checked=look[0] if look else None,

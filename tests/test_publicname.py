@@ -326,7 +326,7 @@ async def test_the_app_shows_a_tile_and_keeps_the_addresses_from_a_model(tmp_pat
         assert "(address)" in said and OLD not in said and HOME not in said
         (area,) = [a for a in monitor.coverage(names=False).areas if a.id == "public_name"]
         assert area.state == "watching" and NAME not in area.detail
-        (tile,) = [s for s in _services(monitor) if s.kind == "address"]
+        (tile,) = [s for s in _services(monitor) if s.kind == "public name"]
         assert tile.name == NAME and tile.status == "down"
 
 
