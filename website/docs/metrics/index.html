@@ -119,6 +119,7 @@ scrape_configs:
               <tr><td><code>monaitoring_network_internet_up</code></td><td>gauge</td><td></td><td>1 if something <a href="/docs/checks/#internet">outside</a> answers, 0 while nothing does. Absent while unknown, switched off, or while it has never answered.</td></tr>
               <tr><td><code>monaitoring_host_clock_offset_seconds</code></td><td>gauge</td><td></td><td>How far the <a href="/docs/checks/#clock">clock</a> is off; positive: it is ahead. Absent while unknown.</td></tr>
               <tr><td><code>monaitoring_host_restart_needed</code></td><td>gauge</td><td></td><td>1 if a <a href="/docs/checks/#restart-needed">restart is needed</a>, else 0. Absent while unknown.</td></tr>
+              <tr><td><code>monaitoring_host_security_updates_waiting</code></td><td>gauge</td><td></td><td><a href="/docs/checks/#updates">Security updates</a> that wait. Absent while unknown.</td></tr>
               <tr><td><code>monaitoring_ups_on_battery</code></td><td>gauge</td><td><code>ups</code> (its name)</td><td>1 while the <a href="/docs/hardware/#ups">UPS</a> runs on battery, else 0. All four UPS series are absent while there is no contact. At most 16 UPSes.</td></tr>
               <tr><td><code>monaitoring_ups_battery_charge_ratio</code></td><td>gauge</td><td><code>ups</code></td><td>How full its battery is, 0 to 1.</td></tr>
               <tr><td><code>monaitoring_ups_runtime_seconds</code></td><td>gauge</td><td><code>ups</code></td><td>How long the battery lasts, as the UPS estimates it.</td></tr>

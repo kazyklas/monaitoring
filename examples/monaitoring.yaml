@@ -133,9 +133,11 @@
 #  #power:     { nut: auto, apcupsd: auto }
 ##       A battery backup (UPS). auto: ask this computer, quiet when there is none.
 ##       A UPS on a NAS: nut: nas.lan (or a list of addresses). false: not asked.
-#  #upkeep:    { clock: true, restart_after_days: 30, support_end: true }
-##       A wrong clock is a problem. A needed restart and the end of support are only shown,
-##       and become a problem after 30 days or when the support is over. 0 days: never.
+#  #upkeep:    { clock: true, restart_after_days: 30, support_end: true,
+#  #             updates: true, updates_after_days: 14 }
+##       A wrong clock is a problem. A needed restart, waiting security updates and the end of
+##       support are shown, and become a problem after 30 or 14 days, or when support is over.
+##       0 days: never.
 
 ## 3. Which AI should explain problems?
 ## Without one you get plain alerts, and the log of a problem on its page. This one is a

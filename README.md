@@ -11,8 +11,9 @@ and shows the log lines that prove it.
 
 - **Finds problems by itself**, with plain code and no AI: services and containers that fail,
   also those of normal users, full or dying disks, memory, heat, the internet and VPN
-  connection, crashes, power failures and [more](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/). You only add
-  the websites that you want to watch.
+  connection, waiting security updates, crashes, power failures and
+  [more](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/). You only add the
+  websites that you want to watch.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Sends one message per problem.** A broken service, its container and its website are one
   problem, not three. After a boot it waits until the computer has settled. In quiet hours

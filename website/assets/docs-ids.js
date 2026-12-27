@@ -329,6 +329,7 @@ window.DOCS_IDS = {
   "update-container": "/docs/upkeep/",
   "update-nixos": "/docs/upkeep/",
   "update-systemd": "/docs/upkeep/",
+  "updates": "/docs/checks/",
   "upkeep": "/docs/checks/",
   "ups": "/docs/hardware/",
   "ups-not-found": "/docs/trouble-disks/",

@@ -92,7 +92,7 @@
               <tr><td><code>crashes</code></td><td>the computer restarted without a shutdown, a program <a href="/docs/hardware/#crashes">crashed</a>, or the kernel logged an error.</td><td>26 h after the last one</td></tr>
               <tr><td><code>sensors</code></td><td>something is <a href="/docs/hardware/#temperatures">too hot</a>, or a fan that you named stands still.</td><td>5 degrees below the limit for 5 min</td></tr>
               <tr><td><code>pressure</code></td><td>the computer is <a href="#pressure">overloaded</a> or swap is almost full.</td><td>under half of the limit for 5 min</td></tr>
-              <tr><td><code>upkeep</code></td><td>the <a href="#upkeep">clock is wrong</a>, a restart is due for 30 days, or security updates have ended.</td><td>the problem is gone</td></tr>
+              <tr><td><code>upkeep</code></td><td>the <a href="#upkeep">clock is wrong</a>, a restart is due for 30 days, security updates <a href="#updates">wait</a> for 14 days, or they have ended.</td><td>the problem is gone</td></tr>
               <tr><td><code>logins</code></td><td>somebody logs in <a href="#logins">over SSH</a> from a new network. Off unless you switch it on.</td><td>a day later</td></tr>
               <tr><td><code>power</code></td><td>a <a href="/docs/hardware/#ups">UPS</a> (battery backup) runs on battery, needs a new battery, is overloaded or stops answering.</td><td>the UPS says it is over</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="/docs/jobs/#jobs">job</a> failed, is late or runs too long. It does nothing without jobs, and has no settings under <code>detectors</code>.</td><td>the next good run</td></tr>
@@ -242,10 +242,33 @@
             </tbody>
           </table></div>
 
+          <h4 id="updates">Security updates that wait</h4>
+          <p>On Debian, Ubuntu, Fedora, RHEL and their relatives, the Overview and the daily summary say <code>3 security updates are waiting, for up to 5 days (curl, libcurl, openssl-libs), and 6 other updates.</code> Other updates alone are not named. monaitoring only asks: it never refreshes or installs anything.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Situation</th><th>What happens</th></tr></thead>
+            <tbody>
+              <tr><td>A security update has waited <code>updates_after_days</code> (14)</td><td>A <b>minor</b> problem. <code>0</code>: only the line.</td></tr>
+              <tr><td>The computer has not looked for updates for 30 days (the line comes after 14)</td><td>A <b>minor</b> problem.</td></tr>
+              <tr><td>NixOS: the packages are 30 days old</td><td>The line and a <b>minor</b> problem. NixOS does not say which updates wait.</td></tr>
+              <tr><td>The system does not say which are security updates (CentOS Stream, 32-bit Raspberry Pi OS)</td><td>Every waiting update counts.</td></tr>
+            </tbody>
+          </table></div>
+          <p>The first look is 10 minutes after the start. To have updates installed by itself:</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>System</th><th>How</th></tr></thead>
+            <tbody>
+              <tr><td>Debian, Ubuntu</td><td><code>sudo apt install unattended-upgrades</code></td></tr>
+              <tr><td>Fedora</td><td>Install <code>dnf5-plugin-automatic</code>, set <code>apply_updates = True</code> in <code>/etc/dnf/automatic.conf</code>, and enable <code>dnf5-automatic.timer</code>.</td></tr>
+              <tr><td>RHEL, AlmaLinux, Rocky</td><td>Install <code>dnf-automatic</code> and enable <code>dnf-automatic-install.timer</code>.</td></tr>
+              <tr><td>NixOS</td><td>Set <code>system.autoUpgrade.enable = true;</code>.</td></tr>
+            </tbody>
+          </table></div>
+          <p>Arch, openSUSE, Alpine, Silverblue, Snap and Flatpak are not looked at. Switch it off with <code>updates: false</code>.</p>
+
           <h4 id="end-of-support">The end of support</h4>
           <p>After the end of support a system gets no security updates. monaitoring reads the date from <code>/etc/os-release</code>, or on Debian and Ubuntu from the package <code>distro-info-data</code>. <b>Without a date it says nothing.</b></p>
           <p>From 60 days before, the Overview and the daily summary say <code>Fedora 43 gets no security updates after 8 December 2027 (in 58 days)</code>. After that day it is a <b>minor</b> problem. Switch it off with <code>support_end: false</code>.</p>
-          <p><b>In a container</b> the end of support cannot be seen. The clock is checked, and a needed restart is found in the package logs.</p>
+          <p><b>In a container</b> the end of support and waiting updates cannot be seen. The clock is checked, and a needed restart is found in the package logs.</p>
 
           <h3 id="pressure">Overload and swap</h3>
           <p>A program that wants to work sometimes has to wait for memory, a drive or a processor. Linux calls the share of waiting time <i>pressure</i>. <i>Swap</i> is space that Linux uses when memory gets short. Swap that is used but quiet is normal.</p>
