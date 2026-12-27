@@ -245,7 +245,7 @@ links:
               <tr><td><code>sockets</code></td><td><code>/run/proxy/api.sock</code>, <code>/run/podman/podman.sock</code>, <code>/var/run/docker.sock</code></td><td>Sockets or <code>http</code> addresses of Docker or Podman; all that work are used. A missing socket is looked for again, so an engine that starts later is found (<a href="/docs/containers/#engines">both on one computer</a>).</td></tr>
               <tr><td><code>restarts_to_open</code></td><td><code>3</code></td><td>Restarts within <code>restart_window_s</code> that count as a crash loop, 1 to 1000.</td></tr>
               <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td>Crash-loop window, <code>1m</code> to <code>1d</code>. Make it longer than <code>interval_s</code> (<code>60s</code>), or restarts cannot be counted.</td></tr>
-              <tr><td><code>memory_limit_percent</code></td><td><code>95</code></td><td>A message when a container uses this share of its own memory limit for 5 minutes. Over 5 points below it. <code>0</code>: off.</td></tr>
+              <tr><td><code>memory_limit_percent</code></td><td><code>95</code></td><td>A message when a container uses this share of its own memory limit for 5 minutes. It ends 5 points lower. <code>0</code>: off.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Container names to skip (fnmatch patterns). For one of a normal user also <code>web (container, user 1000)</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.resources</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between checks.</td></tr>
