@@ -126,12 +126,14 @@ function MoreDisk({ d }: { d: DiskUse }) {
       {d.volumes_bytes != null && (
         <>
           <p>
-            Volumes that no container uses: {bytes(d.volumes_bytes)} in {d.volumes_count}. A volume
-            holds data.
+            {d.volumes_count === 1
+              ? "1 volume that no container uses takes "
+              : `${d.volumes_count} volumes that no container uses take `}
+            {bytes(d.volumes_bytes)}. A volume holds data.
           </p>
           <ul className="list-disc pl-5">
             {d.volumes.map((v) => (
-              <li key={v.name} className="break-all">
+              <li key={v.name} className="break-words">
                 {v.name}: {bytes(v.size_bytes)}
                 {v.project && ` (Compose project ${v.project})`}
               </li>
@@ -152,7 +154,7 @@ function MoreDisk({ d }: { d: DiskUse }) {
           </p>
           <ul className="list-disc pl-5">
             {d.written.map((w) => (
-              <li key={w.name} className="break-all">
+              <li key={w.name} className="break-words">
                 {w.name}: {bytes(w.size_bytes)}
                 {!w.running && " (stopped)"}
               </li>
