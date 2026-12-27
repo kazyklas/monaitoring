@@ -91,6 +91,9 @@ class Settling:
     def paused(self, now: datetime) -> None:
         return None
 
+    def paused_by_hand(self, now: datetime) -> None:
+        return None
+
     def ready(self, now: datetime) -> bool:
         return True
 

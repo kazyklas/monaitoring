@@ -2295,11 +2295,6 @@ class Monitor:
                     log.exception("cleaning up the history of the host values failed")
             await asyncio.sleep(HISTORY_TIDY_S)
 
-    def _pause_by_hand(self, now: datetime) -> HostEvent | None:
-        """The running pause, unless it is a planned one: that is no news for the summary."""
-        pause = self.settle.paused(now)
-        return None if pause is None or self.store.is_planned(pause.id) else pause
-
     def send_digest(self, now: datetime) -> int:
         cfg = self.config
         title, body, data = digest_mod.build(
@@ -2316,7 +2311,7 @@ class Monitor:
             restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
             support_line=self.upkeep.support_line(now) if self.upkeep else "",
             updates_line=self.updates.line(now) if self.updates else "",
-            pause=self._pause_by_hand(now),
+            pause=self.settle.paused_by_hand(now),
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]

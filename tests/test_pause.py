@@ -13,7 +13,7 @@ from monaitoring import cli
 from monaitoring.config import Config, NotifyRules, PlannedPause, SettleConfig, parse_config_text
 from monaitoring.config_errors import ConfigError
 from monaitoring.engine import Engine, EventKind
-from monaitoring.models import Severity, UserState, utcnow
+from monaitoring.models import LOGIN_SOURCE, POWER_MARKER, Severity, UserState, utcnow
 from monaitoring.notifiers import render
 from monaitoring.settle import Settle, describe, window
 from monaitoring.store import Store
@@ -298,13 +298,15 @@ def test_a_planned_pause_that_was_ended_by_hand_stays_ended(
 
 
 def test_a_window_over_midnight_belongs_to_the_day_it_begins(zone: pytest.MonkeyPatch) -> None:
-    saturday = PlannedPause.model_validate({"time": "23:00-01:00", "days": ["sat"]})
+    def saturday(now: datetime) -> tuple[datetime, datetime] | None:
+        return window("23:00-01:00", now, ["sat"])
+
     night = (clock(23, day=26), clock(1, day=27))
-    assert window(saturday, clock(23, day=26)) == night
-    assert window(saturday, clock(0, 59, day=27)) == night
-    assert window(saturday, clock(1, day=27)) is None
-    assert window(saturday, clock(23, 30, day=27)) is None  # Sunday evening
-    assert window(saturday, clock(0, 30, day=26)) is None  # the night before
+    assert saturday(clock(23, day=26)) == night
+    assert saturday(clock(0, 59, day=27)) == night
+    assert saturday(clock(1, day=27)) is None
+    assert saturday(clock(23, 30, day=27)) is None  # Sunday evening
+    assert saturday(clock(0, 30, day=26)) is None  # the night before
 
 
 @pytest.mark.parametrize(
@@ -325,11 +327,30 @@ def test_a_window_at_a_change_of_the_clock_is_neither_lost_nor_a_day_long(
 ) -> None:
     zone.setenv("TZ", "Europe/Prague")
     time.tzset()
-    pause = PlannedPause.model_validate({"time": times})
     since, until = (datetime(2026, *x, tzinfo=UTC) for x in (start, end))
-    assert window(pause, since) == (since, until)
-    assert window(pause, until) is None
-    assert window(pause, since - timedelta(seconds=1)) is None
+    assert window(times, since) == (since, until)
+    assert window(times, until) is None
+    assert window(times, since - timedelta(seconds=1)) is None
+    # Quiet hours as well: 02:30-03:00 lasted until the next night.
+    settle = Settle(SettleConfig(), Store(":memory:"), [], quiet_hours=times)
+    assert settle.night(since) == (since, until) and settle.night(until) is None
+
+
+def test_a_planned_pause_does_not_hold_a_power_failure_or_a_login(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    """A backup explains neither, and nobody is at the computer."""
+    engine, settle = planned(Store(":memory:"), BACKUP)
+    now = clock(3, 1, day=27)
+    settle.poll(now)
+    power, login = {"cause_marker": f"{POWER_MARKER}UPS"}, {"source": LOGIN_SOURCE}
+    for subject, extra in (("UPS", power), ("anna", login)):
+        [event] = engine.process(report(subject, now, **extra))
+        assert event.notify and "paused until 04:30" in event.more
+    settle.pause(now, 30, "new disk")  # now a person is there
+    for subject, extra in (("UPS 2", power), ("ben", login)):
+        [event] = engine.process(report(subject, now, **extra))
+        assert not event.notify
 
 
 def test_the_later_end_wins_and_a_person_has_the_last_word(zone: pytest.MonkeyPatch) -> None:

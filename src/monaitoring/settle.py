@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,7 +41,7 @@ from pydantic import AwareDatetime, BaseModel
 
 from . import host
 from .config import WEEKDAYS, PlannedPause, SettleConfig
-from .hostzone import last_run, next_run, on_day
+from .hostzone import on_day
 from .models import HostEvent, Severity
 from .store import Store, is_storage_error
 
@@ -189,15 +190,17 @@ class NixosWatcher:
         return [Found("rebuild", when, detail, f"rebuild:{target}:{int(mtime)}", target)]
 
 
-def window(pause: PlannedPause, now: datetime) -> tuple[datetime, datetime] | None:
-    """(start, end) of the window of `pause` that `now` is in, else None. `days` is about the
-    day on which it begins."""
-    start, stop = pause.time.split("-")
+def window(
+    times: str, now: datetime, days: Sequence[str] | None = None
+) -> tuple[datetime, datetime] | None:
+    """(start, end) of the window `times` (HH:MM-HH:MM on the wall clock) that `now` is in,
+    else None. With `days` it begins only on those."""
+    start, stop = times.split("-")
     first, last = (int(x[:2]) * 60 + int(x[3:]) for x in (start, stop))
     length = timedelta(minutes=(last - first) % 1440)
     today = now.astimezone().date()
     for day in (today, today - timedelta(days=1)):
-        if pause.days and WEEKDAYS[day.weekday()] not in pause.days:
+        if days and WEEKDAYS[day.weekday()] not in days:
             continue
         since = on_day(day, start)
         end = on_day(day + timedelta(days=stop < start), stop)
@@ -302,7 +305,7 @@ class Settle:
 
     def _start_planned(self, now: datetime) -> list[HostEvent]:
         out: list[HostEvent] = []
-        inside = [(found, p) for p in self.pauses if (found := window(p, now))]
+        inside = [(found, p) for p in self.pauses if (found := window(p.time, now, p.days))]
         for (since, end), pause in sorted(inside, key=lambda x: x[0]):
             try:
                 event = self.store.planned_pause(now, since, end, pause.reason or "planned")
@@ -332,19 +335,19 @@ class Settle:
     def paused(self, now: datetime) -> HostEvent | None:
         return self.store.running_pause(now)
 
+    def paused_by_hand(self, now: datetime) -> HostEvent | None:
+        """The running pause, unless the clock started it: then nobody is at the computer,
+        and it is no news."""
+        pause = self.paused(now)
+        return None if pause is None or self.store.is_planned(pause.id) else pause
+
     def ready(self, now: datetime) -> bool:
         """Have the checks had their time since monaitoring started or woke up?"""
         return self._ready_at is None or now >= self._ready_at
 
     def night(self, now: datetime) -> tuple[datetime, datetime] | None:
         """(start, end) of the quiet hours that `now` is in, else None."""
-        if not self.quiet_hours:
-            return None
-        start, end = self.quiet_hours.split("-")
-        since = last_run(now, start)
-        if last_run(now, end) >= since:
-            return None
-        return since, next_run(now, end)
+        return window(self.quiet_hours, now) if self.quiet_hours else None
 
     def _waits_for_checks(self, now: datetime) -> bool:
         """A summary is owed and nobody has looked yet what is still broken. Not in quiet
