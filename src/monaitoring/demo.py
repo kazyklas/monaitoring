@@ -894,6 +894,7 @@ class DemoMonitor(Monitor):
         self.unit_reports = None
         self.nixos = _Nixos(self.now())  # type: ignore[assignment]
         self.drives = None
+        self.sensors = None
         self.upkeep = self._upkeep()
         self.updates = self._updates()
         self.logins = _Logins()  # type: ignore[assignment]
