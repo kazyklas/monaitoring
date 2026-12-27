@@ -23,6 +23,7 @@ window.DOCS_NAV = [
   ]],
   ["Alerts", [
     ["/docs/alerts/", "How alerts behave"],
+    ["/docs/quiet/", "Mute, pause, quiet hours"],
     ["/docs/notifiers/", "Notifiers"],
     ["/docs/names/", "Names of notifiers"]
   ]],

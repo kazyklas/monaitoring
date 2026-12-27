@@ -68,7 +68,7 @@
 
         <section>
           <h1 id="alerts">How alerts behave</h1>
-          <p>This page says when you get a message, how often, and how to keep it quiet. See also <a href="/docs/notifiers/#notifiers">Notifiers</a>.</p>
+          <p>This page says when you get a message and how often. See also <a href="/docs/quiet/">how to keep it quiet</a> and <a href="/docs/notifiers/#notifiers">Notifiers</a>.</p>
           <ul>
             <li><b>One problem, one message.</b> monaitoring opens an <i>incident</i>, its record of one problem. It tells you once, and reminds you if a serious one stays open.</li>
             <li><b>At the first start</b>, units that had already failed come as one message.</li>
@@ -133,63 +133,11 @@
           <ul>
             <li>The times count from the last message that said it is down. Change them with <a href="/docs/config/#cfg-notify-rules"><code>remind_critical</code> and <code>remind_major</code></a>.</li>
             <li><b>Stop them</b> with <b>Acknowledge</b> on the problem's page. If it is still open 7 days later, you get one more.</li>
-            <li>No reminder comes for a muted, recovered or flapping problem, or for a lost internet connection. None comes during a <a href="#pause">pause</a> or the <a href="#settle">quiet time after a boot</a>.</li>
+            <li>No reminder comes for a muted, recovered or flapping problem, or for a lost internet connection. None comes during a <a href="/docs/quiet/#pause">pause</a> or the <a href="/docs/quiet/#settle">quiet time after a boot</a>. In <a href="/docs/quiet/#quiet-hours">quiet hours</a> only those about critical problems come.</li>
             <li>One message names every problem that is due. At least 1 hour lies between two reminder messages. It shows at most 20 problems, and one problem reads <code>Still open for 26 h: nextcloud: HTTP 502</code>.</li>
             <li>After monaitoring was off for days, you get one reminder, not every missed one.</li>
             <li>On-call tools get none, because they repeat by themselves. A <a href="/docs/notifiers/#webhook">webhook</a> gets the event <code>reminder</code>.</li>
           </ul>
-        </section>
-
-        <section>
-          <h2 id="pause">Pause: quiet while you work</h2>
-          <p>Pause the messages while you repair or update something. The pause ends by itself. Press <b>Pause</b> on the dashboard (when logged in), then <b>30 min</b>, <b>1 h</b> or <b>4 h</b>. Or use the command:</p>
-<div class="code"><pre data-lang="sh">sudo /usr/local/bin/monaitoring pause 30 --reason "new disk"   # 30 minutes
-sudo /usr/local/bin/monaitoring resume                         # end it now
-sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade only when the pause runs</pre></div>
-          <ul>
-            <li><code>pause</code> takes 1 to 1440 minutes, and 60 if you give none. It needs the admin token, so run it as root or as the user of the service.</li>
-            <li>On NixOS leave out <code>/usr/local/bin/</code>. In a container: <code>sudo docker exec monaitoring monaitoring pause 30</code> (or <code>sudo podman</code>). If you changed the port, add <code>--url http://127.0.0.1:PORT</code> or <code>--config</code>.</li>
-            <li><b>Meanwhile</b> everything is checked and recorded. You get no message about a new problem, no page and no reminder, and the AI is not asked by itself. A line on every page says until when.</li>
-            <li><b>Still sent:</b> "Recovered" for a problem you were told about, "monaitoring cannot save anything", tests, the daily summary and the <a href="/docs/config/#cfg-other">heartbeat</a>. A message already waiting for the AI also goes out.</li>
-            <li><b>A critical problem</b> is sent 4 hours after the pause started, although the pause goes on.</li>
-            <li><b>At the end</b> one message lists what is still open: "The pause is over: 2 problems are still open". A problem you heard of before is in it only if it got worse. On-call tools get a page for each. With nothing to say, nothing is sent.</li>
-            <li>A second pause replaces the end and the reason. The 4 hours still count from the first start. A pause survives a restart or a reboot.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h2 id="quiet-hours">Quiet hours</h2>
-          <p>At night only <code>critical</code> problems are sent. One message at the end lists the rest.</p>
-<div class="code"><pre data-lang="yaml">notify_rules:
-  quiet_hours: "22:00-07:00"</pre></div>
-        </section>
-
-        <section>
-          <h2 id="settle">After a boot or rebuild</h2>
-          <p>Services need minutes to start after a boot, and a NixOS rebuild restarts them. monaitoring stays quiet for a while, then sends one message with what is still failing.</p>
-          <ul>
-            <li><b>How long:</b> 15 minutes after a boot (<code>settle.boot_s</code>), 5 minutes after <code>nixos-rebuild switch</code> or <code>test</code> (<code>settle.rebuild_s</code>). <code>nixos-rebuild boot</code> does not count. A restart of monaitoring alone is not a boot.</li>
-            <li><b>Meanwhile</b> incidents show on the dashboard, but no message, page or AI diagnosis is sent. A line on every page says why. Critical problems wait too, unless you set <code>settle.notify_critical: true</code>.</li>
-            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, and a login from a new network.</li>
-            <li><b>Afterwards</b> the summary reads like "2 problems still failing after the host boot at 09:12". What recovered meanwhile is not mentioned. A problem you heard of before is in it only if it got worse, and its "Recovered" still comes.</li>
-            <li>An incident that opens within 30 minutes of the boot or rebuild is marked as such (<code>settle.attribute_s</code>). The daily digest lists boots and rebuilds.</li>
-          </ul>
-          <p>Other systems notice only boots. In a container on NixOS, mount <code>/nix/var/nix/profiles</code> read-only (see the commented line in <code>packaging/container/compose.yaml</code>). Without it only boots are noticed. With it, every new generation counts, also from <code>nixos-rebuild boot</code>. Keys: <a href="/docs/config/#cfg-settle"><code>settle</code></a>.</p>
-        </section>
-
-        <section>
-          <h2 id="silence">Silencing known problems</h2>
-          <div class="table-wrap"><table>
-            <thead><tr><th>You want</th><th>Do this</th></tr></thead>
-            <tbody>
-              <tr><td>Quiet for this incident for a day</td><td><b>Mute 24 h</b> on the incident page. A later, separate failure sends a message again.</td></tr>
-              <tr><td>Quiet for one watched thing for a day</td><td><b>Mute 24 h</b> on its service page, also across later incidents.</td></tr>
-              <tr><td>Never hear about it again</td><td><b>Mute forever</b>. Incidents still show on the dashboard. Undo with <b>Unmute</b> or under <b>Settings</b>, <b>Mutes</b>.</td></tr>
-              <tr><td>Not watch it at all</td><td>In the config: <code>detectors.systemd.ignore_units</code>, <code>detectors.journal.ignore_units</code>, <code>detectors.containers.ignore</code>, or remove the website check.</td></tr>
-            </tbody>
-          </table></div>
-          <p>The <a href="/docs/api/">HTTP API</a> can mute for any number of hours up to 30 days, or forever. A muted incident that recovers still closes its page in an on-call tool.</p>
-          <p><b>Resolve</b> is not a mute. It says "this one is dealt with". If the thing still fails, a new incident opens. monaitoring refuses it while a unit, timer or job is still broken, and says what to do.</p>
         </section>
 
         <section>

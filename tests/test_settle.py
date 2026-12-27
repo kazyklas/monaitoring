@@ -724,6 +724,7 @@ def test_recovered_waits_for_the_morning_unless_the_problem_is_critical(
     assert store.list_incidents([IncidentState.RESOLVED])
     [late] = engine.sweep(clock(7, day=23))
     assert late.kind is EventKind.RECOVERED and late.chat_only and late.notify
+    assert render(late)[1] == "Recovered at 03:00, after 7 h"  # it is old news by then
     assert engine.sweep(clock(7, 1, day=23)) == []
 
 
@@ -771,6 +772,17 @@ def test_a_restart_and_a_sleep_over_the_end_lose_and_repeat_nothing(
     assert engine.sweep(clock(9, 3, day=23)) == []
 
 
+def test_quiet_hours_taken_out_of_the_config_end_with_the_next_start(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    store = Store(":memory:")
+    engine, _ = night_engine(store)
+    engine.process(report("web", clock(23)))
+    engine = Engine(store, NotifyRules(), settle=Settle(SettleConfig(enabled=False), store, []))
+    [summary] = engine.sweep(clock(23, 30))
+    assert "Quiet hours ended at 23:30." in render(summary)[1]  # not 07:00
+
+
 @pytest.mark.parametrize(
     ("evening", "offset"),
     # the night in which the clocks go back, and the one in which they go forward
@@ -799,6 +811,52 @@ def test_a_problem_that_comes_and_goes_at_night_says_nothing(zone: pytest.Monkey
     assert told(events) == []
 
 
+def _explained(m: Monitor, incident_id: int) -> None:
+    run = m.store.start_diagnosis(incident_id, 1, "openai", "m", clock(23))
+    m.store.finish_diagnosis(run, status="done", duration_ms=1, result={"summary": "Full disk."})
+
+
+async def test_what_is_queued_when_the_night_begins_waits_too(tmp_path: Path) -> None:
+    """A broken channel or a slow AI can hold a message until then."""
+    fake = Recorder()
+    m = _monitor(tmp_path, fake)
+    for name, severity in (("web", "major"), ("handled", "major"), ("db", "critical")):
+        for event in m.engine.process(report(name, clock(21), severity=severity)):
+            m.outbox.enqueue(event, clock(21))
+    web, handled, _ = sorted(m.store.list_incidents(), key=lambda i: i.id)
+    m.outbox.hush = lambda _: True
+    await m.outbox.deliver_pending(clock(23))
+    _explained(m, web.id)
+    m.outbox.rewrite_held(web.id, send=False)  # seen again: it keeps waiting
+    m.outbox.drop_held(handled.id)
+    await m.outbox.deliver_pending(clock(23, 1))
+    texts = [r.content.decode() for r in fake.requests]
+    assert len(texts) == 2 and all("db" in text for text in texts)  # the page and the chat
+    m.outbox.hush = lambda _: False
+    await m.outbox.deliver_pending(clock(7, day=23))
+    texts = [r.content.decode() for r in fake.requests[2:]]
+    assert len(texts) == 2 and all("web" in text and "Full disk." in text for text in texts)
+
+
+async def test_a_held_problem_that_gets_critical_goes_out_with_what_the_ai_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = Recorder()
+    m = _monitor(tmp_path, fake)
+    m.settle.quiet_hours = "22:00-07:00"
+    asked: list[int] = []
+    monkeypatch.setattr(m, "start_investigation", lambda i, tier=None: asked.append(i) or True)
+    for minute, severity in ((0, "major"), (10, "critical")):
+        for event in m.engine.process(report("web", clock(23, minute), severity=severity)):
+            m.dispatch(event)
+        if severity == "major":
+            _explained(m, event.incident.id)
+    await m.outbox.deliver_pending()
+    texts = [r.content.decode() for r in fake.requests]
+    assert len(texts) == 2 and all("Full disk." in text for text in texts)
+    assert asked == [event.incident.id]  # once, when it was new
+
+
 async def test_at_night_only_critical_reminders_go_out_and_a_new_channel_waits(
     tmp_path: Path, zone: pytest.MonkeyPatch
 ) -> None:
@@ -810,11 +868,14 @@ async def test_at_night_only_critical_reminders_go_out_and_a_new_channel_waits(
     for name, severity in (("web", "major"), ("db", "critical")):
         m.engine.process(report(name, clock(21), severity=severity))
     web, db = sorted(m.store.list_incidents(), key=lambda i: i.id)
-    m.store.set_told([web.id, db.id], clock(21, 30))
+    m.store.set_told([web.id], clock(20, 50))
+    m.store.set_told([db.id], clock(21, 30))
 
     def reminded() -> list[list[int]]:
         return [listed for _, _, listed in m.store.pending_reminders("webhook")]
 
+    m.tell_new_notifiers(clock(21, 55))
+    assert reminded() == [[web.id]]  # still queued when the night begins: it waits
     # "A channel is not working" is no reason to wake anybody either.
     broken = m.outbox._state("pagerduty")
     for minute in (0, 3, 6):
@@ -822,7 +883,7 @@ async def test_at_night_only_critical_reminders_go_out_and_a_new_channel_waits(
     m.outbox._warn(broken, clock(22, 30), final=False)
     assert not m.store.has_channel_warning("pagerduty", clock(21))
     m.tell_new_notifiers(clock(23))
-    assert reminded() == [[db.id]]
+    assert reminded() == [[web.id], [db.id]]
     # A new diagnosis of the smaller problem stays on the page.
     m._announce_improved_from(web.id, None, {"summary": "x"}, now=clock(23))
     assert m.store.held_notifications(clock(23)) == []

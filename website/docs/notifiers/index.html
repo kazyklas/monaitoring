@@ -291,7 +291,7 @@ function fromMonaitoring(headers, body, keyText) {
             <li>On-call tools get one normal alert per problem.</li>
             <li>Only problems from its <code>min_severity</code> up, and not muted, count. With nothing open, nothing is sent.</li>
             <li>A muted problem comes when its mute ends.</li>
-            <li>It comes about a minute after the start, or after the <a href="/docs/alerts/#settle">quiet time</a> of a boot.</li>
+            <li>It comes about a minute after the start, or after the <a href="/docs/quiet/#settle">quiet time</a> of a boot.</li>
             <li>A chat or webhook gets no "Recovered" for a problem it never heard of. On-call tools always get the resolve.</li>
             <li>If the list is refused or given up, the next one comes a day later at the earliest. <b>Send test</b> or a corrected address does not wait.</li>
           </ul>

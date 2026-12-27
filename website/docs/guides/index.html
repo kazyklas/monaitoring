@@ -170,7 +170,7 @@ sudo chmod 640 /etc/monaitoring/ntfy-url</pre></div>
                 <b>Did you start the computer less than 15 minutes ago?</b> Then monaitoring waits.
                 It also waits 5 minutes after a rebuild on NixOS. After the wait it sends one summary of what still fails.
                 This is the
-                <a href="/docs/alerts/#settle">settle time</a>.
+                <a href="/docs/quiet/#settle">settle time</a>.
               </p>
             </li>
             <li>
@@ -260,7 +260,8 @@ major · affected: monaitoring-demo.service</pre></div>
           <div class="table-wrap"><table>
             <thead><tr><th>I want to silence</th><th>Do this</th></tr></thead>
             <tbody>
-              <tr><td>everything, while I work on the computer</td><td>Press <b>Pause</b> on the dashboard, or run <code>sudo /usr/local/bin/monaitoring pause 30</code> (on NixOS without the folder). It ends by itself (<a href="/docs/alerts/#pause">pause</a>).</td></tr>
+              <tr><td>everything, while I work on the computer</td><td>Press <b>Pause</b> on the dashboard, or run <code>sudo /usr/local/bin/monaitoring pause 30</code> (on NixOS without the folder). It ends by itself (<a href="/docs/quiet/#pause">pause</a>).</td></tr>
+              <tr><td>everything at night but critical problems</td><td>Set <code>quiet_hours: "22:00-07:00"</code> under <code>notify_rules</code> (<a href="/docs/quiet/#quiet-hours">quiet hours</a>).</td></tr>
               <tr><td>this problem, once</td><td>On the incident page, press <b>Mute 24 h</b>. A later, new problem sends a message again.</td></tr>
               <tr><td>this thing, for a night</td><td>Press its name at the top of the incident page. There, press <b>Mute 24 h</b>.</td></tr>
               <tr><td>this thing, for ever</td><td>Press <b>Mute forever</b>. Undo it under <b>Settings</b>, <b>Mutes</b>.</td></tr>

@@ -1150,6 +1150,7 @@ class Engine:
             worse |= stored_worse
         if night is not None:
             since, until = night
+            until = min(until, now)  # earlier when they were taken out of the config
             cause = HostEvent(id=0, kind="quiet_hours", ts=since, detail="quiet hours", until=until)
         if cause is not None:
             held += [i.id for i in self.store.unannounced_incidents() if i.id not in held]

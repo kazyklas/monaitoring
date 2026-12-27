@@ -773,14 +773,19 @@ class Monitor:
         return self.connection is not None and self.connection.state in ("doubt", "down")
 
     async def still_down(self, incident_id: int) -> str:
-        """News of an internet outage that could not be sent during it. Once it is over it
-        must not wake anyone, and "no connection" is no longer true: the message about the
-        end says all of it."""
+        """Whether a message that says "down" is still true when it can go out.
+
+        Not for a problem that somebody closed by hand while its message waited for a broken
+        channel: they know of it, and no "Recovered" follows. Nor for an internet outage that
+        could not be told during it. Once it is over it must not wake anyone: the message
+        about the end says all of it."""
         connection = self.connection
         try:
             incident = self.store.get_incident(incident_id)
         except KeyError:
             return "send"
+        if incident.state is IncidentState.RESOLVED and self.store.failing_keys(incident_id):
+            return "drop"  # what closes by itself has nothing left that fails
         if connection is None or not is_outage(incident):
             return "send"
         if INTERNET_KEY not in self.store.failing_keys(incident_id):
@@ -1737,7 +1742,9 @@ class Monitor:
         )
         if starts and self.diagnoser.enabled:
             latest = self.store.latest_diagnosis(inc_id)
-            fresh = event.kind is EventKind.OPENED or latest is None
+            known = latest.result if latest else None
+            # An "opened" can be late: the problem was held, and is explained already.
+            fresh = latest is None or (event.kind is EventKind.OPENED and known is None)
             # Hold only while a diagnosis is actually on its way; a reopen of an incident
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
@@ -1748,11 +1755,9 @@ class Monitor:
                 left_out = self.diagnoser.left_out_now(utcnow()) or ""
             if event.notify and left_out:
                 self._enqueue(replace(event, note=left_out))
-            elif event.notify and coming and wait > 0:
-                self._enqueue(event, utcnow() + timedelta(seconds=wait))
             elif event.notify:
-                known = latest.result if latest and not fresh else None
-                self._enqueue(event.with_diagnosis(known, event.incident))
+                later = utcnow() + timedelta(seconds=wait) if coming and wait > 0 else None
+                self._enqueue(event.with_diagnosis(known, event.incident), later)
             if fresh and not event.quiet:  # settling: diagnosed when the period ends
                 self.start_investigation(inc_id)
         else:
@@ -2131,9 +2136,7 @@ class Monitor:
         headline = f"{len(failing)} problems have probably one cause: " if len(failing) > 1 else ""
         pages = {n.name for n in self.outbox.notifiers.values() if n.pages}
         waiting = [
-            i
-            for i in failing
-            if any(r.notifier not in pages for r in self.store.held_notifications(now, i.id))
+            i for i in failing if any(r.notifier not in pages for r in self.outbox.held(now, i.id))
         ]
         if waiting:
             teller = waiting[0]

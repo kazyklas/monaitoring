@@ -105,25 +105,25 @@ export function SettleBanner() {
   const what = data.cause.kind === "boot" ? "after boot" : "after a NixOS rebuild";
   return (
     <>
-    <div
-      role="status"
-      className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-2.5 text-sm"
-    >
-      <Hourglass className="size-4 shrink-0 text-warn" aria-hidden />
-      <span className="font-medium">Settling {what}</span>
-      <span className="text-fg-2">
-        <span title={full(data.cause.ts)}>
-          {data.cause.detail} at {clock(data.cause.ts)}.
-        </span>{" "}
-        Incidents open as usual; {data.quiet_until ? "diagnosis resumes" : "notifications and diagnosis resume"} at{" "}
-        <span className="num font-medium text-fg" title={full(data.until)}>
-          {clock(data.until)}
+      <div
+        role="status"
+        className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border border-warn/30 bg-warn/10 px-4 py-2.5 text-sm"
+      >
+        <Hourglass className="size-4 shrink-0 text-warn" aria-hidden />
+        <span className="font-medium">Settling {what}</span>
+        <span className="text-fg-2">
+          <span title={full(data.cause.ts)}>
+            {data.cause.detail} at {clock(data.cause.ts)}.
+          </span>{" "}
+          Incidents open as usual; {data.quiet_until ? "diagnosis resumes" : "notifications and diagnosis resume"} at{" "}
+          <span className="num font-medium text-fg" title={full(data.until)}>
+            {clock(data.until)}
+          </span>
+          {data.notify_critical ? " (critical incidents are sent now)" : ""}.
+          {data.quiet_until ? "" : " What is still failing then is sent in one summary."}
         </span>
-        {data.notify_critical ? " (critical incidents are sent now)" : ""}.
-        {data.quiet_until ? "" : " What is still failing then is sent in one summary."}
-      </span>
-    </div>
-    {after}
+      </div>
+      {after}
     </>
   );
 }

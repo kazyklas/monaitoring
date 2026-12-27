@@ -207,6 +207,35 @@ async def test_manual_resolve_resolves_the_pagerduty_alert(tmp_path: Path, hits:
     assert tested == [{"notifier": "pagerduty", "ok": True, "error": None}]
 
 
+async def test_what_was_resolved_by_hand_is_not_told_when_the_channel_works_again(
+    tmp_path: Path,
+) -> None:
+    status, told = 503, 0
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal told
+        told += status == 200
+        return httpx.Response(status)
+
+    hook_url = NotifierConfig(type="webhook", url="https://hook.test/x")  # type: ignore[arg-type]
+    application = create_app(
+        make_config(tmp_path).model_copy(update={"notify": [hook_url]}),
+        start_background=False,
+        store=Store(":memory:"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+    async with application.router.lifespan_context(application):
+        m = monitor(application)
+        async with client(application, headers=hook(application)) as c:
+            await c.post("/internal/unit-failed/nginx.service")
+        await m.outbox.deliver_pending()  # tried: `drop_held` leaves it alone
+        async with client(application, headers=admin(application)) as c:
+            assert (await c.post("/api/incidents/1/resolve")).status_code == 200
+        status = 200
+        await m.outbox.deliver_pending(datetime.now(UTC) + timedelta(hours=1))
+    assert told == 0
+
+
 async def test_cross_origin_post_is_refused_even_with_credentials(app: FastAPI) -> None:
     headers = {**admin(app), "Origin": "http://evil.example"}
     async with client(app, headers=headers) as c:
