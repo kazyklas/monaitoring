@@ -1034,7 +1034,7 @@ async def test_an_unknown_window_leaves_the_answer_as_long_as_before(need: int) 
 
 
 async def test_a_longer_answer_gets_a_shorter_text_when_the_window_is_known() -> None:
-    server = Model("llama.cpp", 6000)
+    server = Model("llama.cpp", 6100)
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
@@ -1049,7 +1049,7 @@ async def test_a_longer_answer_gets_a_shorter_text_when_the_window_is_known() ->
     first, second = server.sent
     assert (first["max_tokens"], second["max_tokens"]) == (2000, 4000)
     size = [sum(len(m["content"]) for m in b["messages"]) // 2 for b in server.sent]
-    assert size[1] + 4000 <= 6000 < size[0] + 4000 and run.status == "done"
+    assert size[1] + 4000 <= 6100 < size[0] + 4000 and run.status == "done"
 
 
 async def test_all_tries_together_get_timeout_s(monkeypatch: pytest.MonkeyPatch) -> None:

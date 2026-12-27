@@ -25,6 +25,7 @@ from monaitoring import message_links
 from monaitoring.cli import main, server_config
 from monaitoring.config import Config, ServerConfig
 from monaitoring.demo import (
+    BEFORE,
     OLD,
     OPEN,
     SERVICES,
@@ -229,6 +230,7 @@ async def test_every_route_and_page_answers() -> None:
             ("POST", "investigate", 202, None),
             ("POST", "evidence", 409, None),  # the demo has an AI
             ("POST", "messages", 202, {"text": "why?"}),
+            ("POST", "note", 204, {"text": "the router"}),
             ("POST", "ack", 200, None),
             ("POST", "mute", 200, {"hours": 1}),
             ("DELETE", "mute", 200, None),
@@ -238,6 +240,15 @@ async def test_every_route_and_page_answers() -> None:
             refused = await c.request(method, f"{url}/{action}", json=body)
             assert refused.status_code == 401
             await call(method, path, f"{url}/{action}", ok=ok, headers=AUTH, json=body)
+        # One problem came before, and its page says what the owner wrote then.
+        details = [(await c.get(f"/api/incidents/{i['id']}")).json() for i in incidents]
+        assert [d["last_time"]["text"] for d in details if d["last_time"]] == [BEFORE]
+        explained = next(d for d in details if d["diagnoses"])
+        ident = explained["diagnoses"][-1]["id"]
+        path = "/api/incidents/{incident_id}/diagnoses/{diagnosis_id}/verdict"
+        url = f"/api/incidents/{explained['incident']['id']}/diagnoses/{ident}/verdict"
+        await call("POST", path, url, ok=204, headers=AUTH, json={"verdict": "right"})
+
         await call("POST", "/api/notify/test", headers=AUTH)
         await call("POST", "/api/digest/send", ok=202, headers=AUTH)
         # Open, and nothing to warn about, also for a visitor without the key.

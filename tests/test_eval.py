@@ -379,7 +379,7 @@ def test_json_holds_every_answer(
     assert code == 0
     data = json.loads(out)
     assert data["model"] == "pretend" and data["complete"] and data["questions"] == 1
-    assert data["prompt_version"] == "diagnose-v4"
+    assert data["prompt_version"] == "diagnose-v5"
     assert data["summary"]["answer_usable"] == {"yes": 0, "of": 1}
     assert data["summary"]["right_cause"] == {"yes": 0, "of": 1}
     [answer] = data["answers"]

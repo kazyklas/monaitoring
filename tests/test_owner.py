@@ -3,12 +3,11 @@
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import httpx
 
 from monaitoring import owner
-from monaitoring.config import Config, ServerConfig
+from monaitoring.config import Config
 from monaitoring.context_window import LOG_CHARS
 from monaitoring.engine import Event, EventKind
 from monaitoring.evidence import bundle_text, fit

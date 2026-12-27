@@ -21,7 +21,7 @@ import secrets
 import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,7 +45,7 @@ from .detectors.upkeep import UpdatesDetector, UpkeepDetector
 from .diagnosis import DiagnosisResult, quote_check
 from .discovery import AddressSource, Discovery
 from .disks import DiskUsage, judge, words
-from .engine import Engine, Event
+from .engine import Engine, Event, EventKind
 from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
@@ -68,6 +68,7 @@ from .models import (
 )
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
+from .owner import message_line
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
 from .redact import Redactor
 from .references import Problem
@@ -247,7 +248,23 @@ OPEN = [
     ),
 ]
 
+# What the owner wrote the last time the backup disk was full, so that today's problem
+# shows it.
+BEFORE = "The old pictures of the camera were copied there twice. I deleted one copy."
+
 OLD = [
+    Story(
+        "disk",
+        "/srv/backup",
+        "disk /srv/backup is 95% full",
+        ago=40 * DAY + 200,
+        lasted=90,
+        summary="The backup disk is almost full.",
+        cause="Something large was copied to the disk.",
+        logs=("/srv/backup 95% used", "rsync: sent 410G bytes"),
+        fix=("sudo du -xh --max-depth=2 /srv/backup | sort -h | tail",),
+        verify=("df -h /srv/backup",),
+    ),
     Story(
         "probe",
         "nextcloud",
@@ -1094,6 +1111,10 @@ class DemoMonitor(Monitor):
     def _record(self, event: Event, when: datetime) -> None:
         """The history of an incident shows its messages. Nothing is sent."""
         if event.notify:
+            if event.kind in (EventKind.OPENED, EventKind.REOPENED):
+                again = event.kind is EventKind.REOPENED
+                line = message_line(self.store, str, event.incident, when, again=again)
+                event = replace(event, before=line)
             title, body, priority = render(event)
             for notifier in self.config.notify:
                 if event.incident.severity.rank < notifier.min_severity.rank:
@@ -1261,6 +1282,8 @@ class DemoMonitor(Monitor):
                 steps.append((when, -1, functools.partial(self._digest, when)))
         for _, _, step in sorted(steps, key=lambda s: (s[0], s[1])):
             step()
+        old = self.store.list_incidents(service="disk:/srv/backup")[-1]  # the oldest
+        self.store.set_owner_note([old.id], BEFORE)
         self.store.set_mute(MUTED, FOREVER, "admin-token")
         # The second model was asked some days ago, so that Settings has an amount to show.
         second = self.config.models.escalation

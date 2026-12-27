@@ -576,6 +576,9 @@ def test_a_database_without_the_drive_column_gets_it(tmp_path: Path) -> None:
     with store._tx() as c:
         c.execute("ALTER TABLE incident_subjects DROP COLUMN drive")
         c.execute("DROP TABLE pull_requests")  # a later step
+        c.execute("DROP TABLE owner_notes")
+        c.execute("DROP INDEX diagnoses_verdict")
+        c.execute("ALTER TABLE diagnoses DROP COLUMN verdict")
         c.execute("DROP TABLE image_dates")
         c.execute("ALTER TABLE host_events DROP COLUMN until")
         c.execute("PRAGMA user_version=18")
