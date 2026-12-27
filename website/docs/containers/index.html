@@ -125,21 +125,19 @@
 
         <section>
           <h2 id="rootless">Containers without root rights</h2>
-          <p>Podman writes what a container of a normal user does into the <a href="/docs/words/#word-journal">system log</a>. monaitoring reads it, so nothing needs to be set up. It counts the same users as for <a href="/docs/checks/#user-services">their services</a>.</p>
-          <p>This needs Podman to write into that log. Run <code>podman info --format '{{.Host.EventLogger}}'</code>: it must say <code>journald</code>.</p>
-          <div class="table-wrap"><table>
-            <thead><tr><th>Works by itself</th><th>Does not</th></tr></thead>
-            <tbody>
-              <tr><td>A container that ran 60 seconds or more, ends with an error and stays down for 60 seconds.</td><td>The <a href="#images">Images</a> page and free disk space.</td></tr>
-              <tr><td>3 automatic restarts in 10 minutes, or unhealthy.</td><td>The tools of the AI for containers. It gets the log lines and the exit code.</td></tr>
-              <tr><td>"Recovered" when it runs again.</td><td>Docker without root: use the way below.</td></tr>
-            </tbody>
-          </table></div>
-          <p>A stop or a kill sends nothing. A removed or stopped container closes its problem without a message.</p>
+          <p>Podman writes what a container of a normal user does into the <a href="/docs/words/#word-journal">system log</a>. monaitoring reads it there, so you set up nothing. It watches the same users as for <a href="/docs/checks/#user-services">their services</a>. You hear of a container that:</p>
+          <ul>
+            <li>ran for 60 seconds or more, ended with an error and stayed down for 60 seconds,</li>
+            <li>Podman restarted 3 times in 10 minutes,</li>
+            <li>is unhealthy.</li>
+          </ul>
+          <p>"Recovered" comes when it runs again. A stop or a kill sends nothing. A removed or stopped container closes its problem without a message.</p>
           <p>Left out are <code>podman run</code> in the foreground and the containers of toolbox, distrobox and dev containers. To leave out more, name <code>web</code> or <code>web (container, user 1000)</code> in <code>detectors.containers.ignore</code>.</p>
           <p>For a container that a systemd service runs, the service is reported. The container only says when it is unhealthy.</p>
-          <h3 id="rootless-socket">For everything: the socket of that user</h3>
-          <p>Put a read-only proxy in front of that user's socket. As that user:</p>
+          <p><b>You hear nothing?</b> As that user, run <code>podman info --format '{{.Host.EventLogger}}'</code>. It must say <code>journald</code>.</p>
+          <h3 id="rootless-socket">More than the log tells</h3>
+          <p>The log does not say which images there are, and the AI gets only the log lines and the exit code of a container. For the <a href="#images">Images</a> page and all tools of the AI, monaitoring needs the socket of that user. Docker without root always needs this, but it was tried with Podman only.</p>
+          <p>Put a read-only proxy in front of the socket. As that user:</p>
           <ol>
             <li>Copy <a href="https://github.com/kazyklas/monaitoring/blob/main/packaging/container/socket-proxy.cfg"><code>socket-proxy.cfg</code></a> to <code>~/podman-proxy.cfg</code>. Change its <code>bind</code> line to <code>bind 127.0.0.1:2374</code>.</li>
             <li>Save the file below as <code>~/.config/containers/systemd/podman-proxy.container</code>.</li>
@@ -151,7 +149,7 @@ Requires=podman.socket
 After=podman.socket
 
 [Container]
-Image=docker.io/library/haproxy:3.4.10-alpine
+Image=docker.io/library/haproxy:lts-alpine
 Network=host
 User=0
 ReadOnly=true

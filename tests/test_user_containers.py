@@ -2,6 +2,7 @@
 
 import json
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from monaitoring.detectors.user_containers import FIELDS, UserContainersDetector
 from monaitoring.engine import Engine, Event
 from monaitoring.host import Journal
 from monaitoring.models import IncidentState, Signal, SignalStatus, utcnow
+from monaitoring.notifiers import render
 from monaitoring.store import Store
 from monaitoring.topology import Topology
 
@@ -168,6 +170,20 @@ async def test_a_crash_that_stays_for_a_minute_is_told_and_a_new_start_recovers(
     assert await world.check(wait=60) == []  # it had run for a moment only
 
 
+async def test_the_summary_of_the_start_does_not_call_a_container_a_unit() -> None:
+    world = World(*run(*CRASH))
+    [signal] = await world.look()
+    assert signal.baseline
+    world.engine.process(signal)
+    [event] = world.engine.sweep(utcnow() + timedelta(minutes=1))
+    title, body, _ = render(event)
+    assert title == "1 container was already broken when monaitoring started"
+    assert body.endswith("can be listed in detectors.containers.ignore.")
+    title, body, _ = render(replace(event, subjects=(WEB, "nginx.service")))
+    assert title == "2 units and containers were already broken when monaitoring started"
+    assert "detectors.containers.ignore or detectors.systemd.ignore_units" in body
+
+
 async def test_stops_kills_jobs_that_somebody_watches_and_short_runs_are_not_crashes() -> None:
     stop = (("start", None), ("died", 137), ("cleanup", None))
     kill = (("start", None), ("kill", None), ("died", 143), ("cleanup", None))
@@ -197,7 +213,11 @@ async def test_a_loop_of_automatic_restarts_is_one_incident_but_podman_restart_i
             for n, w in enumerate(("died", "restart", "start"))
         ]
     world = World(*by_hand, *loop)
-    # A loop is told at once: its newest event is never older than the list of logged-in users.
+    world.units.running = frozenset()  # from before the login; it must not look like a logout
+    assert await world.check() == []
+    world.units.running = frozenset({1000})
+    # Told at once: its newest event is never older than the list of logged-in users.
+    world.log.entries.append(event("start", ago=0))
     [signal] = [s for s, _ in await world.check()]
     assert (signal.key, signal.message) == (KEY, "container restarted 3 times in 10 min")
     world.detector.cfg.restart_window_s = 0  # type: ignore[misc]

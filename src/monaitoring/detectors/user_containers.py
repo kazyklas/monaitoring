@@ -389,9 +389,6 @@ class UserContainersDetector:
             if anew is not None and c.last < anew.timestamp() * 1e6:
                 continue
             held = max((now_us - c.at) / 1e6, clock - c.seen) >= HOLD_S
-            # The list of running user managers must be newer than what it explains.
-            asked = managers is not None and managers[1] > c.seen
-            running = managers is not None and number in managers[0]
             recent = [t for t in c.restarts if now_us - t <= window]
             stopped_now = c.kind == "died" and c.cleaned and c.code in STOPPED_CODES
             looping = (
@@ -400,6 +397,10 @@ class UserContainersDetector:
                 and not stopped_now
                 and len(recent) >= self.cfg.restarts_to_open
             )
+            running = managers is not None and number in managers[0]
+            # The list of running user managers must be newer than what it explains. A loop
+            # writes all the time, so no list may ever be newer: one with the user is enough.
+            asked = managers is not None and (managers[1] > c.seen or (looping and running))
             bad = c.kind == "died" and c.code not in STOPPED_CODES and not c.unit_label
             crashed = (
                 bad
@@ -428,8 +429,8 @@ class UserContainersDetector:
                 continue
             new = at > self._told.get(told, 0) if told == key else new_episode
             if told == key:
-                if not (new or key in open_) or not (asked or looping):
-                    continue  # a loop writes all the time: never older than the list
+                if not (new or key in open_) or not asked:
+                    continue
                 if not running:  # a logout: what failed then is never told
                     if new:
                         self._pending[key] = at
