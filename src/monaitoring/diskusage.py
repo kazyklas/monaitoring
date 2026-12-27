@@ -471,6 +471,8 @@ class DiskWalker:
         except TimeoutError:
             if not limit.expired():
                 raise
+            if not parts:  # not even the list of containers came
+                late.append("the container engine")
         finally:
             for task in parts.values():
                 task.cancel()
