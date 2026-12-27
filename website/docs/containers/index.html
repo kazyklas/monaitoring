@@ -80,7 +80,7 @@
             <tbody>
               <tr><td>With our <a href="/docs/container/#install-container">compose file</a></td><td>Nothing, the proxy is in it. With Podman set <code>CONTAINER_SOCKET</code> in <code>.env</code>.</td></tr>
               <tr><td>With NixOS or the systemd service</td><td>Point <code>detectors.containers.sockets</code> at a proxy. Or give its user the group of the socket (NixOS: <code>extraGroups = [ "podman" ]</code>), which gives full control.</td></tr>
-              <tr><td>With your own <code>docker-socket-proxy</code></td><td>Set <code>CONTAINERS=1</code> and <code>EVENTS=1</code>. For images also <code>IMAGES=1</code>, for disk space <code>SYSTEM=1</code>. Let it listen on <code>127.0.0.1</code> only, or on a socket file.</td></tr>
+              <tr><td>With your own <code>docker-socket-proxy</code></td><td>Set <code>CONTAINERS=1</code> and <code>EVENTS=1</code>. For images and <a href="#container-updates">updates</a> also <code>IMAGES=1</code>, for disk space <code>SYSTEM=1</code>. Let it listen on <code>127.0.0.1</code> only, or on a socket file.</td></tr>
             </tbody>
           </table></div>
           <p><b>Settings</b> shows which engines were found, how many containers each has, and what to do about a socket that it may not use. See also <a href="/docs/troubleshooting/#troubleshooting">Troubleshooting</a>.</p>

@@ -105,6 +105,11 @@ async def test_one_that_is_never_started_also_under_composes_temporary_name(
         await watch.check()
         assert watch.open() == {}
         assert [kind for kind, _title in watch.events] == ["opened"]  # no "Recovered"
+        await later(watch, clock, 20 * 60)  # removed stays quiet, a failed retry does not
+        assert watch.open() == {}
+        fake.boxes["web"] = box("2" * 64, 0, state="created", error="no such folder")
+        await watch.check(2)
+        assert watch.open() == {"container:web": "container could not be started: no such folder"}
 
 
 async def test_gone_since_an_update_of_its_image(

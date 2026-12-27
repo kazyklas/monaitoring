@@ -10,7 +10,7 @@ name. So the name is what counts, not the id:
 
 A record holds `id`, `since` (when the name began), `ref` and `image` (what it runs),
 `compose`, `checked` (the details were read, so `--rm` is ruled out), `stopped`, `gone`
-(when it was last listed) and `told`. They are saved in the `meta` row of the detector.
+(when it was last listed), `told` and `at` (since when, where that matters). They are saved in the `meta` row of the detector.
 Waits are counted with the monotonic clock and start again after a restart: a computer
 that slept did not wait.
 """
@@ -196,7 +196,7 @@ class Names:
 
     def _resolved(self, name: str, record: dict[str, Any], failing: set[str]) -> bool:
         """Resolve on what was told here: it is wanted, and the name is forgotten."""
-        if not record.get("told") or f"{SOURCE}:{name}" in failing:
+        if record.get("told") in (None, "removed") or f"{SOURCE}:{name}" in failing:
             return False
         del self.records[name]
         self.watch.remembered.discard(name)
@@ -285,6 +285,11 @@ class Names:
                 self.held.add(name)
             else:  # removed: somebody has dealt with it
                 self.watch.parent.close({name}, "the container was removed")
+                # Still known for a day: a new one that cannot start either is told.
+                record["told"], record["at"] = "removed", at
+            return []
+        if told == "removed":
+            if at - int(record.get("at") or at) >= DAY_S:
                 del self.records[name]
             return []
         if self._resolved(name, record, failing):
@@ -359,6 +364,13 @@ class Names:
             try:
                 async with asyncio.timeout(10):
                     self._images = await client.images()
+            except httpx.HTTPStatusError as exc:  # refused: asking again changes nothing
+                log.warning(
+                    "containers: the image list is refused (HTTP %s), so a container that an "
+                    "update removed is not told. Allow GET /images/json in the socket proxy.",
+                    exc.response.status_code,
+                )
+                self._images = []
             except (httpx.HTTPError, ValueError, TimeoutError) as exc:
                 log.debug("containers: no image list (%s)", type(exc).__name__)
                 return None
