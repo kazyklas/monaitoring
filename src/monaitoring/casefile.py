@@ -8,7 +8,6 @@ from when the evidence was collected, and the evidence is what is stored.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -28,8 +27,15 @@ from .store import Store
 MAX_CASE_BYTES = 4 * 1024 * 1024
 # What a literal block of YAML cannot hold as it is: control characters, other line ends,
 # halves of a character, the byte order mark and what is no character.
-_NOT_IN_A_BLOCK = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufeff\ufffe\uffff]"
+_NOT_IN_A_BLOCK = dict.fromkeys(
+    (
+        *range(0x09),
+        *range(0x0B, 0x20),
+        *range(0x7F, 0xA0),
+        *(0x2028, 0x2029, 0xFEFF, 0xFFFE, 0xFFFF),
+        *range(0xD800, 0xE000),
+    ),
+    " ",
 )
 _OWN = "## this problem\n"
 _EARLIER = "## earlier problems like it\n"
@@ -51,7 +57,7 @@ def _quoted(value: str, width: int = 2**30) -> str:
 def _part(name: str, text: str) -> str:
     """One part of the evidence: a block that a person can read, else a quoted string. The
     block ends with one line break, which `Case.parts` takes off again."""
-    if text.endswith("\n") or _NOT_IN_A_BLOCK.search(text):
+    if text.endswith("\n") or text.translate(_NOT_IN_A_BLOCK) != text:
         return f"  {name}: {_quoted(text + chr(10), 100)}".replace("\n", "\n    ")
     lines = text.split("\n")
     # YAML takes the indentation from the first line: say it when that line has its own.
@@ -60,7 +66,7 @@ def _part(name: str, text: str) -> str:
 
 
 def _comment(label: str, text: str) -> str:
-    return f"# {label}: {_NOT_IN_A_BLOCK.sub(' ', one_line(text, 500))}"
+    return f"# {label}: {one_line(text, 500).translate(_NOT_IN_A_BLOCK)}"
 
 
 def _header(
