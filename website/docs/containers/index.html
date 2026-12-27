@@ -110,7 +110,7 @@
           <h3>After the computer was started again</h3>
           <ul>
             <li>A container that ran before and does not run 5 minutes after the start is reported: "did not come back after the computer was started again". See <a href="/docs/trouble-checks/#no-container-after-boot">My container did not come back</a>.</li>
-            <li>A container that is no longer in the list is not reported. It was temporary (<code>--rm</code>), or a systemd service makes it, and the service is watched.</li>
+            <li>A container that is no longer in the list does not count here. It may still be <a href="#container-updates">left behind by an update</a>.</li>
             <li>An engine with containers that does not start again sends one urgent message: "Docker did not start again after the computer was started". Start it, or press <b>Resolve</b>.</li>
           </ul>
           <h3>Docker and Podman together</h3>
