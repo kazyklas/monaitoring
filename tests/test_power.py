@@ -686,6 +686,13 @@ async def test_two_batteries_are_one(tmp_path: Path) -> None:
     assert got.charge == 62.5 and got.health == 100
 
 
+def test_a_minus_is_no_amount_but_a_drain_may_have_one(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    supply(tmp_path, "BAT0", energy_full=-1, capacity=-5, power_now=-12000000)
+    got = battery.read(tmp_path)
+    assert (got.charge, got.health, got.drain) == (None, None, 12000000)
+
+
 async def test_a_worn_battery_is_told_once(tmp_path: Path) -> None:
     thinkpad(tmp_path)
     supply(tmp_path, "BAT0", energy_full=20000000)

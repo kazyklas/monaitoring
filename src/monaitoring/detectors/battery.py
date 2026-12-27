@@ -15,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import sqlite3
 import time
 from collections import deque
@@ -55,6 +54,7 @@ WORN_PERCENT = 50.0
 WORN_CLEAR_PERCENT = 55.0
 WORN_FOR_S = 86400.0
 MOST_SUPPLIES = 32
+_DRAINS = {"power_now", "current_now"}  # with a minus from some drivers while it empties
 _OFF_HINT = " If this computer is carried around, set detectors.power.battery: false."
 
 
@@ -94,7 +94,9 @@ def _number(path: Path) -> float | None:
         value = float(_text(path) or "")
     except ValueError:
         return None
-    return value if math.isfinite(value) and abs(value) < 1e15 else None
+    if path.name in _DRAINS:
+        value = abs(value)
+    return value if 0 <= value < 1e15 else None
 
 
 def _gives_power_away(supply: Path) -> bool:
@@ -108,7 +110,7 @@ def _pairs(batteries: list[Path], top: str, bottom: str) -> tuple[float, float] 
     found = [(_number(b / top), _number(b / bottom)) for b in batteries]
     if any(a is None or b is None for a, b in found):
         return None
-    return sum(abs(a) for a, _ in found if a), sum(abs(b) for _, b in found if b)
+    return sum(a for a, _ in found if a), sum(b for _, b in found if b)
 
 
 def read(folder: Path) -> Reading:
