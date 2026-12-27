@@ -430,8 +430,8 @@ def services(
         if key in seen or key.startswith(("monaitoring:", "job:")):  # jobs have a card
             continue
         # Temperatures have a place of their own on the page.
-        # Nor is a login a service: it happened, and nothing is down.
-        if key.startswith(("heat:", "logins:")) and not pages:
+        # Nor is a login or a new user a service: it happened, and nothing is down.
+        if key.startswith(("heat:", "logins:", "accounts:")) and not pages:
             continue
         seen.add(key)
         status, inc_id = status_for(key, True)

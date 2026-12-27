@@ -128,6 +128,8 @@
 #  #  sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
 #  #  ignore: ["*-backup"]
 #  #tls:       { warn_days: 14 }
+#  #accounts:  { enabled: false }
+##       A message about a new user or administrator (/etc/passwd, /etc/group). On by default.
 #  #logins:    { enabled: true, known: [] }   # off by default
 ##       A message when somebody logs in over SSH from a new network. Private networks are
 ##       always fine; known: [198.51.100.0/24] adds more.

@@ -926,6 +926,23 @@ def _logins(m: Monitor) -> dict[str, Any]:
     return _is("watching", "logins over SSH from a new network")
 
 
+def _accounts(m: Monitor) -> dict[str, Any]:
+    if not m.config.detectors.accounts.enabled:
+        return _off("detectors.accounts.enabled")
+    if in_image():
+        reason = "The users in the container are those of its image, not of your computer."
+        return _is("missing", reason=reason, fix="Install monaitoring without a container.")
+    if _failed(m, "accounts"):
+        return _broken()
+    found = _detector(m, "accounts")
+    if found is None or not found.checked:
+        return _is("starting")
+    if found.error:
+        reason = "The list of users cannot be read, so a new one goes unnoticed."
+        return _is("missing", reason=reason, fix="Look at /etc/passwd and /etc/group.")
+    return _is("watching", "new users and new administrators")
+
+
 def _pressure(m: Monitor) -> dict[str, Any]:
     cfg = m.config.detectors.pressure
     if not cfg.enabled:
@@ -1068,6 +1085,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "drives": ("Drive health", "#drives", False, _drives),
     "crashes": ("Crashes and hardware errors", "#crashes", False, _crashes),
     "logins": ("Logins over SSH", "#logins", False, _logins),
+    "accounts": ("Users and administrators", "#accounts", False, _accounts),
     "sensors": ("Temperatures", "#temperatures", False, _sensors),
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
@@ -1089,6 +1107,7 @@ DETECTOR_AREAS = {
     "storage": ("storage",),
     "crashes": ("crashes",),
     "logins": ("logins",),
+    "accounts": ("accounts",),
     "pressure": ("pressure",),
     "drives": ("drives",),
     "sensors": ("sensors",),

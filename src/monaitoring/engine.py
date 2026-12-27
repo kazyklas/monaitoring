@@ -61,8 +61,8 @@ from .crashrules import RESTART_KEY
 from .disks import FULL_MARKER
 from .models import (
     CERT_MARKER,
+    HAPPENINGS,
     INTERNET_KEY,
-    LOGIN_SOURCE,
     OUTAGE_MARKER,
     POWER_MARKER,
     HostEvent,
@@ -73,8 +73,8 @@ from .models import (
     SignalStatus,
     UserState,
     has_earlier_note,
+    has_happened,
     incident_title,
-    is_login,
     is_outage,
     normalise_message,
     one_line,
@@ -266,11 +266,11 @@ class Engine:
         severity, now = severity or signal.severity, signal.ts
         if severity is Severity.INFO or self.settle is None:
             return False
-        # A boot, a rebuild or a backup explains no login and no power failure, which must
-        # be told before the battery is empty. Only a pause that a person started, who is at
-        # the computer, and quiet hours hold them.
+        # A boot, a rebuild or a backup explains no login, no new user and no power failure,
+        # which must be told before the battery is empty. Only a pause that a person started,
+        # who is at the computer, and quiet hours hold them.
         power = (signal.cause_marker or "").startswith(POWER_MARKER)
-        if (power or signal.source == LOGIN_SOURCE) and not self.settle.paused_by_hand(now):
+        if (power or signal.source in HAPPENINGS) and not self.settle.paused_by_hand(now):
             night = self.settle.night(now) is not None
             return not ai and night and severity is not Severity.CRITICAL
         if ai:
@@ -308,10 +308,10 @@ class Engine:
             out.append(event)
         return out
 
-    def _login_text(self, incident: Incident) -> str:
-        """What a login says besides its title, for a message that is sent later: who, when,
-        from which address and what to do. Other problems need none."""
-        if not is_login(incident):
+    def _happened_text(self, incident: Incident) -> str:
+        """What a login or a new user says besides its title, for a message that is sent
+        later: who, when and what to do. Other problems need none."""
+        if not has_happened(incident):
             return ""
         said = [r.details.get("more") for r in self.store.signals_for(incident.id)]
         return next((str(text) for text in reversed(said) if text), "")
@@ -1009,7 +1009,7 @@ class Engine:
             self._worse.discard(incident.id)
             worse.discard(incident.id)
             updated = self.store.get_incident(incident.id, now)
-            out.append(Event(kind, updated, notify=True, more=self._login_text(updated)))
+            out.append(Event(kind, updated, notify=True, more=self._happened_text(updated)))
         if out:
             self.store.set_pause_held(held, worse)
         return out
@@ -1032,8 +1032,8 @@ class Engine:
                 incident = self.store.get_incident(incident_id, now)
                 if waits_for_summary(incident):
                     continue
-                # A login that a pause holds must not be closed before anybody heard of it.
-                if is_login(incident) and incident.user_state is None and not incident.muted:
+                # What a pause holds must not be closed before anybody heard of it.
+                if has_happened(incident) and incident.user_state is None and not incident.muted:
                     continue
                 note = f"no reports for {ttl} s, closed without a recovery"
                 out += self.close_without_recovery(incident_id, key, subject, note, now)
@@ -1224,7 +1224,7 @@ class Engine:
                 continue
             self.store.set_user_state(incident.id, UserState.DOWN)
             updated = self.store.get_incident(incident.id, now)
-            more = self._login_text(updated)
+            more = self._happened_text(updated)
             out.append(Event(EventKind.OPENED, updated, True, more=more))
         return out
 

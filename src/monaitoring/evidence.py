@@ -60,7 +60,7 @@ from .jobs import SOURCE as JOB_SOURCE
 from .jobs import Jobs
 from .logpatterns import pattern_of
 from .logsources import container_of, journal_matches
-from .models import GpuInfo, Incident, SignalRecord, SignalStatus, one_line
+from .models import ACCOUNT_SOURCE, GpuInfo, Incident, SignalRecord, SignalStatus, one_line
 from .oomkills import (
     TABLE_GREP,
     TABLE_HEADER_GREP,
@@ -110,6 +110,8 @@ MOST_MEMORY = 8  # services and containers in `resources`
 MOST_CPU = 5
 MOST_OTHER = 3  # swap and disk traffic
 MOST_DISKS = 20
+ACCOUNT_LINES = 60
+ACCOUNT_PROGRAMS = ("useradd", "usermod", "gpasswd", "groupadd", "chsh", "sudo", "su")
 SWAP_WORTH = 100 * 2**20
 TRAFFIC_WORTH = 2**20  # bytes per second
 DISK_LINES = 15
@@ -140,6 +142,7 @@ PARTS = (
     "job",
     "storage",
     "previous_boot",
+    "account_log",
     "unit_state",
     "trend",
     "unit_logs",
@@ -544,6 +547,7 @@ class Collector:
             "job": self._async(lambda: self._jobs(subjects, now)),
             "storage": lambda: self._storage(incident, signals, now),
             "previous_boot": lambda: self._previous_boot(signals),
+            "account_log": lambda: self._account_log(signals),
             "unit_state": lambda: self._unit_state(logged, web),
             "trend": lambda: self._trend(start, now, subjects, signals),
             "unit_logs": lambda: self._unit_logs(units, start, now, web),
@@ -1025,6 +1029,24 @@ class Collector:
                 out.append("(the system log could not be read)")
         return "\n".join(out)
 
+    async def _account_log(self, signals: list[SignalRecord]) -> str:
+        """For a new user or administrator: what the programs that change users wrote,
+        where the log has any."""
+        found = [s for s in signals if s.source == ACCOUNT_SOURCE and "since" in s.details]
+        if not found or not self.journal.available:
+            return ""
+        try:
+            since = min(datetime.fromisoformat(str(s.details["since"])) for s in found)
+            lines = await self.journal.read(
+                since=since - timedelta(minutes=10),
+                until=max(s.ts for s in found) + timedelta(minutes=1),
+                matches=tuple(f"SYSLOG_IDENTIFIER={name}" for name in ACCOUNT_PROGRAMS),
+                lines=ACCOUNT_LINES,
+            )
+        except JournalError:
+            return "(the system log could not be read)"
+        return "\n".join(newest(lines, ACCOUNT_LINES))
+
     async def _previous_boot(self, signals: list[SignalRecord]) -> str:
         """For a restart without a shutdown: the end of the log of the boot before."""
         boot = next(
@@ -1394,7 +1416,7 @@ class Collector:
 # Who comes first when there is not room for all: (parts, share of the room).
 _SHARES: tuple[tuple[tuple[str, ...], float], ...] = (
     (("signals", "storage", "unit_state"), 0.15),
-    (("job", "previous_boot", "unit_logs"), 0.40),
+    (("job", "previous_boot", "account_log", "unit_logs"), 0.40),
     (("containers",), 0.15),
     (("host_errors",), 0.15),
     (
@@ -1433,7 +1455,7 @@ _SHARES_RESOURCES: tuple[tuple[tuple[str, ...], float], ...] = (
     ),
 )
 _ABOUT_RESOURCES = re.compile(r"(?m)^\d{4}-\S+ (?:memory|oom|disk|pressure):")
-_LOG_PARTS = ("previous_boot", "unit_logs", "host_errors", "containers")
+_LOG_PARTS = ("previous_boot", "account_log", "unit_logs", "host_errors", "containers")
 _NEWEST_LAST = ("signals", "job", "recent_changes")  # trimmed from the start, not from the end
 _MIN_PART = 80  # less room than this says nothing
 _MARK_ROOM = 24  # for "[123456 lines left out]" and its line break

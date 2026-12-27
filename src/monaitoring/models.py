@@ -283,6 +283,7 @@ def is_outage(incident: Incident) -> bool:
 
 
 LOGIN_SOURCE = "logins"
+ACCOUNT_SOURCE = "accounts"  # new users and new administrator rights
 # Services of normal users (detectors/user_units.py). A source of its own: the system's
 # systemd must never be asked about them.
 USER_UNIT_SOURCE = "systemd-user"
@@ -290,10 +291,14 @@ USER_UNIT_SOURCE = "systemd-user"
 USER_CONTAINER_SOURCE = "user-container"
 
 
-def is_login(incident: Incident) -> bool:
-    """Whether an incident is a login over SSH: something that happened, not something that
-    is down. No model is asked about it by itself, and it gets no reminders."""
-    return incident.fingerprint.startswith(f"{LOGIN_SOURCE}|")
+# Sources of things that happened, such as a login: nothing is down.
+HAPPENINGS = (LOGIN_SOURCE, ACCOUNT_SOURCE)
+
+
+def has_happened(incident: Incident) -> bool:
+    """Whether an incident is about something that happened, not something that is down. No
+    model is asked about it by itself, and it gets no reminders."""
+    return incident.fingerprint.split("|", 1)[0] in HAPPENINGS
 
 
 def is_power_failure(incident: Incident) -> bool:
@@ -306,7 +311,7 @@ LOGIN_ENDS = "Tailscale login"  # subject: the key of this computer ends (detect
 
 def asks_no_model(incident: Incident) -> bool:
     """No model is asked by itself: the message says all there is and must not wait."""
-    return is_outage(incident) or is_power_failure(incident) or is_login(incident)
+    return is_outage(incident) or is_power_failure(incident) or has_happened(incident)
 
 
 def waits_for_summary(incident: Incident) -> bool:

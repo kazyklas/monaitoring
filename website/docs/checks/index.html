@@ -94,6 +94,7 @@
               <tr><td><code>pressure</code></td><td>the computer is <a href="#pressure">overloaded</a> or swap is almost full.</td><td>under half of the limit for 5 min</td></tr>
               <tr><td><code>upkeep</code></td><td>the <a href="#upkeep">clock is wrong</a>, a restart is due for 30 days, security updates <a href="#updates">wait</a> for 14 days, or support has ended.</td><td>the problem is gone</td></tr>
               <tr><td><code>logins</code></td><td>somebody logs in <a href="#logins">over SSH</a> from a new network. Off unless you switch it on.</td><td>a day later</td></tr>
+              <tr><td><code>accounts</code></td><td>there is a <a href="#accounts">new user or administrator</a>.</td><td>a day later</td></tr>
               <tr><td><code>power</code></td><td>a <a href="/docs/hardware/#ups">UPS</a> (battery backup) runs on battery, needs a new battery, is overloaded or stops answering.</td><td>the UPS says it is over</td></tr>
               <tr><td><code>jobs</code></td><td>a <a href="/docs/jobs/#jobs">job</a> failed, is late or runs too long. It does nothing without jobs, and has no settings under <code>detectors</code>.</td><td>the next good run</td></tr>
               <tr><td><code>tls</code></td><td>a website certificate has under 14 days left (minor), under 3 days left or is refused (major), or has expired (critical). One certificate is <a href="/docs/alerts/#one-certificate">one message</a>.</td><td>it is renewed everywhere</td></tr>
@@ -313,8 +314,20 @@
             <li><b>After a stop</b> it reads at most 1 hour back. Older logins are not told.</li>
             <li><b>No "Recovered".</b> The problem closes after a day. A restart of the computer does not delay the message, a <a href="/docs/quiet/#pause">pause that you start</a> does.</li>
             <li><b>Stored:</b> the networks of each user and the full address in the problem. Everybody who can open the dashboard sees it (<a href="/docs/access/#login">login</a>). The AI gets only the network.</li>
+            <li><b>The <a href="/docs/alerts/#digest">daily summary</a></b> also counts the failed logins of 24 hours.</li>
             <li><b>It needs</b> the right to read the system log, like <a href="/docs/hardware/#crashes">crashes</a>.</li>
           </ul>
+
+          <h3 id="accounts">New users and administrators</h3>
+          <p>You get a message within about two minutes when there is a new user, or somebody becomes an administrator. It is on by default.</p>
+          <ul>
+            <li><b>New user</b> (minor): somebody who can log in. Users that only run programs do not count.</li>
+            <li><b>New administrator</b> (major): anybody added to <code>sudo</code>, <code>wheel</code>, <code>admin</code>, <code>docker</code>, <code>lxd</code>, <code>incus-admin</code> or <code>disk</code>, or given the user number 0.</li>
+            <li><b>No "Recovered".</b> The problem closes after a day. Until then the same name is not told again. More than 5 at once make one message.</li>
+            <li><b>After a stop</b> you are told what changed meanwhile.</li>
+            <li><b>Not seen:</b> users from LDAP, SSSD or systemd-homed, and rights that stand in <code>/etc/sudoers</code>. In our container it does not run.</li>
+          </ul>
+          <p><b>This is not a security product.</b> Who is administrator already can hide from it.</p>
         </section>
       </main>
     </div>

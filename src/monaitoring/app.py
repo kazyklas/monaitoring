@@ -71,6 +71,9 @@ from .detectors import (
     run_periodic,
     user_units,
 )
+from .detectors.accounts import META as ACCOUNTS_META
+from .detectors.accounts import TTL_S as ACCOUNTS_TTL_S
+from .detectors.accounts import AccountsDetector
 from .detectors.containers import ContainerDetector
 from .detectors.crashes import SOURCE as CRASHES_SOURCE
 from .detectors.crashes import TTL_S as CRASHES_TTL_S
@@ -142,6 +145,7 @@ from .memstat import read_pressure
 from .memusers import describe_memory_users
 from .metrics import Metrics
 from .models import (
+    ACCOUNT_SOURCE,
     CHECKS_MARKER,
     FOREVER,
     INTERNET_KEY,
@@ -260,6 +264,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     UpkeepDetector,
     UpdatesDetector,
     LoginsDetector,
+    AccountsDetector,
     JobsDetector,
 )
 CONFIGURED = "configured"  # in the details of a report
@@ -488,6 +493,7 @@ class Monitor:
         self.sensors: SensorsDetector | None = None
         self.upkeep: UpkeepDetector | None = None
         self.updates: UpdatesDetector | None = None
+        self.logins: LoginsDetector | None = None
         self.power: PowerDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
@@ -937,18 +943,23 @@ class Monitor:
                     position=self.log_position,
                 )
             )
+        # The files of a container are those of its image, not of this computer.
+        if det.accounts.enabled and not in_image():
+            self.engine.ttl[f"{ACCOUNT_SOURCE}:"] = ACCOUNTS_TTL_S
+            self.detectors.append(AccountsDetector(det.accounts, self.store, redact=self.redact))
+        elif self.missing_config is None:
+            switched_off(self.store, ACCOUNTS_META)
         if det.logins.enabled:
             self.engine.ttl[f"{LOGIN_SOURCE}:"] = LOGINS_TTL_S
-            self.detectors.append(
-                LoginsDetector(
-                    det.logins,
-                    self.journal,
-                    self.store,
-                    redact=self.redact,
-                    health=self.log_reads,
-                    position=self.log_position,
-                )
+            self.logins = LoginsDetector(
+                det.logins,
+                self.journal,
+                self.store,
+                redact=self.redact,
+                health=self.log_reads,
+                position=self.log_position,
             )
+            self.detectors.append(self.logins)
         elif self.missing_config is None:  # defaults for a lost folder switch nothing off
             switched_off(self.store)
         if det.pressure.enabled:
@@ -2338,6 +2349,7 @@ class Monitor:
             restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
             support_line=self.upkeep.support_line(now) if self.upkeep else "",
             updates_line=self.updates.line(now) if self.updates else "",
+            logins_line=self.logins.failed_line(now) if self.logins else "",
             pause=self.settle.paused_by_hand(now),
         )
         digest_id = self.store.add_digest(now, title, body, data)

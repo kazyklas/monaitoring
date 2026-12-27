@@ -66,6 +66,7 @@ def build(
     restart_line: str = "",  # UpkeepDetector.restart_line
     support_line: str = "",  # UpkeepDetector.support_line
     updates_line: str = "",  # UpdatesDetector.line
+    logins_line: str = "",  # LoginsDetector.failed_line
     pause: HostEvent | None = None,  # the pause by hand that runs now
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
@@ -116,7 +117,9 @@ def build(
     if restarts:
         lines.append(_restarted(restarts))
     # Usual for weeks: ordinary lines, not warnings. They count once they are a problem.
-    lines += [redact(line) for line in (restart_line, updates_line, support_line) if line]
+    lines += [
+        redact(line) for line in (restart_line, updates_line, support_line, logins_line) if line
+    ]
     if jobs_line:
         lines.append(jobs_line)
     if ai_line:

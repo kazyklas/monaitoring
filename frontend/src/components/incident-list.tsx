@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { clock, duration } from "@/lib/format";
 import type { IncidentRow } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, hasHappened } from "@/lib/utils";
 import { HostEventBadge } from "./settle";
 import { SeverityBadge, StateBadge } from "./status";
 
@@ -47,7 +47,7 @@ export function IncidentItem({ inc }: { inc: IncidentRow }) {
             ? "seen for "
             : !active
               ? "lasted "
-              : inc.fingerprint?.startsWith("logins|") // a login happened: nothing is down
+              : hasHappened(inc.fingerprint) // a login or a new user: nothing is down
                 ? "open for "
                 : "down for "}
           <span className="num">{duration(inc.down_since, inc.recovered_at ?? inc.resolved_at)}</span>

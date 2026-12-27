@@ -828,6 +828,16 @@ class _References:
 # -- the monitor ---------------------------------------------------------------------------
 
 
+class _Logins:
+    """The failed logins of the daily summary."""
+
+    def failed_line(self, now: datetime) -> str:
+        return (
+            "1,284 failed logins over SSH in the last 24 hours. That is normal for a computer "
+            "that can be reached from the internet."
+        )
+
+
 class DemoMonitor(Monitor):
     """What the routes of app.py ask. `Monitor.__init__` is not called on purpose: no
     detector, client, notifier, model or file of the real program exists here."""
@@ -868,6 +878,7 @@ class DemoMonitor(Monitor):
         self.drives = None
         self.upkeep = self._upkeep()
         self.updates = self._updates()
+        self.logins = _Logins()  # type: ignore[assignment]
         self.power = None
         self.probe_detector = None
         self._running = set()
@@ -991,6 +1002,7 @@ class DemoMonitor(Monitor):
             "drives": "3 drives",
             "crashes": "restarts, crashed programs, kernel and hardware errors",
             "logins": "logins over SSH from a new network",
+            "accounts": "new users and new administrators",
             "sensors": "processor, 2 memory modules, 1 drive, 2 other chips, 2 fans",
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
