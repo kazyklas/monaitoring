@@ -219,6 +219,7 @@ links:
               <tr><td><code>restart_window_s</code></td><td><code>10m</code></td><td><code>1m</code> to <code>1d</code>. Make it longer than <code>interval_s</code>, or restarts cannot be counted.</td></tr>
               <tr><td><code>auto_restart_polls</code></td><td><code>3</code></td><td>On old systemd: checks in a row in auto-restart that count as a crash loop, 2 to 1000.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td><a href="/docs/words/#word-unit">Units</a> that are never reported, with <code>*</code>, such as <code>sshd-keygen@*.service</code>. An open problem of one <a href="/docs/alerts/#stopped-watching">closes at the next start</a>.</td></tr>
+              <tr><td><code>user_units</code></td><td><code>auto</code></td><td><a href="/docs/checks/#user-services">Services of normal users</a>. <code>auto</code>: of users with <a href="/docs/words/#word-lingering">lingering</a>. <code>true</code>: of every user. <code>false</code>: none. <code>ignore_units</code> takes <code>web.service</code> or <code>web.service (user 1000)</code>.</td></tr>
               <tr><td colspan="3"><b>detectors.crashes</b> (see <a href="/docs/hardware/#crashes">Crashes</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Tell about restarts without a shutdown, crashed programs, and errors of the kernel and hardware.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>

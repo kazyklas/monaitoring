@@ -40,6 +40,21 @@ _USER = re.compile(r"(?s)(.+) \(user (\d{1,10})\)")
 _OF_USER = re.compile(r"(?s)journal:.+(?: \(user |\(container, user )(\d{1,10})\)")
 
 
+def is_unit_name(name: str) -> bool:
+    return _UNIT_NAME.fullmatch(name) is not None
+
+
+def user_subject(unit: str, number: int | str) -> str:
+    """The name of a unit of a user, as `source_name` writes it."""
+    return f"{unit} (user {number})"
+
+
+def user_unit_of(subject: str) -> tuple[int, str] | None:
+    """(number of the user, unit) behind the name of a unit of a user, or None."""
+    found = _USER.fullmatch(subject)
+    return (int(found[2]), found[1]) if found and is_unit_name(found[1]) else None
+
+
 def made_up(unit: str) -> bool:
     return any(fnmatch.fnmatchcase(unit, p) for p in MADE_UP)
 
@@ -81,8 +96,18 @@ def journal_matches(subject: str) -> tuple[str, ...] | None:
         owner = (f"_SYSTEMD_OWNER_UID={found[2]}",) if found[2] else ()
         return (f"CONTAINER_NAME={found[1]}", *owner)
     if found := _USER.fullmatch(subject):
-        field = "_SYSTEMD_USER_UNIT" if _UNIT_NAME.fullmatch(found[1]) else "SYSLOG_IDENTIFIER"
-        return (f"{field}={found[1]}", f"_SYSTEMD_OWNER_UID={found[2]}")
+        if not _UNIT_NAME.fullmatch(found[1]):
+            return (f"SYSLOG_IDENTIFIER={found[1]}", f"_SYSTEMD_OWNER_UID={found[2]}")
+        # "+" is "or": what the unit wrote, and what the user's systemd said about it,
+        # which is often the only place with the reason of a failure.
+        return (
+            f"_SYSTEMD_USER_UNIT={found[1]}",
+            f"_SYSTEMD_OWNER_UID={found[2]}",
+            "+",
+            f"USER_UNIT={found[1]}",
+            f"_UID={found[2]}",
+            "_COMM=systemd",
+        )
     if _UNIT_NAME.fullmatch(subject):
         return None
     return (f"SYSLOG_IDENTIFIER={subject}",)

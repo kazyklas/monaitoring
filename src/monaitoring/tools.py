@@ -40,6 +40,7 @@ from .host import (
     group_lines,
     recent_changes,
 )
+from .logsources import user_unit_of
 from .models import utcnow
 from .reach import (
     Given,
@@ -489,6 +490,11 @@ class ToolBox:
 
     async def _unit(self, args: dict[str, Any], key: str = "unit") -> str:
         unit = str(args.get(key, "")).strip()
+        if user_unit_of(unit):
+            raise ToolError(
+                f"{unit} is a service of a normal user, which this tool cannot ask about; "
+                "use search_logs without a unit"
+            )
         if not _UNIT_RE.fullmatch(unit):
             raise ToolError(f"{key} must be a full unit name such as nginx.service")
         if not await self.known_units.contains(unit):

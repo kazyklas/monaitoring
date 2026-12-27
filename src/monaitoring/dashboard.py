@@ -50,6 +50,7 @@ KINDS = {
     "dns": "dns",
     "systemd": "unit",
     "systemd-restart": "unit",
+    "systemd-user": "unit",
     "systemd-timer": "unit",
 }
 # Sources that use the severity `info` for what is worth a look, but no failure.

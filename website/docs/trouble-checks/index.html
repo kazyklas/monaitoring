@@ -84,6 +84,9 @@
             <li>To not watch systemd, set <code>detectors.systemd.enabled: false</code>. The incident closes within an hour.</li>
           </ul>
 
+          <h3 id="user-service-not-reported">A service of a normal user is not reported</h3>
+          <p>The user needs <a href="/docs/words/#word-lingering">lingering</a>: <code>sudo loginctl enable-linger NAME</code> (<a href="/docs/checks/#user-services">more</a>).</p>
+
           <h3 id="unit-problems">A mount, a socket, a path or a timer failed</h3>
           <p>Fix the cause, then restart the unit. <code>journalctl -u UNIT -b</code> says the reason.</p>
           <div class="table-wrap"><table>

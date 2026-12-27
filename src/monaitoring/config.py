@@ -591,6 +591,9 @@ class SystemdDetector(_Section):
     # Units (fnmatch patterns) that are known to be broken and must never be reported,
     # neither by the scan nor by the OnFailure hook.
     ignore_units: Annotated[list[str], Words] = Field(default_factory=list)
+    # Services of normal users (`systemctl --user`). "auto": of the users whose services may
+    # run without them being logged in ("lingering"). true: of every user.
+    user_units: Literal["auto"] | bool = "auto"
 
 
 class ResourcesDetector(_Section):

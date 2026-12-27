@@ -16,6 +16,7 @@ from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
 from monaitoring.containers import ContainerClient, Engines
+from monaitoring.detectors import user_units
 from monaitoring.listener import open_sockets
 from monaitoring.store import Store
 
@@ -83,6 +84,16 @@ def _no_real_internet(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connection, "tcp_connect", nothing)
     monkeypatch.setattr(connection, "read_neighbours", list)
     monkeypatch.setattr(connection, "way_out", lambda address: 99)  # never the broken link
+
+
+@pytest.fixture(autouse=True)
+def _no_real_logind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nor are its users (test_user_units.py has a stand-in)."""
+
+    async def nobody() -> None:
+        return None
+
+    monkeypatch.setattr(user_units, "read_lingering", nobody)
 
 
 @pytest.fixture(autouse=True)

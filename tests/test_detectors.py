@@ -1536,9 +1536,11 @@ async def test_monitor_starts_with_a_silent_bus(
         names = await asyncio.wait_for(start_and_stop(), CALL_TIMEOUT_S - 1)
         assert names == [
             "drives",
+            "journal-watch",  # for the log of the services of normal users
             "systemd-watch",
             "systemd-recovery",
             "systemd-scan",
+            "user-units",
             "systemd-timers",
             "power",
             "vpn",

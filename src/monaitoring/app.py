@@ -69,6 +69,7 @@ from .detectors import (
     TLS_IGNORED,
     Detector,
     run_periodic,
+    user_units,
 )
 from .detectors.containers import ContainerDetector
 from .detectors.crashes import SOURCE as CRASHES_SOURCE
@@ -105,6 +106,7 @@ from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
 from .detectors.upkeep import UpkeepDetector
+from .detectors.user_units import UserUnitsDetector
 from .detectors.vpn import VpnDetector
 from .diagnosis import Diagnoser, DiagnosisResult, GroupAnswer
 from .discovery import AddressSource, Discovery, dashboard_address
@@ -134,6 +136,7 @@ from .limits import (
     PingPaths,
     WrongGuesses,
 )
+from .logsources import journal_matches
 from .memstat import read_pressure
 from .memusers import describe_memory_users
 from .metrics import Metrics
@@ -247,6 +250,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     SystemdWatchDetector,
     UnitRecoveryDetector,
     UnitScanDetector,
+    UserUnitsDetector,
     TimersDetector,
     PowerDetector,
     VpnDetector,
@@ -969,7 +973,7 @@ class Monitor:
         self.engine.ttl["monaitoring:journal"] = FALLBACK_JOURNAL_TTL_S
         reads_log = any(
             d.enabled for d in (det.journal, det.resources, det.storage, det.crashes, det.logins)
-        )
+        ) or (det.systemd.enabled and det.systemd.user_units is not False)
         if reads_log and self.journal.available:
             self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
@@ -997,6 +1001,7 @@ class Monitor:
                 self.units, self.store, det.systemd, self.topology.saw_units, self.redact
             )
             self.detectors.append(self.unit_scan)
+            self._build_user_units(self.unit_scan)
             if hasattr(self.units, "properties"):
                 self.timers = TimersDetector(
                     self.units,  # type: ignore[arg-type]
@@ -1042,6 +1047,26 @@ class Monitor:
             self.detectors.append(self.upkeep)
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
+
+    def _build_user_units(self, scan: UnitScanDetector) -> None:
+        """Services of normal users. Only with the real systemd: logind is asked over the
+        same bus."""
+        cfg = self.config.detectors.systemd
+        if cfg.user_units is False or not isinstance(self.units, DbusUnits):
+            return
+        self.detectors.append(
+            UserUnitsDetector(
+                cfg,
+                self.journal,
+                self.store,
+                self._close_quietly,
+                managers=lambda: scan.user_managers,
+                logind=user_units.read_lingering,
+                boot=boot_id(),
+                booted=boot_time(),
+                health=self.log_reads,
+            )
+        )
 
     def ups_views(self) -> list[UpsView]:
         return [] if self.power is None else self.power.views()
@@ -3136,9 +3161,13 @@ def build_app(
             raise HTTPException(404, "no such service")
         logs = None
         if match.kind == "unit" and monitor.journal.available:
+            matches = journal_matches(match.name)  # not None for a service of a user
             try:
                 lines = await monitor.journal.read(
-                    unit=match.name, since=now - timedelta(days=1), lines=200
+                    unit=match.name if matches is None else None,
+                    matches=matches or (),
+                    since=now - timedelta(days=1),
+                    lines=200,
                 )
             except ValueError:
                 lines = None

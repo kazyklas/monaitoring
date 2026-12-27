@@ -283,6 +283,9 @@ def is_outage(incident: Incident) -> bool:
 
 
 LOGIN_SOURCE = "logins"
+# Services of normal users (detectors/user_units.py). A source of its own: the system's
+# systemd must never be asked about them.
+USER_UNIT_SOURCE = "systemd-user"
 
 
 def is_login(incident: Incident) -> bool:

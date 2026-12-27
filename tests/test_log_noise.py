@@ -499,7 +499,7 @@ def test_only_a_container_of_the_system_joins_its_container() -> None:
     of = topology.service_of
     assert of("journal", "web (container)") == of("container", "web")
     assert of("journal", "web (container, user 1000)") is None
-    assert of("journal", "nginx.service (user 1000)") is None
+    assert of("journal", "nginx.service (user 1000)") == "unit:nginx.service (user 1000)"
 
 
 def test_how_the_lines_of_a_source_are_read_again() -> None:
@@ -509,6 +509,10 @@ def test_how_the_lines_of_a_source_are_read_again() -> None:
     assert journal_matches("a.service (user 1000)") == (
         "_SYSTEMD_USER_UNIT=a.service",
         "_SYSTEMD_OWNER_UID=1000",
+        "+",
+        "USER_UNIT=a.service",
+        "_UID=1000",
+        "_COMM=systemd",
     )
     assert journal_matches("web (container)") == ("CONTAINER_NAME=web",)
     assert covering_mutes("journal:web (container, user 7)") == ("journal:user@7.service",)

@@ -96,6 +96,7 @@ TELLING = {
     "container": 2,
     "systemd": 2,
     "systemd-restart": 2,
+    "systemd-user": 2,
     "probe": 1,
     "journal": 0,
 }
@@ -106,7 +107,7 @@ OF_A_DRIVE = {"drive": 2, "storage": 1, "disk": 1}
 # Kills and crashes are often read after the service runs again.
 FOLLOWERS = ("journal", "oom", "crashes")
 # What runs behind a website.
-BEHIND = ("container", "systemd", "systemd-restart")
+BEHIND = ("container", "systemd", "systemd-restart", "systemd-user")
 
 
 def outage_line(store: Store, incident: Incident, now: datetime) -> str:

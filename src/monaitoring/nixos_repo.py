@@ -615,6 +615,7 @@ class NixosRepo:
 def _term(subject: str) -> str:
     """nginx.service -> nginx; getty@tty1.service -> getty; app:finance: -> finance."""
     s = subject.removeprefix("app:").strip(":")
+    s = re.sub(r" \(user \d+\)$", "", s)  # a unit of a user
     s = re.sub(r"\.(service|socket|timer|mount|target|path)$", "", s)
     return s.split("@", 1)[0].strip()
 
