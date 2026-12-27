@@ -67,6 +67,7 @@ export function Temperatures({ sensors, fans }: { sensors: Sensor[]; fans: FanSp
               <code className="num min-w-0 break-all">{f.key}</code>
               <span className="num text-fg-2">
                 {f.rpm == null ? "no value" : f.rpm === 0 ? "stands still" : `${f.rpm} rpm`}
+                {f.always && (f.rpm === 0 ? ", should always turn" : ", always turns")}
               </span>
             </li>
           ))}

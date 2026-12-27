@@ -798,8 +798,18 @@ def _sensors(m: Monitor) -> dict[str, Any]:
         parts.append(_count(number, "drive"))
     if number := groups.count("other"):
         parts.append(_count(number, "other chip"))
-    if reading.fans:
-        parts.append(_count(len(reading.fans), "fan"))
+    if found.fans:
+        watched = sum(f.always for f in found.fans)
+        learning = found.learning
+        are = "is" if learning == 1 else "are"
+        if watched:
+            parts.append(_count(watched, "fan"))
+            if learning:
+                parts.append(f"{learning} more {are} being learned")
+        elif learning:
+            parts.append(f"{_count(learning, 'fan')} {are} being learned")
+        else:
+            parts.append(f"{_count(len(found.fans), 'fan')} not watched")
     remarks = list(found.remarks)
     if reading.hung:
         remarks.insert(0, f"No answer from {_names(sorted(set(reading.hung)), 'chip')}.")
