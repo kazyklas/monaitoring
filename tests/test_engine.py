@@ -375,6 +375,27 @@ def test_failure_after_recovery_push_reopens_and_notifies(engine: Engine, store:
     assert len(store.list_incidents()) == 1
 
 
+@pytest.mark.parametrize(
+    ("bounces", "recovery_told", "kind"),
+    [(0, True, "reopened"), (0, False, "escalated"), (3, False, "escalated")],
+    ids=["after-recovered", "while-it-waits", "flapping"],
+)
+def test_back_and_worse_is_told_with_its_new_severity(
+    engine: Engine, bounces: int, recovery_told: bool, kind: str
+) -> None:
+    """An app says it once, so no later look would correct the severity."""
+    for n in range(bounces + 1):
+        engine.process(sig(t=n * 200, severity=Severity.MINOR))
+        engine.process(sig(t=n * 200 + 100, status=OK))
+    end = bounces * 200 + 100
+    if recovery_told:
+        engine.sweep(at(end + 240))
+    [event] = engine.process(sig(t=end + 300, severity=Severity.CRITICAL, message="all is lost"))
+    assert (event.kind, event.notify) == (kind, True)
+    assert event.incident.severity is Severity.CRITICAL
+    assert event.incident.title == "finance: all is lost"
+
+
 def test_3_flapping_never_leaves_a_recovered_push_as_the_last_word(
     engine: Engine, store: Store
 ) -> None:
