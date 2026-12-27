@@ -10,13 +10,14 @@ import pytest
 
 from monaitoring import coverage
 from monaitoring.config import AccountsDetector as Settings
-from monaitoring.config import parse_config_text
+from monaitoring.config import NotifyRules, SettleConfig, parse_config_text
 from monaitoring.detectors import accounts as accounts_module
 from monaitoring.detectors.accounts import AccountsDetector
 from monaitoring.detectors.logins import switched_off
-from monaitoring.engine import EventKind
+from monaitoring.engine import Engine, EventKind
 from monaitoring.models import Severity, Signal, has_happened, utcnow
 from monaitoring.redact import Redactor
+from monaitoring.settle import Settle
 from monaitoring.store import Store
 from tests.conftest import live_server
 
@@ -262,3 +263,23 @@ async def test_the_container_says_that_it_does_not_watch(
     monitor.config = parse_config_text("")
     assert monitor.config.detectors.accounts.enabled
     assert "container" in coverage._accounts(monitor)["reason"]
+
+
+async def test_it_is_held_by_a_pause_of_a_person_and_quiet_hours_but_not_by_a_boot(
+    host: Host,
+) -> None:
+    store = Store(":memory:")
+    d = await ready(host, store)
+    for i, name in enumerate(("anna", "ben", "cora")):
+        host.add(name, uid=1000 + i)
+    anna, ben, cora = await look(d, 2)
+    settle = Settle(SettleConfig(), store)
+    engine = Engine(store, NotifyRules(), {"accounts:": 86400}, settle)
+    store.add_host_event("boot", utcnow(), "host boot", "boot:x")
+    assert engine.process(anna)[0].notify
+    settle.pause(utcnow(), 60, "")
+    assert not engine.process(ben)[0].notify
+    store.end_pause(utcnow())
+    now = utcnow().astimezone()
+    settle.quiet_hours = f"{now - timedelta(hours=1):%H:%M}-{now + timedelta(hours=1):%H:%M}"
+    assert not engine.process(cora)[0].notify
