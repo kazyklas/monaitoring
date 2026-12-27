@@ -110,10 +110,10 @@ def _count(number: int, one: str, many: str = "") -> str:
     return f"{number} {one if number == 1 else many or one + 's'}"
 
 
-def _names(names: list[str], one: str) -> str:
+def _names(names: list[str], one: str, many: str = "") -> str:
     """The names, or only how many of `one` there are when names are left out."""
     if not _WITH_NAMES.get():
-        return _count(len(names), one)
+        return _count(len(names), one, many)
     shown = [n if len(n) <= _NAME_CHARS else n[: _NAME_CHARS - 3] + "..." for n in names[:_NAMES]]
     more = f" and {len(names) - _NAMES} more" if len(names) > _NAMES else ""
     return ", ".join(shown) + more
@@ -449,21 +449,58 @@ def _network(m: Monitor) -> dict[str, Any]:
 
 
 def _vpn(m: Monitor) -> dict[str, Any]:
-    cfg = m.config.detectors.network
-    if not cfg.enabled:
-        return _off("detectors.network.enabled")
-    if not cfg.vpn_interfaces:
-        return _is(
-            "unset",
-            reason="No VPN is checked.",
-            fix="Add its interface under detectors.network.vpn_interfaces.",
-        )
-    if _failed(m, "network"):
+    """Tailscale and the tunnels, with what is left to do about them."""
+    det = m.config.detectors
+    plain = det.network.vpn_interfaces if det.network.enabled else []
+    enabled = det.vpn.enabled
+    if not enabled and not plain:
+        return _off("detectors.vpn.enabled")
+    if (plain and _failed(m, "network")) or (enabled and _failed(m, "vpn")):
         return _broken()
-    found = _detector(m, "network")
-    if found is None or found.route_readable is None:
+    found = _detector(m, "vpn") if enabled else None
+    network = _detector(m, "network")
+    if enabled and (found is None or not found.checked):
         return _is("starting")
-    return _is("watching", _names(cfg.vpn_interfaces, "interface"))
+    if plain and (network is None or network.route_readable is None):
+        return _is("starting")
+    said = ["Tailscale"] if found and found.tailscale == "watched" else []
+    tunnels = list(dict.fromkeys([*plain, *(det.vpn.tunnels if found else [])]))
+    if tunnels:
+        said.append(_names(tunnels, "tunnel"))
+    detail = ", ".join(said)
+    reason = fix = ""
+    if found and found.tailscale == "silent":
+        reason = "Tailscale does not answer."
+        fix = "Check that it runs: systemctl status tailscaled."
+    elif found and found.no_ping:
+        which = _names(sorted(found.no_ping), "address", "addresses")
+        reason = f"Pings are not allowed, so nothing asks {which}."
+        fix = "Set net.ipv4.ping_group_range, or write a port, such as 10.0.0.1:22."
+    elif found and found.own_addresses:
+        which = _names(found.own_addresses, "tunnel address", "tunnel addresses")
+        reason = f"This computer answers itself at {which}, so that check never fails."
+        fix = "Write the address of the computer at the other end of the tunnel."
+    elif found and found.unchecked:
+        number = len(found.unchecked)
+        which = _names(found.unchecked, "WireGuard interface")
+        reason = f"{which} {'is' if number == 1 else 'are'} there, but nobody checks whether "
+        reason += "the other side answers."
+        fix = "Write an address of the other side under detectors.vpn.tunnels, such as "
+        fix += "wg0: 10.0.0.1."
+    elif found and found.tailscale == "off":
+        reason = "Tailscale is switched off."
+        fix = "Run sudo tailscale up, if you want it."
+    elif found and found.tailscale == "gone":
+        reason = "Tailscale is not running."
+        fix = "Run sudo systemctl start tailscaled, if you want it."
+    if detail:
+        return _is("watching", detail, reason, fix)
+    if found and found.tailscale == "silent":
+        return _is("failing", reason=reason, fix=fix)
+    if not reason:
+        reason = "No VPN is checked."
+        fix = "Write its interface and an address of the other side under detectors.vpn.tunnels."
+    return _is("unset", reason=reason, fix=fix)
 
 
 def _power(m: Monitor) -> dict[str, Any] | None:
@@ -965,7 +1002,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "certificates": ("Certificates", "#cfg-detectors", False, _certificates),
     "dns": ("DNS", "#cfg-detectors", False, _dns),
     "network": ("Network", "#cfg-detectors", False, _network),
-    "vpn": ("VPN", "#cfg-detectors", False, _vpn),
+    "vpn": ("VPN", "#vpn", False, _vpn),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
     "drives": ("Drive health", "#drives", False, _drives),
@@ -997,6 +1034,7 @@ DETECTOR_AREAS = {
     "sensors": ("sensors",),
     "tls": ("certificates",),
     "network": ("network", "vpn"),
+    "vpn": ("vpn",),
     "journal": ("log",),
     "containers": ("containers",),
     "upkeep": ("upkeep",),

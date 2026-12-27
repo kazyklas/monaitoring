@@ -333,6 +333,7 @@ window.DOCS_IDS = {
   "ups": "/docs/hardware/",
   "ups-not-found": "/docs/trouble-disks/",
   "usage-empty": "/docs/trouble-checks/",
+  "vpn": "/docs/checks/",
   "watch-website": "/docs/websites/",
   "watchdog": "/docs/systemd/",
   "watching": "/docs/dashboard/",
@@ -371,6 +372,7 @@ window.DOCS_IDS = {
   "word-tier": "/docs/words/",
   "word-token": "/docs/words/",
   "word-topic": "/docs/words/",
+  "word-tunnel": "/docs/words/",
   "word-unit": "/docs/words/",
   "words": "/docs/words/",
   "wrong-tokens": "/docs/access/"

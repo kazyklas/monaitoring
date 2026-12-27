@@ -806,6 +806,52 @@ class PowerDetector(_Section):
         return value
 
 
+def tunnel_address(entry: str) -> tuple[str, int | None]:
+    """`10.0.0.1` (asked by ping) or `10.0.0.1:22` (asked by TCP): (host, port or None).
+    Raises ValueError."""
+    host, port = ups_address(entry, 1)
+    return host, port if ups_address(entry, 2)[1] == port else None
+
+
+# A name that Linux takes for an interface.
+_INTERFACE = re.compile(r"[^\s/]{1,15}")
+
+
+class VpnDetector(_Section):
+    """Tailscale, and tunnels with an address on the other side (detectors/vpn.py)."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=10, le=_HOUR)
+    # "auto": the usual socket, quiet when there is none. false: not asked. Else its path.
+    tailscale: Literal["auto", False] | str = "auto"
+    # Interface -> addresses on the other side that always answer.
+    tunnels: dict[str, list[str]] = Field(default_factory=dict, max_length=16)
+
+    @field_validator("tailscale")
+    @classmethod
+    def _socket(cls, value: Any) -> Any:
+        if isinstance(value, str) and value != "auto" and not value.startswith("/"):
+            raise ValueError("write auto, false or the full path of the socket")
+        return value
+
+    @field_validator("tunnels")
+    @classmethod
+    def _tunnels(cls, value: dict[str, list[str]]) -> dict[str, list[str]]:
+        for name, entries in value.items():
+            if not _INTERFACE.fullmatch(name) or name in (".", "..", "Tailscale"):
+                raise ValueError("not the name of an interface, such as wg0")
+            if len(entries) > 8:
+                raise ValueError("at most 8 addresses for one interface")
+            for entry in entries:
+                try:
+                    tunnel_address(entry)
+                except ValueError:
+                    raise ValueError(
+                        "not an address: write 10.0.0.1, or 10.0.0.1:22 to ask by TCP"
+                    ) from None
+        return {name: list(dict.fromkeys(e.strip() for e in v)) for name, v in value.items()}
+
+
 class DetectorsConfig(_Section):
     probes: ProbesDetector = Field(default_factory=ProbesDetector)
     dns: DnsDetector = Field(default_factory=DnsDetector)
@@ -823,6 +869,7 @@ class DetectorsConfig(_Section):
     upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
     logins: LoginsDetector = Field(default_factory=LoginsDetector)
     power: PowerDetector = Field(default_factory=PowerDetector)
+    vpn: VpnDetector = Field(default_factory=VpnDetector)
 
 
 class ProxyDiscovery(_Section):

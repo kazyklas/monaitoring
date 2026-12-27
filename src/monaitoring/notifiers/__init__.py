@@ -28,6 +28,7 @@ from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
 from ..models import (
     CHECKS_MARKER,
+    LOGIN_ENDS,
     Incident,
     Severity,
     UserState,
@@ -252,6 +253,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
             if is_power_failure(inc):
                 # The title is about the battery as it was: still low while it charges again.
                 title = f"{affected}: on line again"
+            elif inc.affected == [LOGIN_ENDS]:  # "ends in 2 days" reads as if it still did
+                title = f"{LOGIN_ENDS}: renewed"
             return f"Recovered: {title}", text, "low"
         case EventKind.ESCALATED:
             return (

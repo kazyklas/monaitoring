@@ -782,7 +782,7 @@ def test_the_running_program_opens_only_what_it_watches(tmp_path: Path) -> None:
             ("http_check", {"url": f"http://127.1:{port}/api/health"}),
             ("dns_check", {"hostname": "c2VjcmV0.attacker.test"}),
         ]
-        off = ("systemd", "resources", "pressure", "tls", "network", "journal")
+        off = ("systemd", "resources", "pressure", "tls", "network", "vpn", "journal")
         config = {
             "server": {"port": port, "state_dir": str(tmp_path / "state")},
             "settle": {"enabled": False},

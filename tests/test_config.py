@@ -15,6 +15,7 @@ from monaitoring.config import (
     load_server_address,
     parse_config,
     parse_config_text,
+    tunnel_address,
     unknown_keys,
 )
 from monaitoring.config import JournalDetector as JournalSettings
@@ -841,3 +842,16 @@ def test_quiet_hours_are_two_different_times_also_without_quotes() -> None:
     for wrong in ("22:00", "22:00-22:00", "night", "22:00-25:00"):
         with pytest.raises(ConfigError, match='for example "22:00-07:00"'):
             parse_config_text(f"notify_rules: {{quiet_hours: {wrong}}}")
+
+
+def test_the_tunnels_of_the_vpn() -> None:
+    written = {"wg0": "10.0.0.1", "wg1": ["[2001:db8::1]:22", "nas.test"]}
+    vpn = parse_config({"detectors": {"vpn": {"tunnels": written}}}).detectors.vpn
+    assert vpn.tailscale == "auto" and vpn.tunnels["wg0"] == ["10.0.0.1"]
+    assert tunnel_address("10.0.0.1") == ("10.0.0.1", None)
+    assert tunnel_address("[2001:db8::1]:22") == ("2001:db8::1", 22)
+    # The `Address =` line of a wg0.conf is not an address to ask.
+    with pytest.raises(ConfigError, match="vpn.tunnels: not an address: write 10.0.0.1, or"):
+        parse_config({"detectors": {"vpn": {"tunnels": {"wg0": "10.0.0.2/32"}}}})
+    with pytest.raises(ConfigError, match="vpn.tailscale: write auto, false or the full path"):
+        parse_config({"detectors": {"vpn": {"tailscale": "tailscaled.sock"}}})

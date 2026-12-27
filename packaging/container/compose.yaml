@@ -58,6 +58,7 @@ services:
       # they know: the setup in the docs creates it (monaitoring-container, 9130). Other systems
       # do not need it, and it does no harm there.
       - /run/dbus:/run/dbus:ro
+      # - /run/tailscale:/run/tailscale:ro      # to watch Tailscale of the host
       # Recorded changes: the package logs are in /var/log above. On NixOS the profiles also let
       # the settle period notice rebuilds (boots are seen through /proc without a mount);
       # /run/current-system cannot be mounted as a link, so the `system` profile stands in.
