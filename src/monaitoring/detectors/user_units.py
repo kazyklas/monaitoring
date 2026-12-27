@@ -414,9 +414,10 @@ class UserUnitsDetector:
             looping = len(recent) >= self.cfg.restarts_to_open and service.kind != STOPPED
             # Old enough by its own time, or known that long: the clock can be set.
             held = max((now_us - service.at) / 1e6, clock - service.seen) >= HOLD_S
-            # The list of running user managers must be newer than what it explains.
-            asked = managers is not None and managers[1] > service.seen
             running = managers is not None and number in managers[0]
+            # The list of running user managers must be newer than what it explains. A loop
+            # writes all the time, so no list may ever be newer: one with the user is enough.
+            asked = managers is not None and (managers[1] > service.seen or (looping and running))
             if looping or (service.kind == FAILED and held):
                 at = max(service.failed_at, recent[-1]) if looping else service.failed_at
                 new = at > self._told.get(key, 0)

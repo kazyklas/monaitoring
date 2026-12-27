@@ -112,6 +112,16 @@ class World:
         return [s for s, _ in [*first, *await self.check()]]
 
 
+async def test_a_short_loop_right_after_a_login_waits_for_a_newer_list_of_managers() -> None:
+    restarts = [entry(kind, ago=5) for _ in range(5) for kind in ("failed", "restart")]
+    world = World(*restarts, entry("failed", ago=4))
+    world.running = frozenset()  # from before the login; it must not look like a logout
+    assert await world.check() == []
+    world.running = frozenset({1000})
+    [(signal, _)] = await world.check()
+    assert signal.message == "restarting repeatedly"
+
+
 async def test_a_failure_that_stays_for_a_minute_is_told_like_one_of_the_system() -> None:
     world = World(entry("failed", ago=5))
     assert await world.look() == []
@@ -146,7 +156,8 @@ async def test_three_planned_restarts_are_one_incident_until_they_end() -> None:
     for _ in range(3):
         world.log.entries += [entry("failed", ago=0), entry("restart", ago=0)]
     world.log.entries.append(entry("started", ago=0))
-    [signal] = await world.look()
+    # At once: while it goes on, every check finds something new.
+    [(signal, _)] = await world.check()
     assert (signal.key, signal.message) == (KEY, "restarting repeatedly")
     assert "Resolve" not in signal.details["what_to_do"]
     [(signal, [event])] = await world.check()  # "started" is not the end
