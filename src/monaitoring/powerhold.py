@@ -155,21 +155,14 @@ class PowerHold:
         self._written, self._written_until = text, self.until
 
     def save(self) -> None:
-        """When something changed. The end that only moves on is written once a minute."""
-        until = self.until
-        written = self._written_until
+        """When something changed. An end that only moves on is written once a minute, and
+        in full with every other change: after a restart the hold is not cut short."""
+        until, written = self.until, self._written_until
         if until and written and abs((until - written).total_seconds()) < SAVE_S:
-            until = self._written_until
-        data = {
-            "until": until and until.isoformat(),
-            "told": self.told,
-            "back": self.back,
-            "began": self.began,
-            "incident": self.incident,
-            "held": self.held,
-        }
-        text = json.dumps(data)
-        if text == self._written or (not self._written and self.until is None):
+            if self._json(written) == self._written:
+                return
+        text = self._json(until)
+        if text == self._written or (not self._written and until is None):
             return
         try:
             self.store.set_meta(META, text)
@@ -178,6 +171,18 @@ class PowerHold:
                 raise
             return  # again at the next change or look
         self._written, self._written_until = text, until
+
+    def _json(self, until: datetime | None) -> str:
+        return json.dumps(
+            {
+                "until": until and until.isoformat(),
+                "told": self.told,
+                "back": self.back,
+                "began": self.began,
+                "incident": self.incident,
+                "held": self.held,
+            }
+        )
 
     def holding(self) -> bool:
         if self.until is None:

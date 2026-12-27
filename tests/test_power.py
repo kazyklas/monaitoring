@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -928,6 +929,10 @@ async def test_the_hold_survives_a_restart(tmp_path: Path) -> None:
     async with home(tmp_path, store) as house:
         await _power_fails(house)
         await _power_is_back(house)
+        # The end is written in full here, not the one of up to a minute before.
+        assert house.power.hold.until is not None
+        kept = json.loads(store.meta("power_hold") or "{}")["until"]
+        assert kept == house.power.hold.until.isoformat()
     async with home(tmp_path, store) as house:  # also after kill -9
         await house.fails("probe", "far")
         assert house.open() == []
