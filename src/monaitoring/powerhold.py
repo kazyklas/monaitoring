@@ -41,6 +41,16 @@ _STUBS = frozenset({"127.0.0.53", "127.0.0.54", "127.0.0.11"})
 # Interfaces behind which containers and virtual machines of this computer are.
 _OWN_NETWORKS = ("docker", "br-", "podman", "cni", "veth", "virbr", "lxc", "lxd", "incus")
 
+# What is kept of each thing that waits.
+_KEPT = ("subject", "source", "ts", "message", "outage", "since", "back", "noted", "back_noted")
+
+
+def _time(text: str) -> datetime:
+    at = datetime.fromisoformat(text)
+    if at.tzinfo is None:
+        raise ValueError("a time without a zone")
+    return at
+
 
 def on_this_computer(address: str) -> bool:
     """Whether an IP address is this computer, or one of its containers or virtual machines.
@@ -137,17 +147,22 @@ class PowerHold:
             if not text:
                 return
             data = json.loads(text)
-            until = data["until"] and datetime.fromisoformat(data["until"])
-            held = {str(k): dict(v) for k, v in list(data["held"].items())[:MOST_HELD]}
-            incident = data["incident"]
-            began = str(data["began"])
+            until = _time(data["until"]) if data["until"] else None
+            incident, began = data["incident"], str(data["began"])
+            if until:
+                _time(began)
+            held = {}
+            for key, entry in list(data["held"].items())[:MOST_HELD]:
+                for at in (entry["ts"], entry["back"] or entry["ts"]):
+                    _time(at)
+                held[str(key)] = {name: entry[name] for name in _KEPT}
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
             return
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return  # damaged: nothing is held
-        self.until = until if until and until.tzinfo else None
+        self.until = until
         self.told = bool(data.get("told"))
         self.back = data.get("back") is True
         self.incident = incident if isinstance(incident, int) else None

@@ -997,3 +997,30 @@ def test_a_folder_of_another_computer_is_outside() -> None:
     }
     assert resources._on_network("/mnt/nas/films", table)
     assert not resources._on_network("/mnt/disk", table)
+
+
+HELD = {"subject": "nas", "source": "probe", "ts": "2026-01-03T12:00:00+00:00", "message": "gone"}
+HELD |= {"outage": False, "since": None, "back": None, "noted": False, "back_noted": False}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"until": "2026-01-03T12:00:00"},
+        {"began": ""},
+        {"held": {"probe:nas": {"subject": "nas"}}},
+        {"held": {"probe:nas": HELD | {"ts": "soon"}}},
+        {"held": {"probe:nas": HELD | {"back": "2026-01-03T12:00:00"}}},
+    ],
+)
+def test_a_damaged_row_holds_nothing_and_breaks_nothing(damage: dict[str, object]) -> None:
+    store = Store(":memory:")
+    now = datetime(2026, 1, 3, 12, tzinfo=UTC)
+    row = {"until": (now + timedelta(minutes=5)).isoformat(), "told": True, "back": False}
+    row |= {"began": now.isoformat(), "incident": 1, "held": {}} | damage
+    store.set_meta(powerhold.META, json.dumps(row))
+    hold = powerhold.PowerHold(store, lambda: now)
+    assert not hold.holding() and hold.held == {}
+    hold.looked(on_battery=True, told=True, back=False)
+    hold.note(1)
+    assert hold.holding()
