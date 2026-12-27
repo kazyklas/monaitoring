@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from .config import ProbeConfig
 from .containers import ContainerInfo
 from .listeners import Listener
-from .logsources import SHARED_UNITS, container_of
+from .logsources import SHARED_UNITS, container_of, is_user_container
 from .models import OTHER_UNITS, ServiceLink
 
 # Containers that are gone are remembered: `--rm` removes a container that crashed, and its
@@ -119,12 +119,14 @@ class Topology:
         hostname: str,
         links: Callable[[], dict[str, list[ServiceLink]]] = dict,
         job_units: Callable[[], dict[str, str]] = dict,
+        container_units: Callable[[], dict[str, str]] = dict,
     ) -> None:
         self.probes = probes
         self.addresses = addresses  # this machine's, without loopback
         self.hostname = hostname.lower()
         self.links = links  # of the proxy: upstream "host:port" -> public addresses
         self.job_units = job_units  # job -> the service that runs it (`Jobs.units`)
+        self.container_units = container_units  # container of a user -> its unit, "" for none
         self._listeners: dict[int, list[Listener]] = {}
         self._loadable: frozenset[str] = frozenset()
         self._containers: OrderedDict[str, _Container] = OrderedDict()
@@ -204,6 +206,13 @@ class Topology:
         """An id that is the same for all watched things of one service, or None."""
         if source == "container":
             return self._container(subject)
+        if source in ("user-container", "journal", "crashes") and is_user_container(subject):
+            known = self.container_units()
+            if unit := known.get(subject):
+                return self._unit(unit)
+            # One that Podman never wrote about (Docker without root) joins nothing.
+            ours = source == "user-container" or subject in known
+            return f"user-container:{subject}" if ours else None
         if source in ("journal", "crashes") and (name := container_of(subject)):
             # Two engines have a container of this name, and the log does not say whose line
             # it was: it joins neither. A crash is named by the id of its container.

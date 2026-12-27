@@ -791,6 +791,7 @@ class ContainerDetector:
         self.store = store
         self.redact = redact
         self.watched: int | None = None  # containers of the last good answer, without ignored
+        self._checked = False  # one check is done
         self.published = 0  # of those, running ones with a published port
         self.proxies: set[str] = set()  # reverse proxies that run as a container
         self.per_engine: list[tuple[str, int]] = []  # (kind, containers) of those that answer
@@ -821,6 +822,13 @@ class ContainerDetector:
                 watch.listed |= old.listed
                 watch.failing |= old.failing
                 watch.seen |= old.seen
+
+    def ids(self) -> frozenset[str] | None:
+        """The ids of all containers that the engines list (last good answers). None before
+        the first check."""
+        if not self._checked:
+            return None
+        return frozenset(c.id for watch in self._watches.values() for c in watch.last)
 
     def forget(self, key: str) -> None:
         """An engine that was removed and resolved: it and its containers are not watched."""
@@ -901,6 +909,7 @@ class ContainerDetector:
 
     async def check(self) -> list[Signal]:
         if not self.engines.available and not self._watches:
+            self._checked = True
             return []  # a host without a container engine is normal
         now = utcnow()
         listings = await self.engines.listings(consume=True)
@@ -953,6 +962,7 @@ class ContainerDetector:
             self.published = sum(1 for c in running if c.ports)
             self.proxies = {p for c in running if (p := _proxy(c))}
             signals += self._removed(watches, now)
+        self._checked = True
         return signals
 
     def _name_the_lost(self, signals: list[Signal], watches: list[_EngineWatch]) -> list[Signal]:

@@ -87,6 +87,12 @@ def container_of(subject: str) -> str | None:
     return found[1] if found and found[2] is None else None
 
 
+def is_user_container(subject: str) -> bool:
+    """Whether a subject is a container of a user: "web (container, user 1000)"."""
+    found = _CONTAINER.fullmatch(subject)
+    return found is not None and found[2] is not None
+
+
 def journal_matches(subject: str) -> tuple[str, ...] | None:
     """The `journalctl` field matches that select the lines of a source, or None for a unit of
     the system, which `--unit=` reads better (it also has what systemd says about it)."""

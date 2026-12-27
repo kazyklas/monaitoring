@@ -124,6 +124,55 @@
         </section>
 
         <section>
+          <h2 id="rootless">Containers without root rights</h2>
+          <p>Podman writes what a container of a normal user does into the <a href="/docs/words/#word-journal">system log</a>. monaitoring reads it there, so you set up nothing. It watches the same users as for <a href="/docs/checks/#user-services">their services</a>. You hear of a container that:</p>
+          <ul>
+            <li>ran for 60 seconds or more, ended with an error and stayed down for 60 seconds,</li>
+            <li>Podman restarted 3 times in 10 minutes,</li>
+            <li>is unhealthy.</li>
+          </ul>
+          <p>"Recovered" comes when it runs again. A stop or a kill sends nothing. A removed or stopped container closes its problem without a message.</p>
+          <p>Left out are <code>podman run</code> in the foreground and the containers of toolbox, distrobox and dev containers. To leave out more, name <code>web</code> or <code>web (container, user 1000)</code> in <code>detectors.containers.ignore</code>.</p>
+          <p>For a container that a systemd service runs, the service is reported. The container only says when it is unhealthy.</p>
+          <p><b>You hear nothing?</b> As that user, run <code>podman info --format '{{.Host.EventLogger}}'</code>. It must say <code>journald</code>.</p>
+          <h3 id="rootless-socket">More than the log tells</h3>
+          <p>The log does not say which images there are, and the AI gets only the log lines and the exit code of a container. For the <a href="#images">Images</a> page and all tools of the AI, monaitoring needs the socket of that user. Docker without root always needs this, but it was tried with Podman only.</p>
+          <p>Put a read-only proxy in front of the socket. As that user:</p>
+          <ol>
+            <li>Copy <a href="https://github.com/kazyklas/monaitoring/blob/main/packaging/container/socket-proxy.cfg"><code>socket-proxy.cfg</code></a> to <code>~/podman-proxy.cfg</code>. Change its <code>bind</code> line to <code>bind 127.0.0.1:2374</code>.</li>
+            <li>Save the file below as <code>~/.config/containers/systemd/podman-proxy.container</code>.</li>
+            <li>Run <code>systemctl --user enable --now podman.socket</code>, then <code>systemctl --user daemon-reload</code> and <code>systemctl --user start podman-proxy</code>.</li>
+            <li>Keep it running after a logout: <code>sudo loginctl enable-linger NAME</code>.</li>
+          </ol>
+<div class="code"><pre data-lang="ini">[Unit]
+Requires=podman.socket
+After=podman.socket
+
+[Container]
+Image=docker.io/library/haproxy:lts-alpine
+Network=host
+User=0
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+SecurityLabelDisable=true
+Volume=%h/podman-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+Volume=%t/podman/podman.sock:/var/run/docker.sock:ro
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=default.target</pre></div>
+          <p>Then add its address to the sockets in the config of monaitoring:</p>
+<div class="code"><pre data-lang="yaml">detectors:
+  containers:
+    sockets: ["/run/proxy/api.sock", "/run/podman/podman.sock",
+              "/var/run/docker.sock", "http://127.0.0.1:2374"]</pre></div>
+          <p><b>Every user of this computer can ask this port.</b> They can read the settings of these containers, also passwords.</p>
+        </section>
+
+        <section>
           <h2 id="images">Container images</h2>
           <p>The <b>Images</b> page lists every image on the computer and the containers that use it. It is off until you turn it on:</p>
 <div class="code"><pre data-lang="yaml">images:

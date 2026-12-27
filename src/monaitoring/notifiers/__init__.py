@@ -26,6 +26,7 @@ import httpx
 from .. import __version__, message_links
 from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
+from ..logsources import is_user_container
 from ..models import (
     CHECKS_MARKER,
     LOGIN_ENDS,
@@ -235,12 +236,17 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                     ]
                 )
                 return summary, body, "default"
+            boxes = sum(map(is_user_container, event.subjects))
+            what, how, key = "unit", "failed", "detectors.systemd.ignore_units"
+            if boxes:  # "broken": it can also be one that runs and is unhealthy
+                what, how = "container" if boxes == n else "units and container", "broken"
+                key = "detectors.containers.ignore" + (f" or {key}" if boxes < n else "")
             summary = (
-                f"{n} unit{'s were' if n != 1 else ' was'} already failed when monaitoring started"
+                f"{n} {what}{'s were' if n != 1 else ' was'} already {how} when monaitoring started"
             )
             body = (
-                f"{shown}. Each is tracked as its own incident. Units that are known to be "
-                "broken can be listed in detectors.systemd.ignore_units."
+                f"{shown}. Each is tracked as its own incident. What is known to be broken "
+                f"can be listed in {key}."
             )
             return summary, body, "default"
         case EventKind.RECOVERED:

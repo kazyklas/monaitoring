@@ -207,6 +207,17 @@ class UserUnitsDetector:
         patterns = self.cfg.ignore_units
         return is_ignored(name, patterns) or is_ignored(subject, patterns)
 
+    def login_at(self, number: int) -> datetime | None:
+        """When the user logged in again, if that was seen in this run."""
+        return self._anew.get(number)
+
+    def failed_near(self, number: int, unit: str, at: int, within_s: float) -> bool:
+        """Whether this service of the user failed within `within_s` of `at` (microseconds)."""
+        service = self._services.get((number, unit))
+        if service is None or not service.failed_at:
+            return False
+        return abs(service.failed_at - at) <= within_s * 1_000_000
+
     # -- what is remembered ---------------------------------------------------------------
 
     def _load(self) -> dict[str, int]:

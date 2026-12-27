@@ -86,6 +86,7 @@
 ##       Every kind counts: services, mounts, sockets, swap, paths and timers.
 #  #  ignore_units: []   # e.g. ["sshd-keygen@*.service", "mnt-old.mount"]
 #  #  user_units: auto   # services of normal users: auto (users with lingering), true, false
+##       The same switch watches their Podman containers, from the system log.
 #  #journal:   { errors_to_open: 10, window_s: 5m, ignore_units: ["noisy.service"], container_stderr: level }
 ##       A burst of errors sends a message only when 10 of its lines are new for their source.
 ##       Other bursts have severity info: shown, but sent only to `min_severity: info`.

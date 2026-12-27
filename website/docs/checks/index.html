@@ -121,7 +121,7 @@
           <p>The service page shows the restarts of the last 24 hours, and the <a href="/docs/alerts/#digest">daily summary</a> names them.</p>
 
           <h3 id="user-services">Services of normal users</h3>
-          <p>A service that a user started with <code>systemctl --user</code> is watched too, such as a container without root rights. monaitoring reads it in the <a href="/docs/words/#word-journal">system log</a> and needs no new rights.</p>
+          <p>A service that a user started with <code>systemctl --user</code> is watched too, and so are their <a href="/docs/containers/#rootless">containers</a>. monaitoring reads it in the <a href="/docs/words/#word-journal">system log</a> and needs no new rights.</p>
           <p>By default only users with <a href="/docs/words/#word-lingering">lingering</a> are watched. Switch it on with <code>sudo loginctl enable-linger NAME</code>, or set <a href="/docs/config/#cfg-detectors"><code>user_units: true</code></a>. The message names the number of the user, not the name.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>What happened</th><th>What you hear</th></tr></thead>
@@ -166,7 +166,7 @@
               <tr><td><code>pipewire.service (user 1000)</code></td><td>a unit of the user with number 1000</td></tr>
               <tr><td><code>nix</code>, <code>sudo (user 1000)</code></td><td>a program without a fixed unit, for example one that was started in a terminal</td></tr>
               <tr><td><code>web (container)</code></td><td>a container. It joins the problem of the container <code>web</code>.</td></tr>
-              <tr><td><code>web (container, user 1000)</code></td><td>a container that a user runs. It joins nothing.</td></tr>
+              <tr><td><code>web (container, user 1000)</code></td><td>a container that a user runs. It joins the problem of that container.</td></tr>
             </tbody>
           </table></div>
 

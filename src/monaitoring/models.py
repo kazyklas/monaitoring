@@ -286,6 +286,8 @@ LOGIN_SOURCE = "logins"
 # Services of normal users (detectors/user_units.py). A source of its own: the system's
 # systemd must never be asked about them.
 USER_UNIT_SOURCE = "systemd-user"
+# Containers of normal users (detectors/user_containers.py), from the log, not from an engine.
+USER_CONTAINER_SOURCE = "user-container"
 
 
 def is_login(incident: Incident) -> bool:

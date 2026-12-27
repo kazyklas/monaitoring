@@ -106,6 +106,7 @@ from .detectors.timers import TimersDetector
 from .detectors.tls import TlsDetector, https_targets
 from .detectors.unitwords import describe_all
 from .detectors.upkeep import UpdatesDetector, UpkeepDetector
+from .detectors.user_containers import UserContainersDetector
 from .detectors.user_units import UserUnitsDetector
 from .detectors.vpn import VpnDetector
 from .diagnosis import Diagnoser, DiagnosisResult, GroupAnswer
@@ -252,6 +253,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     UnitRecoveryDetector,
     UnitScanDetector,
     UserUnitsDetector,
+    UserContainersDetector,
     TimersDetector,
     PowerDetector,
     VpnDetector,
@@ -372,6 +374,7 @@ class Monitor:
             socket.gethostname(),
             lambda: self.discovery.links,
             lambda: self.jobs.units,
+            self._user_container_units,
         )
         # Which service listens on which port; remembered, for one that is down.
         self.listeners = listeners.Watcher(listeners.Memory(store))
@@ -478,6 +481,8 @@ class Monitor:
         self.detectors: list[Detector] = []
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
+        self.container_check: ContainerDetector | None = None
+        self.user_containers: UserContainersDetector | None = None
         self.timers: TimersDetector | None = None
         self.drives: DrivesDetector | None = None
         self.sensors: SensorsDetector | None = None
@@ -985,16 +990,15 @@ class Monitor:
             self.detectors.append(JournalWatchDetector(self.log_reads))
         if self.containers is not None:
             # Also without a socket: the engine may start after monaitoring.
-            self.detectors.append(
-                ContainerDetector(
-                    det.containers,
-                    self.containers,
-                    self.store,
-                    self.topology.saw_containers,
-                    redact=self.redact,
-                    close=self._close_containers,
-                )
+            self.container_check = ContainerDetector(
+                det.containers,
+                self.containers,
+                self.store,
+                self.topology.saw_containers,
+                redact=self.redact,
+                close=self._close_containers,
             )
+            self.detectors.append(self.container_check)
         # "Cannot see systemd" is reported again on every check while true. If nothing checks
         # any more (detector switched off, the bus socket taken away), it closes quietly.
         self.engine.ttl[f"{SystemdWatchDetector.SOURCE}:systemd"] = FALLBACK_SYSTEMD_TTL_S
@@ -1072,19 +1076,42 @@ class Monitor:
         cfg = self.config.detectors.systemd
         if cfg.user_units is False or not isinstance(self.units, DbusUnits):
             return
-        self.detectors.append(
-            UserUnitsDetector(
-                cfg,
-                self.journal,
-                self.store,
-                self._close_quietly,
-                managers=lambda: scan.user_managers,
-                logind=user_units.read_lingering,
-                boot=boot_id(),
-                booted=boot_time(),
-                health=self.log_reads,
-            )
+        units = UserUnitsDetector(
+            cfg,
+            self.journal,
+            self.store,
+            self._close_quietly,
+            managers=lambda: scan.user_managers,
+            logind=user_units.read_lingering,
+            boot=boot_id(),
+            booted=boot_time(),
+            health=self.log_reads,
         )
+        self.detectors.append(units)
+        self._build_user_containers(units)
+
+    def _build_user_containers(self, units: UserUnitsDetector) -> None:
+        """Containers of normal users: the same users and the same switch as their services."""
+        engines = self.container_check
+        if engines is None:
+            return
+        self.user_containers = UserContainersDetector(
+            self.config.detectors.containers,
+            units,
+            self.journal,
+            self.store,
+            self._close_quietly,
+            engine_ids=engines.ids,
+            redact=self.redact,
+            boot=boot_id(),
+            booted=boot_time(),
+            health=self.log_reads,
+        )
+        self.detectors.append(self.user_containers)
+
+    def _user_container_units(self) -> dict[str, str]:
+        found = self.user_containers
+        return found.units_of if found else {}
 
     def ups_views(self) -> list[UpsView]:
         return [] if self.power is None else self.power.views()
