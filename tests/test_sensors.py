@@ -29,6 +29,7 @@ from monaitoring.notifiers import render
 from monaitoring.sensors import MAX_FANS, MAX_SENSORS, Reading, SensorReader
 from monaitoring.store import Store
 
+from .conftest import live_server, raw_client
 from .test_coverage import make_config, watching
 
 
@@ -691,7 +692,7 @@ async def test_heat_and_a_fan_are_one_incident_and_heat_names_it(tmp_path: Path)
     [worse] = await run.minutes(6)
     assert worse.kind is EventKind.ESCALATED and worse.incident.id == fan.incident.id
     assert worse.incident.title == "The computer is too hot: processor 97 °C"
-    assert "fan nct6798/fan1 stands still" in run.told()
+    assert "Check the fan nct6798/fan1, which stands still, and clean" in run.told()
     put(cpu, "temp1", 50_000)
     await run.minutes(6)
     assert run.recovered() == []  # the fan still stands
@@ -708,7 +709,7 @@ async def test_a_fan_beside_heat_is_no_second_message(tmp_path: Path) -> None:
     run = Run(machine, fans=["nct6798/fan1"])
     [opened] = await run.minutes(10)
     assert opened.incident.title.startswith(HOT_SUBJECT)
-    assert "Also: fan nct6798/fan1 stands still." in run.told()
+    assert run.told().count("the fan nct6798/fan1, which stands still") == 1
     [incident] = run.store.list_incidents()
     assert set(incident.affected) == {HOT_SUBJECT, FAN_SUBJECT}
 
@@ -950,6 +951,45 @@ async def test_one_look_with_0_and_a_look_without_a_value_change_nothing(tmp_pat
     assert run.detector.known["nct6798/fan1"].learned
 
 
+async def test_resolve_after_the_fan_turned_again_counts_too(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    machine.chip("k10temp", [("Tctl", 50, None)])
+    chip = machine.chip("nct6798", fans=[("", 900)])
+    now = [1000.0]
+    async with live_server(make_config(tmp_path)) as live:
+        monitor = live.app.state.monitor
+        detector = monitor.sensors
+        detector.reader, detector.proc, detector.clock = (
+            machine.reader(),
+            machine.proc,
+            lambda: now[0],
+        )
+
+        async def minutes(number: int) -> None:
+            for _ in range(number):
+                now[0] += 60
+                for signal in await detector.check():
+                    monitor.engine.process(signal)
+                detector.handed_over()
+
+        await minutes(2)
+        detector.known["nct6798/fan1"].learned = True
+        put(chip, "fan1", 0)
+        await minutes(8)
+        put(chip, "fan1", 900)
+        await minutes(7)  # recovered, and the button is still there
+        [incident] = monitor.store.list_incidents()
+        assert incident.state is IncidentState.RECOVERED and detector.known
+        admin = (monitor.config.server.state_dir / "admin-token").read_text().strip()
+        async with raw_client(base_url=live.url) as client:
+            answer = await client.post(
+                f"/api/incidents/{incident.id}/resolve",
+                headers={"Authorization": f"Bearer {admin}"},
+            )
+        assert answer.status_code == 200, answer.text
+        assert detector.known == {}
+
+
 async def test_resolve_means_this_fan_may_stop(tmp_path: Path) -> None:
     run = Fanned(Machine(tmp_path))
     await run.learn()
@@ -1004,7 +1044,7 @@ async def test_heat_names_the_learned_fan_that_stands_still(tmp_path: Path) -> N
     run.warm(97)
     [worse] = await run.minutes(6)
     assert worse.incident.id == fan.incident.id and worse.incident.severity is Severity.MAJOR
-    assert "Check that the fan nct6798/fan1 turns, and clean out the dust." in run.told()
+    assert "Check the fan nct6798/fan1, which stands still, and clean out the dust." in run.told()
 
 
 async def test_what_is_learned_is_saved_every_10_minutes_and_damage_starts_anew(

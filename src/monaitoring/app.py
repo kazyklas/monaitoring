@@ -3681,6 +3681,8 @@ def build_app(
                 "good run; to stay quiet instead, mute the incident, or forget the job.",
             )
         resolved = monitor.engine.resolve_by_hand(incident_id, monitor.now())
+        if monitor.sensors is not None:
+            monitor.sensors.resolved_by_hand(incident_id)
         # A push still waiting for its diagnosis would say "down" after this.
         monitor.outbox.drop_held(incident_id)
         # Close the page in on-call tools too; chat channels are not told.

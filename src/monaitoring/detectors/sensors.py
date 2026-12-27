@@ -95,6 +95,7 @@ class Learned:
     learned: bool = False
     stopped: bool = False  # it stopped: the next turn begins a new run
     gone: float = 0.0  # without the fan in the list
+    incident: int = 0  # the newest one that told that it stands still
 
 
 def _finite(value: object) -> float:
@@ -202,6 +203,7 @@ class SensorsDetector:
                     learned=bool(v["learned"]),
                     stopped=bool(v["stopped"]),
                     gone=_finite(v["gone"]),
+                    incident=int(v["incident"]),
                 )
                 for k, v in list(data.get("fans", {}).items())[:MAX_FANS]
             }
@@ -221,7 +223,7 @@ class SensorsDetector:
                 {k: asdict(p) for k, p in self.on.items()},
                 sorted(self.doubled),
                 self.slowed_at,
-                {k: (f.learned, f.stopped) for k, f in self.known.items()},
+                {k: (f.learned, f.stopped, f.incident) for k, f in self.known.items()},
             ],
             sort_keys=True,
         )
@@ -286,6 +288,9 @@ class SensorsDetector:
                 kind, _, key = name.partition(":")
                 if kind == "turned":  # "this one may stop": learned again from the start
                     self._forget(key)
+        for key, fan in self.known.items():
+            if f"turned:{key}" in self.on and FAN_SUBJECT in open_keys:
+                fan.incident = open_keys[FAN_SUBJECT][0]
         if reading.listed:
             self._learn(temperatures, fans, now)
         self._drop_unwanted(temperatures, watched, open_keys)
@@ -345,6 +350,12 @@ class SensorsDetector:
     def _forget(self, key: str) -> None:
         self.known.pop(key, None)
         self._turned_at.pop(key, None)
+
+    def resolved_by_hand(self, incident_id: int) -> None:
+        """Also after "Recovered": the fans that this incident was about may stop."""
+        for key in [k for k, f in self.known.items() if f.incident == incident_id]:
+            self._forget(key)
+        self._save()
 
     def _learn(self, temperatures: list[Temperature], fans: list[Fan], now: float) -> None:
         gap = self._gap_s
@@ -474,15 +485,14 @@ class SensorsDetector:
             if t.group == "processor" and t.judged and t.key not in self.cfg.limits
         ]
         still = self._standing(fans, now)
-        # "the fan nct6798/fan2" when one that always turns stands still.
-        which = f"the fan {still[0]}" if still else "the fan"
-        if len(still) > 1:
-            which = f"the fans {', '.join(still[:-1])} and {still[-1]}"
-        stands = ""
-        if still:
-            stands = f" {which[0].upper()}{which[1:]} {'stand' if still[1:] else 'stands'} still."
-        self._processor(out, cpus, reading.raspberry, idle, which, stands)
-        self._slows_down(out, cpus, reading.raspberry, throttled, which, stands)
+        # "the fan nct6798/fan2, which stands still,": "" when every one turns.
+        named = ""
+        if len(still) == 1:
+            named = f"the fan {still[0]}, which stands still"
+        elif still:
+            named = f"the fans {', '.join(still[:-1])} and {still[-1]}, which stand still"
+        self._processor(out, cpus, reading.raspberry, idle, named)
+        self._slows_down(out, cpus, reading.raspberry, throttled, named)
         for t in temperatures:
             own = self.cfg.limits.get(t.key)
             if own is not None:
@@ -492,9 +502,9 @@ class SensorsDetector:
                     own,
                     3,
                     f"{t.key} {{}} °C",
-                    f"You set a limit of {own:g} °C for this sensor. Check that "
-                    f"{which if still else 'the fans'} {'turn' if len(still) != 1 else 'turns'} "
-                    f"and that no dust blocks the air.{stands}",
+                    f"You set a limit of {own:g} °C for this sensor. Check "
+                    f"{named + ', and' if named else 'that the fans turn and'} "
+                    "that no dust blocks the air.",
                 )
             elif (
                 t.group != "processor"
@@ -510,7 +520,7 @@ class SensorsDetector:
                     2,
                     f"{what} {{}} °C",
                     f"The limit of {t.key} is {t.crit:.0f} °C. Give it more air: check "
-                    f"{which if still else 'the fans'} and clean out the dust.{stands}",
+                    f"{named + ',' if named else 'the fans'} and clean out the dust.",
                 )
         for entry in self.cfg.fans:
             fan = next((f for f in fans if f.key == entry), None)
@@ -534,9 +544,9 @@ class SensorsDetector:
                 hot = False
             elif rpm == 0 and f"turned:{key}" in self.on:
                 hot = True
-            elif rpm == 0 and warm is not None and now - warm[0] >= max(for_s, STOP_S):
+            elif rpm == 0 and warm is not None and warm[2] is not None:
                 # Colder than ever during this stop: `_learn` has forgotten it already.
-                hot = None if warm[2] is None else True
+                hot = True if now - warm[0] >= max(for_s, STOP_S) else None
             out[f"turned:{key}"] = Check(
                 FAN_SUBJECT,
                 hot=hot,
@@ -609,8 +619,7 @@ class SensorsDetector:
         cpus: list[Temperature],
         raspberry: bool,
         idle: bool,
-        which: str,
-        stands: str,
+        named: str,
     ) -> None:
         """Too hot although it has little to do: the cooling fails."""
         known = [
@@ -637,8 +646,8 @@ class SensorsDetector:
             keys=hot,
             rank=0,
             message="" if cool else f"processor {max(c for c, _, _ in known):.0f} °C",
-            sentence=f"{why}Check that {which} {'turn' if ' and ' in which else 'turns'}, "
-            f"and clean out the dust.{stands}",
+            sentence=f"{why}Check {named + ',' if named else 'that the fan turns,'} "
+            "and clean out the dust.",
             over=max(c - open_at for c, open_at, _ in known),
         )
 
@@ -648,8 +657,7 @@ class SensorsDetector:
         cpus: list[Temperature],
         raspberry: bool,
         throttled: float | None,
-        which: str,
-        stands: str,
+        named: str,
     ) -> None:
         """The processor slows itself down because of the heat, whatever it does."""
         hottest = max((t.celsius for t in cpus if t.celsius is not None), default=None)
@@ -658,16 +666,17 @@ class SensorsDetector:
             hold_s, true_now = float(self.cfg.for_s), hot
             why = (
                 f"A Raspberry Pi does so from {PI_SLOWS_C:.0f} °C. Give it more air, a heat sink "
-                f"or a fan.{stands}"
+                "or a fan."
             )
+            if named:
+                why += f" Check {named}."
         elif throttled is not None:
             hot, cool = throttled > THROTTLE_ON, throttled < THROTTLE_OFF
             hold_s, true_now = 0.0, not cool  # the 10 minutes are the time
             why = (
                 "It did so for more than half of the last 10 minutes. Some laptops and small "
-                "computers do this in every long job. If yours did not do it before, check that "
-                f"{which} {'turn' if ' and ' in which else 'turns'}, "
-                f"and clean out the dust.{stands}"
+                "computers do this in every long job. If yours did not do it before, check "
+                f"{named + ',' if named else 'that the fan turns,'} and clean out the dust."
             )
         else:
             return
@@ -784,13 +793,12 @@ class SensorsDetector:
                 message = worst.message
                 if subject == FAN_SUBJECT and len(mine) > 1:
                     message += f" and {len(mine) - 1} more"
-                others = [c.message for c in said if c is not worst]
                 also = ", ".join(
                     f"fan {c.message} stands still" if c.subject == FAN_SUBJECT else c.message
                     for c in said
-                    if c is not worst
+                    if c is not worst and not (c.subject == FAN_SUBJECT and subject == HOT_SUBJECT)
                 )
-                more = worst.sentence + (f" Also: {also}." if others else "")
+                more = worst.sentence + (f" Also: {also}." if also else "")
                 signal = Signal(
                     source=SOURCE,
                     subject=subject,
