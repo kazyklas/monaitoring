@@ -1518,7 +1518,7 @@ class Store:
             row = self._one(
                 "SELECT * FROM host_events WHERE kind='pause' AND until>=? AND ts<=?"
                 " ORDER BY until DESC LIMIT 1",
-                (_ts(min(since, now)), _ts(now)),
+                (_ts(since), _ts(now)),
             )
             running = self.running_pause(now) or (_host_event(row) if row else None)
             if running is None or running.until is None:

@@ -363,11 +363,7 @@ class Monitor:
         ttl = {f"app:{a.name}:": a.expire_after_s for a in config.apps if a.expire_after_s}
         # Boots, NixOS rebuilds and pauses: hold notifications meanwhile. Polled once
         # here, before any detector runs, so the first scan already counts as settling.
-        self.settle = Settle(
-            config.settle,
-            store,
-            quiet_hours=config.notify_rules.quiet_hours,
-        )
+        self.settle = Settle(config.settle, store, quiet_hours=config.notify_rules.quiet_hours)
         # Which container, unit and probe are one service: they share an incident.
         self.addresses = _cached_addresses()
         self.topology = Topology(
