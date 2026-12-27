@@ -181,6 +181,7 @@ window.DOCS_IDS = {
   "jobs-how": "/docs/jobs/",
   "jobs-limits": "/docs/jobs/",
   "jobs-ping": "/docs/jobs/",
+  "laptop": "/docs/hardware/",
   "links": "/docs/dashboard/",
   "local-model": "/docs/trouble-ai/",
   "log-alerts": "/docs/trouble-messages/",

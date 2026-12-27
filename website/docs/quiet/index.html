@@ -124,7 +124,7 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
       reason: weekly backup   # optional</pre></div>
           <ul>
             <li>It is the <a href="#pause">pause</a> above, with the same summary and the same 4 hours for critical problems.</li>
-            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, a login from a new network, and a <a href="/docs/checks/#accounts">new user</a>. Often nobody is at the computer then. A pause that you start yourself holds them.</li>
+            <li><b>Not held:</b> a power failure of the <a href="/docs/hardware/#ups">UPS</a> or laptop, a login from a new network, and a <a href="/docs/checks/#accounts">new user</a>. Often nobody is at the computer then. A pause that you start yourself holds them.</li>
             <li>Let it start a minute before the backup. Let it end a few minutes after, because containers need time to start.</li>
             <li>You can end it early, with the button or <code>resume</code>. It does not come back until the next time.</li>
           </ul>
@@ -152,7 +152,7 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
           <ul>
             <li><b>How long:</b> 15 minutes after a boot (<code>settle.boot_s</code>), 5 minutes after <code>nixos-rebuild switch</code> or <code>test</code> (<code>settle.rebuild_s</code>). <code>nixos-rebuild boot</code> does not count. A restart of monaitoring alone is not a boot.</li>
             <li><b>Meanwhile</b> incidents show on the dashboard, but no message, page or AI diagnosis is sent. A line on every page says why. Critical problems wait too, unless you set <code>settle.notify_critical: true</code>.</li>
-            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, a login from a new network, and a <a href="/docs/checks/#accounts">new user</a>. In <a href="#quiet-hours">quiet hours</a> they wait too.</li>
+            <li><b>Not held:</b> a power failure of the <a href="/docs/hardware/#ups">UPS</a> or laptop, a login from a new network, and a <a href="/docs/checks/#accounts">new user</a>. In <a href="#quiet-hours">quiet hours</a> they wait too.</li>
             <li><b>Afterwards</b> the summary reads like "2 problems still failing after the host boot at 09:12". What recovered meanwhile is not mentioned. A problem you heard of before is in it only if it got worse, and its "Recovered" still comes.</li>
             <li>An incident that opens within 30 minutes of the boot or rebuild is marked as such (<code>settle.attribute_s</code>). The daily digest lists boots and rebuilds.</li>
           </ul>

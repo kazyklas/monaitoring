@@ -202,6 +202,23 @@
           <p>If the battery ran out, the <a href="#crashes">restart</a> message says when the power failed and how full the battery was.</p>
           <p>For a UPS that is gone for good, press <b>Resolve</b> on "UPS connection". Also remove its address from the config.</p>
         </section>
+
+        <section>
+          <h2 id="laptop">A laptop as a server</h2>
+          <p>monaitoring finds the battery of a laptop by itself. Many laptops are carried around, so messages start only after 7 days plugged in without sleep. After a message, the 7 days start again once the plug is back for an hour. <b>What is watched</b> in Settings says where you are.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What happens</th><th>Message</th></tr></thead>
+            <tbody>
+              <tr><td>Not plugged in for 5 minutes</td><td><b>major</b>, with charge and time left</td></tr>
+              <tr><td>On battery with 10 % or less, or under 10 minutes left</td><td><b>critical</b>, at once</td></tr>
+              <tr><td>For a day, the battery holds less than half of what it held when new</td><td>minor, once</td></tr>
+              <tr><td>Plugged in again</td><td>"Recovered", a few minutes later</td></tr>
+            </tbody>
+          </table></div>
+          <p>For messages at once, set <code>detectors.power.battery</code> to <code>true</code>. For none, set it to <code>false</code>.</p>
+          <p>monaitoring does not shut your computer down, and a server without a desktop often has nothing that does. Install UPower, then run <code>sudo systemctl add-wants multi-user.target upower</code> and <code>sudo systemctl start upower</code>. At 2 % it then puts the computer to sleep or switches it off.</p>
+          <p><b>Set a charge limit.</b> A battery that is always full wears out and can swell. If your laptop can, stop charging at about 80 % (<code>charge_control_end_threshold</code>, <a href="https://linrunner.de/tlp/settings/battery.html">explained here</a>).</p>
+        </section>
       </main>
     </div>
 
