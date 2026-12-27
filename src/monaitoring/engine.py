@@ -266,8 +266,8 @@ class Engine:
         if severity is Severity.INFO or self.settle is None:
             return False
         # A boot or a rebuild explains no login and no power failure, which must be told
-        # before the battery is empty. Only a pause, which a person started, and quiet
-        # hours hold them.
+        # before the battery is empty. Only a pause, which a person started or planned, and
+        # quiet hours hold them.
         power = (signal.cause_marker or "").startswith(POWER_MARKER)
         if (power or signal.source == LOGIN_SOURCE) and not self.settle.paused(now):
             night = self.settle.night(now) is not None

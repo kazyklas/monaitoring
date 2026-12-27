@@ -2,22 +2,26 @@
 and it ends by itself with one summary."""
 
 import asyncio
-from datetime import datetime, timedelta
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from monaitoring import cli
-from monaitoring.config import Config, NotifyRules, SettleConfig
+from monaitoring.config import Config, NotifyRules, PlannedPause, SettleConfig, parse_config_text
+from monaitoring.config_errors import ConfigError
 from monaitoring.engine import Engine, EventKind
 from monaitoring.models import Severity, UserState, utcnow
 from monaitoring.notifiers import render
-from monaitoring.settle import Settle, describe
+from monaitoring.settle import Settle, describe, window
 from monaitoring.store import Store
 
 from .conftest import live_server, raw_client
-from .test_settle import OK, at, pushes, sig
+from .test_settle import OK, at, clock, pushes, report, sig, zone
+
+__all__ = ["zone"]  # the fixture
 
 
 def paused_engine(store: Store, minutes: int = 60) -> tuple[Engine, Settle]:
@@ -239,3 +243,169 @@ async def test_a_pause_holds_reminders_and_says_so_in_the_daily_summary(tmp_path
         digest = monitor.store.list_digests
         monitor.send_digest(now)
         assert "monaitoring is paused until" in digest()[0]["body"]
+
+
+# -- planned pauses (notify_rules.pauses) ----------------------------------------------------
+
+
+def planned(store: Store, *entries: dict[str, Any]) -> tuple[Engine, Settle]:
+    """A new start of monaitoring over `store`; 27 December 2026 is a Sunday."""
+    pauses = [PlannedPause.model_validate(e) for e in entries]
+    settle = Settle(SettleConfig(enabled=False), store, [], pauses=pauses)
+    return Engine(store, NotifyRules(), settle=settle), settle
+
+
+def look(engine: Engine, settle: Settle, now: datetime) -> list[EventKind]:
+    """One sweep of the program."""
+    settle.poll(now)
+    return pushes(engine.sweep(now))
+
+
+BACKUP = {"time": "03:00-04:30", "days": "Sunday", "reason": "weekly backup"}
+
+
+def test_a_planned_pause_begins_and_ends_by_itself_with_one_summary(
+    zone: pytest.MonkeyPatch,
+) -> None:
+    engine, settle = planned(Store(":memory:"), BACKUP)
+    assert settle.poll(clock(2, 59, day=27)) == [] and settle.paused(clock(2, 59, day=27)) is None
+    [pause] = settle.poll(clock(3, 0, day=27))
+    assert (pause.detail, pause.until) == ("weekly backup", clock(4, 30, day=27))
+    [opened] = engine.process(report("web", clock(3, 1, day=27)))
+    assert not opened.notify and opened.quiet
+    for minute in (27, 28, 29):
+        assert look(engine, settle, clock(4, minute, day=27)) == []
+    assert look(engine, settle, clock(4, 30, day=27)) == [EventKind.BASELINE]
+    assert look(engine, settle, clock(4, 31, day=27)) == []
+    assert settle.poll(clock(3, 0, day=28)) == []  # a Monday
+
+
+def test_a_planned_pause_that_was_ended_by_hand_stays_ended(
+    zone: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = Store(tmp_path / "m.db")
+    engine, settle = planned(store, BACKUP)
+    look(engine, settle, clock(3, 40, day=27))  # started in the middle: the rest of it
+    pause = settle.paused(clock(3, 40, day=27))
+    assert pause is not None and pause.until == clock(4, 30, day=27)
+    assert settle.resume(clock(3, 50, day=27))
+    store.close()
+    engine, settle = planned(Store(tmp_path / "m.db"), BACKUP)
+    look(engine, settle, clock(3, 51, day=27))
+    assert settle.paused(clock(3, 51, day=27)) is None
+    look(engine, settle, clock(3, 0, day=3).replace(year=2027, month=1))
+    assert settle.paused(clock(3, 0, day=3).replace(year=2027, month=1)) is not None
+
+
+def test_a_window_over_midnight_belongs_to_the_day_it_begins(zone: pytest.MonkeyPatch) -> None:
+    saturday = PlannedPause.model_validate({"time": "23:00-01:00", "days": ["sat"]})
+    night = (clock(23, day=26), clock(1, day=27))
+    assert window(saturday, clock(23, day=26)) == night
+    assert window(saturday, clock(0, 59, day=27)) == night
+    assert window(saturday, clock(1, day=27)) is None
+    assert window(saturday, clock(23, 30, day=27)) is None  # Sunday evening
+    assert window(saturday, clock(0, 30, day=26)) is None  # the night before
+
+
+@pytest.mark.parametrize(
+    ("times", "start", "end"),
+    [
+        # 29 March 2026, the clocks go from 02:00 to 03:00 (01:00 UTC)
+        ("02:00-03:00", (3, 29, 1, 0), (3, 29, 2, 0)),
+        ("02:30-03:00", (3, 29, 1, 30), (3, 29, 2, 0)),
+        # 25 October 2026, 02:00-03:00 comes twice: the first one counts
+        ("02:15-02:45", (10, 25, 0, 15), (10, 25, 0, 45)),
+    ],
+)
+def test_a_window_at_a_change_of_the_clock_is_neither_lost_nor_a_day_long(
+    zone: pytest.MonkeyPatch,
+    times: str,
+    start: tuple[int, int, int, int],
+    end: tuple[int, int, int, int],
+) -> None:
+    zone.setenv("TZ", "Europe/Prague")
+    time.tzset()
+    pause = PlannedPause.model_validate({"time": times})
+    since, until = (datetime(2026, *x, tzinfo=UTC) for x in (start, end))
+    assert window(pause, since) == (since, until)
+    assert window(pause, until) is None
+    assert window(pause, since - timedelta(seconds=1)) is None
+
+
+def test_the_later_end_wins_and_a_person_has_the_last_word(zone: pytest.MonkeyPatch) -> None:
+    engine, settle = planned(Store(":memory:"), BACKUP, {"time": "04:30-05:00", "days": "sun"})
+    begun = clock(2, 0, day=27)
+    first = settle.pause(begun, 90, "new disk")  # by hand until 03:30
+    look(engine, settle, clock(3, day=27))
+    pause = settle.paused(clock(3, day=27))
+    assert pause is not None
+    assert (pause.id, pause.ts, pause.detail) == (first.id, begun, "weekly backup")
+    assert pause.until == clock(4, 30, day=27)
+    # The next window begins as this one ends: still one pause, so the 4 hours go on.
+    look(engine, settle, clock(4, 30, day=27))
+    pause = settle.paused(clock(4, 30, day=27))
+    assert pause is not None and (pause.id, pause.detail) == (first.id, "planned")
+    settle.pause(clock(4, 31, day=27), 5, "shorter")
+    look(engine, settle, clock(4, 32, day=27))
+    look(engine, settle, clock(4, 40, day=27))
+    assert settle.paused(clock(4, 40, day=27)) is None
+
+    engine, settle = planned(Store(":memory:"), BACKUP)
+    settle.pause(clock(2, day=27), 600, "long")
+    look(engine, settle, clock(3, day=27))
+    pause = settle.paused(clock(3, day=27))
+    assert pause is not None and (pause.detail, pause.until) == ("long", clock(12, day=27))
+    assert settle.resume(clock(3, 5, day=27))
+    look(engine, settle, clock(3, 6, day=27))
+    assert settle.paused(clock(3, 6, day=27)) is None
+
+
+def test_a_window_seen_by_a_clock_that_was_ahead_still_comes(zone: pytest.MonkeyPatch) -> None:
+    engine, settle = planned(Store(":memory:"), BACKUP)
+    look(engine, settle, clock(3, 40, day=27))  # the clock is days ahead
+    look(engine, settle, clock(12, day=22))  # set right
+    assert settle.paused(clock(12, day=22)) is None
+    look(engine, settle, clock(3, 10, day=27))
+    assert settle.paused(clock(3, 10, day=27)) is not None
+
+
+async def test_planned_pauses_are_no_news_and_push_nothing_out_of_the_lists(
+    tmp_path: Path, zone: pytest.MonkeyPatch
+) -> None:
+    cfg = Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "notify_rules": {"pauses": [BACKUP | {"reason": "a password=" + "t" * 20}]},
+        }
+    )
+    async with live_server(cfg) as live, raw_client(base_url=live.url) as client:
+        monitor, store = live.monitor, live.monitor.store
+        now = utcnow()
+        store.add_host_event("boot", now - timedelta(days=2), "host boot", "boot:x")
+        for n in range(105):
+            begun = now - timedelta(hours=n / 10 + 1)
+            store.planned_pause(begun, begun, begun + timedelta(minutes=1), "planned")
+        kinds = [e.kind for e in store.host_events(planned=False)]
+        assert kinds == ["boot"]
+        client.headers["Authorization"] = f"Bearer {live.token('admin-token')}"
+        listed = (await client.get("/api/host-events")).json()
+        assert [e["kind"] for e in listed].count("boot") == 1 and len(listed) == 101
+        store.planned_pause(now, now, now + timedelta(hours=1), "planned")
+        monitor.send_digest(now)
+        assert "pause" not in store.list_digests()[0]["body"]
+        [words] = (await client.get("/api/settings")).json()["notify_rules"]["pauses"]
+        assert words.startswith("Sunday 03:00–04:30 (a password=") and "t" * 20 not in words
+
+
+def test_wrong_words_in_planned_pauses_are_named() -> None:
+    cfg = parse_config_text("notify_rules: {pauses: {time: 3:00-4:30, days: [Sun, monday]}}")
+    [pause] = cfg.notify_rules.pauses
+    assert (pause.time, pause.days) == ("03:00-04:30", ["mon", "sun"])
+    assert pause.words() == "Monday, Sunday 03:00–04:30"
+    for wrong, said in [
+        ("{time: '3:00-4:30', days: [sunday, weekend]}", "mon, tue, wed, thu, fri, sat or sun"),
+        ("{time: '3:00-4:30', days: []}", "mon, tue, wed, thu, fri, sat or sun"),
+        ("{time: '3:00-3:00'}", "two different times"),
+    ]:
+        with pytest.raises(ConfigError, match=said):
+            parse_config_text(f"notify_rules: {{pauses: [{wrong}]}}")

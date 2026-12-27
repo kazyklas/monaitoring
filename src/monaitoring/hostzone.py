@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 AGAIN_S = 3600.0  # not often: each question starts timedated on the computer
 
 
-def _on(day: date, at: str) -> datetime:
+def on_day(day: date, at: str) -> datetime:
     """`at` (HH:MM) on that day, on the wall clock. A time that the day does not have (the
     clocks go forward) is the one an hour later; a time it has twice is the first."""
     hour, minute = (int(x) for x in at.split(":"))
@@ -35,7 +35,7 @@ def _on(day: date, at: str) -> datetime:
 def next_run(now: datetime, at: str) -> datetime:
     """The next local time `at` (HH:MM) after `now` (aware)."""
     day = now.astimezone().date()
-    while (run := _on(day, at)) <= now:
+    while (run := on_day(day, at)) <= now:
         day += timedelta(days=1)
     return run
 
@@ -43,7 +43,7 @@ def next_run(now: datetime, at: str) -> datetime:
 def last_run(now: datetime, at: str) -> datetime:
     """The newest local time `at` that is not after `now`."""
     day = now.astimezone().date()
-    while (run := _on(day, at)) > now:
+    while (run := on_day(day, at)) > now:
         day -= timedelta(days=1)
     return run
 

@@ -75,6 +75,7 @@
               <tr><td>about one problem that you know</td><td><a href="#silence">Mute</a></td></tr>
               <tr><td>while you repair or update something</td><td><a href="#pause">Pause</a></td></tr>
               <tr><td>every night</td><td><a href="#quiet-hours">Quiet hours</a></td></tr>
+              <tr><td>at the same time every night or week, for a backup</td><td><a href="#planned">Planned pause</a></td></tr>
               <tr><td>while the computer starts</td><td>Nothing to do, it is quiet <a href="#settle">after a boot</a> by itself.</td></tr>
             </tbody>
           </table></div>
@@ -110,6 +111,21 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
             <li><b>A critical problem</b> is sent 4 hours after the pause started, although the pause goes on.</li>
             <li><b>At the end</b> one message lists what is still open: "The pause is over: 2 problems are still open". A problem you heard of before is in it only if it got worse. On-call tools get a page for each. With nothing to say, nothing is sent. In <a href="#quiet-hours">quiet hours</a> it comes when those end.</li>
             <li>A second pause replaces the end and the reason. The 4 hours still count from the first start. A pause survives a restart or a reboot.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="planned">Planned pauses</h2>
+          <p>A backup that stops everything every Sunday needs no messages. Write its time into the config, and the pause starts by itself:</p>
+<div class="code"><pre data-lang="yaml">notify_rules:
+  pauses:
+    - time: "03:00-04:30"     # the clock of the computer
+      days: [sun]             # the day it begins; leave out for every day
+      reason: weekly backup   # optional</pre></div>
+          <ul>
+            <li>It is the <a href="#pause">pause</a> above, with the same summary and the same 4 hours for critical problems.</li>
+            <li>Let it start a minute before the backup. Let it end a few minutes after, because containers need time to start.</li>
+            <li>You can end it early, with the button or <code>resume</code>. It does not come back until the next time.</li>
           </ul>
         </section>
 

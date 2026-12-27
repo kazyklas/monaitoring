@@ -419,7 +419,10 @@ function KeyValues({ title, values }: { title: string; values: Record<string, un
           <div key={k} className="flex justify-between gap-2 border-t border-border py-0.5 first:border-0 max-md:flex-wrap">
             <dt className="text-fg-2 md:wrap-break-word">{k}</dt>
             {/* On a phone there is no hover, so a long value wraps there instead of ending in "...". */}
-            <dd className="ml-auto min-w-0 text-right md:truncate" title={settingText(k, v)}>
+            <dd
+              className={`ml-auto min-w-0 text-right ${k === "pauses" ? "wrap-anywhere whitespace-pre-line" : "md:truncate"}`}
+              title={settingText(k, v)}
+            >
               {settingText(k, v)}
             </dd>
           </div>
