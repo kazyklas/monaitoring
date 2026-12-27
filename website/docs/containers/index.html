@@ -80,7 +80,7 @@
             <tbody>
               <tr><td>With our <a href="/docs/container/#install-container">compose file</a></td><td>Nothing, the proxy is in it. With Podman set <code>CONTAINER_SOCKET</code> in <code>.env</code>.</td></tr>
               <tr><td>With NixOS or the systemd service</td><td>Point <code>detectors.containers.sockets</code> at a proxy. Or give its user the group of the socket (NixOS: <code>extraGroups = [ "podman" ]</code>), which gives full control.</td></tr>
-              <tr><td>With your own <code>docker-socket-proxy</code></td><td>Set <code>CONTAINERS=1</code> and <code>EVENTS=1</code>. For images also <code>IMAGES=1</code>, for disk space <code>SYSTEM=1</code>. Let it listen on <code>127.0.0.1</code> only, or on a socket file.</td></tr>
+              <tr><td>With your own <code>docker-socket-proxy</code></td><td>Set <code>CONTAINERS=1</code> and <code>EVENTS=1</code>. For images and <a href="#container-updates">updates</a> also <code>IMAGES=1</code>, for disk space <code>SYSTEM=1</code>. Let it listen on <code>127.0.0.1</code> only, or on a socket file.</td></tr>
             </tbody>
           </table></div>
           <p><b>Settings</b> shows which engines were found, how many containers each has, and what to do about a socket that it may not use. See also <a href="/docs/troubleshooting/#troubleshooting">Troubleshooting</a>.</p>
@@ -93,8 +93,14 @@
             <li>it ends with an error, or is killed because memory ran out. When the engine starts it again by itself (<code>--restart</code>), one crash alone sends nothing.</li>
             <li>it is unhealthy.</li>
             <li>it restarts 3 times in 10 minutes (<a href="/docs/config/#cfg-detectors"><code>restarts_to_open</code></a>).</li>
+            <li>it is made again and cannot be started, or is still not started after 10 minutes.</li>
+            <li>it ran for a day or longer and is gone for 10 minutes, and its image has just got a newer version.</li>
+            <li>it uses 95 % of its own memory limit for 5 minutes (<code>memory_limit_percent</code>). When monaitoring itself runs in a container, this needs the <code>/sys/fs/cgroup</code> line of our compose file. Is the program meant to use that much? Press <b>Resolve</b>: you hear of it again only after it used less.</li>
           </ul>
           <p>A container that was already stopped when monaitoring first saw it is not reported. To leave one out, name it in <code>detectors.containers.ignore</code>.</p>
+          <h3 id="container-updates">Automatic updates</h3>
+          <p>Compose and Watchtower remove a container and make a new one. If that goes wrong, you hear it. You removed a container on purpose? Press <b>Resolve</b>.</p>
+          <p>A Compose container that is gone without a newer image shows only on the dashboard, for a day. If an engine lists none of your containers after a restart, you get one message.</p>
           <h3>When the engine stops</h3>
           <ul>
             <li>After 3 failed checks in a row you get one message, such as "Docker does not answer". That is 2 to 3 minutes, so a short restart for an update stays silent.</li>
@@ -104,7 +110,7 @@
           <h3>After the computer was started again</h3>
           <ul>
             <li>A container that ran before and does not run 5 minutes after the start is reported: "did not come back after the computer was started again". See <a href="/docs/trouble-checks/#no-container-after-boot">My container did not come back</a>.</li>
-            <li>A container that is no longer in the list is not reported. It was temporary (<code>--rm</code>), or a systemd service makes it, and the service is watched.</li>
+            <li>A container that is no longer in the list does not count here. It may still be <a href="#container-updates">left behind by an update</a>.</li>
             <li>An engine with containers that does not start again sends one urgent message: "Docker did not start again after the computer was started". Start it, or press <b>Resolve</b>.</li>
           </ul>
           <h3>Docker and Podman together</h3>

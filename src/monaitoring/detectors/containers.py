@@ -19,6 +19,11 @@ a boot is reported too, when containers ran in it before.
 A failing container counts as removed only when the engine it belongs to answers and does
 not list it. So an engine that is away never makes its problems look solved.
 
+An update tool removes a container and makes a new one: what that leaves behind is judged by
+name (`container_names.py`). A container near its own memory limit is a problem of the same
+subject (`container_memory.py`), so that a later kill is the same incident. An engine that
+lists nothing after a boot or an outage, where two or more containers ran, is one incident.
+
 What ran is remembered in the database (one `meta` row), so that a crash while monaitoring
 was restarted is still seen. After the computer was started again, a remembered container
 that is there but does not run `BOOT_WAIT_S` after the boot is reported as not come back.
@@ -56,8 +61,11 @@ from ..containers import (
     ended_without_asking,
     who_ended,
 )
-from ..models import Severity, Signal, SignalStatus, one_line, utcnow
+from ..models import MEMORY_MARKER, Severity, Signal, SignalStatus, one_line, utcnow
 from ..store import Store, is_storage_error
+from . import container_memory, container_names
+from .container_memory import MemoryLimits
+from .container_names import Names
 
 log = logging.getLogger(__name__)
 
@@ -76,6 +84,9 @@ STOPPED_STATES = {"exited", "dead"}
 RUNNING_STATES = {"running", "paused"}
 ENGINE_SOURCE = "container-engine"
 ENGINE_FAILURES = 3
+# An engine that answers and lists nothing, though containers ran in it.
+EMPTY_SOURCE = "container-none"
+EMPTY_AT_LEAST = 2
 # Containers lost in one engine outage share one incident (and one push), not one each.
 LOST_MARKER = "container-engine:lost"
 LOST_MESSAGE = "container did not come back after the container engine was away"
@@ -128,7 +139,8 @@ def _with_others(s: Signal, others: list[str]) -> Signal:
     also = f"(also {_listed(others)})"
     message = f"{s.message} {also}"
     if len(f"{s.subject}: {message}") > TITLE_CHARS:
-        base = BOOT_MESSAGE if s.cause_marker == BOOT_MARKER else LOST_MESSAGE
+        bases = (BOOT_MESSAGE, LOST_MESSAGE, container_names.NOT_STARTED)
+        base = next((b for b in bases if s.message.startswith(b)), s.message)
         message = f"{base} {also}{s.message[len(base) :]}"
     return s.model_copy(update={"message": message})
 
@@ -189,6 +201,9 @@ class _EngineWatch:
         self.answering = False  # it answered the question in this check
         self.hung = False  # it did not, in this check
         self.hung_checks = 0  # checks in a row in which it did not
+        self.by_name = Names(self)
+        self.empty: list[str] = []  # ran before; the engine lists nothing now
+        self.away = False  # it did not answer, and has not listed a container since
 
     @property
     def names(self) -> set[str]:
@@ -198,6 +213,7 @@ class _EngineWatch:
         names = self.remembered | set(self.lost)
         engines = self.parent.engines
         renamed = engines.renamed(self.key)
+        names |= set(self.by_name.records) | set(self.empty)
         renamed |= {n: r for n in names if (r := engines.real_name(self.key, n)) != n}
         return {
             "id": self.boot,
@@ -211,6 +227,8 @@ class _EngineWatch:
             "failing": sorted(self.failing),
             "also": {name: others for name, others in self.also.items() if name in self.lost},
             "down": self.down,
+            "known": self.by_name.saved(),
+            "empty": self.empty,
         }
 
     def load(self, data: dict[str, Any], boot_now: str) -> None:
@@ -233,9 +251,12 @@ class _EngineWatch:
             self.also = {str(n): _names(v) for n, v in also.items() if n in self.lost}
         else:
             self.lost = dict.fromkeys(running + away + boot, "boot")
+        self.by_name.load(data.get("known"))
+        self.empty = _names(data.get("empty"))
         renamed = data.get("renamed")
         renamed = renamed if isinstance(renamed, dict) else {}
         names = set(running + away + boot) | set(map(str, renamed)) | self.failing
+        names |= set(self.by_name.records) | set(self.empty)
         self.parent.engines.restore(self.key, self.kind, {n: str(renamed.get(n, n)) for n in names})
 
     # -- the engine ------------------------------------------------------------------------
@@ -263,6 +284,7 @@ class _EngineWatch:
 
     def engine_failed(self, listing: Listing, now: datetime) -> list[Signal]:
         self.failed += 1
+        self.by_name.engine_away()
         where, reason = self.key, listing.reason or "answer not understood"
         if not self.warned:
             log.warning("containers: %s does not answer (%s)", where, reason)
@@ -288,6 +310,7 @@ class _EngineWatch:
         if uptime is not None and uptime < BOOT_WAIT_S:
             return []
         self.failed += 1
+        self.by_name.engine_away()
         if self.failed < ENGINE_FAILURES:
             return []
         ran = sorted(n for n, why in self.lost.items() if why == "boot")
@@ -332,12 +355,70 @@ class _EngineWatch:
         self.listed.discard(name)
         self.why.pop(name, None)
 
+    def _listed_none(
+        self, found: bool, settling: bool, booted: bool, now: datetime
+    ) -> tuple[list[Signal], bool]:
+        """What an empty list means, and whether it is still too early to say. A disk with the
+        engine's folder that is not mounted leaves it with no container at all."""
+        key = f"{EMPTY_SOURCE}:{self.key}"
+        open_ones = self.parent.store.active_failing_keys(key)
+        if found:
+            self.away = False
+            # They are waited for as after a boot: what is there and does not run is told.
+            self._lose(set(self.empty), "boot")
+            self.empty = []
+            ok = Signal(
+                source=EMPTY_SOURCE,
+                subject=self.key,
+                status=SignalStatus.OK,
+                message="containers are listed again",
+                ts=now,
+            )
+            return [ok] if open_ones else [], False
+        self.away = self.away or settling
+        if self.empty:
+            if not open_ones:  # Resolve: they are wanted to be gone
+                for name in self.empty:
+                    self.by_name.records.pop(name, None)
+                    self.remembered.discard(name)
+                self.empty = []
+            return [], False
+        if self.away and not settling:
+            self._lose(self.remembered, "away")
+        ran = sorted(n for n in self.lost if n in self.by_name.records)
+        if len(ran) < EMPTY_AT_LEAST:
+            return [], False
+        if settling or not booted:
+            return [], True
+        self.empty = ran
+        for name in ran:
+            self._drop(name)
+            self.remembered.discard(name)
+        kind = self.kind or "The container engine"
+        message = f"{kind} lists none of the {len(ran)} containers that ran before ({_listed(ran)})"
+        folder = "/var/lib/containers" if self.kind == "Podman" else "/var/lib/docker"
+        more = (
+            f"Check that the disk with its folder ({folder}) is mounted. Press Resolve if you "
+            "removed them on purpose."
+        )
+        said = Signal(
+            source=EMPTY_SOURCE,
+            subject=self.key,
+            status=SignalStatus.FAILING,
+            message=message,
+            title=message,
+            ts=now,
+            details={"more": more},
+        )
+        return [said], False
+
     def _update_lost(
         self,
         failing: list[tuple[int, str, str]],
         up: set[str],
         here: set[str],
         settling: bool,
+        hollow: bool,
     ) -> None:
         """Keep track of the containers that should run and do not."""
         failing_names = set()
@@ -359,8 +440,11 @@ class _EngineWatch:
                 or (name in self.told and name not in failing_names)
                 or (name in self.listed and name not in here)
                 # Not there after a boot: temporary, or a unit makes it and is watched.
-                or (why == "boot" and name not in here and not settling)
+                or (why == "boot" and name not in here and not settling and not hollow)
             ):
+                # Dealt with: it is not told a second time as gone.
+                if name in self.told and name not in here:
+                    self.by_name.records.pop(name, None)
                 self._drop(name)
 
     async def check(
@@ -388,14 +472,17 @@ class _EngineWatch:
         running_now: set[str] = set()
         failing = parent.store.active_failing_keys(f"{SOURCE}:")
         failing_keys = {k for _i, k, _s in failing}
+        uptime = _uptime()
+        booted = uptime is None or uptime >= BOOT_WAIT_S
+        said, hollow = self._listed_none(bool(found), settling, booted, now)
+        signals += said
         self._update_lost(
             failing,
             {c.name for c in containers if c.state in RUNNING_STATES},
             {c.name for c in containers},
             settling,
+            hollow,
         )
-        uptime = _uptime()
-        booted = uptime is None or uptime >= BOOT_WAIT_S
         stopped = {c.name for c in containers if c.state in STOPPED_STATES}
         for c in containers:
             if c.name not in stopped:  # it runs again: its next end is another one
@@ -404,12 +491,21 @@ class _EngineWatch:
         for gone in set(self.ends) - stopped:
             del self.ends[gone]
         await self._ask(containers, failing_keys, booted and not settling)
+        signals += await self.by_name.check(
+            containers,
+            now,
+            set(self.lost) | set(self.empty),
+            failing_keys,
+            booted and not settling and not hollow,
+        )
         unknown: set[str] = set()  # not asked in this check: nothing changes for them
         on_purpose: set[str] = set()
         problem: str | None
         details: dict[str, object]
         for c in containers:
             seen.add(c.name)
+            if c.name in self.by_name.held:
+                continue
             marker = f"container:{c.name}"
             why = self.lost.get(c.name)
             if why and c.state != "restarting":
@@ -447,6 +543,11 @@ class _EngineWatch:
                         running_now.add(c.name)
                     continue
                 problem, severity, details = self._problem(c, now, window, outcome == "bad")
+                if not problem and c.state == "running":
+                    if problem := self._near_limit(c, failing_keys):
+                        severity, marker = Severity.MINOR, f"{MEMORY_MARKER}{c.name}"
+                        real = parent.engines.real_name(self.key, c.name)
+                        details = {"more": container_memory.advice(self.kind, real)}
             if c.state == "running":
                 running_now.add(c.name)
             if problem:
@@ -463,7 +564,9 @@ class _EngineWatch:
                     )
                 )
             elif c.name not in self.lost and (
-                c.state == "running" or f"{SOURCE}:{c.name}" in failing_keys
+                c.state == "running"
+                # One that was only made has not recovered from anything.
+                or (c.state != "created" and f"{SOURCE}:{c.name}" in failing_keys)
             ):
                 signals.append(
                     Signal(
@@ -483,7 +586,7 @@ class _EngineWatch:
         for gone in set(self.asked) - seen:
             del self.asked[gone]
         # Gone from the list since the outage: it did not come back either.
-        for name, why in sorted(self.lost.items()) if not settling else []:
+        for name, why in sorted(self.lost.items()) if not (settling or hollow) else []:
             if why != "away" or name in seen:
                 continue
             if name not in self.told:
@@ -540,7 +643,11 @@ class _EngineWatch:
         self.checks += 1
         self.details, self.tried = {}, set()
         self.answering = self.hung = False
-        due = [c for c in found if self._needs_details(c, failing, report)]
+        due = [
+            c
+            for c in found
+            if self._needs_details(c, failing, report) or self.by_name.wants_details(c)
+        ]
         due.sort(
             key=lambda c: (
                 not (f"{SOURCE}:{c.name}" in failing or c.state != "running"),
@@ -640,6 +747,19 @@ class _EngineWatch:
             answer = None
         self.answering, self.hung_checks = True, 0
         return answer
+
+    def _near_limit(self, c: ContainerInfo, failing: set[str]) -> str:
+        key = f"{SOURCE}:{c.name}"
+        told = ""
+        open_ones = self.parent.store.active_failing_keys(key) if key in failing else []
+        for incident_id, found, _s in open_ones:
+            if found == key:
+                said = self.parent.store.last_message(incident_id, key)
+                told = said if said.startswith(container_memory.SAID) else ""
+        if told and not self.parent.cfg.memory_limit_percent:
+            self.parent.close({c.name}, "the memory limit is not watched any more")
+            return ""
+        return self.parent.memory.problem(c, told, key in failing)
 
     def _is_failing(self, name: str) -> bool:
         key = f"{SOURCE}:{name}"
@@ -772,7 +892,7 @@ class _EngineWatch:
 
 class ContainerDetector:
     name = "containers"
-    sources = (f"{SOURCE}:", f"{ENGINE_SOURCE}:")
+    sources = (f"{SOURCE}:", f"{ENGINE_SOURCE}:", f"{EMPTY_SOURCE}:")
 
     def __init__(
         self,
@@ -797,6 +917,7 @@ class ContainerDetector:
         self.per_engine: list[tuple[str, int]] = []  # (kind, containers) of those that answer
         self._watches: dict[str, _EngineWatch] = {}
         self.boot = _boot_id()
+        self.memory = MemoryLimits(cfg.memory_limit_percent)
         self._saved = ""
         self._save_failed = False
         self._load()
@@ -822,6 +943,7 @@ class ContainerDetector:
                 watch.listed |= old.listed
                 watch.failing |= old.failing
                 watch.seen |= old.seen
+                watch.by_name.records = old.by_name.records | watch.by_name.records
 
     def ids(self) -> frozenset[str] | None:
         """The ids of all containers that the engines list (last good answers). None before
@@ -833,7 +955,8 @@ class ContainerDetector:
     def forget(self, key: str) -> None:
         """An engine that was removed and resolved: it and its containers are not watched."""
         if (watch := self._watches.pop(key, None)) is not None:
-            names = watch.failing | watch.names | set(watch.lost)
+            names = watch.failing | watch.names | set(watch.lost) | {key}
+            names |= set(watch.by_name.records)
             self.close(names, "its engine was removed")
         self.engines.forget(key)
 
@@ -862,6 +985,7 @@ class ContainerDetector:
         engines = data.get("engines") if isinstance(data, dict) else None
         if not isinstance(engines, dict):
             return
+        self.memory.reported = dict.fromkeys(_names(data.get("memory")))
         configured = self.engines.labels()
         for key, saved in engines.items():
             # An entry that left the config is not waited for.
@@ -885,7 +1009,8 @@ class ContainerDetector:
         for key, watch in self._watches.items():
             if not watch.seen:
                 continue  # a left-over socket file that never answered
-            watch.failing = (watch.failing | watch.names | set(watch.lost)) & failing
+            names = watch.names | set(watch.lost) | set(watch.by_name.records)
+            watch.failing = (watch.failing | names) & failing
             saved = watch.saved()
             room = MAX_REMEMBERED
             for field in ("boot", "away", "running"):
@@ -893,7 +1018,8 @@ class ContainerDetector:
                 room -= len(saved[field])
             saved["failing"] = saved["failing"][:MAX_REMEMBERED]
             engines[key] = saved
-        text = json.dumps({"engines": engines}, sort_keys=True)
+        data = {"engines": engines, "memory": list(self.memory.reported)}
+        text = json.dumps(data, sort_keys=True)
         if text == self._saved:
             return
         try:
@@ -942,6 +1068,8 @@ class ContainerDetector:
             elif said is not None:
                 signals += watch.engine_failed(said, now)
         watches = [self._watch(x.key) for x in answered]
+        # One look at the control groups for all engines.
+        await self.memory.look([c for part in published for c in part if c.state == "running"])
         for found in await asyncio.gather(
             *(
                 w.check(x, part, now)
@@ -968,8 +1096,13 @@ class ContainerDetector:
     def _name_the_lost(self, signals: list[Signal], watches: list[_EngineWatch]) -> list[Signal]:
         """The first of the containers that are reported as lost now names the others: a
         summary or a title shows only one."""
-        owners = {name: w for w in watches for name in w.lost}
-        for marker in (BOOT_MARKER, LOST_MARKER):
+        owners = {name: w for w in watches for name in [*w.lost, *w.fresh]}
+        together = {
+            marker
+            for s in signals
+            if (marker := s.cause_marker or "").startswith("container-update:")
+        }
+        for marker in (BOOT_MARKER, LOST_MARKER, *sorted(together)):
             new = [
                 s.subject
                 for s in signals
@@ -981,7 +1114,7 @@ class ContainerDetector:
                 owners[new[0]].also[new[0]] = new[1:]
         return [
             _with_others(s, others)
-            if s.cause_marker in (BOOT_MARKER, LOST_MARKER)
+            if (s.cause_marker in (BOOT_MARKER, LOST_MARKER) or s.cause_marker in together)
             and (w := owners.get(s.subject)) is not None
             and (others := w.also.get(s.subject))
             else s
@@ -995,7 +1128,7 @@ class ContainerDetector:
         for watch in answered:
             listed |= {n for n in watch.names if not self.ignored(watch.key, n)}
         for watch in self._watches.values():
-            listed |= set(watch.lost)
+            listed |= set(watch.lost) | watch.by_name.held
         known = [w for w in self._watches.values() if w.seen]
         keys = {w.key for w in answered}
         gone: list[Signal] = []

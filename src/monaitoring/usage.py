@@ -120,6 +120,7 @@ class Entry:
     cache: int | None = None
     swap: int | None = None
     limit: int | None = None  # its own, or the lower one of a slice above it
+    own_limit: int | None = None  # only its own
     peak: int | None = None
     processes: int | None = None
     oom_kills: int | None = None
@@ -312,7 +313,8 @@ def walk(root: Path = CGROUP_ROOT, sys_block: Path = SYS_BLOCK) -> tuple[list[_G
             if _keyed(path + "/cgroup.events").get("populated") == 0 and not numbers["oom_kills"]:
                 continue
             shown, subject = label(owner, {})
-            entry = Entry(shown, owner.kind, subject, here, **numbers)
+            own = _number(path + "/memory.max")
+            entry = Entry(shown, owner.kind, subject, here, own_limit=own, **numbers)
             entry = replace(entry, processes=_processes(path, seen, deadline))
             group = _Group(entry, path)
             usec = _keyed(path + "/cpu.stat").get("usage_usec")

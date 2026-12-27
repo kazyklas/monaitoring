@@ -95,6 +95,7 @@ window.DOCS_IDS = {
   "container-podman-start": "/docs/container/",
   "container-podman-test": "/docs/container/",
   "container-podman-update": "/docs/upkeep/",
+  "container-updates": "/docs/containers/",
   "containers-not-watched": "/docs/trouble-checks/",
   "contributing": "/docs/contributing/",
   "crashes": "/docs/hardware/",

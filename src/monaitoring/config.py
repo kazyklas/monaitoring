@@ -809,6 +809,8 @@ class ContainersDetector(_Section):
     sockets: list[str] = Field(default_factory=lambda: list(ENGINE_SOCKETS))
     restarts_to_open: int = Field(default=3, ge=1, le=1000)
     restart_window_s: int = Field(default=600, ge=60, le=_DAY)
+    # A container that uses this share of its own memory limit for 5 minutes; 0: never.
+    memory_limit_percent: int = Field(default=95, ge=0, le=100)
     ignore: Annotated[list[str], Words] = Field(default_factory=list)  # container names, fnmatch
 
 
