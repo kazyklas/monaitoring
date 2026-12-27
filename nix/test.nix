@@ -258,16 +258,24 @@ self: {
         timeout=90,
     )
 
-    # The service of a user, with what it wrote itself.
+    # The service of a user is told. The command of `systemd-run` failed too, but is over.
     incident("shop.service (user 1000)", active, "unit entered failed state")
-    machine.succeed(
-        "for i in $(curl -sf http://127.0.0.1:9130/api/incidents | jq '.[].id'); do"
-        " curl -sf http://127.0.0.1:9130/api/incidents/$i; done"
-        " | grep -c 'the shop has no database'"
-    )
     machine.succeed(
         "curl -sf http://127.0.0.1:9130/api/incidents"
         " | jq -e 'all(.[]; .title | contains(\"once.service\") | not)'"
+    )
+    # And what it wrote can be read. By itself that waits for 15 minutes after a boot, the
+    # button on the page collects at once.
+    api = "http://127.0.0.1:9130/api/incidents"
+    shop = machine.succeed(
+        f"curl -sf {api} | jq '.[] | select(.title | startswith(\"shop.service\")) | .id'"
+    ).strip()
+    machine.succeed(
+        "curl -sf -X POST -H \"Authorization: Bearer $(cat /var/lib/monaitoring/admin-token)\""
+        f" {api}/{shop}/evidence"
+    )
+    machine.wait_until_succeeds(
+        f"curl -sf {api}/{shop} | grep -c 'the shop has no database'", timeout=60
     )
 
     # The computer loses power. The log of this boot is on its drive, without an end.
