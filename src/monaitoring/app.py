@@ -45,6 +45,7 @@ from starlette.types import ASGIApp
 from . import __version__, aiuse, clock, coverage, dashboard, listeners, message_links, together
 from . import digest as digest_mod
 from .auth import SESSION_S, Auth, bearer, check_same_origin, counted_as
+from .casefile import case_text
 from .clients import Clients, app_clients, ignore_late_answers
 from .config import (
     JOB_LIMITS,
@@ -3126,6 +3127,25 @@ def build_app(
                 incident.opened_at - timedelta(minutes=5),
                 incident.resolved_at or incident.recovered_at or monitor.now(),
             ),
+        )
+
+    @app.get("/api/incidents/{incident_id}/case")
+    async def save_case(incident_id: int, monitor: MonitorDep) -> Response:
+        """The problem as a file for `monaitoring eval --file` (casefile.py)."""
+        incident = _require(monitor, incident_id)
+        redact = monitor.redaction()
+        # Off the event loop: the logs of one problem can be large.
+        text = await asyncio.to_thread(case_text, monitor.store, incident, redact, monitor.now())
+        if text is None:
+            raise HTTPException(409, "nothing was collected for this problem yet")
+        name = f"monaitoring-case-{incident_id}.yaml"
+        return Response(
+            text,
+            media_type="text/yaml; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{name}"',
+                "Cache-Control": "no-store",
+            },
         )
 
     @app.post("/api/incidents/{incident_id}/investigate", status_code=202)

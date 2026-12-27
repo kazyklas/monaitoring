@@ -275,6 +275,9 @@ class Model:
             return 500, "gone"
         if short:
             return 200, "ok"
+        if self.mode == "any":
+            answer = {"probable_cause": "the cable", "summary": "s", "confidence": 0.9}
+            return 200, json.dumps(answer)
         case = next(c for c in CASES if c.evidence["signals"].strip() in prompt)
         if self.mode == "small-server" and len(prompt) > 9_000:
             return 400, "maximum context length is 4096 tokens"

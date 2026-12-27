@@ -51,3 +51,15 @@ test("with an AI the card has no button of its own", async () => {
   await screen.findByText(/all that was collected for the AI/);
   expect(screen.queryByRole("button", { name: /Collect/ })).toBeNull();
 });
+
+test("saving as a test case is offered only when something was collected", async () => {
+  fakeApi(() => ({ body: incidentDetail({ evidence: { unit_logs: "a line" } }) }));
+  const first = open("/incidents/1");
+  const link = await screen.findByRole("link", { name: "Save as a test case" });
+  expect(link.getAttribute("href")).toBe("/api/incidents/1/case");
+  first.unmount();
+  fakeApi(() => ({ body: incidentDetail({ evidence: {} }) }));
+  open("/incidents/1");
+  await screen.findByText(/No evidence collected/);
+  expect(screen.queryByRole("link", { name: "Save as a test case" })).toBeNull();
+});

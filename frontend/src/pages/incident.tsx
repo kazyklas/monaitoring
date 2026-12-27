@@ -890,6 +890,17 @@ function Evidence({
             </div>
           ))}
         </pre>
+        {Object.keys(data.evidence).length > 0 && (
+          <p className="mt-2 text-xs text-fg-2">
+            <a
+              href={`/api/incidents/${data.incident.id}/case`}
+              className="text-accent underline underline-offset-2"
+            >
+              Save as a test case
+            </a>
+            : a file for monaitoring eval. It holds log lines of this computer.
+          </p>
+        )}
       </CardContent>
     </Card>
   );

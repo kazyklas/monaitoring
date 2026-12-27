@@ -62,6 +62,7 @@ class CaseIncident(_Strict):
     subject: str
     severity: Severity
     message: str
+    title: str | None = None  # None: made of subject and message, as a new problem has it
     since: AwareDatetime
     affected: list[str] = Field(default_factory=list)  # empty: the subject alone
 
@@ -86,7 +87,7 @@ class Case(_Strict):
         return Incident(
             id=1,
             fingerprint=fingerprint(i.source, i.subject, i.message),
-            title=incident_title(i.subject, i.message),
+            title=i.title or incident_title(i.subject, i.message),
             severity=i.severity,
             state=IncidentState.OPEN,
             opened_at=i.since,
@@ -98,7 +99,7 @@ class Case(_Strict):
         """Redacted and then cut like a collected bundle (`Collector.collect`)."""
         out = {}
         for name, text in self.evidence.items():
-            text = redact(text.rstrip("\n"))
+            text = redact(text.removesuffix("\n"))  # of the block in the file
             out[name] = text if name in WRITTEN else cut_lines(text)
         return out
 
@@ -246,6 +247,7 @@ class Run:
     redact: Redactor
     diagnosis: DiagnosisConfig = field(default_factory=DiagnosisConfig)
     answers: list[Answer] = field(default_factory=list)
+    real: bool = False  # some cases are files of the user, with log lines of a computer
 
     @property
     def questions(self) -> int:
@@ -346,6 +348,8 @@ def preamble(run: Run) -> str:
             "This model is not on this computer or in your home network, so it can cost "
             "money or use up a subscription."
         )
+        if run.real:
+            lines.append("The files hold log lines of a real computer.")
     return "\n".join(lines)
 
 
