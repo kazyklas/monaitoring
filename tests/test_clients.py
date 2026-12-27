@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ import monaitoring
 from monaitoring import __version__, clients
 from monaitoring.app import create_app
 from monaitoring.clients import new_client
-from monaitoring.config import Config, NotifierConfig
+from monaitoring.config import Config, NotifierConfig, ServerConfig
 from monaitoring.detectors import http_probe
 from monaitoring.fetch import fetch
 from monaitoring.notifiers import Message, build_notifiers, send_within
@@ -340,3 +341,36 @@ def test_only_one_place_makes_http_clients() -> None:
         if re.search(r"\bAsyncClient\(|\bhttpx\.Client\(", path.read_text())
     ]
     assert makers == ["clients.py"]
+
+
+async def test_an_answer_that_comes_too_late_leaves_no_traceback(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A request to a container engine is given up in the moment in which its answer arrives,
+    as at a stop. Any other error in a callback is still written."""
+    loop = asyncio.get_running_loop()
+    asked: asyncio.Queue[asyncio.StreamWriter] = asyncio.Queue()
+
+    async def engine(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        await asked.put(writer)
+
+    # Not tmp_path: the path of a unix socket is limited to about 100 bytes.
+    with tempfile.TemporaryDirectory() as folder:
+        server = await asyncio.start_unix_server(engine, f"{folder}/engine.sock")
+        transport = httpx.AsyncHTTPTransport(uds=f"{folder}/engine.sock")
+        config = Config(server=ServerConfig(state_dir=tmp_path))
+        async with server, live_server(config), new_client(transport=transport) as client:
+            request = asyncio.create_task(client.get("http://engine/containers/json"))
+            writer = await asked.get()
+            await asyncio.sleep(0.05)  # now the request waits for the socket
+            writer.write(b"HTTP/1.1 200 OK\r\n")  # on its way before the loop looks again
+            loop.call_soon(request.cancel)
+            await asyncio.wait([request])
+            await asyncio.sleep(0.05)
+            assert request.cancelled()
+            assert "Exception in callback" not in caplog.text
+            loop.call_soon(int, "no number")
+            await asyncio.sleep(0.05)
+            assert "Exception in callback int" in caplog.text
+            writer.close()

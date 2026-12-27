@@ -8,6 +8,7 @@ import yaml
 from pydantic import ValidationError
 
 from monaitoring.config import (
+    ENGINE_SOCKETS,
     Config,
     ConfigError,
     ProbeConfig,
@@ -647,11 +648,11 @@ def test_state_dir_defaults_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_compose_proxy_socket_is_tried_first_by_default() -> None:
-    assert Config().detectors.containers.sockets == [
+    assert ENGINE_SOCKETS == (
         "/run/proxy/api.sock",
         "/run/podman/podman.sock",
         "/var/run/docker.sock",
-    ]
+    )
 
 
 def test_notifier_names_are_checked_and_unique() -> None:

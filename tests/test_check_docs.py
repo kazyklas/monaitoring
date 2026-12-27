@@ -25,6 +25,11 @@ def load() -> ModuleType:
 check_docs = load()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_containers() -> None:
+    """In place of the one in conftest.py: the docs name the real defaults."""
+
+
 @pytest.fixture
 def copy(tmp_path: Path) -> Path:
     """The website and the README, and what of the program the check reads."""

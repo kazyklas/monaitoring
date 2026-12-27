@@ -739,6 +739,14 @@ class JournalDetector(_Section):
     quiet_s: int = Field(default=900, ge=60, le=_MONTH)
 
 
+# Where an engine is looked for. The tests put another place here.
+ENGINE_SOCKETS = (
+    "/run/proxy/api.sock",  # the socket proxy of packaging/container/compose.yaml
+    "/run/podman/podman.sock",
+    "/var/run/docker.sock",
+)
+
+
 class ContainersDetector(_Section):
     """Podman or Docker through their (docker-compatible) API on a unix socket. Mount the
     socket read-only, or better, point this at a read-only socket proxy."""
@@ -747,13 +755,7 @@ class ContainersDetector(_Section):
     interval_s: float = Field(default=60, ge=1, le=_WEEK)
     # Every entry that works is used; while one has no socket, monaitoring keeps looking (the
     # engine may start later). An http(s) URL is used as-is (a proxy).
-    sockets: list[str] = Field(
-        default_factory=lambda: [
-            "/run/proxy/api.sock",  # the socket proxy of packaging/container/compose.yaml
-            "/run/podman/podman.sock",
-            "/var/run/docker.sock",
-        ]
-    )
+    sockets: list[str] = Field(default_factory=lambda: list(ENGINE_SOCKETS))
     restarts_to_open: int = Field(default=3, ge=1, le=1000)
     restart_window_s: int = Field(default=600, ge=60, le=_DAY)
     ignore: Annotated[list[str], Words] = Field(default_factory=list)  # container names, fnmatch

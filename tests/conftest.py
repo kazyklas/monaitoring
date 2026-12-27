@@ -11,6 +11,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from monaitoring import app as app_module
+from monaitoring import config as config_module
 from monaitoring import connection, drives, gpu, listeners, sensors, settle, tailscale, ups, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
@@ -100,6 +101,12 @@ def _no_real_logind(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_real_drives(monkeypatch: pytest.MonkeyPatch) -> None:
     """The drives of the machine that runs the tests are not theirs to see."""
     monkeypatch.setattr(drives, "BUS_ADDRESS", "unix:path=/nonexistent/bus")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_containers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nor are its containers (test_container_engines.py makes its own engines)."""
+    monkeypatch.setattr(config_module, "ENGINE_SOCKETS", ("/nonexistent/engine.sock",))
 
 
 @pytest.fixture(autouse=True)
