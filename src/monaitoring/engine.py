@@ -84,7 +84,7 @@ from .models import (
     without_earlier_note,
 )
 from .mounts import MISSING_MARKER, mount_unit
-from .powerhold import HOLD_S, meanwhile_line
+from .powerhold import meanwhile_line
 from .settle import CRITICAL_AFTER, Settle
 from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
 
@@ -158,8 +158,7 @@ def power_line(store: Store, incident: Incident, now: datetime) -> str:
     """What else failed during a power failure, for its "Recovered" (powerhold.py)."""
     if not is_power_failure(incident) or incident.recovered_at is None:
         return ""
-    until = incident.recovered_at + timedelta(seconds=HOLD_S)
-    return meanwhile_line(store.signals_for(incident.id), until if now < until else None)
+    return meanwhile_line(store.signals_for(incident.id), incident.recovered_at, now)
 
 
 def _source(key: str, subject: str) -> str:

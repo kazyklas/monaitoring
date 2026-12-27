@@ -567,8 +567,17 @@ class PowerDetector:
             for s in self._seen.values()
         )
         fresh = fresh or bool(self.laptop and self.laptop.on_battery)
-        self.hold.looked(fresh, told or self._told())
+        self.hold.looked(fresh, told or self._told(), self._power_is_back())
         return out
+
+    def _power_is_back(self) -> bool:
+        """Whether something says so now, and nothing that ran on battery has gone silent."""
+        seen = [s for s in self._seen.values() if s.reading is not None]
+        if any(on_battery(s.reading.flags) for s in seen if s.reading):
+            return False
+        ups_line = any(s.fresh and s.reading and "OL" in s.reading.flags for s in seen)
+        reading = self.laptop.reading if self.laptop else None
+        return ups_line or bool(reading and reading.plugged)
 
     def _told(self) -> bool:
         """Whether a power failure is reported just now."""

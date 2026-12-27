@@ -39,7 +39,7 @@ from monaitoring.detectors.power import PowerDetector
 from monaitoring.detectors.systemd import unit_signal
 from monaitoring.detectors.unitwords import words
 from monaitoring.engine import Engine, Event, EventKind
-from monaitoring.models import Severity, Signal, SignalStatus, asks_no_model, utcnow
+from monaitoring.models import OUTAGE_MARKER, Severity, Signal, SignalStatus, asks_no_model, utcnow
 from monaitoring.mounts import Mount
 from monaitoring.notifiers import render
 from monaitoring.settle import Settle
@@ -865,18 +865,19 @@ async def test_what_is_back_in_time_is_only_named_in_the_recovery(tmp_path: Path
         for name in ("router", "switch", "nas", "printer", "camera", "tv", "phone", "pi"):
             await house.fails("network", name)
             await house.fails("network", name)  # every look says it again
+        await house.fails("probe", "far", cause_marker=OUTAGE_MARKER, message="HTTP 500")
         await house.answers("network", "internet")
         assert house.open() == []
         await _power_is_back(house)
         body = house.recovered()
         assert (
-            "Also without an answer in that time: internet, router, switch, nas, printer "
-            "and 4 more. No internet for 12 min. You hear of what is not back 10 minutes "
-            "after the power."
+            "Also failed in that time: internet, router, switch, nas, printer and 4 more. "
+            "No internet for 12 min. What is still broken in 10 minutes gets its own message."
         ) in body
+        assert "far" not in body  # it only failed with the internet
         [incident] = house.monitor.store.list_incidents()
         history = [r.message for r in house.monitor.store.signals_for(incident.id)]
-        assert history.count("no answer") == 8 and "answers again" in history
+        assert "HTTP 500" in history and "answers again" in history
 
 
 async def test_what_is_not_back_after_ten_minutes_is_told_once(tmp_path: Path) -> None:
@@ -894,6 +895,32 @@ async def test_what_is_not_back_after_ten_minutes_is_told_once(tmp_path: Path) -
         await house.fails("probe", "far")
         assert house.open() == ["cable of eth9", "far"]
         assert [i.affected for i in house.monitor.store.list_incidents()].count(["far"]) == 1
+
+
+async def test_a_hold_ends_two_hours_after_the_power_failed(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db")
+    async with home(tmp_path, store) as house:
+        await _power_fails(house)
+        for _ in range(11):
+            await house.look(600)
+        await house.fails("network", "nas")
+        assert house.open() == []
+        await house.look(600)
+        await house.look()  # still on battery: that is no new power failure
+        await house.fails("network", "nas")
+        assert house.open() == ["nas"]
+        later = house.later
+    async with home(tmp_path, store) as house:  # nor is it after a restart
+        house.later = later
+        await _power_fails(house)
+        await house.fails("probe", "far")
+        assert house.open() == ["far", "nas"]
+        await _power_is_back(house)
+        await house.fails("network", "switch")
+        assert "switch" in house.open()
+        await _power_fails(house)  # a new one
+        await house.fails("network", "printer")
+        assert "printer" not in house.open()
 
 
 async def test_the_hold_survives_a_restart(tmp_path: Path) -> None:
