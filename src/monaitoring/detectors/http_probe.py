@@ -232,7 +232,8 @@ class HttpProbeDetector:
             else:
                 found = getattr(self.names, "found", {}).get(host, [])
         if not found:
-            return host not in ("localhost", socket.gethostname().lower())
+            here = host in ("localhost", socket.gethostname().lower())
+            return not (here or host.endswith(".localhost"))
         return not all(on_this_computer(a) for a in found)
 
     async def _needs_the_internet(self, outside: Outside, url: str) -> bool:

@@ -210,7 +210,7 @@ class PowerHold:
 
     def answers(self, signal: Signal) -> None:
         """An "ok" of something that was held."""
-        entry = self.held.get(signal.key)
+        entry = self.held.get(signal.key) if self.holding() else None
         if entry is not None and not entry["back"]:
             entry["back"] = signal.ts.isoformat()
             self.save()

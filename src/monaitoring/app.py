@@ -1702,14 +1702,20 @@ class Monitor:
 
     def _note_held(self) -> None:
         """Into the history of the power incident, when there is one by now."""
-        if self.power is None or not self.power.hold.held:
+        if self.power is None or not (self.power.hold.held and self.power.hold.holding()):
             return
-        for incident_id, _key, _subject in self.store.active_failing_keys("power:"):
-            if is_power_failure(self.store.get_incident(incident_id)):
-                self.power.hold.note(incident_id)
-                return
-        if self.power.hold.incident is not None:  # recovered by now
-            self.power.hold.note(self.power.hold.incident)
+        found = self.power.hold.incident  # recovered by now
+        try:
+            for incident_id, _key, _subject in self.store.active_failing_keys("power:"):
+                if is_power_failure(self.store.get_incident(incident_id)):
+                    found = incident_id
+                    break
+        except sqlite3.DatabaseError as exc:  # the message of the power failure still goes
+            if not is_storage_error(exc):
+                raise
+            return
+        if found is not None:
+            self.power.hold.note(found)
 
     # -- monaitoring itself --------------------------------------------------------------
 
