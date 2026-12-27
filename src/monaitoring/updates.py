@@ -25,7 +25,8 @@ _FILES = 500  # of lists, at most
 _SUITES = 4  # security archives that are asked about, at most
 _PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 # `Inst name [installed] (new origin, origin [arch])`. Without `[installed]` it is a new package.
-_INST = re.compile(r"Inst (\S+) \[[^\]]*\] \(\S+ (.*) \[[^\]]*\]\)")
+# No part can take what the next one needs, so a strange line costs no time.
+_INST = re.compile(r"Inst (\S+) \[[^\]]*\] \(\S+ ([^\[\]]*) \[[^\]]*\]\)")
 _SUITE = re.compile(r"^Suite: ([A-Za-z0-9][A-Za-z0-9._-]{0,60}-security)\s*$", re.M)
 _DNF = re.compile(
     r"(\S+)\.(?:noarch|x86_64|aarch64|i686|armv7hl|ppc64le|s390x|riscv64)\s+\S+\s+\S+\s*"
@@ -120,7 +121,8 @@ class UpdatesReader:
         if like & {"debian", "ubuntu"} and (self.root / "var/lib/dpkg/status").is_file():
             return self._apt()
         if like & {"fedora", "rhel"} and not (self.root / "run/ostree-booted").exists():
-            databases = ("usr/lib/sysimage/rpm/rpmdb.sqlite", "var/lib/rpm/rpmdb.sqlite")
+            databases = ["usr/lib/sysimage/rpm/rpmdb.sqlite", "var/lib/rpm/rpmdb.sqlite"]
+            databases.append("var/lib/rpm/Packages")  # RHEL 8 and its relatives
             if found := next((p for d in databases if (p := self.root / d).is_file()), None):
                 return self._dnf(found)
         return Seen()

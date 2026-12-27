@@ -207,7 +207,13 @@ async def test_a_system_that_no_longer_looks_for_updates(tmp_path: Path) -> None
     assert world.open() == []
     await world.look(days=16, searched=False)
     assert world.open() == ["updates: not looked for in 30 days"]
-    # Ubuntu's stamp of every successful look counts too, although nothing new came.
+    # It looks again, but apt gives no answer: that is not yet all right.
+    (world.out / "fail").write_text("E: Could not get lock")
+    world.stamp("var/lib/dpkg/status", world.now)
+    await world.look()
+    assert len(world.open()) == 1
+    (world.out / "fail").unlink()
+    # Ubuntu's stamp of every successful look counts, although nothing new came.
     await world.look()
     assert world.open() == []
 

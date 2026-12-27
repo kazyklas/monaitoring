@@ -585,8 +585,8 @@ class UpdatesDetector:
             verb = "has" if old == 1 else "have"
             waited = f"{_count(limit, 'day')} or longer"
             message = f"{_count(old, what)} {verb} been waiting for {waited}"
-        elif self.answer is None and not nixos:
-            return []  # nothing was answered: that says nothing
+        elif not nixos and (self.answer is None or self._failures):
+            return []  # nothing, or nothing since the change, was answered: no all-clear
         else:
             return [self._signal("no update has waited long", ok=True)]
         todo = {"apt": _APT_TODO, "dnf": _DNF_TODO, "nixos": _NIX_TODO}[str(self.seen.system)]
