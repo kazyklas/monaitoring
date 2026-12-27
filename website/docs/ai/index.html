@@ -93,6 +93,11 @@ Fix: Use a public resolver instead of the router</pre></div>
           <p><b>Read an answer as a good guess, not as a fact.</b> Check a command before you run it.</p>
           <p>monaitoring checks that each quoted line is really in what it sent. A missing quote lowers the confidence by 0.15 and is marked. With no quote at all, the confidence is at most 0.3. This check does not tell you that the conclusion is right.</p>
           <p><b>The AI only reads.</b> It cannot run commands or change your computer. It can only use a fixed set of <a href="#tools">read-only tools</a>. The one exception is opt-in and never touches the computer: a <a href="/docs/nixos-repo/">pull request</a> for you to review.</p>
+          <h3 id="ai-wrong">When the AI was wrong</h3>
+          <p>Under an explanation, answer <b>Was this right?</b> with <b>Yes</b> or <b>No</b>. Under <b>What was it?</b> you can write what really happened, also without an AI. The model is not trained: your answers are stored, and put into the next question.</p>
+          <p>When the same problem comes back, its page and first message say "Last time (3 January): …". It is your text, or else the cause that you called right.</p>
+          <p><b>Who gets it:</b> your own notification channels, and the AI you set up. The AI also gets your answers about similar problems. With a hosted model they go to that company.</p>
+          <p>To remove it, press the pressed button again, or clear the text and save. What was already sent or collected stays.</p>
           <h3>What it costs</h3>
           <p>A model on your own computer costs no money. A paid model is asked by itself at most 50 times a day, see <a href="/docs/ai-models/#ai-cost">What it costs</a>.</p>
           <h3>If there is no answer</h3>
@@ -107,7 +112,7 @@ Fix: Use a public resolver instead of the router</pre></div>
           <h2 id="ai-evidence">What is sent to the model</h2>
           <p>For each problem, monaitoring collects a bundle of text first. It is called the evidence. The page of the problem shows all of it.</p>
           <ul>
-            <li><b>The problem:</b> what was detected, your site notes, past problems of the same kind, and up to 10 others that began within 5 minutes.</li>
+            <li><b>The problem:</b> what was detected, your site notes, past problems of the same kind, <a href="#ai-wrong">your answers</a>, and up to 10 others that began within 5 minutes.</li>
             <li><b>Logs:</b> the service's log from 30 minutes before the failure, errors of the computer around it, and the log of containers.</li>
             <li><b>State:</b> service state, checks of the website, network settings, disks and drives, memory and processor, and for a <a href="/docs/jobs/#jobs">job</a> its last runs and output.</li>
             <li><b><span id="ai-trend">How it went before:</span></b> from the <a href="/docs/dashboard/#history">history</a>, how memory, processor, swap, disks and sensors looked 24 hours before, 1 hour before and at the start.</li>

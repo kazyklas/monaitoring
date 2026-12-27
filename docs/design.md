@@ -169,6 +169,7 @@ When an incident opens, the collector gathers a fixed evidence bundle before any
 | Part | Contents | Limit |
 | --- | --- | --- |
 | Site notes | The user’s notes file about this host (setup, known quirks, what is normal) | 4 KB |
+| Your answers | What the owner said (below): this problem's answered explanations and text, then at most 3 earlier ones | Texts 500, causes 200 characters; a place of its own in every window, at most half |
 | Unit state | `systemctl status` and `systemctl show` (ExecStart, Result, restart count, last exit code) | Whole |
 | Unit logs | The unit’s journal from 30 min before the signal until now (for a log line from before the start of monaitoring: from 30 min before that line) | 300 lines, newest kept |
 | Before the restart | For a restart without a shutdown: the last lines of the boot before and its kernel lines of level warning and above, each with its time | 100 lines each |
@@ -262,6 +263,8 @@ One tool writes, and never to the host: with `nixos.pr_enabled`, every tier in `
   "affected": ["finance", "nix-daemon"]
 }
 ```
+
+**What the owner says** (`owner.py`, #123). Under an explanation "Was this right?" (stored in `diagnoses.verdict`), and for each problem one text of at most 500 characters (`owner_notes`, deleted with the incident), redacted before it is stored. The model is not trained: both are put into the next question, as the evidence part `owner_answers`: first this problem, then at most 3 earlier ones, the same fingerprint before the same source and subject with another message. An explanation without an answer is left out, as it would only lead the model back to the same idea. The system prompt says to check first whether the owner's words fit today, and never to repeat a cause called wrong unless today's evidence shows it. The newest older problem of the same fingerprint that has something to say (the text, else the cause called right) is also shown on the new problem's page and at the end of its first message ("Last time (3 January): ...", 200 characters); a problem that is down again counts its own text too. What a common question explained shares one answer and one text. The text is in no list, log line or metric. It is not part of the incident object, which goes to webhooks and app tokens.
 
 **The reader** (`reader_lines` in `diagnosis.py`). `diagnosis.language` (default `English`; a name of letters, spaces, hyphens and brackets, at most 40 characters, because it becomes part of the prompt) and `diagnosis.level` (`expert`, default, or `simple`) add a few lines to the end of the system prompt of every question: both tiers, the question about many problems and the follow-ups. With the defaults the prompt is unchanged. Only the values of `summary`, `probable_cause`, `related_change` and `suggested_fix` are translated; keys, `severity`, quotes (the quote check compares exact text), commands, paths, names, `verify` and pull requests stay as they are. `simple` asks for short sentences, explained abbreviations, a summary that begins with whether to act now (in doubt: yes), and what each command does, with a warning before a destructive one. There is no urgency field: the severity comes from fixed rules, and a model that says "can wait" about a dying drive does harm. `monaitoring eval` always asks in English, as it scores by English words. ntfy messages are cut to 4095 bytes, not characters.
 
@@ -394,6 +397,7 @@ Service links come from the same reverse-proxy routes as the probes: each route 
 
 - Live: Server-Sent Events push new signals, state changes and streaming diagnosis text; no manual refresh.
 - Ask a follow-up: a chat panel on the incident page. Questions go to the same tier that diagnosed, with the evidence bundle and read-only tools. One question per incident at a time (409 else); the page shows how long the answer takes, and at the start a question whose answer a restart lost is answered with a note.
+- "Was this right?" and "What was it?" on the incident page; Settings counts the answers for each model.
 - Deep links: every notification opens its incident page directly (see Notifications).
 
 ### Visual direction
@@ -426,7 +430,8 @@ One SQLite database (WAL mode, schema versioned with `PRAGMA user_version`) in t
 | `probe_results` | service, ts, ok, latency\_ms, status\_code, error |
 | `signals` | id, ts, source, subject, status, severity, message, cause\_marker, fingerprint, details (JSON), incident\_id (a steady failure is logged on change and hourly, not on every check) |
 | `incidents` | id, fingerprint (for history), title, severity, state, opened\_at, down\_since, recovered\_at, resolved\_at, ack\_by, flapping, user\_state, muted\_until (incident-level mute); the watched things of an incident are rows in `incident_subjects` |
-| `diagnoses` | id, incident\_id, tier (1, 2), provider, model, started\_at, duration\_ms, tokens, status (running, done, failed, limit), result (JSON), tool\_calls (JSON), quote\_check |
+| `diagnoses` | id, incident\_id, tier (1, 2), provider, model, started\_at, duration\_ms, tokens, status (running, done, failed, limit), result (JSON), tool\_calls (JSON), quote\_check, verdict (right, wrong) |
+| `owner_notes` | incident\_id, text: what a problem was, in the owner's words |
 | `ai_use` | day (UTC), tier, provider, model, purpose (auto, asked, chat), runs, counted (runs of the daily limit), done, failed, tokens by kind: only added up, kept 400 days. Outlives the incidents, so the limit does not depend on them |
 | `evidence` | incident\_id, part, content (redacted text), bytes |
 | `notifications` | id, incident\_id, ts, kind, priority, notifier, state (pending, sent, failed, superseded, cancelled), forgiven (a failure ended by a later test), attempts, last\_error (status code, exception class or the service's scrubbed reason; never a URL or secret), next\_attempt\_at (also the delivery outbox) |
@@ -466,6 +471,7 @@ JSON over HTTP, on `127.0.0.1:9130` by default; the listen address is configurab
 | `GET /api/incidents/{id}` | Incident with diagnoses, timeline, evidence, whether a question is being answered and what the AI can do (no model names) |
 | `POST /api/incidents/{id}/investigate` | Run tier 2 now |
 | `POST /api/incidents/{id}/evidence` | Without a model: collect the evidence again; needs credentials |
+| `POST /api/incidents/{id}/diagnoses/{id}/verdict`, `/note` | What the owner says: right or wrong, and what it was; needs credentials |
 | `POST /api/incidents/{id}/ack`, `/resolve`, `/mute`, `DELETE /api/incidents/{id}/mute` | State changes; need the admin token or a trusted-proxy identity header. An incident mute ends with the incident. Resolve answers 409 while a unit of the incident is still `failed` or crash-looping |
 | `GET /api/mutes`, `POST /api/mutes`, `DELETE /api/mutes/{key}` | List, add and clear mutes on a watched thing (`source:subject`); writes need credentials |
 | `GET`, `HEAD`, `POST /a/LINK` | The signed link of a message is the login; `GET` changes nothing, `POST` acknowledges or mutes one incident; the link is taken out of the path before anything logs it |
