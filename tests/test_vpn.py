@@ -219,6 +219,23 @@ async def test_the_login_that_ends_is_told_early_and_again_when_close(tmp_path: 
         assert [e.kind for e in watch.events] == [EventKind.RECOVERED]
 
 
+async def test_a_key_that_lives_a_week_is_no_problem_from_its_first_day(tmp_path: Path) -> None:
+    async with tailscaled(tmp_path) as fake:
+        watch = Watch(tmp_path, fake)
+        fake.answer = status(**ends_in(days=1))
+        assert await watch.looks(1) == ["Tailscale login: ends in less than a day"]
+        fake.answer = status(**ends_in(days=1, minutes=30))  # extended by an admin, no new key
+        await watch.look()
+        assert watch.open() == [("vpn:Tailscale login", Severity.MAJOR)]
+        fake.answer = status(**ends_in(days=7))
+        await watch.look()
+        assert [e.kind for e in watch.events] == [EventKind.RECOVERED]
+        later = Watch(tmp_path, fake, store=watch.store)  # monaitoring was restarted
+        for day, told in ((3, []), (5, ["Tailscale login: ends in 1 day"])):
+            later.now = START + timedelta(days=day)
+            assert await later.looks(2) == told
+
+
 async def test_an_ended_login_is_one_problem(tmp_path: Path) -> None:
     async with tailscaled(tmp_path) as fake:
         watch = Watch(tmp_path, fake)

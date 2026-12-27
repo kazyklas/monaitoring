@@ -189,7 +189,7 @@
               <tr><td><b>Tailscale: this computer is logged out</b>, after 5 minutes (major)</td><td>Run <code>sudo tailscale up</code> and open the address it prints. Press <b>Resolve</b> if it was wanted.</td></tr>
               <tr><td><b>Tailscale: an admin must approve this computer</b>, after 5 minutes (major)</td><td>Approve it in the admin console, under Machines.</td></tr>
               <tr><td><b>Tailscale: no connection to its servers</b>, after 10 minutes with working internet (minor). Needs the <a href="#internet">internet check</a>.</td><td>Look at <code>tailscale status</code>, or restart <code>tailscaled</code>.</td></tr>
-              <tr><td><b>Tailscale login: ends in 13 days</b>: from 14 days (minor), from 3 days (major). Then <b>has ended</b>.</td><td>Run <code>sudo tailscale up --force-reauth</code> at the computer or over your home network: a connection over Tailscale breaks. Or choose <b>Disable key expiry</b> under Machines.</td></tr>
+              <tr><td><b>Tailscale login: ends in 13 days</b>: from 14 days (minor), from 3 days (major), and later when your keys live only for some days. Then <b>has ended</b>.</td><td>Run <code>sudo tailscale up --force-reauth</code> at the computer or over your home network: a connection over Tailscale breaks. Or choose <b>Disable key expiry</b> under Machines.</td></tr>
               <tr><td><b>wg0: the tunnel interface is down or missing</b>, after 3 checks (major)</td><td>Start the tunnel again.</td></tr>
               <tr><td><b>wg0 to 10.0.0.1: the other side does not answer</b>, after 3 checks (major)</td><td>Check the computer at the other end, then restart the tunnel.</td></tr>
             </tbody>

@@ -44,8 +44,11 @@ LOOKS = 3  # failed looks in a row before a tunnel is a problem
 LOGGED_OUT_S = 300.0  # renewing a login passes through "logged out"
 OFFLINE_S = 600.0
 GONE_S = 600.0  # without a socket, before what is open is closed
-ENDS_MINOR = 14  # days
-ENDS_MAJOR = 3
+# How long before its end the login is a problem: less than 15 days reads "14 days".
+ENDS_MINOR = timedelta(days=15)
+ENDS_MAJOR = timedelta(days=4)
+RENEWED_BY = timedelta(hours=1)  # an end that is later by this: a new key
+SHORTEST_LIFE = timedelta(hours=23)  # an admin can choose 1 to 180 days
 ANSWER_S = 5.0
 
 RENEW = (
@@ -116,6 +119,7 @@ class _Links:
 class _Memory:
     ran: bool = False  # it was `Running` at least once
     expiry: datetime | None = None  # of the key, as last seen while it ran
+    life: timedelta | None = None  # how long the key lives, once a renewal was seen
     # "out" or "ended" -> since when that is told, for the Resolve button
     said: dict[str, datetime] = field(default_factory=dict)
 
@@ -124,6 +128,7 @@ class _Memory:
             {
                 "ran": self.ran,
                 "expiry": self.expiry.isoformat() if self.expiry else None,
+                "life_s": self.life.total_seconds() if self.life else None,
                 "said": {k: v.isoformat() for k, v in self.said.items()},
             },
             sort_keys=True,
@@ -134,14 +139,22 @@ class _Memory:
         """Anything that does not look like what `dump` wrote counts as nothing."""
         try:
             data = json.loads(text or "{}")
-            expiry = data.get("expiry")
+            expiry, life = data.get("expiry"), data.get("life_s")
             return cls(
                 ran=data.get("ran") is True,
                 expiry=datetime.fromisoformat(expiry) if expiry else None,
+                life=timedelta(seconds=life) if life else None,
                 said={k: datetime.fromisoformat(v) for k, v in data.get("said", {}).items()},
             )
-        except (ValueError, TypeError, AttributeError, RecursionError):
+        except (ValueError, TypeError, AttributeError, OverflowError, RecursionError):
             return cls()
+
+    def limits(self) -> tuple[timedelta, timedelta]:
+        """(minor, major): from when on the end of the key is a problem. An admin can let
+        keys live for a week only: then 14 days would be a problem that never ends."""
+        if self.life is None:
+            return ENDS_MINOR, ENDS_MAJOR
+        return min(ENDS_MINOR, self.life / 3), min(ENDS_MAJOR, self.life / 6)
 
 
 class VpnDetector:
@@ -417,15 +430,20 @@ class VpnDetector:
         left = status.expiry - self.now()
         if left <= timedelta(0):
             return []  # it runs, so our clock is wrong
+        before = self.memory.expiry
+        # Under a day it is only "Temporarily extend key" in the admin console.
+        if before and status.expiry - before > RENEWED_BY and left > SHORTEST_LIFE:
+            self.memory.life = left
         self.memory.expiry = status.expiry
         self.memory.said.pop("ended", None)
-        days = left.days  # whole days, as the title says
-        if days > ENDS_MINOR:
-            return [self._ok(LOGIN, "the login holds for more than 14 days")]
+        minor, major = self.memory.limits()
+        if left >= minor:
+            return [self._ok(LOGIN, "the login does not end soon")]
+        days = left.days
         ends = (
             f"ends in {days} day{'' if days == 1 else 's'}" if days else "ends in less than a day"
         )
-        severity = Severity.MAJOR if days <= ENDS_MAJOR else Severity.MINOR
+        severity = Severity.MAJOR if left < major else Severity.MINOR
         message = "the key of this computer ends soon"
         return [self._signal(LOGIN, ends, message, RENEW, severity)]
 
