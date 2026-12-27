@@ -1051,7 +1051,8 @@ class Monitor:
                 log.warning("systemd detectors off; failed-unit incidents expire after 1 h")
             self.engine.ttl["systemd:"] = FALLBACK_SYSTEMD_TTL_S
 
-        if det.power.enabled and (det.power.nut or det.power.apcupsd):
+        power = det.power
+        if power.enabled and (power.nut or power.apcupsd or power.battery is not False):
             self.power = PowerDetector(det.power, self.store, boot=boot_id(), redact=self.redact)
             self.detectors.append(self.power)
         if det.vpn.enabled:
@@ -1140,7 +1141,7 @@ class Monitor:
         return [] if self.power is None else self.power.views()
 
     def power_lines(self) -> list[str]:
-        """For the AI: how the UPS is."""
+        """For the AI: how the UPS and the battery are."""
         return [] if self.power is None else self.power.lines()
 
     def upkeep_lines(self) -> list[str]:
@@ -1641,8 +1642,7 @@ class Monitor:
         redact = self.redaction()
         details = redact.data(signal.details)
         if signal.key == INTERNET_KEY and signal.status is SignalStatus.FAILING:
-            if self.power is not None and self.power.on_battery:
-                more = "The UPS runs on battery, so the router probably has no power either."
+            if self.power is not None and (more := self.power.router_note()):
                 details["more"] = f"{details.get('more', '')} {more}".strip()
         if signal.status is SignalStatus.FAILING and signal.key in self._configured:
             details = details | {CONFIGURED: True}

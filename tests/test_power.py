@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
 from monaitoring import coverage, ups
 from monaitoring.config import Config, ConfigError, NotifyRules, SettleConfig, parse_config
 from monaitoring.config import CrashesDetector as CrashesSettings
 from monaitoring.config import PowerDetector as Settings
+from monaitoring.detectors import battery
 from monaitoring.detectors.crashes import CrashesDetector
 from monaitoring.detectors.power import PowerDetector
 from monaitoring.engine import Engine, Event, EventKind
@@ -438,3 +441,297 @@ async def test_the_dashboard_the_metrics_and_the_internet_message(tmp_path: Path
                 "Look at the router. "
                 "The UPS runs on battery, so the router probably has no power either."
             )
+
+
+# -- the battery of a laptop ----------------------------------------------------------------
+# Folders as those of real laptops (the tests of UPower, the fixtures of prometheus/procfs).
+
+DAY = 86400.0
+
+
+def supply(folder: Path, name: str, **files: object) -> None:
+    (folder / name).mkdir(parents=True, exist_ok=True)
+    for key, value in files.items():
+        path = folder / name / key
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(f"{value}\n")
+
+
+def thinkpad(folder: Path) -> None:
+    """A full battery and the charger. `energy_full` above the design is real."""
+    supply(folder, "AC", type="Mains", online=1)
+    supply(
+        folder,
+        "BAT0",
+        type="Battery",
+        present=1,
+        status="Not charging",
+        capacity=98,
+        energy_now=49450000,
+        energy_full=50060000,
+        energy_full_design=47520000,
+        power_now=4830000,
+        manufacturer="LGC",
+        model_name="LNV-45N1",
+        serial_number=38109,
+    )
+
+
+def pull(folder: Path, percent: int = 80, watts: int = 12) -> None:
+    supply(folder, "AC", online=0)
+    now = 50060000 * percent // 100
+    supply(folder, "BAT0", status="Discharging", energy_now=now, power_now=watts * 1000000)
+
+
+def plug(folder: Path) -> None:
+    supply(folder, "AC", online=1)
+    supply(folder, "BAT0", status="Charging")
+
+
+class Laptop:
+    """The detector on a folder, and the engine. The clock of the wall and the one of the
+    looks move together."""
+
+    def __init__(self, folder: Path, store: Store | None = None, **cfg: object) -> None:
+        self.folder = folder
+        self.store = store or Store(":memory:")
+        self.engine = Engine(self.store, NotifyRules())
+        self.mono = 1000.0
+        self.start = utcnow()
+        self.slept = 0.0
+        self.told: list[Event] = []  # messages, and the end of a problem
+        self.detector = self.new(**cfg)
+
+    def new(self, **cfg: object) -> PowerDetector:
+        """As after a start of the program."""
+        return PowerDetector(
+            Settings.model_validate({"nut": False, "apcupsd": False} | cfg),
+            self.store,
+            boot=OLD_DASHED,
+            now=lambda: self.start + timedelta(seconds=self.mono),
+            clock=lambda: self.mono,
+            battery_folder=self.folder,
+            asleep=lambda: self.slept,
+        )
+
+    async def look(self, later: float = 30) -> None:
+        self.mono += later
+        for signal in await self.detector.check():
+            self.told += [
+                e for e in self.engine.process(signal) if e.notify or e.kind is EventKind.RECOVERED
+            ]
+
+    async def run(self, seconds: float, step: float = 30) -> list[str]:
+        """The titles of what happened meanwhile."""
+        before = len(self.told)
+        for _ in range(round(seconds / step)):
+            await self.look(step)
+        return [e.incident.title for e in self.told[before:]]
+
+    def coverage(self) -> str:
+        assert self.detector.laptop
+        return self.detector.laptop.learning()
+
+
+async def test_messages_come_after_seven_days_plugged_in(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path)
+    await laptop.run(6 * DAY, 60)
+    assert "messages from " in laptop.coverage()
+    pull(tmp_path)
+    assert await laptop.run(3600) == []  # carried around
+    plug(tmp_path)
+    await laptop.run(8 * DAY, 60)
+    assert laptop.coverage() == "messages are on"
+    pull(tmp_path, 3)
+    assert await laptop.run(60) == ["Battery: almost empty, 3 % charge, about 8 minutes left"]
+
+
+async def test_a_computer_that_sleeps_never_learns_it(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path)
+    for _ in range(4):
+        await laptop.run(3 * DAY, 60)
+        laptop.slept += 3600  # the lid was closed
+    pull(tmp_path, 3)
+    assert await laptop.run(3600) == []
+
+    # A long time without a look starts it again too; a restart does not.
+    plug(tmp_path)
+    await laptop.run(4 * DAY, 60)
+    laptop.detector = laptop.new()
+    await laptop.run(4 * DAY, 60)
+    assert laptop.coverage() == "messages are on"
+    laptop.detector = laptop.new()
+    laptop.mono += 3 * 3600
+    await laptop.run(60)
+    assert "plugged in since" in laptop.coverage()
+
+
+async def test_a_night_on_battery_is_two_messages_and_a_recovery(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path, battery=True)
+    await laptop.run(120)
+    pull(tmp_path)
+    assert await laptop.run(290, 10) == []  # somebody moved the plug
+    assert await laptop.run(30, 10) == [
+        "Battery: no power from the charger, 80 % charge, about 3 hours left"
+    ]
+    assert "set detectors.power.battery" not in laptop.told[-1].more  # written by hand
+    assert laptop.detector.interval_s == 10
+    pull(tmp_path, 10)
+    assert await laptop.run(60, 10) == ["Battery: almost empty, 10 % charge, about 25 minutes left"]
+    assert laptop.told[-1].incident.severity is Severity.CRITICAL
+    plug(tmp_path)
+    await laptop.run(300)
+    assert [e.kind for e in laptop.told] == [
+        EventKind.OPENED,
+        EventKind.ESCALATED,
+        EventKind.RECOVERED,
+    ]
+
+
+async def test_after_a_message_it_learns_again_once_the_plug_is_back(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path)
+    await laptop.run(8 * DAY, 60)
+    pull(tmp_path)
+    [title] = await laptop.run(360)
+    assert "no power from the charger" in title
+    assert "set detectors.power.battery: false" in laptop.told[-1].more
+    plug(tmp_path)
+    await laptop.run(2 * 3600)
+    assert "plugged in since" in laptop.coverage()
+    told = len(laptop.told)
+    pull(tmp_path)
+    await laptop.run(3600)
+    assert len(laptop.told) == told
+
+
+async def test_a_restart_on_battery_tells_nothing_twice(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path, Store(tmp_path / "db"), battery=True)
+    await laptop.run(60)
+    pull(tmp_path, 4)
+    assert len(await laptop.run(30)) == 1
+    message = await _crash_report(laptop.store)
+    assert "the power had failed at" in message and "and the battery was last at 4 %" in message
+    laptop.detector = laptop.new(battery=True)  # also after kill -9: nothing was saved since
+    assert await laptop.run(600) == []
+    laptop.detector = laptop.new(battery=True)
+    plug(tmp_path)
+    await laptop.run(300)
+    assert [e.kind for e in laptop.told] == [EventKind.OPENED, EventKind.RECOVERED]
+
+
+async def test_false_closes_what_is_open(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path, battery=True)
+    pull(tmp_path, 4)
+    await laptop.run(30)
+    off = laptop.new(battery=False)
+    assert off.laptop is None and off.not_watched("power:Battery")
+    assert await off.check() == []
+    # YAML reads `on` and `off` as true and false.
+    for written, value in (("on", True), ("off", False), ("auto", "auto")):
+        text = f"detectors: {{power: {{battery: {written}}}}}"
+        assert parse_config(yaml.safe_load(text)).detectors.power.battery == value
+
+
+async def test_a_charger_that_is_too_weak_is_critical(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    laptop = Laptop(tmp_path, battery=True)
+    supply(tmp_path, "BAT0", status="Discharging", energy_now=4000000)
+    [title] = await laptop.run(30)
+    assert title.startswith("Battery: almost empty although plugged in, 8 % charge")
+
+
+async def test_what_counts_as_plugged_in(tmp_path: Path) -> None:
+    """As systemd does it, and missing files are "not known"."""
+    supply(tmp_path, "BAT0", type="Battery", status="Not charging", capacity=60)
+    supply(tmp_path, "hidpp_0", type="Battery", scope="Device", status="Discharging", capacity=3)
+    supply(tmp_path, "BAT1", type="Battery", present=0, status="Discharging")
+    got = battery.read(tmp_path)
+    assert (got.plugged, got.charge, got.health) == (True, 60, None)
+    supply(tmp_path, "BAT0", status="Discharging")
+    assert battery.read(tmp_path).plugged is False
+    # A USB-C port that powers a phone is no charger.
+    supply(tmp_path, "ucsi", type="USB", online=1)
+    supply(tmp_path, "ucsi/device/typec/port0", power_role="[source] sink")
+    assert battery.read(tmp_path).plugged is False
+    supply(tmp_path, "ucsi/device/typec/port0", power_role="source [sink]")
+    assert battery.read(tmp_path).plugged is True
+    supply(tmp_path, "ucsi", online=0)
+    supply(tmp_path, "BAT0", status=None, capacity="?")
+    assert (battery.read(tmp_path).plugged, battery.read(tmp_path).charge) == (None, None)
+
+
+async def test_two_batteries_are_one(tmp_path: Path) -> None:
+    for name, now, full, design in (("BAT0", 5, 20, 24), ("BAT1", 45, 60, 56)):
+        supply(tmp_path, name, type="Battery", status="Unknown")
+        supply(tmp_path, name, charge_now=now, charge_full=full, charge_full_design=design)
+    got = battery.read(tmp_path)
+    assert got.charge == 62.5 and got.health == 100
+
+
+async def test_a_worn_battery_is_told_once(tmp_path: Path) -> None:
+    thinkpad(tmp_path)
+    supply(tmp_path, "BAT0", energy_full=20000000)
+    laptop = Laptop(tmp_path, battery=True)
+    assert await laptop.run(DAY - 60, 60) == []
+    assert await laptop.run(600, 60) == [
+        "Battery wear: it holds only 42 % of what it held when new"
+    ]
+    laptop.engine.resolve_by_hand(laptop.told[-1].incident.id, laptop.detector.now())
+    laptop.detector = laptop.new(battery=True)
+    assert await laptop.run(3 * DAY, 60) == []
+
+
+async def test_files_that_hang_stop_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    calls: list[int] = []
+
+    def hang(folder: Path) -> battery.Reading:
+        calls.append(1)
+        release.wait(30)
+        return battery.Reading()
+
+    monkeypatch.setattr(battery, "read", hang)
+    monkeypatch.setattr(battery, "WAIT_S", 0.05)
+    laptop = Laptop(tmp_path)
+    await laptop.look()
+    await laptop.look()
+    assert len(calls) == 1 and laptop.detector.laptop and laptop.detector.laptop.silent
+    release.set()
+
+
+async def test_the_laptop_on_the_dashboard_and_in_the_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thinkpad(tmp_path / "supply")
+    pull(tmp_path / "supply", 50)
+    monkeypatch.setattr(battery, "FOLDER", tmp_path / "supply")
+    config = Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "metrics": {"enabled": True},
+            "detectors": {"power": {"battery": True, "nut": False, "apcupsd": False}},
+        }
+    )
+    async with live_server(config) as live, raw_client(base_url=live.url) as client:
+        monitor = live.monitor
+        assert monitor.power is not None
+        await monitor.power.check()
+        [shown] = (await client.get("/api/overview")).json()["ups"]
+        assert (shown["name"], shown["laptop"], shown["state"]) == ("laptop", True, "on battery")
+        assert (shown["charge"], round(shown["health"])) == (50, 105)
+        text = (await client.get("/metrics")).text
+        assert 'monaitoring_ups_on_battery{ups="laptop"} 1.0' in text
+        [area] = [a for a in coverage.collect(monitor).areas if a.id == "power"]
+        assert (area.state, area.detail) == ("watching", "laptop battery: messages are on")
+        assert monitor.power_lines()[0].startswith("Battery of this computer (LNV-45N1): on")
+        assert "This computer runs on its battery" in monitor.power.router_note()

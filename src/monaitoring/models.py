@@ -57,7 +57,8 @@ INTERNET_KEY = "network:internet"
 OUTAGE_MARKER = "network"
 
 # The beginning of the cause marker of "the power failed" (detectors/power.py), one for each
-# UPS. Such a problem goes out at once: no model is asked, and no quiet time after a boot.
+# UPS or laptop battery. Such a problem goes out at once: no model is asked, and no quiet
+# time after a boot.
 POWER_MARKER = "power:"
 
 # The beginning of a cause marker that names one certificate (`cert:<fingerprint>`). Such a
@@ -309,7 +310,7 @@ def is_public_name(incident: Incident) -> bool:
 
 
 def is_power_failure(incident: Incident) -> bool:
-    """Whether an incident began with a UPS that runs on battery or is almost empty."""
+    """Whether an incident began with a computer that runs on battery or is almost empty."""
     return (incident.cause_marker or "").startswith(POWER_MARKER)
 
 

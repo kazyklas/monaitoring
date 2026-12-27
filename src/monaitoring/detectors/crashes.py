@@ -451,7 +451,8 @@ class CrashesDetector:
         if failed:
             what = f"the power had failed at {_when(failed[0], now)}"
             if failed[1] is not None:
-                what += f" and the UPS battery was last at {failed[1]:.0f} %"
+                which = "the UPS battery" if failed[2] else "the battery"
+                what += f" and {which} was last at {failed[1]:.0f} %"
             message = f"restarted without a shutdown; {what}"
             message += f"; {log_end}." if log_end else "."
             details["line"] = f"Before the restart {what}."
