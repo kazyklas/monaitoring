@@ -289,10 +289,15 @@ async def test_whose_services_are_read() -> None:
     await nobody.check()
     assert nobody.log.asked == []
     nobody.users = {1000: True}  # lingering was switched on: the log of this boot is read
-    nobody.log.entries.append(entry("failed"))
+    nobody.log.entries += [entry("failed"), entry("failed", ago=0, unit="new.service")]
     assert await nobody.look() == []  # logind is asked again after 10 minutes
     assert len([s for s, _ in await nobody.check(wait=600)]) == 0
-    assert len(await nobody.check()) == 1
+    both = [s for s, _ in await nobody.check(wait=60)]
+    assert [s.baseline for s in both] == [True, False]  # one failed before monaitoring started
+    nobody.users[1002] = True
+    nobody.running |= {1002}  # that is what switching it on does: no 10 minutes
+    await nobody.check()
+    assert nobody.detector.users == {1000, 1002}
 
 
 async def test_at_most_20_services_of_one_user_open_incidents() -> None:

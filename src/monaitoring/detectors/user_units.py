@@ -124,6 +124,10 @@ async def read_lingering(bus_address: str | None = None) -> dict[int, bool] | No
             bus.disconnect()
 
 
+def _microseconds(at: datetime) -> int:
+    return int(at.timestamp() * 1e6)
+
+
 def _is_command(message: str, name: str) -> bool:
     """Whether the line about a start is about a command of `systemd-run`. Its unit is
     described by the command: "[systemd-run] /bin/sh ...", before systemd 257 without the
@@ -178,13 +182,14 @@ class UserUnitsDetector:
         self._log = LogRead("services of users", cfg.interval_s)
         self._users: dict[int, bool] | None = None  # number -> lingers; None: no answer yet
         self._ask_at = 0.0
+        self._running: frozenset[int] = frozenset()  # users with a systemd at the last check
         self._services: dict[tuple[int, str], _Service] = {}
         self._managers: dict[int, str] = {}  # the process id of each user's systemd
         self._anew: dict[int, datetime] = {}  # when it was seen to be another one
         self._read: set[int] = set()  # users whose log of this boot was read
         self._given_up: set[int] = set()
         self._tries = 0
-        self._first = True  # nothing has been read since the start
+        self._began = _microseconds(utcnow())
         self._told = self._load()
         self._pending: dict[str, int] = {}
         # For "What is watched".
@@ -238,9 +243,9 @@ class UserUnitsDetector:
         if not self.journal.available or not self.boot:
             self.users = frozenset()
             return []
-        await self._ask_logind()
         managers = self.managers()
         running = managers[0] if managers else frozenset()
+        await self._ask_logind(running)
         watched = self._watched(running)
         self.unwatched = len({n for n in running if n >= 1000} - watched)
         self.users = watched if self._users is not None or watched else None
@@ -248,8 +253,11 @@ class UserUnitsDetector:
         await self._follow(watched, now)
         return self._tell(managers, now)
 
-    async def _ask_logind(self) -> None:
-        if self.clock() < self._ask_at:
+    async def _ask_logind(self, running: frozenset[int]) -> None:
+        # Switching lingering on starts the systemd of the user at once.
+        new = running - self._running
+        self._running = running
+        if self.clock() < self._ask_at and not new:
             return
         answer = await self.logind()
         self.logind_silent = answer is None
@@ -289,7 +297,7 @@ class UserUnitsDetector:
             self._health.append(self._log)
         users = self._read | self._given_up
         entries = await self._log.read(now, lambda since, until: self._fetch(users, since, until))
-        await self._apply(entries or [], watched, baseline=False)
+        await self._apply(entries or [], watched)
 
     async def _catch_up(self, watched: frozenset[int], new: frozenset[int]) -> None:
         try:
@@ -306,8 +314,7 @@ class UserUnitsDetector:
                 self._tries = 0
             return
         self._tries = 0
-        await self._apply(entries, watched, baseline=self._first)
-        self._first = False
+        await self._apply(entries, watched)
         self._read |= new
 
     async def _fetch(
@@ -322,11 +329,9 @@ class UserUnitsDetector:
             lines=LINES,
         )
 
-    async def _apply(
-        self, entries: list[dict[str, str]], watched: frozenset[int], *, baseline: bool
-    ) -> None:
+    async def _apply(self, entries: list[dict[str, str]], watched: frozenset[int]) -> None:
         seen = self.clock()
-        now_us = int(utcnow().timestamp() * 1e6)
+        now_us = _microseconds(utcnow())
         for i, entry in enumerate(entries, 1):
             if i % YIELD_EVERY == 0:
                 await asyncio.sleep(0)
@@ -366,7 +371,7 @@ class UserUnitsDetector:
             if older or (at, kind) == (service.at, service.kind):
                 continue
             service.at, service.kind, service.seen = at, kind, seen
-            service.baseline = baseline
+            service.baseline = at < self._began
             if kind == FAILED:
                 service.failed_at = at
             elif kind == STARTED:
@@ -386,7 +391,7 @@ class UserUnitsDetector:
     # -- what follows from it -------------------------------------------------------------
 
     def _tell(self, managers: tuple[frozenset[int], float] | None, now: datetime) -> list[Signal]:
-        now_us = int(now.timestamp() * 1e6)
+        now_us = _microseconds(now)
         clock = self.clock()
         window = self.cfg.restart_window_s * 1_000_000
         open_ = {

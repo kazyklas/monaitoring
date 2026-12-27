@@ -1,9 +1,9 @@
 # NixOS VM test: the module starts monaitoring, the OnFailure hook reports a failed unit,
 # monaitoring's own units do not report themselves, /metrics serves Prometheus text, and a
 # linked NixOS configuration repository (nixosRepo) is checked out. RAID1, RAID5, Btrfs and ZFS
-# out of loop devices lose drives, ext4 and XFS report an error, a program crashes, and at the end
-# the machine itself: made-up files in the unit tests cannot show that Linux really writes what
-# monaitoring reads.
+# out of loop devices lose drives, ext4 and XFS report an error, a program and the service of a
+# normal user fail, and at the end the machine itself: made-up files in the unit tests cannot show
+# that Linux really writes what monaitoring reads.
 self: {
   name = "monaitoring";
   nodes.machine =
@@ -86,6 +86,14 @@ self: {
           options = "loop";
         }
       ];
+      # Services of a normal user, which the systemd of the machine does not know.
+      users.users.alice = {
+        isNormalUser = true;
+        uid = 1000;
+        linger = true;
+      };
+      systemd.user.services.shop.serviceConfig.ExecStart =
+        "${pkgs.bash}/bin/bash -c 'echo the shop has no database; exit 3'";
       systemd.services.broken = {
         serviceConfig = {
           Type = "oneshot";
@@ -107,6 +115,13 @@ self: {
         "systemctl show -p OnFailure broken.service"
     )
     assert machine.succeed("systemctl show -p OnFailure monaitoring.service").strip() == "OnFailure="
+
+    # Told after a minute (see the end), and not the command of `systemd-run`.
+    machine.wait_for_unit("default.target", "alice")
+    machine.systemctl("start shop.service", "alice")
+    machine.succeed(
+        "su -l alice -c 'XDG_RUNTIME_DIR=/run/user/1000 systemd-run --user --collect --unit=once false'"
+    )
 
     machine.fail("systemctl start broken.service")
     machine.wait_until_succeeds(
@@ -241,6 +256,18 @@ self: {
         " curl -sf http://127.0.0.1:9130/api/incidents/$i; done"
         " | grep -c 'crashed (SIGSEGV)'",
         timeout=90,
+    )
+
+    # The service of a user, with what it wrote itself.
+    incident("shop.service (user 1000)", active, "unit entered failed state")
+    machine.succeed(
+        "for i in $(curl -sf http://127.0.0.1:9130/api/incidents | jq '.[].id'); do"
+        " curl -sf http://127.0.0.1:9130/api/incidents/$i; done"
+        " | grep -c 'the shop has no database'"
+    )
+    machine.succeed(
+        "curl -sf http://127.0.0.1:9130/api/incidents"
+        " | jq -e 'all(.[]; .title | contains(\"once.service\") | not)'"
     )
 
     # The computer loses power. The log of this boot is on its drive, without an end.
