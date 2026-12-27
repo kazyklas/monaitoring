@@ -52,7 +52,7 @@ class World:
         self.out.mkdir(parents=True)
         self.now = NOW
         self.cfg = Settings(**settings)  # type: ignore[arg-type]
-        self.wrong = ""
+        self.offset: float | None = None  # of the clock
         self.image = False
         self.store = Store(":memory:")
         self.engine = Engine(self.store, NotifyRules())
@@ -115,7 +115,7 @@ class World:
             self.store,
             close=self._close,
             reader=reader,
-            clock_wrong=lambda: self.wrong,
+            offset=lambda: self.offset,
             image=self.image,
             now=lambda: self.now,
         )
@@ -146,7 +146,7 @@ async def test_a_security_update_below_a_newer_normal_one_is_found(tmp_path: Pat
     world.answers(PLAIN, TARGET)
     await world.look()
     assert world.line() == (
-        "2 security updates are waiting, since today (libc6, libgcrypt20), and 2 other updates."
+        "2 security updates are waiting (libc6, libgcrypt20), and 2 other updates."
     )
     plain, target = world.asked()
     assert target.endswith("-t oldstable-security dist-upgrade")
@@ -182,16 +182,18 @@ async def test_a_newer_fix_does_not_start_again_and_an_installed_one_is_forgotte
     await world.look(days=5)
     assert world.detector.ages == {"libc6": 5, "zlib1g": 0}
     assert sorted(json.loads(world.store.meta(UPDATES_META) or "")) == ["libc6", "zlib1g"]
-    assert "for up to 5 days" in world.line()
+    assert ", the oldest for at least 5 days (libc6, zlib1g)" in world.line()
 
 
-async def test_no_day_is_written_while_the_clock_is_wrong(tmp_path: Path) -> None:
+async def test_a_clock_that_is_days_wrong_is_no_reason_and_writes_no_day(tmp_path: Path) -> None:
     world = World(tmp_path)
     world.answers(PLAIN, TARGET)
-    world.wrong = "the clock is 3 days ahead"
-    await world.look()
+    world.offset = 40 * 86400
+    await world.look(days=40, searched=False)
+    assert world.open() == [] and "looked" not in world.line()
     assert world.store.meta(UPDATES_META) is None
-    world.wrong = ""
+    world.offset = 40  # seconds change no day
+    world.now = NOW
     world.store.set_meta(UPDATES_META, '{"libc6": "2099-01-01"}')  # seen with a wrong clock
     await world.look()
     assert world.detector.ages == {"libc6": 0, "libgcrypt20": 0}
@@ -225,7 +227,9 @@ async def test_a_system_that_does_not_say_which_are_security_updates(tmp_path: P
     world.answers(PLAIN)
     await world.look()
     await world.look(days=14)
-    assert world.line().startswith("3 updates are waiting, for up to 14 days. This system does")
+    assert world.line().startswith(
+        "3 updates are waiting, the oldest for at least 14 days. This system does"
+    )
     assert world.open() == ["updates: 3 updates have been waiting for 14 days or longer"]
     assert world.detector.security_waiting is None
 
@@ -234,11 +238,9 @@ async def test_dnf(tmp_path: Path) -> None:
     world = World(tmp_path, "dnf")
     world.answers(DNF, DNF_SECURITY)
     await world.look()
-    assert world.line() == (
-        "1 security update is waiting, since today (curl), and 2 other updates."
-    )
+    assert world.line() == "1 security update is waiting (curl), and 2 other updates."
     assert f"cachedir={world.root}/var/cache/libdnf5 " in world.asked()[0]
-    assert "-C" in world.asked()[0].split()
+    assert {"-C", "--setopt=*.skip_if_unavailable=1"} <= set(world.asked()[0].split())
 
     stream = World(tmp_path / "stream", "dnf")  # lists without "updateinfo"
     stream.repomd.write_text("<data>")

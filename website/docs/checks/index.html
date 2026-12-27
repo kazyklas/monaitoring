@@ -243,23 +243,23 @@
           </table></div>
 
           <h4 id="updates">Security updates that wait</h4>
-          <p>On Debian, Ubuntu, Fedora, RHEL and their relatives, the Overview and the daily summary say <code>3 security updates are waiting, for up to 5 days (curl, libcurl, openssl-libs), and 6 other updates.</code> Other updates alone are not named. monaitoring only asks: it never refreshes or installs anything.</p>
+          <p>On Debian, Ubuntu, Fedora, RHEL and their relatives, the Overview and the daily summary say <code>3 security updates are waiting, the oldest for at least 5 days (curl, libcurl4, openssl).</code> When only other updates wait, nothing is said. monaitoring only asks: it never refreshes or installs anything.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Situation</th><th>What happens</th></tr></thead>
             <tbody>
-              <tr><td>A security update has waited <code>updates_after_days</code> (14)</td><td>A <b>minor</b> problem. <code>0</code>: only the line.</td></tr>
+              <tr><td>A security update has waited <code>updates_after_days</code> (14)</td><td>A <b>minor</b> problem. With <code>0</code>, only the line.</td></tr>
               <tr><td>The computer has not looked for updates for 30 days (the line comes after 14)</td><td>A <b>minor</b> problem.</td></tr>
               <tr><td>NixOS: the packages are 30 days old</td><td>The line and a <b>minor</b> problem. NixOS does not say which updates wait.</td></tr>
               <tr><td>The system does not say which are security updates (CentOS Stream, 32-bit Raspberry Pi OS)</td><td>Every waiting update counts.</td></tr>
             </tbody>
           </table></div>
-          <p>The first look is 10 minutes after the start. To have updates installed by itself:</p>
+          <p>The first look is 10 minutes after the start. To have updates installed automatically:</p>
           <div class="table-wrap"><table>
             <thead><tr><th>System</th><th>How</th></tr></thead>
             <tbody>
               <tr><td>Debian, Ubuntu</td><td><code>sudo apt install unattended-upgrades</code></td></tr>
-              <tr><td>Fedora</td><td>Install <code>dnf5-plugin-automatic</code>, set <code>apply_updates = True</code> in <code>/etc/dnf/automatic.conf</code>, and enable <code>dnf5-automatic.timer</code>.</td></tr>
-              <tr><td>RHEL, AlmaLinux, Rocky</td><td>Install <code>dnf-automatic</code> and enable <code>dnf-automatic-install.timer</code>.</td></tr>
+              <tr><td>Fedora</td><td>Install <code>dnf5-plugin-automatic</code>. Write a new file <code>/etc/dnf/automatic.conf</code> with the two lines <code>[commands]</code> and <code>apply_updates = yes</code>. Then <code>sudo systemctl enable --now dnf5-automatic.timer</code>.</td></tr>
+              <tr><td>RHEL, AlmaLinux, Rocky</td><td>Install <code>dnf-automatic</code>, then <code>sudo systemctl enable --now dnf-automatic-install.timer</code>.</td></tr>
               <tr><td>NixOS</td><td>Set <code>system.autoUpgrade.enable = true;</code>.</td></tr>
             </tbody>
           </table></div>

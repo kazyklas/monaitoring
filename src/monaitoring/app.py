@@ -1048,12 +1048,13 @@ class Monitor:
                 image=in_image(),
             )
             self.detectors.append(self.upkeep)
+            upkeep = self.upkeep
             self.updates = UpdatesDetector(
                 det.upkeep,
                 self.store,
                 close=self._close_quietly,
                 reader=UpdatesReader(self.config.server.state_dir.resolve() / "updates"),
-                clock_wrong=self.upkeep.clock_line,
+                offset=lambda: upkeep.offset,
                 redact=self.redact,
                 image=in_image(),
             )

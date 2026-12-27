@@ -46,14 +46,16 @@ LOOKED_LINE_DAYS = 14  # not looked for updates this long: a line
 LOOKED_DAYS = 30  # and this long: a problem
 _TRIES = 3  # in a row; then only once a day
 _KEPT = 500  # names in UPDATES_META
+_CLOCK_OFF_S = 86400  # a clock this wrong makes every number of days wrong
 _APT_TODO = (
-    "Run: sudo apt update && sudo apt full-upgrade. To have it done by itself, run: "
+    "Run: sudo apt update && sudo apt upgrade. If apt keeps some of them back, run: "
+    "sudo apt full-upgrade. To have it done by itself, run: "
     "sudo apt install unattended-upgrades"
 )
 _DNF_TODO = "Run: sudo dnf upgrade"
 _NIX_TODO = (
     "Update the packages (nix flake update, or nix-channel --update), then run "
-    "nixos-rebuild switch. system.autoUpgrade does this by itself."
+    "nixos-rebuild switch. system.autoUpgrade can do this by itself."
 )
 _FILE_BYTES = 64 * 1024
 
@@ -410,7 +412,7 @@ class UpdatesDetector:
         *,
         close: Callable[[int, str, str, str], None],
         reader: UpdatesReader,
-        clock_wrong: Callable[[], str] = lambda: "",
+        offset: Callable[[], float | None] = lambda: None,  # of the clock, if it is known
         redact: Callable[[str], str] = str,
         image: bool = False,  # in the container: it sees only its own packages
         now: Callable[[], datetime] = utcnow,
@@ -420,7 +422,7 @@ class UpdatesDetector:
         self.store = store
         self.close = close
         self.reader = reader
-        self.clock_wrong = clock_wrong
+        self.offset = offset
         self.redact = redact
         self.image = image
         self.now = now
@@ -441,8 +443,13 @@ class UpdatesDetector:
             return None
         return len(self.answer.security)
 
+    def _clock_off(self) -> bool:
+        return abs(self.offset() or 0) >= _CLOCK_OFF_S
+
     def _unlooked(self, now: datetime) -> int:
         """Days since the system last looked; on NixOS the age of its packages."""
+        if self._clock_off():
+            return 0
         if self.seen.built is not None:
             return max(0, (now.astimezone().date() - self.seen.built).days)
         return max(0, (now - self.seen.looked).days) if self.seen.looked else 0
@@ -461,11 +468,14 @@ class UpdatesDetector:
             number = len(self.ages)
             verb = "is" if number == 1 else "are"
             longest = max(self.ages.values())
-            since = f"for up to {_count(longest, 'day')}" if longest else "since today"
+            since = ""
+            if longest:  # "at least": it may have waited before the first look
+                oldest = "the oldest " if number > 1 else ""
+                since = f", {oldest}for at least {_count(longest, 'day')}"
             security = self.answer.security
             if security is None:
                 said.append(
-                    f"{_count(number, 'update')} {verb} waiting, {since}. This system does not "
+                    f"{_count(number, 'update')} {verb} waiting{since}. This system does not "
                     "say which of them are security updates."
                 )
             else:
@@ -473,7 +483,7 @@ class UpdatesDetector:
                 other = len(set(self.answer.names) - set(security))
                 more = f", and {_count(other, 'other update')}" if other else ""
                 waiting = f"{_count(number, 'security update')} {verb} waiting"
-                said.append(f"{waiting}, {since} ({names}){more}.")
+                said.append(f"{waiting}{since} ({names}){more}.")
         return " ".join(said)
 
     # -- the check -------------------------------------------------------------------
@@ -532,7 +542,7 @@ class UpdatesDetector:
         except NoAnswer as exc:
             self._failures += 1
             self._tried = now
-            said = self.redact(str(exc))[:200]
+            said = " ".join(self.redact(str(exc)).split())[:200]  # apt writes several lines
             self.why = f"Waiting updates could not be read: {said}"
             if said != self._logged:
                 log.warning("%s", self.why)
@@ -553,12 +563,12 @@ class UpdatesDetector:
             if isinstance(found, dict):
                 stored = {str(k): str(v) for k, v in found.items()}
         today = now.astimezone().date()
-        right = not self.clock_wrong()
+        right = not self._clock_off()
         kept: dict[str, str] = {}
         self.ages = {}
         for name in sorted(counted, key=lambda n: (n not in stored, n)):
             first = _date(stored.get(name, ""))
-            self.ages[name] = max(0, (today - first).days) if first else 0
+            self.ages[name] = max(0, (today - first).days) if first and right else 0
             if len(kept) >= _KEPT or (first is None and not right):
                 continue
             if first is None or (right and first > today):
@@ -571,6 +581,8 @@ class UpdatesDetector:
         limit = self.cfg.updates_after_days
         if not limit:
             self._close("waiting updates are not reported any more")
+            return []
+        if self._clock_off():
             return []
         nixos = self.seen.built is not None
         days = self._unlooked(now)

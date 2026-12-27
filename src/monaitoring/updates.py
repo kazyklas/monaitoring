@@ -238,7 +238,9 @@ class UpdatesReader:
     async def _ask_dnf(self, seen: Seen) -> Waiting:
         assert self.dnf is not None
         base = [self.dnf, "-C", f"--setopt=cachedir={seen.cache}"]
-        base += [f"--setopt=logdir={self.home / 'log'}", "check-update"]
+        # Without this option dnf 4 answers nothing when one source has no list yet.
+        base += [f"--setopt=logdir={self.home / 'log'}", "--setopt=*.skip_if_unavailable=1"]
+        base += ["check-update"]
         every = await self._dnf_names(base)
         if not seen.suites:
             return Waiting(every, None)
