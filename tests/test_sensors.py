@@ -944,6 +944,55 @@ async def test_a_fan_waiting_to_start_is_not_told_until_it_is_5_degrees_warmer(
     assert len(await run.minutes(1)) == 1
 
 
+def booted(run: Fanned, name: str) -> None:
+    """The computer starts: cold, and the fan does not turn."""
+    file = run.machine.proc / "sys/kernel/random/boot_id"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(name * 8 + "\n")
+    run.restart()
+
+
+async def test_a_fan_that_does_not_start_with_the_computer_is_told_when_it_is_warm(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    booted(run, "a")
+    await run.learn()
+    run.warm(30)
+    run.fan(0)
+    booted(run, "b")
+    assert await run.minutes(30) == []
+    run.warm(55)
+    [opened] = await run.minutes(6)
+    body = render(opened)[1]
+    assert "(about 900 turns a minute), but has not turned since the computer started. " in body
+
+
+async def test_a_fan_that_starts_late_after_a_boot_may_stop(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    booted(run, "a")
+    await run.learn()
+    run.warm(30)
+    run.fan(0)
+    booted(run, "b")
+    await run.minutes(3)
+    assert run.detector.fans[0].always  # nobody knows yet
+    run.warm(48)
+    run.fan(900)
+    await run.minutes(1)
+    assert not run.detector.fans[0].always and run.detector.learning == 1
+    # And one that is never warm enough to tell is forgotten after a day.
+    run.detector.known["nct6798/fan1"].learned = True
+    run.detector.handed_over()  # saves it
+    run.warm(30)
+    run.fan(0)
+    booted(run, "c")
+    await run.minutes(24 * 60)
+    assert run.detector.known
+    await run.minutes(2)
+    assert run.detector.known == {}
+
+
 async def test_one_look_with_0_and_a_look_without_a_value_change_nothing(tmp_path: Path) -> None:
     run = Fanned(Machine(tmp_path))
     await run.learn()
@@ -1063,6 +1112,21 @@ async def test_heat_names_the_learned_fan_that_stands_still(tmp_path: Path) -> N
     [worse] = await run.minutes(6)
     assert worse.incident.id == fan.incident.id and worse.incident.severity is Severity.MAJOR
     assert "Check the fan nct6798/fan1, which stands still, and clean out the dust." in run.told()
+
+
+async def test_resolve_of_a_heat_problem_does_not_forget_the_fan(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.machine.busy = 0.0
+    run.fan(0)
+    run.warm(97)
+    [opened] = await run.minutes(7)
+    assert opened.incident.title.startswith(HOT_SUBJECT) and "press Resolve" not in run.told()
+    run.engine.resolve_by_hand(opened.incident.id, utcnow())
+    run.detector.resolved_by_hand(opened.incident.id)
+    run.warm(60)
+    [again] = await run.minutes(12)
+    assert again.incident.title == "A fan stands still: nct6798/fan1"
 
 
 async def test_what_is_learned_is_saved_every_10_minutes_and_damage_starts_anew(

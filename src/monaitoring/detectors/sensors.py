@@ -17,7 +17,8 @@ What counts (all of it for `for_s` without a gap):
 
 A fan is learned after 14 days of watching in which it turned at every look. It is forgotten
 when it stops colder than ever before (it may stop on purpose), when its alert is resolved
-by hand, and when it was not there for 30 days of watching.
+by hand, and when it was not there for 30 days of watching. A fan that has not turned since
+the computer started is not forgotten: worn fans fail at a start, when all is cold.
 
 A problem is over when the value was 5 degrees below the number that counts for `for_s`. A
 value that is missing starts nothing and ends nothing. All that is too hot is one incident,
@@ -43,6 +44,7 @@ from ..config import SensorsDetector as SensorsSettings
 from ..host import cpu_times
 from ..models import FanInfo, SensorInfo, Severity, Signal, SignalStatus, utcnow
 from ..sensors import MAX_FANS, Fan, Reading, SensorReader, Temperature
+from ..settle import boot_id
 from ..store import Store, is_storage_error
 
 log = logging.getLogger(__name__)
@@ -69,6 +71,7 @@ LEARN_S = 14 * 86400  # of watching, in which a fan turned at every look
 # some chips say 0 for some seconds, also when the looks are close together.
 STOP_S = 30.0
 FORGET_S = 30 * 86400  # of watching without the fan
+WAIT_S = 86400.0  # for warmth, with a fan that has not turned since the computer started
 SAVE_EVERY_S = 600.0
 
 
@@ -110,6 +113,7 @@ class Learned:
     stopped: bool = False  # it stopped: the next turn begins a new run
     gone: float = 0.0  # without the fan in the list
     incident: int = 0  # the newest one that told that it stands still
+    boot: str = ""  # the newest boot in which it turned
 
 
 def _finite(value: object) -> float:
@@ -164,6 +168,7 @@ class SensorsDetector:
         self.wall = wall
         self.proc = proc
         self.cpus = cpus or os.cpu_count() or 1
+        self.boot = boot_id(proc) or ""
         self.reading: Reading | None = None
         self.sensors: list[SensorInfo] = []
         self.fans: list[FanInfo] = []
@@ -218,6 +223,7 @@ class SensorsDetector:
                     stopped=bool(v["stopped"]),
                     gone=_finite(v["gone"]),
                     incident=int(v["incident"]),
+                    boot=str(v["boot"]),
                 )
                 for k, v in list(data.get("fans", {}).items())[:MAX_FANS]
             }
@@ -237,7 +243,7 @@ class SensorsDetector:
                 {k: asdict(p) for k, p in self.on.items()},
                 sorted(self.doubled),
                 self.slowed_at,
-                {k: (f.learned, f.stopped, f.incident) for k, f in self.known.items()},
+                {k: (f.learned, f.stopped, f.incident, f.boot) for k, f in self.known.items()},
             ],
             sort_keys=True,
         )
@@ -300,8 +306,8 @@ class SensorsDetector:
             if problem.told and problem.subject not in open_keys:
                 del self.on[name]
                 kind, _, key = name.partition(":")
-                if kind == "turned":  # "this one may stop": learned again from the start
-                    self._forget(key)
+                if kind == "turned":
+                    self._may_stop(key)
         for key, fan in self.known.items():
             if f"turned:{key}" in self.on and FAN_SUBJECT in open_keys:
                 fan.incident = open_keys[FAN_SUBJECT][0]
@@ -365,11 +371,23 @@ class SensorsDetector:
         self.known.pop(key, None)
         self._turned_at.pop(key, None)
 
+    def _never_started(self, fan: Learned) -> bool:
+        """Of a fan that stands still: it has not turned since the computer started."""
+        return bool(self.boot) and fan.boot != self.boot
+
     def resolved_by_hand(self, incident_id: int) -> None:
         """Also after "Recovered": the fans that this incident was about may stop."""
         for key in [k for k, f in self.known.items() if f.incident == incident_id]:
-            self._forget(key)
+            self._may_stop(key)
         self._save()
+
+    def _may_stop(self, key: str) -> None:
+        """Its problem was closed by hand: learned again from the start. Not when that
+        problem was about heat too: then it says "check this fan", not "press Resolve"."""
+        fan = self.known.get(key)
+        about = self.store.subjects_of(fan.incident) if fan is not None else []
+        if all(k != f"{SOURCE}:{HOT_SUBJECT}" for k, _, _ in about):
+            self._forget(key)
 
     def _learn(self, temperatures: list[Temperature], fans: list[Fan], now: float) -> None:
         gap = self._gap_s
@@ -391,8 +409,17 @@ class SensorsDetector:
         for f in fans:
             if f.key in self.cfg.fans or f.rpm is None:
                 continue  # no value is neither turning nor a stop
+            known = self.known.get(f.key)
             if f.rpm > 0:
-                self._still.pop(f.key, None)
+                since, last, coldest = self._still.pop(f.key, (now, now, None))
+                if (
+                    known is not None
+                    and self._never_started(known)
+                    and last - since >= STOP_S
+                    and coldest is not None
+                    and coldest < known.low
+                ):
+                    self._forget(f.key)  # it waited for warmth, so it may stop
                 if warm is not None:
                     self._turns(f.key, f.rpm, warm, now)
                 continue
@@ -400,7 +427,6 @@ class SensorsDetector:
             if warm is not None:
                 coldest = warm if coldest is None else min(coldest, warm)
             self._still[f.key] = since, now, coldest
-            known = self.known.get(f.key)
             if known is None or now - since < STOP_S:
                 continue
             known.stopped = True
@@ -408,6 +434,10 @@ class SensorsDetector:
             if not known.learned:
                 self._forget(f.key)
             elif f"turned:{f.key}" not in self.on and coldest is not None and coldest < known.low:
+                # A worn fan often fails to start with the computer, which is cold then:
+                # wait until it is warm, and see whether it turns.
+                if self._never_started(known) and now - since < WAIT_S:
+                    continue
                 log.info("temperatures: the fan %s may stop when it is cool", f.key)
                 self._forget(f.key)
 
@@ -426,6 +456,7 @@ class SensorsDetector:
         if last is not None and now - last <= self._gap_s:
             fan.turned += now - last
         self._turned_at[key] = now
+        fan.boot = self.boot
         fan.low = min(fan.low, warm)
         fan.rpm = round(fan.rpm * 0.9 + rpm * 0.1)
         if not fan.learned and fan.turned >= LEARN_S:
@@ -591,6 +622,8 @@ class SensorsDetector:
             was = f"turned without a stop for {int(fan.turned // 86400)} days ({turns})"
         else:  # it stopped and turned again since it was learned
             was = f"used to turn without a stop ({turns})"
+        if self._never_started(fan):
+            was += ", but has not turned since the computer started"
         return (
             f"{key} {was}. Check that nothing blocks it, and replace it if it does not turn. "
             "If it may stop, press Resolve."
