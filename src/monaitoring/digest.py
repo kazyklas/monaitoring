@@ -66,7 +66,7 @@ def build(
     restart_line: str = "",  # UpkeepDetector.restart_line
     support_line: str = "",  # UpkeepDetector.support_line
     updates_line: str = "",  # UpdatesDetector.line
-    pause: HostEvent | None = None,  # the pause that runs now
+    pause: HostEvent | None = None,  # the pause by hand that runs now
 ) -> tuple[str, str, dict[str, Any]]:
     """(title, body, data) of the digest for the 24 h before `now`."""
     since = now - timedelta(hours=24)
@@ -109,7 +109,7 @@ def build(
     else:
         lines.append("No incidents in the last 24 h.")
     lines += _quiet_lines(store, info)
-    host_events = list(reversed(store.host_events(since, limit=LISTED)))
+    host_events = list(reversed(store.host_events(since, limit=LISTED, planned=False)))
     if host_events:
         lines.append("Host: " + ", ".join(describe_host_event(e) for e in host_events))
     restarts = dict(sorted(store.restarts_since(since).items(), key=lambda r: (-r[1], r[0])))

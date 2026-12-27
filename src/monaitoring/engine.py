@@ -265,11 +265,11 @@ class Engine:
         severity, now = severity or signal.severity, signal.ts
         if severity is Severity.INFO or self.settle is None:
             return False
-        # A boot or a rebuild explains no login and no power failure, which must be told
-        # before the battery is empty. Only a pause, which a person started, and quiet
-        # hours hold them.
+        # A boot, a rebuild or a backup explains no login and no power failure, which must
+        # be told before the battery is empty. Only a pause that a person started, who is at
+        # the computer, and quiet hours hold them.
         power = (signal.cause_marker or "").startswith(POWER_MARKER)
-        if (power or signal.source == LOGIN_SOURCE) and not self.settle.paused(now):
+        if (power or signal.source == LOGIN_SOURCE) and not self.settle.paused_by_hand(now):
             night = self.settle.night(now) is not None
             return not ai and night and severity is not Severity.CRITICAL
         if ai:

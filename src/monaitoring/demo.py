@@ -489,6 +489,9 @@ def config(server: ServerConfig) -> Config:
                 "dns": {"names": DNS_NAMES},
                 "resources": {"disks": ["/", "/srv/backup", "/srv/photos"]},
             },
+            "notify_rules": {
+                "pauses": [{"time": "03:00-04:30", "days": ["sun"], "reason": "weekly backup"}]
+            },
             "notify": [
                 {"name": "phone", "type": "ntfy", "url": "https://ntfy.test/homeserver"},
                 {

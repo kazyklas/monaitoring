@@ -389,6 +389,7 @@ links:
               <tr><td><code>remind_critical</code></td><td><code>[1h, 6h, 1d, 3d, 7d]</code></td><td>When an open <code>critical</code> problem that nobody acknowledged is <a href="/docs/alerts/#reminders">said again</a>. At most 10 times, each <code>10m</code> to <code>366d</code>; <code>[]</code>: never.</td></tr>
               <tr><td><code>remind_major</code></td><td><code>[1d, 7d]</code></td><td>The same for <code>major</code> problems.</td></tr>
               <tr><td><code>quiet_hours</code></td><td>not set</td><td><code>"22:00-07:00"</code>: in this time only <code>critical</code> problems are sent (<a href="/docs/quiet/#quiet-hours">Quiet hours</a>). Local time of the computer.</td></tr>
+              <tr><td><code>pauses</code></td><td><code>[]</code></td><td>Up to 20 <a href="/docs/quiet/#planned">planned pauses</a>. Each has <code>time</code> (<code>"03:00-04:30"</code>), and may have <code>days</code> (<code>mon</code> to <code>sun</code>) and <code>reason</code> (up to 200 characters).</td></tr>
               <tr><td><code>action_links</code></td><td><code>true</code></td><td>Put <b>Seen</b> and <b>Mute 8 h</b> into messages (<a href="/docs/notifiers/#message-buttons">Answer from the phone</a>). <code>false</code>: no channel gets them.</td></tr>
             </tbody>
           </table></div>

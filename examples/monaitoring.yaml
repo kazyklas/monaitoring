@@ -293,6 +293,11 @@
 ## At night only critical problems are sent; one message at the end lists what is still open.
 #notify_rules: {quiet_hours: "22:00-07:00"}
 
+## A pause that starts by itself, for example for a backup: nothing is sent, and one message
+## at the end lists what is still open. Without days: every day.
+#notify_rules:
+#  pauses: [{time: "03:00-04:30", days: [sun], reason: weekly backup}]
+
 ## Say an open problem again when nobody acknowledged it (these are the defaults; []: never).
 ## action_links: "Seen" and "Mute 8 h" in messages, which work without a login.
 #notify_rules: {remind_critical: [1h, 6h, 1d, 3d, 7d], remind_major: [1d, 7d], action_links: true}

@@ -1489,12 +1489,65 @@ class Store:
             else:
                 event_id, started = running.id, running.ts
                 with self._tx() as c:
+                    # A planned pause that a person changes is theirs now.
                     c.execute(
-                        "UPDATE host_events SET until=?, detail=? WHERE id=?",
+                        "UPDATE host_events SET until=?, detail=?,"
+                        " ident=replace(ident, 'planned:', 'pause:') WHERE id=?",
                         (_ts(until), reason, event_id),
                     )
             self.set_meta(PAUSE_OWED, str(event_id))
         return HostEvent(id=event_id, kind="pause", ts=started, detail=reason, until=until)
+
+    def planned_pause(
+        self, now: datetime, since: datetime, until: datetime, reason: str
+    ) -> HostEvent | None:
+        """Start the pause of the planned window `since`-`until`, once: its mark stands in
+        `ident` of the pause, so one that a person ended does not come back. A pause that
+        runs, or ended just as the window begins, goes on to the later end. None when
+        nothing changed."""
+        mark = f"{_ts(since)}/{_ts(until)}"
+        with self.one_write():
+            # Not one of a later time: the clock was ahead when it was written.
+            done = self._one(
+                "SELECT 1 FROM host_events WHERE kind='pause' AND ts<=?"
+                " AND instr(ident || ' ', ?)>0",
+                (_ts(now + timedelta(minutes=1)), f" {mark} "),
+            )
+            if done:
+                return None
+            row = self._one(
+                "SELECT * FROM host_events WHERE kind='pause' AND until>=? AND ts<=?"
+                " ORDER BY until DESC LIMIT 1",
+                (_ts(since), _ts(now)),
+            )
+            running = self.running_pause(now) or (_host_event(row) if row else None)
+            if running is None or running.until is None:
+                self.end_pause(now)  # one from a clock that was ahead
+                ident = f"planned:{_ts(now)}:{os.urandom(4).hex()} {mark}"
+                with self._tx() as c:
+                    cur = c.execute(
+                        "INSERT INTO host_events(kind, ts, detail, ident, until)"
+                        " VALUES ('pause',?,?,?,?)",
+                        (_ts(now), reason, ident, _ts(until)),
+                    )
+                    event = HostEvent(
+                        id=int(cur.lastrowid or 0),
+                        kind="pause",
+                        ts=now,
+                        detail=reason,
+                        until=until,
+                    )
+            else:
+                later = until > running.until
+                end, detail = (until, reason) if later else (running.until, running.detail)
+                with self._tx() as c:
+                    c.execute(
+                        "UPDATE host_events SET until=?, detail=?, ident=ident || ? WHERE id=?",
+                        (_ts(end), detail, f" {mark}", running.id),
+                    )
+                event = running.model_copy(update={"until": end, "detail": detail})
+            self.set_meta(PAUSE_OWED, str(event.id))
+        return event
 
     def end_pause(self, now: datetime) -> bool:
         """False when none runs. One that a clock started that was ahead ends too: else it
@@ -1516,6 +1569,20 @@ class Store:
             (_ts(now), _ts(now + timedelta(minutes=1))),
         )
         return _host_event(row) if row else None
+
+    def planned_events(self, since: datetime, limit: int = 100) -> list[HostEvent]:
+        """The pauses that the clock started, newest first."""
+        rows = self._all(
+            "SELECT * FROM host_events WHERE ident LIKE 'planned:%' AND ts>=?"
+            " ORDER BY ts DESC, id DESC LIMIT ?",
+            (_ts(since), limit),
+        )
+        return [_host_event(r) for r in rows]
+
+    def is_planned(self, event_id: int) -> bool:
+        """Did the clock start this pause, and no person change it?"""
+        sql = "SELECT 1 FROM host_events WHERE id=? AND ident LIKE 'planned:%'"
+        return self._one(sql, (event_id,)) is not None
 
     def pause_at(self, at: datetime) -> HostEvent | None:
         """The pause that was running at `at`."""
@@ -1576,10 +1643,17 @@ class Store:
         return datetime.fromisoformat(row["ts"]) if row else None
 
     def host_events(
-        self, since: datetime | None = None, limit: int = 100, *, pauses: bool = True
+        self,
+        since: datetime | None = None,
+        limit: int = 100,
+        *,
+        pauses: bool = True,
+        planned: bool = True,
     ) -> list[HostEvent]:
-        """Newest first."""
+        """Newest first. `planned=False`: without the pauses that the clock started."""
         kinds = "" if pauses else " AND kind!='pause'"
+        if not planned:
+            kinds += " AND ident NOT LIKE 'planned:%'"
         rows = self._all(
             f"SELECT * FROM host_events WHERE ts>=?{kinds} ORDER BY ts DESC, id DESC LIMIT ?",
             (_ts(since) if since else "", limit),

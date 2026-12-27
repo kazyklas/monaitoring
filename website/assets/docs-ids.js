@@ -235,6 +235,7 @@ window.DOCS_IDS = {
   "paused": "/docs/troubleshooting/",
   "ping-not-allowed": "/docs/trouble-checks/",
   "ping-rights": "/docs/websites/",
+  "planned": "/docs/quiet/",
   "port-in-use": "/docs/trouble-start/",
   "pr-limits": "/docs/nixos-repo/",
   "pressure": "/docs/checks/",

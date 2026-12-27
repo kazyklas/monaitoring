@@ -393,6 +393,10 @@ class Monitor:
         # Quiet about files it cannot read: the check of the config says that at the start.
         self.redaction = RedactorCache.from_config(config, told_at_start=True)
         self.outbox.redact = self.redact
+        self.settle.pauses = [
+            p.model_copy(update={"reason": _pause_reason(self.redact, p.reason)})
+            for p in config.notify_rules.pauses
+        ]
         self.outbox.gate = self.still_down
         self.outbox.offline = self.offline
         self.outbox.hush = lambda now: self.settle.night(now) is not None
@@ -2307,7 +2311,7 @@ class Monitor:
             restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
             support_line=self.upkeep.support_line(now) if self.upkeep else "",
             updates_line=self.updates.line(now) if self.updates else "",
-            pause=self.settle.paused(now),
+            pause=self.settle.paused_by_hand(now),
         )
         digest_id = self.store.add_digest(now, title, body, data)
         quiet = not data["incidents"] and not data["open"] and not data["warnings"]
@@ -2552,6 +2556,11 @@ class MuteRequest(BaseModel):
     # No end: stays until cleared in Settings (or DELETE). For an incident, this mutes its
     # subjects (the watched things), so later incidents of the same thing stay quiet too.
     forever: bool = False
+
+
+def _pause_reason(redact: Callable[[str], str], text: str) -> str:
+    """Redacted before it is cut; characters that chat services read as markup go."""
+    return re.sub(r"[<>`]", "", one_line(redact(text), 200))
 
 
 class PauseRequest(BaseModel):
@@ -3273,7 +3282,13 @@ def build_app(
             limited=limited,
             version=__version__,
             detectors=detectors,
-            notify_rules=cfg.notify_rules.model_dump(mode="json"),
+            notify_rules=cfg.notify_rules.model_dump(mode="json")
+            | {
+                "pauses": [
+                    p.model_copy(update={"reason": _pause_reason(monitor.redact, p.reason)}).words()
+                    for p in cfg.notify_rules.pauses
+                ]
+            },
             retention=cfg.retention.model_dump(mode="json"),
             probes=[
                 {"name": p.name, "severity": p.severity, "expect_status": p.expect_status}
@@ -3355,8 +3370,7 @@ def build_app(
     @app.post("/api/pause")
     async def pause(body: PauseRequest, monitor: MonitorDep, actor: ActorDep) -> SettleStatus:
         """Send nothing for a while; everything is still checked and recorded."""
-        # Redacted before it is cut; characters that chat services read as markup go.
-        reason = re.sub(r"[<>`]", "", one_line(monitor.redact(body.reason), 200))
+        reason = _pause_reason(monitor.redact, body.reason)
         event = monitor.settle.pause(monitor.now(), body.minutes, reason)
         assert event.until is not None
         log.info(
@@ -3377,7 +3391,11 @@ def build_app(
     @app.get("/api/host-events")
     async def list_host_events(monitor: MonitorDep) -> list[HostEvent]:
         """Recorded boots, NixOS rebuilds and pauses, newest first (the last 30 days)."""
-        return monitor.store.host_events(monitor.now() - timedelta(days=30))
+        since = monitor.now() - timedelta(days=30)
+        # Planned pauses have a limit of their own: one each night would push out the rest.
+        found = monitor.store.host_events(since, planned=False)
+        found += monitor.store.planned_events(since)
+        return sorted(found, key=lambda e: (e.ts, e.id), reverse=True)
 
     @app.post("/api/notify/test")
     async def notify_test(monitor: MonitorDep, actor: ActorDep) -> list[TestResult]:

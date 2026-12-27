@@ -88,9 +88,11 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "AppConfig": {"name": "a", "token": TOKEN},
     "JobConfig": {"name": "a"},
     "ProviderConfig": {"model": "a"},
+    "PlannedPause": {"time": "03:00-04:30"},
 }
 # A good entry for every list of single values; a new list needs one here.
 ITEMS: dict[str, Any] = {
+    "days": "sun",
     "allowed_hosts": "nas.lan",
     "frame_ancestors": "http://nas.lan:7575",
     "trusted_proxies": "192.0.2.1",

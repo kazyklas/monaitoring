@@ -1265,6 +1265,63 @@ def _remind_after(value: Any) -> int:
 RemindAfter = Annotated[int, BeforeValidator(_remind_after), Field(ge=600, le=_YEAR)]
 
 
+_DAY_NAMES = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+WEEKDAYS = tuple(name[:3] for name in _DAY_NAMES)  # as `datetime.weekday()` counts
+
+
+def _time_range(value: Any) -> str:
+    """ "22:00-7:00" as "22:00-07:00", for `quiet_hours` and `pauses`."""
+    clock = r"([01]?\d|2[0-3]):([0-5]\d)"
+    found = re.fullmatch(rf"\s*{clock}\s*-\s*{clock}\s*", str(value))
+    if found:
+        h1, m1, h2, m2 = (int(x) for x in found.groups())
+        if (h1, m1) != (h2, m2):
+            return f"{h1:02}:{m1:02}-{h2:02}:{m2:02}"
+    raise ValueError(
+        'write two different times as start-end, for example "22:00-07:00" (24-hour clock)'
+    )
+
+
+class PlannedPause(_Section):
+    """A pause that the clock starts, every week or every day (settle.py)."""
+
+    time: str  # "03:00-04:30", local time
+    # The days on which it begins; None: every day.
+    days: list[str] | None = None
+    reason: str = Field(default="", max_length=200)
+
+    @field_validator("time", mode="before")
+    @classmethod
+    def _two_times(cls, value: Any) -> str:
+        return _time_range(value)
+
+    @field_validator("days", mode="before")
+    @classmethod
+    def _weekdays(cls, value: Any) -> list[str] | None:
+        if value is None:
+            return None
+        items = [value] if isinstance(value, str) else value
+        found: set[int] = set()
+        for item in items if isinstance(items, list) else []:
+            word = item.strip().lower() if isinstance(item, str) else ""
+            if word not in WEEKDAYS and word not in _DAY_NAMES:
+                found.clear()
+                break
+            found.add(WEEKDAYS.index(word[:3]))
+        if found:
+            return [WEEKDAYS[i] for i in sorted(found)]
+        raise ValueError(
+            "write days as mon, tue, wed, thu, fri, sat or sun, or leave days out for every day"
+        )
+
+    def words(self) -> str:
+        """As a person reads it: "Sunday 03:00–04:30 (weekly backup)"."""
+        days = ", ".join(_DAY_NAMES[WEEKDAYS.index(d)].title() for d in self.days or [])
+        times = self.time.replace("-", "–")
+        reason = f" ({self.reason})" if self.reason else ""
+        return f"{days or 'Every day'} {times}{reason}"
+
+
 class NotifyRules(_Section):
     reopen_window_s: int = Field(default=30 * 60, ge=0, le=_WEEK)
     # The 2nd reopen within the window counts as flapping: one notice, then silence.
@@ -1282,6 +1339,8 @@ class NotifyRules(_Section):
     action_links: bool = True
     # "22:00-07:00", local time: below critical nothing is sent then (settle.py).
     quiet_hours: str | None = None
+    # Pauses that come back, for example for a backup every Sunday night (settle.py).
+    pauses: list[PlannedPause] = Field(default_factory=list, max_length=20)
     # When an open problem that nobody acknowledged is said again, counted from the last
     # message that said it is down. An empty list: never.
     remind_critical: list[RemindAfter] = Field(
@@ -1292,17 +1351,7 @@ class NotifyRules(_Section):
     @field_validator("quiet_hours", mode="before")
     @classmethod
     def _two_times(cls, value: Any) -> Any:
-        if value is None:
-            return None
-        clock = r"([01]?\d|2[0-3]):([0-5]\d)"
-        found = re.fullmatch(rf"\s*{clock}\s*-\s*{clock}\s*", str(value))
-        if found:
-            h1, m1, h2, m2 = (int(x) for x in found.groups())
-            if (h1, m1) != (h2, m2):
-                return f"{h1:02}:{m1:02}-{h2:02}:{m2:02}"
-        raise ValueError(
-            'write two different times as start-end, for example "22:00-07:00" (24-hour clock)'
-        )
+        return None if value is None else _time_range(value)
 
     @field_validator("remind_critical", "remind_major")
     @classmethod

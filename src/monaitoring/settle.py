@@ -17,6 +17,9 @@ A pause is one more such event, only that a person starts it and says how long i
 (`settle.enabled` does not switch it off). It holds critical problems too, but only for the
 first 4 hours: a pause that goes on must not keep quiet about them.
 
+A planned pause (`notify_rules.pauses`) is the same pause, only that the clock starts it, once
+for each window: `poll` sees that now is inside one.
+
 Quiet hours (`notify_rules.quiet_hours`) are one more such time, one that comes back every day
 and is read from the clock. They hold everything below critical; unlike the others they do
 not make the AI wait (`settling` leaves them out).
@@ -28,6 +31,7 @@ import logging
 import os
 import re
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,8 +40,8 @@ from typing import Protocol
 from pydantic import AwareDatetime, BaseModel
 
 from . import host
-from .config import SettleConfig
-from .hostzone import last_run, next_run
+from .config import WEEKDAYS, PlannedPause, SettleConfig
+from .hostzone import on_day
 from .models import HostEvent, Severity
 from .store import Store, is_storage_error
 
@@ -186,6 +190,27 @@ class NixosWatcher:
         return [Found("rebuild", when, detail, f"rebuild:{target}:{int(mtime)}", target)]
 
 
+def window(
+    times: str, now: datetime, days: Sequence[str] | None = None
+) -> tuple[datetime, datetime] | None:
+    """(start, end) of the window `times` (HH:MM-HH:MM on the wall clock) that `now` is in,
+    else None. With `days` it begins only on those."""
+    start, stop = times.split("-")
+    first, last = (int(x[:2]) * 60 + int(x[3:]) for x in (start, stop))
+    length = timedelta(minutes=(last - first) % 1440)
+    today = now.astimezone().date()
+    for day in (today, today - timedelta(days=1)):
+        if days and WEEKDAYS[day.weekday()] not in days:
+            continue
+        since = on_day(day, start)
+        end = on_day(day + timedelta(days=stop < start), stop)
+        if end <= since:  # the clocks go forward over a part of it: it keeps its length
+            end = since + length
+        if since <= now < end:
+            return since, end
+    return None
+
+
 class SettleStatus(BaseModel):
     """What the dashboard banner shows (GET /api/settle)."""
 
@@ -211,8 +236,10 @@ class Settle:
         watchers: list[HostWatcher] | None = None,
         *,
         quiet_hours: str | None = None,
+        pauses: list[PlannedPause] | None = None,
     ) -> None:
         self.quiet_hours = quiet_hours
+        self.pauses = pauses or []
         self.cfg = cfg
         self.store = store
         self.watchers: list[HostWatcher] = (
@@ -233,12 +260,14 @@ class Settle:
         return self.cfg.notify_critical
 
     def poll(self, now: datetime) -> list[HostEvent]:
-        """Ask every watcher; record and return the events that are new."""
+        """Ask every watcher; record and return the events that are new. Start or lengthen
+        the pause of a planned window."""
         if self._looked is None or not timedelta(0) <= now - self._looked <= LOOK_GAP:
             self._ready_at = now + CHECKS_FIRST
         self._looked = now
+        planned = self._start_planned(now)
         if not self.enabled:
-            return []
+            return planned
         waiting, self._unsaved = self._unsaved, []
         found = list(waiting)
         for watcher in self.watchers:
@@ -246,7 +275,7 @@ class Settle:
                 found += watcher.poll(now, self.store)
             except Exception:  # a watcher must never take the sweep down
                 log.exception("settle: watcher %s failed", watcher.name)
-        new: list[HostEvent] = []
+        new = planned
         for f in found:
             try:
                 event = self.store.add_host_event(f.kind, f.ts, f.detail, f.ident, f.ref)
@@ -274,6 +303,23 @@ class Settle:
                     log.info("settle: recorded %s at %s", f.detail, f.ts.isoformat())
         return new
 
+    def _start_planned(self, now: datetime) -> list[HostEvent]:
+        out: list[HostEvent] = []
+        inside = [(found, p) for p in self.pauses if (found := window(p.time, now, p.days))]
+        for (since, end), pause in sorted(inside, key=lambda x: x[0]):
+            try:
+                event = self.store.planned_pause(now, since, end, pause.reason or "planned")
+            except sqlite3.DatabaseError as exc:
+                if not is_storage_error(exc):
+                    raise
+                continue  # the store has logged it; the next look tries again
+            if event is not None and event.until is not None:
+                log.info(
+                    "planned pause until %s", event.until.astimezone().isoformat(timespec="minutes")
+                )
+                out.append(event)
+        return out
+
     def _recent(self, now: datetime, horizon_s: int) -> list[HostEvent]:
         since = now - timedelta(seconds=horizon_s)
         return self.store.host_events(since, limit=20, pauses=False)
@@ -289,19 +335,19 @@ class Settle:
     def paused(self, now: datetime) -> HostEvent | None:
         return self.store.running_pause(now)
 
+    def paused_by_hand(self, now: datetime) -> HostEvent | None:
+        """The running pause, unless the clock started it: then nobody is at the computer,
+        and it is no news."""
+        pause = self.paused(now)
+        return None if pause is None or self.store.is_planned(pause.id) else pause
+
     def ready(self, now: datetime) -> bool:
         """Have the checks had their time since monaitoring started or woke up?"""
         return self._ready_at is None or now >= self._ready_at
 
     def night(self, now: datetime) -> tuple[datetime, datetime] | None:
         """(start, end) of the quiet hours that `now` is in, else None."""
-        if not self.quiet_hours:
-            return None
-        start, end = self.quiet_hours.split("-")
-        since = last_run(now, start)
-        if last_run(now, end) >= since:
-            return None
-        return since, next_run(now, end)
+        return window(self.quiet_hours, now) if self.quiet_hours else None
 
     def _waits_for_checks(self, now: datetime) -> bool:
         """A summary is owed and nobody has looked yet what is still broken. Not in quiet

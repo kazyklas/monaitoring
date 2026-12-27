@@ -52,6 +52,7 @@ MINIMAL: dict[str, dict[str, Any]] = {
     "AppConfig": {"name": "a", "token": "t" * 20},
     "JobConfig": {"name": "a"},
     "PriceConfig": {"input": 1, "output": 2},
+    "PlannedPause": {"time": "03:00-04:30"},
 }
 
 

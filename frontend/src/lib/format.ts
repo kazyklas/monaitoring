@@ -62,7 +62,8 @@ export function settingText(key: string, v: unknown): string {
   if (Array.isArray(v)) {
     // The times of reminders have no unit in their name.
     if (key.startsWith("remind_")) return v.map(written).join(", ") || "never";
-    return v.join(", ") || "-";
+    // Each planned pause is a whole phrase.
+    return v.join(key === "pauses" ? "\n" : ", ") || "-";
   }
   if (v !== null && typeof v === "object") {
     return Object.entries(v).map(([name, value]) => `${name} ${value}`).join(", ") || "-";
