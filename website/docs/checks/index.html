@@ -120,6 +120,22 @@
           <p>A report that monaitoring is still looking at is lost when monaitoring stops. A service that stays failed is found at the next start.</p>
           <p>The service page shows the restarts of the last 24 hours, and the <a href="/docs/alerts/#digest">daily summary</a> names them.</p>
 
+          <h3 id="user-services">Services of normal users</h3>
+          <p>A service that a user started with <code>systemctl --user</code> is watched too, such as a container without root rights. monaitoring reads it in the <a href="/docs/words/#word-journal">system log</a> and needs no new rights.</p>
+          <p>By default only users with <a href="/docs/words/#word-lingering">lingering</a> are watched. Switch it on with <code>sudo loginctl enable-linger NAME</code>, or set <a href="/docs/config/#cfg-detectors"><code>user_units: true</code></a>. The message names the number of the user, not the name.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>What happened</th><th>What you hear</th></tr></thead>
+            <tbody>
+              <tr><td>the service failed, and 60 seconds later nothing has changed</td><td>An incident.</td></tr>
+              <tr><td>3 restarts in 10 min</td><td>One incident, "restarting repeatedly".</td></tr>
+              <tr><td>it is started again</td><td>"Recovered".</td></tr>
+              <tr><td>a person stopped it</td><td>An open incident ends without a message.</td></tr>
+              <tr><td>the user logged out, or the computer shut down</td><td>Nothing new.</td></tr>
+              <tr><td>nothing about it for an hour after a restart of the computer</td><td>An older incident ends without a message.</td></tr>
+            </tbody>
+          </table></div>
+          <p>If you do not need a broken service any more, press <b>Resolve</b>. Each user can have 20 such incidents at most.</p>
+
           <h3 id="other-checks">What happens at a start</h3>
           <p id="read-after-stop"><b>After a stop</b>, monaitoring reads the log that it missed, at most 1 hour back. A message about an old line says when it was written, for example <code>kernel: logged 'Name or service not known' at 03:12, before monaitoring started again</code>.</p>
           <p>After a normal reboot the lines of the shutdown are skipped. After a crash or a power cut they are read.</p>

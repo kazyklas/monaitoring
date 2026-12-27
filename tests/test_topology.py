@@ -401,7 +401,7 @@ def test_a_users_unit() -> None:
     )
     assert probe_of(t, "site") == "unit:s.service (user 1000)"
     assert t.parts_of("unit:s.service (user 1000)") == (["s.service (user 1000)"], [])
-    assert t.service_of("journal", "s.service (user 1000)") is None
+    assert t.service_of("journal", "s.service (user 1000)") == "unit:s.service (user 1000)"
 
 
 def test_a_public_address_leads_to_the_upstream_in_the_evidence_only() -> None:
