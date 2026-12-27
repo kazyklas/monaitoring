@@ -11,7 +11,7 @@ import pytest
 from monaitoring import together
 from monaitoring.app import Monitor
 from monaitoring.config import SettleConfig
-from monaitoring.diagnosis import SYSTEM_PROMPT
+from monaitoring.diagnosis import MAX_CONCURRENT_CALLS, SYSTEM_PROMPT
 from monaitoring.engine import EventKind
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.providers import Completion, ProviderError
@@ -284,6 +284,22 @@ async def test_what_did_not_fit_in_the_list_is_asked_about_later(
         await many(m, 12)
         # No common cause among the first six says nothing about the other six.
         assert (len(model.common), len(model.single)) == (2, 12)
+
+
+async def test_who_has_its_turn_already_is_not_asked_about_twice(tmp_path: Any, hits: Hits) -> None:
+    async with running(config(tmp_path), hits) as app:
+        m = mon(app)
+        model = m.diagnoser.tiers[1] = Common(lambda ids: {"explains": []})
+        slots = m.diagnoser._slots
+        for _ in range(MAX_CONCURRENT_CALLS):  # as many people ask something
+            await slots.acquire()
+        for i in range(8):
+            await m.emit(failing(f"service{i}"))
+        await asyncio.wait([e.parts for e in m.diagnoser.line.entries.values()], timeout=5)
+        for _ in range(MAX_CONCURRENT_CALLS):  # and are done in the same moment
+            slots.release()
+        await settle(m)
+        assert (len(model.common), len(model.single)) == (1, 8)
 
 
 async def test_what_the_quiet_period_held_back_is_one_question(tmp_path: Any, hits: Hits) -> None:

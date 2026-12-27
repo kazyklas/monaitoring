@@ -2159,6 +2159,8 @@ class Monitor:
     async def _ask_with_others(self, entry: together.Entry) -> bool:
         """Called when the turn of `entry` has come. True when it was asked about in a common
         question; False when it has to be asked about alone."""
+        if entry.group is not None:
+            return True  # another one took it along just after it had got its place
         now = utcnow()
         members: list[tuple[together.Entry, Incident]] = []
         if not entry.alone and entry.rounds <= 1 and not self.diagnoser.left_out_now(now):
