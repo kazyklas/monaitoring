@@ -847,10 +847,12 @@ APCUPSD_PORT = 3551
 
 
 class PowerDetector(_Section):
-    """A UPS that NUT (upsd) or apcupsd knows. Only reads."""
+    """A UPS that NUT (upsd) or apcupsd knows, and the battery of a laptop. Only reads."""
 
     enabled: bool = True
     interval_s: float = Field(default=30, ge=5, le=300)  # 10 s while on battery
+    # A laptop. "auto": messages once it was plugged in for 7 days without sleeping.
+    battery: Literal["auto", True, False] = "auto"
     # "auto": 127.0.0.1 with the usual port, quiet when nobody is there. false: not asked.
     # Else addresses (host or host:port).
     nut: Annotated[Literal["auto", False] | list[str], Words] = "auto"

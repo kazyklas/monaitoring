@@ -1,4 +1,5 @@
-"""The battery backup (UPS) of this computer, as NUT or apcupsd know it. Only reads.
+"""The battery backup of this computer: a UPS, as NUT or apcupsd know it, and the battery
+of a laptop (battery.py). Only reads.
 
 One subject for each kind of problem, so that they open and clear on their own: `UPS` (runs on
 battery, or almost empty), `UPS battery`, `UPS load` and `UPS connection`; with more than one
@@ -20,14 +21,25 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from .. import ups
 from ..config import APCUPSD_PORT, NUT_PORT, ups_address
 from ..config import PowerDetector as PowerSettings
-from ..models import POWER_MARKER, Severity, Signal, SignalStatus, one_line, utcnow
+from ..models import (
+    BATTERY,
+    BATTERY_WEAR,
+    POWER_MARKER,
+    Severity,
+    Signal,
+    SignalStatus,
+    one_line,
+    utcnow,
+)
 from ..store import Store, is_storage_error
 from . import NOT_IN_CONFIG
+from . import battery as laptop_battery
 from .held import Held
 
 log = logging.getLogger(__name__)
@@ -46,17 +58,21 @@ MOST_KNOWN = 32
 MOST_BOOTS = 2
 _GONE = " If it is gone for good, "
 # A UPS may not be called like a kind of problem: the subjects would be the same.
-_KINDS = frozenset({"battery", "load", "connection"})
+_KINDS = frozenset({"battery", "load", "connection", laptop_battery.NAME})
 
 
-def failed_power(store: Store, boot: str) -> tuple[datetime, float | None] | None:
-    """(since when, percent of the battery) if the power had failed when the boot `boot` was
-    last seen. For the report of a restart without a shutdown."""
+def failed_power(store: Store, boot: str) -> tuple[datetime, float | None, bool] | None:
+    """(since when, percent of the battery, whether it is that of a UPS) if the power had
+    failed when the boot `boot` was last seen. For the report of a restart without a
+    shutdown."""
     try:
         units = json.loads(store.meta(FAILED_META) or "{}").get(boot, {})
-        found = [(datetime.fromisoformat(since), charge) for since, charge in units.values()]
+        found = [
+            (datetime.fromisoformat(since), charge, ident != laptop_battery.NAME)
+            for ident, (since, charge) in units.items()
+        ]
         first = min(found, key=lambda f: f[0])
-        return first[0], None if first[1] is None else float(first[1])
+        return first[0], None if first[1] is None else float(first[1]), first[2]
     except sqlite3.DatabaseError as exc:
         if not is_storage_error(exc):
             raise
@@ -88,7 +104,7 @@ class Server:
 
 @dataclass(frozen=True)
 class UpsView:
-    """One UPS for the dashboard, /metrics and the model."""
+    """One UPS, or the battery of a laptop, for the dashboard, /metrics and the model."""
 
     name: str
     model: str
@@ -98,6 +114,8 @@ class UpsView:
     charge: float | None = None  # percent
     runtime_s: float | None = None
     load: float | None = None  # percent
+    health: float | None = None  # of a laptop battery: percent of what it held when new
+    laptop: bool = False
 
 
 @dataclass
@@ -156,6 +174,8 @@ class PowerDetector:
         now: Callable[[], datetime] = utcnow,
         clock: Callable[[], float] = time.monotonic,
         ask: Callable[[str, str, int], Any] | None = None,
+        battery_folder: Path | None = None,
+        asleep: Callable[[], float] = laptop_battery.time_asleep,
     ) -> None:
         self.cfg = cfg
         self.interval_s: float = cfg.interval_s
@@ -185,6 +205,31 @@ class PowerDetector:
         self.known: dict[str, dict[str, Any]] = {}
         self._load()
         self._failed = self._read_meta(FAILED_META)
+        self.laptop: laptop_battery.Laptop | None = None
+        if cfg.battery is False:
+            self._drop_battery()
+        else:
+            self.laptop = laptop_battery.Laptop(
+                cfg.battery,
+                store,
+                boot=boot,
+                redact=redact,
+                now=lambda: self.now(),
+                clock=clock,
+                asleep=asleep,
+                folder=battery_folder,
+                remember=lambda charge, since: self._remember_failure(
+                    laptop_battery.NAME, charge, since
+                ),
+                forget=lambda: self._forget_failure(laptop_battery.NAME),
+            )
+
+    def _drop_battery(self) -> None:
+        """`battery: false`: what is open about it is closed."""
+        state = self._read_meta(laptop_battery.META)
+        for key, subject in (("told", BATTERY), ("worn", BATTERY_WEAR)):
+            if state.get(key):
+                self._dropped.add(f"{SOURCE}:{subject}")
 
     # -- what is remembered ---------------------------------------------------------------
 
@@ -411,14 +456,16 @@ class PowerDetector:
         self._remember_failure(ident, reading.charge)
         return [signal]
 
-    def _remember_failure(self, ident: str, charge: float | None) -> None:
+    def _remember_failure(
+        self, ident: str, charge: float | None, since: datetime | None = None
+    ) -> None:
         if self.boot is None:
             return
         units = self._failed.pop(self.boot, {})
         before = units.get(ident)
         # At the start, and then at every 10 %.
         if not before or (charge is not None and _tenth(charge) != _tenth(before[1])):
-            units[ident] = [before[0] if before else self.now().isoformat(), charge]
+            units[ident] = [before[0] if before else (since or self.now()).isoformat(), charge]
         self._failed[self.boot] = units
         while len(self._failed) > MOST_BOOTS:
             del self._failed[next(iter(self._failed))]
@@ -454,9 +501,12 @@ class PowerDetector:
     async def check(self) -> list[Signal]:
         mono = self.clock()
         due = [s for s in self.servers if self._away.get(s.ident, 0) <= mono]
-        answers = await asyncio.gather(*(self.ask(s.kind, s.host, s.port) for s in due))
+        most_apart = max(3 * self.cfg.interval_s, 90)
+        battery, *answers = await asyncio.gather(
+            self._battery(most_apart), *(self.ask(s.kind, s.host, s.port) for s in due)
+        )
         self._resolved_by_hand()
-        out: list[Signal] = []
+        out: list[Signal] = list(battery)
         looks: list[tuple[Server, ups.Answer]] = list(zip(due, answers, strict=True))
         # All are learned first: whether a name is needed depends on how many there are.
         for server, answer in looks:
@@ -509,6 +559,9 @@ class PowerDetector:
         self.checked = True
         return out
 
+    async def _battery(self, most_apart: float) -> list[Signal]:
+        return [] if self.laptop is None else await self.laptop.look(most_apart)
+
     def _of(self, server: Server) -> list[str]:
         return [i for i in self.known if i.partition("/")[0] == server.ident]
 
@@ -516,6 +569,21 @@ class PowerDetector:
 
     @property
     def on_battery(self) -> bool:
+        """A UPS, or a laptop that stays plugged in."""
+        return self._ups_on_battery() or bool(self.laptop and self.laptop.on_battery)
+
+    def router_note(self) -> str:
+        """For the message that the internet is gone, while the power may have failed."""
+        if self._ups_on_battery():
+            return "The UPS runs on battery, so the router probably has no power either."
+        if self.laptop and self.laptop.on_battery:
+            return (
+                "This computer runs on its battery. If the power has failed, the router has "
+                "none either."
+            )
+        return ""
+
+    def _ups_on_battery(self) -> bool:
         """As the last look says, or the last one that reached it a few minutes ago."""
         now = self.clock()
         return any(
@@ -531,8 +599,10 @@ class PowerDetector:
         return [e["name"] for i, e in self.known.items() if "/" not in i]
 
     def views(self) -> list[UpsView]:
-        """Every UPS that is known."""
+        """Every UPS that is known, and the battery of a laptop."""
         views = []
+        if self.laptop and (found := self.laptop.view()):
+            views.append(UpsView(laptop_battery.NAME, laptop=True, **found))
         for ident, entry in self.known.items():
             if "/" not in ident:
                 continue
@@ -585,8 +655,11 @@ class PowerDetector:
                 said.append(f"{view.runtime_s // 60:.0f} min left")
             if view.load is not None:
                 said.append(f"load {_percent(view.load)}")
+            if view.health is not None:
+                said.append(f"holds {_percent(view.health)} of what it held when new")
             model = f" ({view.model})" if view.model else ""
-            out.append(f"UPS {view.name}{model}: {', '.join(said)}")
+            name = "Battery of this computer" if view.laptop else f"UPS {view.name}"
+            out.append(f"{name}{model}: {', '.join(said)}")
         return out
 
 

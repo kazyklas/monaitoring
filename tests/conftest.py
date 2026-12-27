@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
@@ -28,7 +29,7 @@ from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
 from monaitoring.containers import ContainerClient, Engines
-from monaitoring.detectors import user_units
+from monaitoring.detectors import battery, user_units
 from monaitoring.listener import open_sockets
 from monaitoring.store import Store
 
@@ -133,13 +134,14 @@ def _no_real_containers(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_real_ups(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A UPS of the machine that runs the tests is not theirs to ask (test_power.py makes
-    its own)."""
+    """A UPS or battery of the machine that runs the tests is not theirs to ask (test_power.py
+    makes its own)."""
 
     async def nobody(kind: str, host: str, port: int) -> ups.Answer:
         return ups.Answer(failure=ups.ABSENT)
 
     monkeypatch.setattr(ups, "ask", nobody)
+    monkeypatch.setattr(battery, "FOLDER", Path("/nonexistent/power_supply"))
 
 
 @pytest.fixture(autouse=True)

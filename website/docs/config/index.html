@@ -283,8 +283,9 @@ links:
               <tr><td><code>updates</code></td><td><code>true</code></td><td>Watch <a href="/docs/checks/#updates">waiting security updates</a>.</td></tr>
               <tr><td><code>updates_after_days</code></td><td><code>14</code></td><td>A waiting security update is a problem after this many days. <code>0</code>: never. 0 to 3650.</td></tr>
               <tr><td colspan="3"><b>detectors.power</b> (see <a href="/docs/hardware/#ups">Battery backup (UPS)</a>)</td></tr>
-              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the UPS.</td></tr>
-              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between looks. <code>5s</code> to <code>5m</code>. While a UPS runs on battery it is 10 seconds.</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the UPS and the battery of a laptop.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between looks. <code>5s</code> to <code>5m</code>. While something runs on battery it is 10 seconds.</td></tr>
+              <tr><td><code>battery</code></td><td><code>auto</code></td><td><a href="/docs/hardware/#laptop">The battery of a laptop</a>: <code>auto</code>, <code>true</code> (messages at once) or <code>false</code>.</td></tr>
               <tr><td><code>nut</code></td><td><code>auto</code></td><td>Where NUT (<code>upsd</code>) is: <code>auto</code> is <code>127.0.0.1:3493</code>, <code>false</code> is not asked. Else one address or a list of up to 8; an IPv6 address with a port needs [brackets].</td></tr>
               <tr><td><code>apcupsd</code></td><td><code>auto</code></td><td>The same for <code>apcupsd</code>, usual port 3551.</td></tr>
               <tr><td colspan="3"><b>detectors.pressure</b> (see <a href="/docs/checks/#pressure">What is pressure?</a>)</td></tr>

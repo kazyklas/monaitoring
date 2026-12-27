@@ -581,28 +581,45 @@ def _vpn(m: Monitor) -> dict[str, Any]:
 
 
 def _power(m: Monitor) -> dict[str, Any] | None:
-    """None: no UPS and nothing that was asked for, so nothing to show."""
+    """None: no UPS, no battery and nothing that was asked for, so nothing to show."""
     cfg = m.config.detectors.power
-    written = isinstance(cfg.nut, list) or isinstance(cfg.apcupsd, list)
-    if not cfg.enabled or not (cfg.nut or cfg.apcupsd):
+    written = isinstance(cfg.nut, list) or isinstance(cfg.apcupsd, list) or cfg.battery is True
+    if not cfg.enabled or not (cfg.nut or cfg.apcupsd or cfg.battery is not False):
         return _off("detectors.power.enabled")
     found = m.power
     if _failed(m, "power"):
         return _broken()
+    laptop = None if found is None else found.laptop
+    if laptop is not None and laptop.silent:
+        return _silent_battery()
     if found is None or not found.checked:
         return _is("starting") if written else None
-    views = found.views()
+    views = [v for v in found.views() if not v.laptop]
+    names = [v.name for v in views]
+    detail = [_names(names, "UPS")] if views else []
+    if laptop is not None and laptop.reading is not None:
+        detail.append(f"laptop battery: {laptop.learning()}")
     lost = [v.name for v in views if v.state == "no connection"] + found.unanswered
     if lost:
         return _is(
             "failing",
-            _names([v.name for v in views], "UPS") if views else "",
+            "; ".join(detail),
             reason=f"No answer about {_names(lost, 'UPS')}.",
             fix="Check that NUT or apcupsd runs there and lets this computer ask.",
         )
-    if not views:
+    if not detail:
+        if cfg.battery is True:
+            return _is("missing", reason="No battery was found in /sys/class/power_supply.")
         return _is("missing", reason="The UPS program lists no UPS.") if written else None
-    return _is("watching", _names([v.name for v in views], "UPS"))
+    return _is("watching", "; ".join(detail))
+
+
+def _silent_battery() -> dict[str, Any]:
+    return _is(
+        "failing",
+        reason="The files of the battery do not answer.",
+        fix="Restart the computer, or set detectors.power.battery to false.",
+    )
 
 
 def _upkeep(m: Monitor) -> dict[str, Any]:
@@ -1118,7 +1135,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "memory": ("Memory", "#cfg-detectors", False, _memory),
     "pressure": ("Pressure and swap", "#pressure", False, _pressure),
     "gpu": ("Graphics card", "#detectors", False, _gpu),
-    "power": ("Battery backup (UPS)", "#ups", False, _power),
+    "power": ("Battery backup", "#ups", False, _power),
     "upkeep": ("Clock, restart and end of support", "#upkeep", False, _upkeep),
     "jobs": ("Backups and other jobs", "#jobs", False, _jobs),
     "ai": ("AI explanations", "#providers", True, _ai),
@@ -1207,7 +1224,7 @@ def collect(m: Monitor, *, names: bool = True) -> Coverage:
     before = _WITH_NAMES.set(names)
     try:
         answers = ((ident, how(m)) for ident, (_, _, _, how) in AREAS.items())
-        # An answer of None: the area is not there at all on this computer (no UPS).
+        # An answer of None: the area is not there at all on this computer (no UPS, no battery).
         areas = [area(ident, **found) for ident, found in answers if found is not None]
     finally:
         _WITH_NAMES.reset(before)

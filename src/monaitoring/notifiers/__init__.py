@@ -28,6 +28,8 @@ from ..config import NotifierConfig, NotifyRules
 from ..engine import Event, EventKind, outage_line
 from ..logsources import is_user_container
 from ..models import (
+    BATTERY,
+    BATTERY_WEAR,
     CHECKS_MARKER,
     LOGIN_ENDS,
     Incident,
@@ -256,7 +258,11 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
             text = f"Recovered after {took}"
             if event.chat_only and inc.recovered_at:  # this message waited for the morning
                 text = f"Recovered at {inc.recovered_at.astimezone():%H:%M}, after {took}"
-            if is_power_failure(inc):
+            if inc.affected == [BATTERY]:  # of a laptop
+                title = f"{BATTERY}: on the charger again"
+            elif inc.affected == [BATTERY_WEAR]:  # "holds only 42 %" reads as if it still did
+                title = f"{BATTERY_WEAR}: the battery holds enough"
+            elif is_power_failure(inc):
                 # The title is about the battery as it was: still low while it charges again.
                 title = f"{affected}: on line again"
             elif inc.affected == [LOGIN_ENDS]:  # "ends in 2 days" reads as if it still did

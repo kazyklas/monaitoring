@@ -121,7 +121,7 @@ export interface Drive {
   folders: string[];
 }
 
-/** A battery backup that NUT or apcupsd knows. */
+/** A UPS that NUT or apcupsd knows, or the battery of a laptop. */
 export interface Ups {
   name: string;
   model: string;
@@ -132,6 +132,9 @@ export interface Ups {
   charge: number | null;
   runtime_s: number | null;
   load: number | null;
+  /** Of a laptop battery: percent of what it held when new. */
+  health: number | null;
+  laptop: boolean;
 }
 
 export interface Gpu {

@@ -88,7 +88,7 @@ Fix: Use a public resolver instead of the router</pre></div>
             <li>If monaitoring stops while a message waits, it is sent after the next start, without the answer.</li>
             <li>Under <b>Ask a follow-up</b> you can ask questions about the problem.</li>
           </ul>
-          <p>monaitoring does not ask the AI by itself about an <code>info</code> problem, a lost internet connection, a power failure of the <a href="/docs/hardware/#ups">UPS</a> or a login. You can still ask on its page.</p>
+          <p>monaitoring does not ask the AI by itself about an <code>info</code> problem, a lost internet connection, a power failure of the <a href="/docs/hardware/#ups">UPS</a> or <a href="/docs/hardware/#laptop">laptop</a> or a login. You can still ask on its page.</p>
           <h3>It can be wrong</h3>
           <p><b>Read an answer as a good guess, not as a fact.</b> Check a command before you run it.</p>
           <p>monaitoring checks that each quoted line is really in what it sent. A missing quote lowers the confidence by 0.15 and is marked. With no quote at all, the confidence is at most 0.3. This check does not tell you that the conclusion is right.</p>
@@ -158,7 +158,7 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
             <li>You get messages such as "23 problems have probably one cause: …". On-call tools still get one alert for each problem.</li>
             <li>It counts as one run of the daily limit. It uses no tools.</li>
           </ul>
-          <p><code>info</code> problems, a lost internet connection and a UPS power failure are never part of it.</p>
+          <p><code>info</code> problems, a lost internet connection and a power failure are never part of it.</p>
         </section>
 
         <section>

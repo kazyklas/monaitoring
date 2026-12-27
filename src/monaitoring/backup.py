@@ -365,6 +365,7 @@ HARDWARE = (
     "storage",
     "power_ups",
     "power_failed",
+    "power_battery",
 )
 
 

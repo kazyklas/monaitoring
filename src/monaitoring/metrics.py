@@ -100,17 +100,18 @@ def _temperatures(sensors: list[SensorInfo], fans: list[FanInfo]) -> Iterator[Ga
 
 
 def _ups(units: list[UpsView]) -> Iterator[Metric]:
-    """Only what is known just now: a UPS without contact has no series."""
+    """Only what is known just now: a UPS without contact has no series. The battery of a
+    laptop is called "laptop"."""
     values: list[tuple[str, str, Callable[[UpsView], float | None]]] = [
-        ("on_battery", "1 while the UPS runs on battery, else 0.", lambda u: u.on_battery),
+        ("on_battery", "1 while it runs on battery, else 0.", lambda u: u.on_battery),
         (
             "battery_charge_ratio",
-            "How full the battery of the UPS is, 0 to 1.",
+            "How full the battery of the UPS or laptop is, 0 to 1.",
             lambda u: None if u.charge is None else u.charge / 100,
         ),
         (
             "runtime_seconds",
-            "How long the battery lasts at this load, as the UPS estimates it.",
+            "How long the battery lasts at this load, as estimated.",
             lambda u: u.runtime_s,
         ),
         (
