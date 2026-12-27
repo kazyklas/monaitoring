@@ -990,3 +990,21 @@ def test_the_running_service_never_loads_it() -> None:
 def test_the_first_line(install: str, how: str) -> None:
     report = doctor.Report("1.0", install, "SomeOS", [], False)
     assert doctor.text(report).splitlines()[0] == f"monaitoring 1.0{how} on SomeOS"
+
+
+def test_public_names_are_looked_up_at_once(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lookup(name: str, rdtype: str) -> list[str] | None:
+        address = "8.8.4.4" if name.startswith("zq-old") else "8.8.8.8"
+        return [address] if rdtype == "A" else []
+
+    async def ask(url: str) -> str | None:
+        return "8.8.8.8"
+
+    monkeypatch.setattr(doctor.publicname, "make_lookup", lambda servers: lookup)
+    monkeypatch.setattr(doctor.publicname, "ask_service", ask)
+    system.write("  network:\n    public_names: [zq-old.test, zq-new.test]\n")
+    said = [f.text for f in found(system.look(), "public-names")]
+    assert said == ["1 of 2 does not point to this home", "1 of 2 points to this home"]
+    assert "zq-old.test" in found(system.look(details=True), "public-names")[0].text

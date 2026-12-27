@@ -55,6 +55,7 @@ from .config import (
 )
 from .config_errors import Document, public_path, public_place, public_warnings
 from .coverage import AREAS, State
+from .detectors import publicname
 from .files import MAX_SECRET_BYTES
 from .host import in_image
 from .nixos_repo import git_available
@@ -260,7 +261,7 @@ class _Look:
         self.held: dict[str, Any] | None = None  # of /api/settle: are messages held now?
         self.running_skip: Finding | None = None
         self.parts: dict[str, list[Finding]] = {
-            name: [] for name in ("service", "dashboard", "config", "areas", "send")
+            name: [] for name in ("service", "dashboard", "config", "areas", "names", "send")
         }
 
     # -- helpers ------------------------------------------------------------------------------
@@ -348,6 +349,7 @@ class _Look:
             self.check_health,
             self.check_config,
             self.check_held,
+            self.check_public_names,
             self.check_areas,
             self.check_send,
         )
@@ -367,10 +369,10 @@ class _Look:
                 )
         if self.running_skip is not None:
             self.parts["areas"].insert(0, self.running_skip)
-        order = ["service", "dashboard", "config", "areas", "send"]
+        order = ["service", "dashboard", "config", "areas", "names", "send"]
         # A mistake in the config is the reason why nothing runs: said first.
         if self.answer is None and any(f.level == "FAIL" for f in self.parts["config"]):
-            order = ["config", "service", "dashboard", "areas", "send"]
+            order = ["config", "service", "dashboard", "areas", "names", "send"]
         findings = [f for name in order for f in self.parts[name]]
         return Report(__version__, self.install, self.system(), findings, self.details)
 
@@ -1067,6 +1069,56 @@ class _Look:
         self.add(
             "areas", "held", "warn", "messages", text, fix, "pause" if kind == "pause" else "settle"
         )
+
+    def check_public_names(self) -> None:
+        """One look at `detectors.network.public_names`, without the half hour of waiting."""
+        cfg = self.config.detectors.network if self.config else None
+        if cfg is None or self.stuck or not cfg.enabled or not cfg.public_names:
+            return
+        assert self.config is not None
+        lookup = publicname.make_lookup(self.config.detectors.dns.public_resolvers)
+
+        def look() -> dict[str, publicname.Look]:
+            return asyncio.run(
+                publicname.look_at(
+                    cfg.public_names, lookup, lambda: publicname.ask_service(cfg.address_service)
+                )
+            )
+
+        def say(level: str, text: str, fix: str = "") -> None:
+            self.add("names", "public-names", level, "public names", text, fix, "public-name")
+
+        try:
+            found = _within(self.left(), look)
+        except TimeoutError:
+            say("skip", "they could not be checked in time", f"Run it again: {self.rerun}")
+            return
+        total = len(found)
+
+        def said(names: list[str]) -> str:
+            listed = f" ({', '.join(names)})" if self.details else ""
+            return f"{len(names)} of {total}{listed}"
+
+        by = {
+            verdict: [n for n, f in found.items() if f.verdict == verdict]
+            for verdict in ("right", "wrong", "unknown")
+        }
+        if wrong := by["wrong"]:
+            say(
+                "warn",
+                f"{said(wrong)} {'does' if len(wrong) == 1 else 'do'} not point to this home",
+                f"{publicname.ADVICE} A name behind a proxy or tunnel never points to your "
+                "home: take it out of detectors.network.public_names.",
+            )
+        if unknown := by["unknown"]:
+            why = " ".join(dict.fromkeys(found[n].why for n in unknown))
+            say(
+                "skip",
+                f"{said(unknown)} could not be checked. {why}",
+                f"Check the internet connection, then run: {self.rerun}",
+            )
+        if right := by["right"]:
+            say("ok", f"{said(right)} {'points' if len(right) == 1 else 'point'} to this home")
 
     def check_areas(self) -> None:
         if self.coverage is None:

@@ -284,6 +284,8 @@ def is_outage(incident: Incident) -> bool:
 
 LOGIN_SOURCE = "logins"
 ACCOUNT_SOURCE = "accounts"  # new users and new administrator rights
+# "Does my name still point to my home?" (detectors/publicname.py)
+PUBLIC_NAME_SOURCE = "address"
 # Services of normal users (detectors/user_units.py). A source of its own: the system's
 # systemd must never be asked about them.
 USER_UNIT_SOURCE = "systemd-user"
@@ -301,6 +303,11 @@ def has_happened(incident: Incident) -> bool:
     return incident.fingerprint.split("|", 1)[0] in HAPPENINGS
 
 
+def is_public_name(incident: Incident) -> bool:
+    """Whether an incident is about a name that does not point to this home."""
+    return incident.fingerprint.startswith(f"{PUBLIC_NAME_SOURCE}|")
+
+
 def is_power_failure(incident: Incident) -> bool:
     """Whether an incident began with a UPS that runs on battery or is almost empty."""
     return (incident.cause_marker or "").startswith(POWER_MARKER)
@@ -311,7 +318,12 @@ LOGIN_ENDS = "Tailscale login"  # subject: the key of this computer ends (detect
 
 def asks_no_model(incident: Incident) -> bool:
     """No model is asked by itself: the message says all there is and must not wait."""
-    return is_outage(incident) or is_power_failure(incident) or has_happened(incident)
+    return (
+        is_outage(incident)
+        or is_power_failure(incident)
+        or has_happened(incident)
+        or is_public_name(incident)  # its addresses are private
+    )
 
 
 def waits_for_summary(incident: Incident) -> bool:

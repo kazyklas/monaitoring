@@ -119,6 +119,9 @@
 #  #network:   { vpn_interfaces: [tailscale0] }
 ##       The internet is checked too: one TCP connection a minute to 1.1.1.1 or 9.9.9.9.
 #  #network:   { internet: false }         # never contact anybody outside
+#  #network:   { public_names: [home.example.org] }   # tell me when my dynamic DNS name
+##       no longer points to this home. address_service: who tells my address
+##       (default https://1.1.1.1/cdn-cgi/trace).
 #  #vpn:                                    # Tailscale is found by itself
 #  #  tunnels:                              # an address on the other side that always answers
 #  #    wg0: 10.0.0.1                       # asked by ping

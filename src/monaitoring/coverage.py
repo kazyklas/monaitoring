@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import gpu_sysfs
 from .aiuse import next_day
 from .containers import denied_advice
+from .detectors.publicname import FIXES, OFFLINE
 from .detectors.user_units import MOST_OPEN
 from .gpu import GpuState, words
 from .host import in_image
@@ -496,6 +497,32 @@ def _network(m: Monitor) -> dict[str, Any]:
             "installed; not watched",
         )
     return _is("watching", "the default route")
+
+
+def _public_names(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.detectors.network
+    if not cfg.enabled:
+        return _off("detectors.network.enabled")
+    if not cfg.public_names:
+        return _is(
+            "unset",
+            reason="No name is compared with the address of this home.",
+            fix="Add your dynamic DNS name under detectors.network.public_names.",
+        )
+    if _failed(m, "publicname"):
+        return _broken()
+    found = _detector(m, "publicname")
+    if found is None or not found.checked:
+        return _is("starting")
+    count = _count(len(cfg.public_names), "name")
+    detail = f"{count}: {_names(cfg.public_names, 'name')}" if _WITH_NAMES.get() else count
+    if not found.why:
+        return _is("watching", detail)
+    reason = " ".join(dict.fromkeys(found.why.values()))
+    fix = " ".join(FIXES[w] for w in dict.fromkeys(found.why.values()) if w in FIXES)
+    none_judged = len(found.why) == len(cfg.public_names) and OFFLINE not in found.why.values()
+    state: State = "failing" if none_judged else "watching"
+    return _is(state, detail, reason=reason, fix=fix)
 
 
 def _vpn(m: Monitor) -> dict[str, Any]:
@@ -1079,6 +1106,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "certificates": ("Certificates", "#cfg-detectors", False, _certificates),
     "dns": ("DNS", "#cfg-detectors", False, _dns),
     "network": ("Network", "#cfg-detectors", False, _network),
+    "public_name": ("Public name", "#public-name", False, _public_names),
     "vpn": ("VPN", "#vpn", False, _vpn),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
@@ -1112,7 +1140,7 @@ DETECTOR_AREAS = {
     "drives": ("drives",),
     "sensors": ("sensors",),
     "tls": ("certificates",),
-    "network": ("network", "vpn"),
+    "network": ("network", "public_name", "vpn"),
     "vpn": ("vpn",),
     "journal": ("log",),
     "containers": ("containers",),

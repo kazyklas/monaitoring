@@ -117,6 +117,7 @@
           <ul>
             <li>What you set up: website and DNS checks, messages, the heartbeat, the image registry check, your NixOS repository and a hosted AI model.</li>
             <li>One connection a minute to <code>1.1.1.1</code> or <code>9.9.9.9</code>, to know if the internet works. Nothing is sent over it. <code>detectors.network.internet: false</code> stops it (<a href="/docs/checks/#internet">details</a>).</li>
+            <li>With <a href="/docs/checks/#public-name"><code>public_names</code></a> (off by default): every 10 minutes the names go to the public DNS servers, and one request goes to <code>address_service</code>. The AI does not get the addresses of such a problem.</li>
             <li><b>With a hosted AI model:</b> the evidence: log lines, the state of what broke with its start command, recent changes, and the names of services, containers and the biggest folders. <a href="#security-secrets">Passwords</a> are taken out first. With a linked <a href="/docs/nixos-repo/#nixos-repo">NixOS repository</a> the AI can read its files too. With a model on your own computer nothing of this leaves it.</li>
             <li>Logins over SSH (off by default): user names and addresses are stored, the model gets only the network (<a href="/docs/checks/#logins">more</a>).</li>
           </ul>

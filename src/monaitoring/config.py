@@ -695,6 +695,33 @@ class TlsDetector(_Section):
     warn_days: int = Field(default=14, ge=1, le=MAX_RETENTION_DAYS)
 
 
+_LABEL = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)")
+
+
+def _public_name(entry: str) -> str:
+    """One name of `public_names`, as DNS knows it. The errors say what to write instead."""
+    name = entry.strip().lower().removesuffix(".")
+    wrong = "write only the name, for example home.example.org"
+    if "://" in name or "/" in name or "@" in name:
+        raise ValueError(f"this is a web address: {wrong}")
+    if _is_ip(name.strip("[]")):
+        raise ValueError(f"this is an address, not a name: {wrong}")
+    if "*" in name:
+        raise ValueError(f"a pattern cannot be looked up: {wrong}")
+    if name == "localhost" or name.endswith(".localhost"):
+        raise ValueError(f"localhost is every computer itself: {wrong}")
+    if ":" in name:
+        raise ValueError(f"leave out the port: {wrong}")
+    try:
+        name = name.encode("idna").decode()
+    except UnicodeError:
+        raise ValueError(f"this is not a name: {wrong}") from None
+    parts = name.split(".")
+    if len(name) > 253 or len(parts) < 2 or not all(map(_LABEL.fullmatch, parts)):
+        raise ValueError(f"this is not a full name: {wrong}")
+    return name
+
+
 class NetworkDetector(_Section):
     """Internet, default route, cable, and optionally that VPN interfaces are up."""
 
@@ -707,6 +734,30 @@ class NetworkDetector(_Section):
     internet: bool = True
     # Instead of 1.1.1.1 and 9.9.9.9: addresses or address:port, no names.
     internet_addresses: Annotated[list[str], Words] = Field(default_factory=list, max_length=8)
+    # Names that must point to this home (dynamic DNS). Empty: nothing is asked.
+    public_names: Annotated[list[str], Words] = Field(default_factory=list, max_length=20)
+    # Tells this computer its address on the internet: the address alone, or a line `ip=…`.
+    address_service: str = "https://1.1.1.1/cdn-cgi/trace"
+
+    @field_validator("public_names")
+    @classmethod
+    def _names(cls, entries: list[str]) -> list[str]:
+        return list(dict.fromkeys(_public_name(entry) for entry in entries))
+
+    @field_validator("address_service")
+    @classmethod
+    def _service(cls, value: str) -> str:
+        try:
+            parts = urlsplit(value.strip())
+            usable = parts.scheme in ("http", "https") and bool(parts.hostname)
+            _ = parts.port  # a wrong port raises
+        except ValueError:
+            usable = False
+        if not usable or "@" in parts.netloc:
+            raise ValueError(
+                "write a web address without a user name, for example https://api.ipify.org"
+            )
+        return value.strip()
 
     @field_validator("internet_addresses")
     @classmethod
