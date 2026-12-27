@@ -759,7 +759,7 @@ class _EngineWatch:
         if told and not self.parent.cfg.memory_limit_percent:
             self.parent.close({c.name}, "the memory limit is not watched any more")
             return ""
-        return self.parent.memory.problem(c, told)
+        return self.parent.memory.problem(c, told, key in failing)
 
     def _is_failing(self, name: str) -> bool:
         key = f"{SOURCE}:{name}"
@@ -985,6 +985,7 @@ class ContainerDetector:
         engines = data.get("engines") if isinstance(data, dict) else None
         if not isinstance(engines, dict):
             return
+        self.memory.reported = dict.fromkeys(_names(data.get("memory")))
         configured = self.engines.labels()
         for key, saved in engines.items():
             # An entry that left the config is not waited for.
@@ -1017,7 +1018,8 @@ class ContainerDetector:
                 room -= len(saved[field])
             saved["failing"] = saved["failing"][:MAX_REMEMBERED]
             engines[key] = saved
-        text = json.dumps({"engines": engines}, sort_keys=True)
+        data = {"engines": engines, "memory": list(self.memory.reported)}
+        text = json.dumps(data, sort_keys=True)
         if text == self._saved:
             return
         try:

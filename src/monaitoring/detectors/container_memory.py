@@ -22,6 +22,7 @@ FOR_S = 300.0  # it must be over at every look for this long
 GAP_S = 200.0  # looks further apart than this say nothing about the time between them
 BELOW = 5  # over when this many points below the limit of the config
 LOW_LOOKS = 2  # so that a kill, which frees memory, is read before the all-clear
+MAX_REPORTED = 100
 SAID = "uses "  # how the message begins
 
 
@@ -39,6 +40,9 @@ class MemoryLimits:
         self.percent = percent
         self.reason = ""  # why the limits cannot be read, for "What is watched"
         self._states: dict[str, _State] = {}  # by container id
+        # Ids that were told and have not been below the limit since: after Resolve they are
+        # known to be full, and are not told again. Saved with what ran.
+        self.reported: dict[str, None] = {}
         self._reading: asyncio.Future[usage.Usage] | None = None
         self._looked: float | None = None
 
@@ -83,20 +87,33 @@ class MemoryLimits:
             elif state.used * 100 < max(self.percent - BELOW, self.percent / 2) * state.limit:
                 state.low = (old.low if old else 0) + 1
             states[c.id] = state
+            if state.low >= LOW_LOOKS:
+                self.reported.pop(c.id, None)
         self._states = states
 
-    def problem(self, c: ContainerInfo, told: str) -> str:
+    def _report(self, ident: str) -> None:
+        self.reported[ident] = None
+        while len(self.reported) > MAX_REPORTED:
+            del self.reported[next(iter(self.reported))]
+
+    def problem(self, c: ContainerInfo, told: str, is_open: bool) -> str:
         """The message while it is near its limit, else "". `told` is the message of the
         incident that is open about this: it stays the same until the problem is over, so
-        that neither the title nor the history changes at each look."""
+        that neither the title nor the history changes at each look. `is_open`: it has an
+        incident, of whatever kind."""
         state = self._states.get(c.id)
         if told:
-            return "" if state is not None and state.low >= LOW_LOOKS else told
+            if state is not None and state.low >= LOW_LOOKS:
+                return ""
+            self._report(c.id)
+            return told
         if state is None or state.since is None or state.limit is None:
             return ""
+        if c.id in self.reported and not is_open:
+            return ""  # Resolve: somebody knows
         if state.seen - state.since < FOR_S:
             return ""
-        state.since = state.seen  # after Resolve: told again only after the same time
+        self._report(c.id)
         mib = 2**20
         return (
             f"{SAID}{state.used * 100 // state.limit} % of its memory limit "

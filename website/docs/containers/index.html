@@ -94,8 +94,8 @@
             <li>it is unhealthy.</li>
             <li>it restarts 3 times in 10 minutes (<a href="/docs/config/#cfg-detectors"><code>restarts_to_open</code></a>).</li>
             <li>it is made again and cannot be started, or is still not started after 10 minutes.</li>
-            <li>it ran for a day or longer and is gone for 10 minutes, and its image has a newer version.</li>
-            <li>it uses 95 % of its own memory limit for 5 minutes (<code>memory_limit_percent</code>). In a container, this needs the <code>/sys/fs/cgroup</code> line of our compose file.</li>
+            <li>it ran for a day or longer and is gone for 10 minutes, and its image has just got a newer version.</li>
+            <li>it uses 95 % of its own memory limit for 5 minutes (<code>memory_limit_percent</code>). When monaitoring itself runs in a container, this needs the <code>/sys/fs/cgroup</code> line of our compose file. Is the program meant to use that much? Press <b>Resolve</b>: you hear of it again only after it used less.</li>
           </ul>
           <p>A container that was already stopped when monaitoring first saw it is not reported. To leave one out, name it in <code>detectors.containers.ignore</code>.</p>
           <h3 id="container-updates">Automatic updates</h3>

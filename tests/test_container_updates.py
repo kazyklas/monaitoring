@@ -85,6 +85,22 @@ async def test_a_new_container_that_cannot_be_started(
         assert watch.events[-1][0] == "recovered"
 
 
+async def test_those_that_cannot_be_started_in_one_update_are_one_incident(
+    tmp_path: Path, folder: Path, boot: Boot
+) -> None:
+    fake = engine(folder, web=box(), db=box(NEW))
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes["web"] = box("2" * 64, 0, state="created", error="port taken")
+        await watch.check()
+        fake.boxes["db"] = box("3" * 64, 0, state="created", error="port taken")
+        await watch.check(2)
+        said = "web: container could not be started: port taken (also db)"
+        assert watch.events == [("opened", said)]
+        assert watch.incidents() == 1
+
+
 async def test_one_that_is_never_started_also_under_composes_temporary_name(
     tmp_path: Path, folder: Path, boot: Boot, clock: Clock
 ) -> None:
@@ -140,6 +156,41 @@ async def test_gone_since_an_update_of_its_image(
         await watch.check()
         assert watch.open() == {}
         assert watch.events[-1][0] == "recovered"
+
+
+async def test_an_image_that_was_newer_for_hours_is_no_update_that_went_wrong(
+    tmp_path: Path, folder: Path, boot: Boot, clock: Clock
+) -> None:
+    fake = engine(folder, web=box(), db=box(NEW))
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        moved(fake)  # a tool that only pulls: Docker now lists the image by its id
+        fake.boxes["web"].image = "sha256:" + "a" * 64
+        await watch.check()
+        await later(watch, clock, 7 * 3600)
+        del fake.boxes["web"]
+        await watch.check()
+        await later(watch, clock, 11 * 60)
+        assert watch.events == []
+
+
+async def test_a_name_that_appears_later_is_not_as_old_as_its_container(
+    tmp_path: Path, folder: Path, boot: Boot, clock: Clock
+) -> None:
+    fake = engine(folder, watchtower=box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        moved(fake)
+        # Watchtower updates itself: it renames itself, the new one removes the old one.
+        old = fake.boxes["watchtower"]
+        fake.boxes = {"hGfDsA": old, "watchtower": box(NEW, 0)}
+        await watch.check()
+        del fake.boxes["hGfDsA"]
+        await watch.check()
+        await later(watch, clock, 11 * 60)
+        assert watch.events == []
 
 
 async def test_another_of_the_same_image_that_was_made_again_is_no_successor(
@@ -202,6 +253,7 @@ async def test_what_is_gone_for_a_known_reason_says_nothing(
         service=box(ids[1], project="shop", service="api"),
         replaced=box(ids[2], image="app:1"),
         rm=box(ids[3], removed_after=True),
+        blue=box("9" * 64, image="blue:1"),
         young=box(ids[4], 0.5),
         ignored=box(ids[5]),
     )
@@ -212,11 +264,16 @@ async def test_what_is_gone_for_a_known_reason_says_nothing(
     async with running(fake):
         watch = Watch(tmp_path, fake)
         watch.detector.cfg.ignore = ["ignored"]
+        fake.tags += ["app:1", "blue:1"]
         await watch.check()
         moved(fake)
+        fake.boxes["green"] = box("8" * 64, 0, image="blue:2")  # tried before blue goes
+        await watch.check()
+        green = fake.boxes["green"]
         kept = fake.boxes["renamed"]
         fake.boxes.clear()
         fake.boxes["new-name"] = kept
+        fake.boxes["green"] = green
         fake.boxes["service-2"] = box(NEW, 0, project="shop", service="api")
         fake.boxes["replaced-2"] = box(OLD, -0.001, image="app:2")
         await watch.check()
@@ -251,8 +308,8 @@ async def test_gone_without_a_newer_image_is_only_noted_for_a_project_that_runs(
 async def test_several_at_once_are_one_incident_told_once_and_resolve_forgets(
     tmp_path: Path, folder: Path, boot: Boot, clock: Clock
 ) -> None:
-    ids = [c * 64 for c in "abc"]
-    fake = engine(folder, web=box(ids[0]), db=box(ids[1]), mail=box(ids[2]))
+    ids = [c * 64 for c in "abcd"]
+    fake = engine(folder, web=box(ids[0]), db=box(ids[1]), mail=box(ids[2]), dns=box(ids[3]))
     async with running(fake):
         watch = Watch(tmp_path, fake)
         await watch.check()
@@ -262,15 +319,18 @@ async def test_several_at_once_are_one_incident_told_once_and_resolve_forgets(
         # A restart of monaitoring, or `kill -9`: the wait starts again.
         watch = Watch(tmp_path, fake, store=watch.store)
         await watch.check()
-        del fake.boxes["mail"]  # a minute later
         await later(watch, clock, 60)
-        await later(watch, clock, 8 * 60)
+        del fake.boxes["mail"]  # one after the other: still one update
+        await watch.check()
+        await later(watch, clock, 5 * 60)
+        del fake.boxes["dns"]  # much later
+        await watch.check()
+        await later(watch, clock, 3 * 60)
         assert watch.open() == {}
         await later(watch, clock, 70)
-        assert watch.events == [
-            ("opened", "db: container is gone since an update of its image (also web)")
-        ]
-        await later(watch, clock, 60)  # a message of its own, never a silent addition
+        told = "db: container is gone since an update of its image (also web, mail)"
+        assert watch.events == [("opened", told)]
+        await later(watch, clock, 6 * 60)  # a message of its own, never a silent addition
         assert watch.incidents() == 2
         assert len(watch.events) == 2
         again = Watch(tmp_path, fake, store=watch.store)
@@ -362,6 +422,33 @@ async def test_near_its_memory_limit_for_five_minutes(
         assert watch.open()  # one look: a kill that freed it is read first
         await later(watch, clock, 60)
         assert watch.open() == {}
+
+
+async def test_resolve_at_the_memory_limit_means_i_know(
+    tmp_path: Path, folder: Path, boot: Boot, clock: Clock, cgroups: Path
+) -> None:
+    fake = engine(folder, game=box())
+    memory_group(cgroups, OLD, 500)
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        for _ in range(20):
+            await later(watch, clock, 60)
+        [incident] = watch.store.list_incidents()
+        watch.engine.resolve_by_hand(incident.id, clock.now())
+        for _ in range(8):
+            await later(watch, clock, 60)
+        assert watch.open() == {}
+        watch = Watch(tmp_path, fake, store=watch.store)
+        for _ in range(8):
+            await later(watch, clock, 60)
+        assert watch.open() == {}
+        memory_group(cgroups, OLD, 100)
+        for _ in range(2):
+            await later(watch, clock, 60)
+        memory_group(cgroups, OLD, 500)
+        for _ in range(8):
+            await later(watch, clock, 60)
+        assert list(watch.open()) == ["container:game"]
 
 
 async def test_a_kill_for_lack_of_memory_is_the_same_incident(

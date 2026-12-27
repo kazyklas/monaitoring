@@ -79,6 +79,7 @@ class Fake:
         self.asked: list[str] = []  # the containers whose details were asked
         self.answers = 0  # lists that were answered
         self.image = "sha256:" + "a" * 64
+        self.tags = ["img:1"]  # the names that `image` has
         self.version = "5.0.0"
         self.events = ""  # or "refused", "empty", "garbage", "endless", "huge", "broken"
         self.questions: list[str] = []  # who was asked about: events and Podman's details
@@ -106,7 +107,7 @@ class Fake:
         if path.startswith("/containers/json"):
             return 200, [self._entry(n) for n in self.boxes]
         if path.startswith("/images/json"):
-            return 200, [{"Id": self.image, "RepoTags": ["img:1"]}]
+            return 200, [{"Id": self.image, "RepoTags": self.tags}]
         wanted = path.split("/")[4 if path.startswith("/v4.0.0/") else 2]
         name = next((n for n in self.boxes if wanted in (n, self.id(n))), "")
         if not name:
