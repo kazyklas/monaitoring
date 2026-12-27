@@ -325,7 +325,7 @@
             <li><b>New administrator</b> (major): anybody added to <code>sudo</code>, <code>wheel</code>, <code>admin</code>, <code>docker</code>, <code>lxd</code>, <code>incus-admin</code> or <code>disk</code>, or given the user number 0.</li>
             <li><b>No "Recovered".</b> The problem closes after a day. Until then the same name is not told again. More than 5 at once make one message.</li>
             <li><b>After a stop</b> you are told what changed meanwhile.</li>
-            <li><b>Not seen:</b> users from LDAP, SSSD or systemd-homed. In our container it does not run.</li>
+            <li><b>Not seen:</b> users from LDAP, SSSD or systemd-homed, and rights that stand in <code>/etc/sudoers</code>. In our container it does not run.</li>
           </ul>
           <p><b>This is not a security product.</b> Who is administrator already can hide from it.</p>
         </section>

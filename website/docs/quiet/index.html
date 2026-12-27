@@ -124,7 +124,7 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
       reason: weekly backup   # optional</pre></div>
           <ul>
             <li>It is the <a href="#pause">pause</a> above, with the same summary and the same 4 hours for critical problems.</li>
-            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, and a login from a new network. Often nobody is at the computer then. A pause that you start yourself holds both.</li>
+            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, a login from a new network, and a <a href="/docs/checks/#accounts">new user</a>. Often nobody is at the computer then. A pause that you start yourself holds them.</li>
             <li>Let it start a minute before the backup. Let it end a few minutes after, because containers need time to start.</li>
             <li>You can end it early, with the button or <code>resume</code>. It does not come back until the next time.</li>
           </ul>
@@ -138,7 +138,7 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
           <ul>
             <li><b>Meanwhile</b> everything is checked and recorded, and the AI is asked at once. In the morning you find its explanation on the page of the problem.</li>
             <li><b>Sent at night:</b> a critical problem, also when it was a smaller one before, its reminders and its "Recovered". Also tests, the daily summary, the heartbeat and "monaitoring cannot save anything".</li>
-            <li><b>Not sent at night:</b> all other problems, on every channel. A message that was still waiting at 22:00 stays in the queue. A login from a new network and "runs on battery" wait too. A login after many wrong passwords and a nearly empty battery are critical, so they are sent.</li>
+            <li><b>Not sent at night:</b> all other problems, on every channel. A message that was still waiting at 22:00 stays in the queue. A login from a new network, a new user and "runs on battery" wait too. A login after many wrong passwords and a nearly empty battery are critical, so they are sent.</li>
             <li><b>In the morning</b> you get "Quiet since 22:00: 2 problems are still open". What came and went at night is not in it. With nothing to say, nothing is sent. On-call tools get a page for each.</li>
             <li><b>"Recovered"</b> for a smaller problem that you heard of in the evening also comes in the morning, and says when it was over. On-call tools close their page at once.</li>
             <li>After a boot or a pause that ends at night, critical problems are sent then and the others in the morning.</li>
@@ -152,7 +152,7 @@ sudo /usr/local/bin/monaitoring pause 30 &amp;&amp; sudo apt upgrade   # upgrade
           <ul>
             <li><b>How long:</b> 15 minutes after a boot (<code>settle.boot_s</code>), 5 minutes after <code>nixos-rebuild switch</code> or <code>test</code> (<code>settle.rebuild_s</code>). <code>nixos-rebuild boot</code> does not count. A restart of monaitoring alone is not a boot.</li>
             <li><b>Meanwhile</b> incidents show on the dashboard, but no message, page or AI diagnosis is sent. A line on every page says why. Critical problems wait too, unless you set <code>settle.notify_critical: true</code>.</li>
-            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, and a login from a new network. In <a href="#quiet-hours">quiet hours</a> they wait too.</li>
+            <li><b>Not held:</b> a power failure that the <a href="/docs/hardware/#ups">UPS</a> reports, a login from a new network, and a <a href="/docs/checks/#accounts">new user</a>. In <a href="#quiet-hours">quiet hours</a> they wait too.</li>
             <li><b>Afterwards</b> the summary reads like "2 problems still failing after the host boot at 09:12". What recovered meanwhile is not mentioned. A problem you heard of before is in it only if it got worse, and its "Recovered" still comes.</li>
             <li>An incident that opens within 30 minutes of the boot or rebuild is marked as such (<code>settle.attribute_s</code>). The daily digest lists boots and rebuilds.</li>
           </ul>
