@@ -1298,7 +1298,8 @@ class Collector:
         return parse_tables([e["message"] for e in entries], header)
 
     async def _recent_changes(self, now: datetime) -> str:
-        found = await recent_changes(now - timedelta(hours=24), self.nix_profiles)
+        since = now - timedelta(hours=24)
+        found = await recent_changes(since, self.nix_profiles, journal=self.journal)
         return found.text(24, CHANGE_LINES)
 
     async def _containers(self, names: list[str], start: datetime, now: datetime, web: _Web) -> str:

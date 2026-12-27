@@ -152,7 +152,8 @@ SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "recent_changes",
-        "Recorded system changes: NixOS generation switches and package manager history.",
+        "Recorded system changes: NixOS generation switches, package manager history, "
+        "Snap and Flatpak updates.",
         _schema({"hours": {"type": "integer", "minimum": 1, "maximum": 168}}),
     ),
     ToolSpec(
@@ -637,7 +638,8 @@ class ToolBox:
 
     async def _t_recent_changes(self, args: dict[str, Any]) -> str:
         hours = self._int(args, "hours", 24, 1, 168)
-        found = await recent_changes(utcnow() - timedelta(hours=hours), self.nix_profiles)
+        since = utcnow() - timedelta(hours=hours)
+        found = await recent_changes(since, self.nix_profiles, journal=self.journal)
         return found.text(hours, 200)
 
     async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:

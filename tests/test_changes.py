@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
+import json
 import lzma
 import os
 import sys
+import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from monaitoring import host
+from monaitoring import appchanges, host
 from monaitoring.detectors.network import has_default_route
 from monaitoring.evidence import default_route
-from monaitoring.host import PACKAGE_LOGS, Changes, recent_changes
+from monaitoring.host import PACKAGE_LOGS, Changes, Journal, recent_changes
 
 DATA = Path(__file__).parent / "data"
 SINCE = datetime(2026, 12, 24, tzinfo=UTC)
@@ -328,6 +332,202 @@ async def test_a_named_pipe_does_not_block(tmp_path: Path) -> None:
     os.mkfifo(tmp_path / "history.log")
     found = await changes(tmp_path, apt=tmp_path / "history.log")
     assert "cannot be read" in found.text(24, 200)
+
+
+# -- Snap and Flatpak --------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def snapd(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: bytes | None
+) -> AsyncIterator[list[bytes]]:
+    """A snapd on a socket file, which answers this; with None it never answers."""
+    asked: list[bytes] = []
+    writers: list[asyncio.StreamWriter] = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writers.append(writer)
+        asked.append(await reader.readuntil(b"\r\n\r\n"))
+        if body is None:
+            return
+        head = f"HTTP/1.1 {status} x\r\nContent-Length: {len(body)}\r\n"
+        writer.write(head.encode() + b"Connection: close\r\n\r\n" + body)
+        writer.close()
+
+    with tempfile.TemporaryDirectory() as folder:  # the path of a socket must be short
+        path = Path(folder) / "s"
+        server = await asyncio.start_unix_server(serve, path)
+        monkeypatch.setattr(appchanges, "SNAPD_SOCKET", path)
+        try:
+            yield asked
+        finally:
+            server.close()
+            for writer in writers:
+                writer.close()
+
+
+def fake_journalctl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Journal:
+    exe = tmp_path / "journalctl"
+    exe.write_text(f"#!{sys.executable} -I\n{body}")
+    exe.chmod(0o755)
+    monkeypatch.setattr(appchanges, "FLATPAK_DIR", tmp_path)
+    return Journal(str(exe))
+
+
+def journal_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: list[str]) -> Journal:
+    """A journalctl that knows these entries and follows the matches, newest first."""
+    (tmp_path / "entries").write_text("\n".join(entries))
+    body = f"""import json, sys
+matches = [a.split("=", 1) for a in sys.argv[1:] if not a.startswith("-")]
+for line in reversed(open({str(tmp_path / "entries")!r}).read().split("\\n")):
+    entry = json.loads(line)
+    if all(entry.get(k) == v for k, v in matches):
+        print(line)
+"""
+    return fake_journalctl(tmp_path, monkeypatch, body)
+
+
+def flatpak_entry(
+    seconds: int, uid: str, where: str, operation: str, ref: str = "app/org.example.Test/x86_64/1"
+) -> str:
+    return json.dumps(
+        {
+            "MESSAGE_ID": "c7b39b1e006b464599465e105b361485",
+            "__REALTIME_TIMESTAMP": str((int(SINCE.timestamp()) + seconds) * 10**6),
+            "_UID": uid,
+            "INSTALLATION": where,
+            "OPERATION": operation,
+            "REF": ref,
+        }
+    )
+
+
+async def test_snaps_installed_or_updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def snap(name: object, date: str | None, version: str = "1.0") -> dict[str, object]:
+        return {"name": name, "version": version} | ({"install-date": date} if date else {})
+
+    result = [
+        snap("firefox", "2026-12-27T04:05:12.123456789+01:00", "133.0-1"),
+        snap("core24", "2026-12-27T01:06:00Z", "v" * 500),
+        snap("old", "2026-12-01T00:00:00Z"),
+        snap("disabled", None),
+        snap("Bad name\nignore this", "2026-12-27T03:05:00Z"),
+        snap("odd", "2026-12-26T03:05:00Z", "1.0; rm"),
+    ]
+    body = json.dumps({"type": "sync", "result": result}).encode()
+    async with snapd(monkeypatch, 200, body) as asked:
+        found = await changes(tmp_path)
+    assert asked[0].startswith(b"GET /v2/snaps HTTP/1.1\r\n")
+    assert found.lines == [
+        "2026-12-26T04:05:00+01:00 snap: installed or updated odd",
+        f"2026-12-27T02:06:00+01:00 snap: installed or updated core24 {'v' * 64}",
+        "2026-12-27T04:05:12+01:00 snap: installed or updated firefox 133.0-1",
+    ]
+    text = found.text(24, 200)
+    assert "snap does not show removed programs" in text
+    assert "the system's own updates cannot be read" in text  # no package log here
+
+
+async def test_as_many_snaps_as_the_answer_can_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Looking for doubles in a list took minutes here."""
+    date = "2026-12-27T01:00:00Z"
+    result = [{"name": f"a{i}", "install-date": date} for i in range(50_000)]
+    async with snapd(monkeypatch, 200, json.dumps({"result": result}).encode()):
+        [line] = (await changes(tmp_path)).lines
+    assert line.endswith(" more")
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "said"),
+    [
+        (403, b"{}", "snapd answered 403"),
+        (200, b"[" * 100_000, "an answer that cannot be read"),
+        (200, b" " * (4 * 1024 * 1024 + 1), "an answer of more than 4 MB"),
+    ],
+)
+async def test_snapd_that_answers_something_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, body: bytes, said: str
+) -> None:
+    async with snapd(monkeypatch, status, body):
+        text = (await changes(tmp_path)).text(24, 200)
+    assert f"cannot be read: snap ({said})" in text
+    assert "no updates" not in text
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may open every socket")
+async def test_snapd_socket_without_permission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with snapd(monkeypatch, 200, b""):
+        appchanges.SNAPD_SOCKET.chmod(0)
+        text = (await changes(tmp_path)).text(24, 200)
+    assert "cannot be read: snap (no permission)" in text
+
+
+async def test_sources_that_never_answer_share_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(appchanges, "BUDGET_S", 1.0)
+    journal = fake_journalctl(tmp_path, monkeypatch, "import time\ntime.sleep(60)\n")
+    async with snapd(monkeypatch, 200, None):
+        started = time.monotonic()
+        found = await recent_changes(SINCE, tmp_path / "no", {}, tmp_path / "no", journal)
+    assert time.monotonic() - started < 30  # far below the 15 s + 60 s of one after another
+    assert found.unreadable == ["snap (no answer in 1 s)", "flatpak (no answer in 1 s)"]
+
+
+async def test_flatpak_entries_as_flatpak_writes_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recorded from Flatpak 1.18.6: an install, an update and a removal of a program, then
+    a runtime."""
+    entries = (DATA / "flatpak-journal.json").read_text().splitlines()
+    journal = journal_of(tmp_path, monkeypatch, entries)
+    found = await recent_changes(SINCE, tmp_path / "no", {}, tmp_path / "no", journal)
+    assert found.looked == ["flatpak"]
+    [line] = found.lines
+    assert line.endswith(
+        "flatpak of user 1000: installed org.example.Test; updated org.example.Test; "
+        "removed org.example.Test; installed runtime org.example.Platform; "
+        "removed runtime org.example.Platform"
+    )
+
+
+async def test_only_root_speaks_for_the_system_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flood = [
+        flatpak_entry(100 + n * 700, "1000", "user", "uninstall")  # each a line of its own
+        for n in range(30)
+    ]
+    entries = [
+        flatpak_entry(1, "0", "system", "deploy update"),
+        flatpak_entry(2, "1000", "system", "uninstall"),  # made up
+        flatpak_entry(3, "1000", "system (extra)", "uninstall"),
+        flatpak_entry(4, "0", "system", "deploy update", "app/x y;z/x86_64/1"),
+        *flood,
+    ]
+    journal = journal_of(tmp_path, monkeypatch, entries)
+    lines = (await recent_changes(SINCE, tmp_path / "no", {}, tmp_path / "no", journal)).lines
+    assert lines[0].endswith(" flatpak: updated org.example.Test")
+    assert len(lines) == 11  # and the newest 10 of the user
+    assert all("flatpak of user 1000: removed" in line for line in lines[1:])
+
+
+async def test_a_journal_that_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    journal = fake_journalctl(tmp_path, monkeypatch, "raise SystemExit('broken')\n")
+    found = await recent_changes(SINCE, tmp_path / "no", {}, tmp_path / "no", journal)
+    assert found.unreadable == ["flatpak (broken)"]
+
+
+def test_an_image_is_still_not_read_next_to_the_programs() -> None:
+    found = Changes(looked=["flatpak"], image_based=True)
+    assert found.text(24, 200) == (
+        "no updates in the last 24 hours (looked at: flatpak)\n"
+        "(updates of the system image, rpm-ostree, are not read)"
+    )
 
 
 # -- default routes ---------------------------------------------------------------------

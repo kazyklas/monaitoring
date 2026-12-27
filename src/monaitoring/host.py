@@ -734,6 +734,7 @@ class Changes:
         lines = self.lines[-most:]
         if len(self.lines) > most:
             lines = [f"[{len(self.lines) - most} older lines omitted]", *lines]
+        system = [s for s in self.looked if s not in ("snap", "flatpak")]
         if self.unreadable:
             part = "part of " if lines or self.looked else ""
             found = ""
@@ -743,7 +744,7 @@ class Changes:
                 f"{part}the history of updates cannot be read: {'; '.join(self.unreadable)}. "
                 f"Look at the history on the host.{found}"
             )
-        elif not lines and self.image_based:
+        elif not lines and self.image_based and not self.looked:
             lines.append(
                 "this system is updated as an image (rpm-ostree), and monaitoring does not "
                 "read that history yet; an update is still possible"
@@ -759,8 +760,12 @@ class Changes:
             )
         if _RPM_DATABASE in self.looked:
             lines.append("(the RPM database does not show removed packages or old versions)")
-        if self.image_based and self.lines:
+        if "snap" in self.looked:
+            lines.append("(snap does not show removed programs or old versions)")
+        if self.image_based and (self.lines or self.looked or self.unreadable):
             lines.append("(updates of the system image, rpm-ostree, are not read)")
+        elif not system and self.looked and not self.unreadable:
+            lines.append("(the history of the system's own updates cannot be read here)")
         return "\n".join(lines)
 
 
@@ -1238,9 +1243,12 @@ async def recent_changes(
     profiles: Path = NIX_PROFILES,
     logs: dict[str, Path] | None = None,
     ostree: Path = OSTREE_BOOTED,
+    journal: Journal | None = None,
 ) -> Changes:
-    """NixOS switches and package manager history since `since`, oldest first, and what was
-    looked at. Files are read in a thread."""
+    """NixOS switches, package manager history, Snap and Flatpak since `since`, oldest first,
+    and what was looked at. Files are read in a thread."""
+    from .appchanges import app_changes  # it builds on this module
+
     out = Changes(image_based=await asyncio.to_thread(os.path.exists, ostree))
     logs = PACKAGE_LOGS if logs is None else logs
     found = await asyncio.to_thread(_logged_changes, since, profiles, logs, out)
@@ -1255,6 +1263,13 @@ async def recent_changes(
             covered = {str(p) for k, p in logs.items() if k in _RPM_LOGS}
             covered |= {str(Path(p).parent) for p in covered}
             out.unreadable = [u for u in out.unreadable if u.split(" (")[0] not in covered]
+    # Last: a log of the system is what decides above whether rpm is asked.
+    for source in await app_changes(since, journal or Journal()):
+        if source.why_not:
+            out.unreadable.append(f"{source.name} ({source.why_not})")
+        else:
+            out.looked.append(source.name)
+        found += [(when, _render(when, label, items)) for when, label, items in source.groups]
     out.lines = [line for _, line in sorted(found, key=lambda item: item[0])]
     return out
 
