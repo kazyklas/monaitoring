@@ -630,6 +630,46 @@ async def test_a_failed_read_is_not_an_empty_one(tmp_path: Path, body: str, fail
         assert await journal.entries(since=SINCE) == []
 
 
+# A made-up log that knows `--since`, `--until` and the matches that are asked for.
+LAST_WORDS = """
+END = 1767225600
+def entry(at, message, **more):
+    at = str(int((END + at) * 1e6))
+    return {"__REALTIME_TIMESTAMP": at, "MESSAGE": message, "_UID": "1000"} | more
+said = {"_TRANSPORT": "stdout", "SYSLOG_IDENTIFIER": "bash"}
+ended = {"MESSAGE_ID": "98e322203f7a4ed290d09fe03c09fe15", "USER_UNIT": "shop.service"}
+log = [
+    entry(-60, "much earlier", **said),
+    entry(-0.02, "the shop is closing", **said, _SYSTEMD_USER_UNIT="shop.service"),
+    entry(0.01, "the shop has no database", **said),
+    entry(0.01, "all is well at the mail", **said, _SYSTEMD_USER_UNIT="mail.service"),
+    entry(0.02, "Main process exited", **ended),
+]
+asked = dict(a.lstrip("-").split("=", 1) for a in args if "=" in a)
+if asked["output"] != "json":
+    log = [print("2026-01-01T00:00:00+00:00 host bash[7]: the shop is closing")][1:]
+for e in reversed(log):
+    fits = all(e.get(k) == asked[k] for k in ("_TRANSPORT", "USER_UNIT", "_UID") if k in asked)
+    at = int(e["__REALTIME_TIMESTAMP"]) / 1e6
+    if fits and int(asked["since"][1:]) <= at <= int(asked["until"][1:]):
+        print(json.dumps(e))
+"""
+
+
+async def test_the_last_words_of_a_service_of_a_user(tmp_path: Path) -> None:
+    """journald finds no service for the line of a program that has ended by then."""
+    journal = Journal(script(tmp_path, LAST_WORDS), timeout_s=SLOW_S)
+    collector = Collector(Config(), Store(":memory:"), journal=journal)
+    now = SINCE + timedelta(minutes=1)
+    text = await collector._unit_logs(["shop.service (user 1000)"], SINCE, now, _Web())
+    own, _, last = text.partition("without a service name")
+    assert "the shop is closing" in own
+    assert "bash: the shop has no database" in last
+    for other in ("closing", "mail", "earlier", "exited"):
+        assert other not in last
+    assert "without" not in await collector._unit_logs(["shop.service"], SINCE, now, _Web())
+
+
 async def test_the_ai_and_the_pages_are_told_that_the_log_could_not_be_read(
     tmp_path: Path,
 ) -> None:

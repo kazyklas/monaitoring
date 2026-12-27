@@ -60,7 +60,7 @@ from .host import (
 from .jobs import SOURCE as JOB_SOURCE
 from .jobs import Jobs
 from .logpatterns import pattern_of
-from .logsources import container_of, journal_matches
+from .logsources import container_of, journal_matches, user_unit_of
 from .models import ACCOUNT_SOURCE, GpuInfo, Incident, SignalRecord, SignalStatus, one_line
 from .oomkills import (
     TABLE_GREP,
@@ -128,6 +128,15 @@ _PROXY = "(the proxy: errors, and lines that name the website)"
 _RENEWER = "(renews certificates: its last lines about them)"
 PROXY_BEFORE = timedelta(minutes=5)  # its log is read from this long before the failure
 LOG_READ = 2000  # lines of a log that are looked at
+# What systemd says when a service has ended: "Main process exited", "Failed with result".
+ENDED = ("98e322203f7a4ed290d09fe03c09fe15", "d9b373ed55a64feb8242e02dbe79a49c")
+LAST_WORDS_S = 2  # before and after that
+LAST_ENDS = 3  # of a service that starts again and again
+LAST_LINES = 20
+_LAST_WORDS = (
+    "Lines of the same user without a service name, from when it ended (the log can lose the "
+    "name of a program that ends at once, so they may be from another one):"
+)
 _GATEWAY = (502, 503, 504)
 
 # A longer line is cut to its first and last characters.
@@ -938,6 +947,10 @@ class Collector:
                 out.append(f"## {unit}\n{TOO_SLOW}")
                 continue
             out.append(f"## {unit}\n" + "\n".join(newest(lines, UNIT_LOG_LINES)))
+            if owner := user_unit_of(unit):
+                last = await self._last_words(*owner, start - timedelta(minutes=30), now)
+                if last:
+                    out[-1] += "\n" + "\n".join([_LAST_WORDS, *newest(last, LAST_LINES)])
         # Around the time of the failure, and only what is about it.
         until = min(now, start + timedelta(minutes=10))
         for unit in web.proxy_units:
@@ -959,6 +972,40 @@ class Collector:
                 lines = [TOO_SLOW]
             out.append("\n".join([f"## {unit} {_RENEWER}", *(lines or [NOTHING_ABOUT_IT])]))
         return "\n\n".join(out)
+
+    async def _last_words(self, uid: int, unit: str, since: datetime, now: datetime) -> list[str]:
+        """journald looks up the service of a program when it reads the line. It finds none
+        when the program has ended by then, which happens on a slow or busy computer (for a
+        service of the system it knows the name from systemd). So: what this user wrote
+        without any service around the end of this one."""
+        user = f"_UID={uid}"
+        found: dict[str, None] = {}
+        try:
+            ends = await self.journal.records(
+                fields=("MESSAGE_ID",),
+                since=since,
+                until=now,
+                matches=(*(f"MESSAGE_ID={i}" for i in ENDED), f"USER_UNIT={unit}", user),
+            )
+            moments: list[datetime] = []
+            for entry in reversed(ends):
+                at = datetime.fromtimestamp(int(entry["ts"]) / 1e6, UTC)
+                if not moments or (moments[-1] - at).total_seconds() > 2 * LAST_WORDS_S:
+                    moments.append(at)
+            for at in reversed(moments[:LAST_ENDS]):
+                for e in await self.journal.entries(
+                    since=at - timedelta(seconds=LAST_WORDS_S),
+                    until=at + timedelta(seconds=LAST_WORDS_S),
+                    matches=("_TRANSPORT=stdout", user),
+                ):
+                    if e["unit"] or e["user_unit"] or e["container"]:
+                        continue
+                    when = datetime.fromtimestamp(int(e["ts"]) / 1e6).astimezone()
+                    text = one_line(f"{e['identifier']}: {e['message']}", LINE_CHARS)
+                    found[f"{when.isoformat(timespec='seconds')} {text}"] = None
+        except (JournalError, ValueError):
+            pass  # said above, where the log of the service itself is read
+        return list(found)
 
     @staticmethod
     def _proxy_lines(lines: list[str], web: _Web) -> list[str]:

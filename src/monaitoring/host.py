@@ -49,11 +49,11 @@ from .mounts import Missing, read_mounts
 log = logging.getLogger(__name__)
 
 _UNIT_RE = re.compile(r"^[A-Za-z0-9:_.\\@-]{1,256}$")
-_MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+")
+_MATCH_RE = re.compile(r"_[A-Z_]+=[a-z-]+|_UID=\d{1,10}")
 _RECORD_MATCH_RE = re.compile(
     r"\+|_PID=1|MESSAGE_ID=[0-9a-f]{32}|UNIT=(?:shutdown|multi-user)\.target|JOB_TYPE=stop"
     r"|_SYSTEMD_UNIT=systemd-logind\.service|SYSLOG_IDENTIFIER=sshd(?:-session)?"
-    r"|_UID=\d{1,10}|_COMM=systemd"
+    r"|_UID=\d{1,10}|_COMM=systemd|USER_UNIT=[A-Za-z0-9:_.\\@-]{1,256}"
     r"|PODMAN_TYPE=container|PODMAN_EVENT=[a-z_]{1,30}"
 )
 _BOOT_RE = re.compile(r"-1|[0-9a-f]{32}")
