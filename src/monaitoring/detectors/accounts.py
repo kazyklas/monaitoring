@@ -38,7 +38,7 @@ READ_WAIT_S = 10.0
 MOST_BYTES = 4 * 1024 * 1024  # of one file
 MOST_SINGLE = 5  # more at once make one message
 NAME_CHARS = 64
-# The time of the last look is only for "since ...": not worth a write every minute.
+# The time of the last look is only for "after ...": not worth a write every minute.
 SAVE_AT = timedelta(minutes=10)
 
 # A member of one of these is an administrator. Not `root`: RHEL has `operator` in it.
@@ -77,14 +77,24 @@ def _read(path: Path) -> str:
     return data.decode("utf-8", "replace")
 
 
-def _entries(text: str, fields: int) -> list[list[str]]:
-    """The lines that name somebody. A line that starts with + or - is one of NIS."""
-    split = (line.split(":") for line in text.splitlines() if line[:1] not in ("#", "+", "-"))
-    return [parts for parts in split if len(parts) == fields and parts[0]]
+def _entries(text: str, least: int, fields: int) -> list[list[str]]:
+    """The lines that name somebody. As for the C library, so that no user is hidden from this
+    check only: the last fields may be missing, and what is too much belongs to the last one.
+    A line that starts with + or - is one of NIS."""
+    found = []
+    for line in text.split("\n"):
+        line = line.lstrip()
+        parts = line.split(":", fields - 1)
+        if line[:1] not in ("#", "+", "-") and len(parts) >= least and parts[0]:
+            found.append(parts + [""] * (fields - len(parts)))
+    return found
 
 
 def _number(text: str) -> int | None:
-    return int(text) if text.isascii() and text.isdigit() and len(text) <= 10 else None
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 def _uid_range(root: Path) -> tuple[int, int]:
@@ -104,8 +114,8 @@ def _uid_range(root: Path) -> tuple[int, int]:
 
 def read_accounts(root: Path) -> Accounts:
     """Raises `OSError` or `ValueError` when the files do not give a whole answer."""
-    passwd = _entries(_read(root / "etc/passwd"), 7)
-    groups = _entries(_read(root / "etc/group"), 4)
+    passwd = _entries(_read(root / "etc/passwd"), 4, 7)
+    groups = _entries(_read(root / "etc/group"), 3, 4)
     if not any(entry[0] == "root" for entry in passwd):
         raise ValueError("passwd has no user root")
     if not any(entry[0] == "root" for entry in groups):
@@ -330,12 +340,13 @@ class AccountsDetector:
         if groups:
             said.append(f"is in the group{'s' if len(groups) > 1 else ''} {_words(groups)}")
         rights = " and ".join(said)
+        # "After", not "since": it can have happened at any time up to now.
         if what.new:
-            text = f"Since {_since(since)} there is a new user {shown} on this computer."
+            text = f"The user {shown} was added to this computer after {_since(since)}."
             if rights:
                 text += f" It {rights}."
         else:
-            text = f"Since {_since(since)}, {shown} {rights}."
+            text = f"{shown} got administrator rights after {_since(since)}: it {rights}."
         text += _strong(what.rights)
         text += " If you or a program that you installed did this, there is nothing to do."
         safe = shown == name and _SAFE_NAME.fullmatch(name) is not None
@@ -372,7 +383,7 @@ class AccountsDetector:
         else:
             title = f"New users and administrators: {len(ready)}"
         text = (
-            f"Since {_since(since)}: {', '.join(names[:MOST_SINGLE])} and "
+            f"Added after {_since(since)}: {', '.join(names[:MOST_SINGLE])} and "
             f"{len(names) - MOST_SINGLE} more. If you or a program that you installed did this, "
             "there is nothing to do. If not, look who is there with: getent passwd, and "
             f"getent group {' '.join(ADMIN_GROUPS)} (then lock each user that you do not know)."

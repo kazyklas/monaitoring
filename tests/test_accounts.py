@@ -84,9 +84,8 @@ async def test_a_new_user_is_told_once_at_the_second_look(host: Host) -> None:
     assert await look(d) == []
     [signal] = await look(d)
     assert (signal.title, signal.severity) == ("New user: anna", Severity.MINOR)
-    assert signal.message.startswith("Since ") and "usermod --lock --expiredate 1 anna" in (
-        signal.message
-    )
+    assert signal.message.startswith("The user anna was added to this computer after ")
+    assert "usermod --lock --expiredate 1 anna" in signal.message
     assert await look(d, 3) == []
 
 
@@ -112,6 +111,15 @@ async def test_only_somebody_who_can_log_in_is_a_new_user(host: Host) -> None:
     host.add("git", uid=700, shell="/usr/bin/git-shell")
     host.add("empty", uid=800, shell="")  # means /bin/sh
     assert [s.title for s in await look(d, 2)] == ["New user: empty"]
+
+
+async def test_a_line_that_the_c_library_accepts_hides_nobody(host: Host) -> None:
+    d = await ready(host, Store(":memory:"))
+    with (host.root / "etc/passwd").open("a") as file:
+        file.write(
+            "short::0:0\n long:x:1001:1001::/home/long:/bin/sh:more\nno:x:zero:0::/:/bin/sh\n"
+        )
+    assert [s.title for s in await look(d, 2)] == ["New user: long", "New administrator: short"]
 
 
 async def test_who_becomes_an_administrator(host: Host) -> None:
