@@ -75,6 +75,7 @@
 #    url: tcp://127.0.0.1:5432    # up when the port takes a connection; nothing is sent
 #  - name: printer
 #    url: ping://192.0.2.20       # needs net.ipv4.ping_group_range, see the docs
+#    group: Office                # a heading on the dashboard; a ping without one: Devices
 #  - name: router
 #    url: https://192.0.2.1/
 #    tls: ignore                  # accept its own certificate; its date is not checked then

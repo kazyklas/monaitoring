@@ -146,22 +146,19 @@
         </section>
 
         <section>
-          <h2 id="tcp-ping">A port or a ping</h2>
-          <p>For a device that has no website, check a port or send a ping:</p>
+          <h2 id="tcp-ping">Other devices at home</h2>
+          <p id="devices">For a device without a website, send a ping or check a port:</p>
 <div class="code"><pre data-lang="yaml">probes:
-  - name: printer
-    url: ping://192.0.2.20
-    severity: minor
-  - name: nas
-    url: tcp://nas.home:445            # the port for Windows file shares
-    link: https://nas.home:5001/       # where you open it
-  - name: database
-    url: tcp://127.0.0.1:5432</pre></div>
+  - { name: router, url: "ping://192.0.2.1" }
+  - { name: nas, url: "tcp://nas.home:445", group: Storage }   # Windows file shares
+  - { name: printer, url: "ping://192.0.2.20", severity: minor }</pre></div>
           <ul>
             <li><b><code>tcp://host:port</code></b> is up when the port takes a connection. monaitoring sends nothing. It does not know whether the program behind the port works.</li>
             <li><b><code>ping://host</code></b> sends up to 3 pings, and one answer is enough. Some devices do not answer pings. Check a port then.</li>
           </ul>
           <p>Both open a problem after 2 failed checks, like a website. The message says, for example, <code>nothing answers at port 5432</code> or <code>no answer within 10 s</code>.</p>
+          <p><b>One silent device is one problem.</b> A NAS that is switched off sends one message, not one for each website, port and network folder on it. What still fails 5 minutes after it answers again gets its own message.</p>
+          <p>A <code>group</code> puts checks under a heading on the dashboard. A ping without one stands under <b>Devices</b>.</p>
           <p>The services and containers of this computer are <a href="/docs/checks/#detectors">watched anyway</a>. Use a port check mainly for other devices. Some programs write a log line for each check.</p>
           <div class="note warn">
             <svg class="icon"><use href="/assets/icons.svg#alert" /></svg>

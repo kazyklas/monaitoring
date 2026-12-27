@@ -109,7 +109,7 @@ class Devices:
         self.neighbours = neighbours
         self.clock = clock
         self._thread: OneThread[_Looked] = OneThread("devices")
-        self._table: OneThread[str] = OneThread("device neighbours")
+        self._table: OneThread[tuple[str, bool]] = OneThread("device neighbours")
         self._via: dict[str, str] = {}  # check -> interface of its last good answer
         self._up: dict[str, float] = {}  # check -> since when its device is reached
         self._answered: dict[str, float] = {}  # check -> when it was reached last

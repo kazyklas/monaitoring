@@ -106,6 +106,7 @@ window.DOCS_IDS = {
   "data-at-risk": "/docs/trouble-disks/",
   "delivery": "/docs/notifiers/",
   "detectors": "/docs/checks/",
+  "devices": "/docs/websites/",
   "digest": "/docs/alerts/",
   "discovery": "/docs/dashboard/",
   "disk-is-missing": "/docs/trouble-disks/",

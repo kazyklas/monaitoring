@@ -13,7 +13,7 @@ and shows the log lines that prove it.
   also those of normal users, full or dying disks, memory, heat, the internet and VPN
   connection, waiting security updates, new users and administrators, crashes, power failures and
   [more](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/). You only add the
-  websites that you want to watch.
+  websites and other devices that you want to watch.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Sends one message per problem.** A broken service, its container and its website are one
   problem, not three. After a boot it waits until the computer has settled. In quiet hours

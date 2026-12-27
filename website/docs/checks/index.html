@@ -213,6 +213,7 @@
     tunnels:
       wg0: 10.0.0.1                       # asked by ping
       wg1: [192.0.2.1, "192.0.2.2:22"]    # with a port: asked by TCP</pre></div>
+          <p>When a tunnel is silent, everything behind it is one problem. The same holds for Tailscale that is logged out or stopped.</p>
           <p>Without an address only the interface is checked (<code>vpn_interfaces</code>). Traffic alone says nothing: a tunnel to phones is often silent.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Message</th><th>What to do</th></tr></thead>
