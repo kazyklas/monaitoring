@@ -33,7 +33,7 @@ from ..models import (
     Incident,
     Severity,
     UserState,
-    is_login,
+    has_happened,
     is_outage,
     is_power_failure,
     one_line,
@@ -315,7 +315,7 @@ def _quiet_summary(
 def _plain_body(incident: Incident, affected: str) -> str:
     """The body of a problem without a diagnosis. A check of monaitoring itself says what to
     do, as there is nothing on the host to look at."""
-    if is_login(incident):  # the title says who and from where, the text follows
+    if has_happened(incident):  # the title says who, the text follows
         return str(incident.severity)
     body = f"{incident.severity} · affected: {affected}"
     if incident.cause_marker == CHECKS_MARKER:
@@ -929,7 +929,7 @@ class Outbox:
         """Not while muted or going up and down, and not about a lost internet connection:
         nothing outside can be told while it lasts, and after it there is nothing to say."""
         incident = c.incident
-        if incident.muted or is_outage(incident) or is_login(incident):
+        if incident.muted or is_outage(incident) or has_happened(incident):
             return False
         window = self.rules.flap_window_s
         return not (incident.flapping and self.store.reopen_count(incident.id, now, window))

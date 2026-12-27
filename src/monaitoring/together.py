@@ -41,6 +41,7 @@ COMMON_PARTS = (
 OWN_PARTS = (
     "signals",
     "job",
+    "account_log",
     "unit_state",
     "unit_logs",
     "dependencies",

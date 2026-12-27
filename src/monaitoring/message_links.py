@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .config import NotifierConfig, NotifyRules
-from .models import FOREVER, Incident, IncidentState, Severity, is_login
+from .models import FOREVER, Incident, IncidentState, Severity, has_happened
 
 ACTOR = "a link in a message"  # what `ack_by` says; the channel is not in the address
 SEEN, MUTE = "ack", "mute8h"
@@ -141,7 +141,7 @@ def buttons(
         found = incident(incident_id)
     except KeyError:
         return ()
-    if found.state not in ACTIVE or is_login(found):  # nothing to have seen or to mute
+    if found.state not in ACTIVE or has_happened(found):  # nothing to have seen or to mute
         return ()
     wanted = []
     if not found.ack_by:

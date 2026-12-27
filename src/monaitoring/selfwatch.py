@@ -57,6 +57,7 @@ CANNOT = {
     "systemd-timers": "check the timers",
     "jobs": "check whether backups and other jobs ran",
     "logins": "check for logins from new networks",
+    "accounts": "check for new users and administrators",
     "user-units": "check for services of normal users",
     "user-containers": "check for containers of normal users",
     "upkeep": "check the clock, a needed restart and the end of support",

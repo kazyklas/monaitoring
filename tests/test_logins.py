@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from monaitoring import coverage
+from monaitoring import coverage, digest
 from monaitoring.config import LoginsDetector as Settings
 from monaitoring.config import NotifyRules, SettleConfig, parse_config_text
 from monaitoring.detectors import logins as logins_module
@@ -16,7 +16,7 @@ from monaitoring.detectors.journalwatch import LogPosition
 from monaitoring.detectors.logins import LoginsDetector, switched_off
 from monaitoring.engine import Engine, EventKind
 from monaitoring.host import Journal, JournalError
-from monaitoring.models import Severity, Signal, is_login, utcnow
+from monaitoring.models import Severity, Signal, has_happened, utcnow
 from monaitoring.notifiers import render
 from monaitoring.redact import Redactor
 from monaitoring.references import check_references
@@ -312,7 +312,7 @@ async def test_the_engine_tells_it_after_a_boot_but_not_in_a_pause() -> None:
     store.add_host_event("boot", utcnow(), "host boot", "boot:x")
     [signal] = await check(await ready(store, FakeJournal(accepted())))
     [event] = engine.process(signal)
-    assert event.notify and is_login(event.incident)
+    assert event.notify and has_happened(event.incident)
     title, body, _ = render(event)
     assert title == "New login: anna from 203.0.113.0/24"
     assert body.startswith("minor\nanna logged in at ")
@@ -380,3 +380,57 @@ async def test_journalctl_gets_the_pattern_and_the_fields(monkeypatch: pytest.Mo
     await d.check()
     assert "--case-sensitive=true" in asked[0] and f"--grep={logins_module.GREP}" in asked[0]
     assert set(logins_module.MATCHES) <= set(asked[0])
+
+
+async def test_failed_logins_are_counted_as_connections_that_did_not_get_in() -> None:
+    def said(message: str, **more: Any) -> dict[str, str]:
+        return line(message, 3 * 3600, **more)
+
+    journal = FakeJournal(
+        # What OpenSSH 10 writes: for a password, and for a key that it does not know.
+        said("Invalid user x from 192.0.2.9 port 5 from 203.0.113.7 port 40001"),
+        said("Failed password for invalid user x from 203.0.113.7 port 40001 ssh2"),
+        said("Failed password for invalid user x from 203.0.113.7 port 40001 ssh2"),
+        said("Connection closed by invalid user x 203.0.113.7 port 40001 [preauth]"),
+        said("Connection closed by authenticating user root 2001:db8::1 port 40002 [preauth]"),
+        said("Disconnecting invalid user a b 198.51.100.1 port 3: Too many failures [preauth]"),
+        # A key agent that offers some keys in vain, a port scan and a program's own line.
+        said("Failed publickey for anna from 203.0.113.8 port 40003 ssh2: RSA SHA256:abc"),
+        said("Accepted publickey for anna from 203.0.113.8 port 40003 ssh2: RSA SHA256:def"),
+        said("Connection closed by 203.0.113.9 port 40004 [preauth]"),
+        said("Invalid user y from 203.0.113.9 port 40005", uid="1000"),
+    )
+    store = Store(":memory:")
+    d = detector(journal, store)
+    d._memory["learn"] = None
+    await check(d)
+    line_said = d.failed_line(utcnow())
+    assert line_said.startswith("3 failed logins over SSH in the last 24 hours. That is normal")
+    again = detector(journal, store)
+    asked = len(journal.asked)
+    await check(again)
+    assert again.failed_line(utcnow()) == line_said
+    assert len(journal.asked) == asked + 1  # the new logins only: an hour is counted once
+
+    _, body, data = digest.build(
+        store,
+        utcnow(),
+        vitals=None,
+        certs={},
+        cert_warn_days=14,
+        disk_warn_percent=90,
+        logins_line=line_said,
+    )
+    assert line_said in body and not (data["incidents"] or data["open"] or data["warnings"])
+    assert not again.failed_line(utcnow() + timedelta(hours=25))
+
+
+async def test_a_limit_of_the_count_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(logins_module, "LINES", 3)
+    journal = FakeJournal(*(failed("203.0.113.7", 2 * 3600) for _ in range(5)))
+    for i, entry in enumerate(journal.lines):
+        entry["MESSAGE"] = entry["MESSAGE"].replace("port 40000", f"port {40000 + i}")
+    d = detector(journal, Store(":memory:"))
+    d._memory["learn"] = None
+    await check(d)
+    assert d.failed_line(utcnow()).startswith("More than 3 failed logins")

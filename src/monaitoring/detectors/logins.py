@@ -5,6 +5,9 @@ program can write such a text into the log, but not the fields that say who wrot
 failed attempts are thousands of lines a day, so they are not read all the time: only for a
 login that is new, once, for its address and the 10 minutes before.
 
+For the daily summary the failed logins are counted once an hour, as connections that did
+not get in: OpenSSH writes up to four lines for one try.
+
 Each user and network is told once and then known. What is known is kept in one row of
 `meta`, saved only after the engine has the signals of a check, so a kill between the two
 sends the same signal again, which joins its incident.
@@ -49,6 +52,18 @@ MOST_NETWORKS = 200  # of one user
 MOST_SIGNALS = 20  # of one check
 SEARCH_S = 30.0  # for all searches of one check: a check that takes too long tells nothing
 YIELD_EVERY = 500
+HOUR = timedelta(hours=1)
+PIECES = 6  # reads of one hour, each of at most LINES
+COUNT_S = 20.0  # for catching up in one check
+COUNT_TRIES = 3  # then an hour that cannot be read is counted as far as it was
+# The lines that say that somebody tried to log in, and those that say that it worked after
+# all: a key agent offers some keys in vain first.
+TRIED = (
+    r"^(?:Failed [\w/.-]+ for |Invalid user |Accepted [^ ]+ for "
+    r"|(?:Connection (?:closed|reset) by|Disconnected from|Disconnecting)"
+    r" (?:authenticating|invalid) user "
+    r"|(?:error: )?maximum authentication attempts exceeded for )"
+)
 
 # A session scope too: journald asks for the unit when the line arrives, and the process of
 # sshd may be in the new session by then. Only root's processes pass `_UID` there.
@@ -56,6 +71,12 @@ _SERVER = re.compile(r"sshd?(?:@.*)?\.service|session-\w+\.scope")
 _ADDRESS = r"(?P<address>[0-9A-Fa-f:.]+(?:%[\w.-]+)?)"
 _ACCEPTED = re.compile(
     rf"Accepted (?P<method>[\w./@-]+) for (?P<user>.+?) from {_ADDRESS} port \d+ ssh2(?:: .*)?"
+)
+
+_TRIED = re.compile(TRIED)
+# The user name is whatever somebody typed, so the address is the last one of the line.
+_WHO = re.compile(
+    rf".* {_ADDRESS} port (?P<port>\d{{1,5}})(?: ssh2(?:: .*)?|: [^\[]*)?(?: \[preauth\])?"
 )
 
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -130,6 +151,21 @@ def parse_login(entry: dict[str, str], now: datetime) -> Login | None:
     return Login(found["user"], found["address"], network_of(address), found["method"], at)
 
 
+def failed_connections(entries: list[dict[str, str]]) -> tuple[set[str], set[str]]:
+    """(connections that tried to log in, those that got in) as "address port"."""
+    tried: set[str] = set()
+    worked: set[str] = set()
+    for entry in entries:
+        message = entry.get("MESSAGE", "")
+        if not from_server(entry) or _TRIED.match(message) is None:
+            continue
+        if (found := _WHO.fullmatch(message)) is None:
+            continue
+        connection = f"{found['address']} {found['port']}"
+        (worked if message.startswith("Accepted ") else tried).add(connection)
+    return tried, worked
+
+
 def failed_pattern(address: str) -> str:
     """The lines about a wrong password from exactly this address. The user name in them is
     whatever somebody typed, so the address is the one at the end of the line."""
@@ -161,15 +197,15 @@ def without_addresses(signals: Iterable[Any]) -> Callable[[str], str] | None:
     return scrub
 
 
-def switched_off(store: Store) -> None:
+def switched_off(store: Store, key: str = META) -> None:
     """Note that the check is off, so that the next start with it on learns that time."""
     try:
-        text = store.meta(META)
+        text = store.meta(key)
         if text is None:
             return
         data = json.loads(text)
         if isinstance(data, dict) and not data.get("off"):
-            store.set_meta(META, json.dumps(data | {"off": True}))
+            store.set_meta(key, json.dumps(data | {"off": True}))
     except (ValueError, RecursionError):
         return  # damaged: the check starts anew
     except sqlite3.DatabaseError as exc:
@@ -233,6 +269,7 @@ class LoginsDetector:
         self.checked = False  # for the coverage page
         self._failures = 0  # of the read that learns
         self._saved = ""
+        self._count_failures = 0  # of the hour that is counted now, in a row
         self._memory = self._load()
         self._next = self._memory
 
@@ -248,6 +285,8 @@ class LoginsDetector:
             "first": True,
             "until": None,
             "users": {},
+            "counted": None,  # up to when the failed logins are counted
+            "failed": [],  # one for each of the last 24 hours: [its end, number, more]
         }
         try:
             text = self.store.meta(META)
@@ -269,6 +308,12 @@ class LoginsDetector:
                     str(user): {str(net): int(day) for net, day in nets.items()}
                     for user, nets in data["users"].items()
                 },
+                "counted": data.get("counted")
+                and datetime.fromisoformat(data["counted"]).isoformat(),
+                "failed": [
+                    [int(end), int(number), bool(more)]
+                    for end, number, more in data.get("failed", [])
+                ][-24:],
             }
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             log.warning("which logins are known is damaged; learning anew")
@@ -380,6 +425,9 @@ class LoginsDetector:
                 new[key] = login
             self._remember(memory["users"], login, day)
         signals = await self._tell(list(new.values()))
+        # Never before a message: a slow log must not hold one up.
+        if not signals and not self._log.failures:
+            await self._count(memory, now)
         self._next = memory
         self.checked = True
         return signals
@@ -426,6 +474,62 @@ class LoginsDetector:
             if await self.journal.records(fields=("_PID",), until=older, lines=1):
                 return days
         return 0
+
+    async def _count(self, memory: dict[str, Any], now: datetime) -> None:
+        """Count the hours that are over. After a start some are caught up, never more
+        than the last 24."""
+        day_ago = now - timedelta(hours=24)
+        counted = memory["counted"] and datetime.fromisoformat(memory["counted"])
+        counted = max(counted, day_ago) if counted and counted <= now else day_ago
+        failed = [row for row in memory["failed"] if row[0] <= now.timestamp()]
+        ends = time.monotonic() + COUNT_S
+        while now - counted >= HOUR and time.monotonic() < ends:
+            number, more = 0, False
+            for piece in range(PIECES):
+                since = counted + piece * HOUR / PIECES
+                until = since + HOUR / PIECES
+                try:
+                    entries = await self.journal.records(
+                        since=since,
+                        until=until,
+                        grep=TRIED,
+                        matches=MATCHES,
+                        fields=FIELDS,
+                        lines=LINES,
+                    )
+                except JournalError as exc:
+                    self._count_failures += 1
+                    if self._count_failures < COUNT_TRIES:
+                        log.debug("could not count failed logins: %s", self.redact(str(exc)))
+                        return
+                    more = True
+                    break
+                more = more or len(entries) >= LINES
+                # `--until` takes a second more, which the next piece has.
+                end = until.timestamp() * 1e6
+                entries = [e for e in entries if int(e["ts"]) < end]
+                tried, worked = await asyncio.to_thread(failed_connections, entries)
+                number += len(tried - worked)
+            self._count_failures = 0
+            counted += HOUR
+            failed = [*failed, [int(counted.timestamp()), number, more]][-24:]
+            memory["counted"], memory["failed"] = counted.isoformat(), failed
+
+    def failed_line(self, now: datetime) -> str:
+        """For the daily summary; "" when there were none, or while they are caught up."""
+        counted = self._memory["counted"]
+        if not counted or now - datetime.fromisoformat(counted) >= 2 * HOUR:
+            return ""
+        day_ago = (now - timedelta(hours=24)).timestamp()
+        rows = [row for row in self._memory["failed"] if row[0] > day_ago]
+        number = sum(row[1] for row in rows)
+        if not number:
+            return ""
+        more = "More than " if any(row[2] for row in rows) else ""
+        return (
+            f"{more}{number:,} failed login{'s' if number != 1 else ''} over SSH in the last "
+            "24 hours. That is normal for a computer that can be reached from the internet."
+        )
 
     async def _failures_before(self, login: Login) -> int | None:
         """Wrong passwords from this address in the 10 minutes before. None: not known."""

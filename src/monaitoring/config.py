@@ -773,6 +773,13 @@ class UpkeepDetector(_Section):
     updates_after_days: int = Field(default=14, ge=0, le=3650)
 
 
+class AccountsDetector(_Section):
+    """New users and new administrator rights (detectors/accounts.py)."""
+
+    enabled: bool = True
+    interval_s: float = Field(default=60, ge=10, le=_HOUR)
+
+
 class LoginsDetector(_Section):
     """A login over SSH from a network that was not seen before (detectors/logins.py)."""
 
@@ -874,6 +881,7 @@ class DetectorsConfig(_Section):
     containers: ContainersDetector = Field(default_factory=ContainersDetector)
     upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
     logins: LoginsDetector = Field(default_factory=LoginsDetector)
+    accounts: AccountsDetector = Field(default_factory=AccountsDetector)
     power: PowerDetector = Field(default_factory=PowerDetector)
     vpn: VpnDetector = Field(default_factory=VpnDetector)
 

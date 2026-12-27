@@ -991,6 +991,7 @@ class DemoMonitor(Monitor):
             "drives": "3 drives",
             "crashes": "restarts, crashed programs, kernel and hardware errors",
             "logins": "logins over SSH from a new network",
+            "accounts": "new users and new administrators",
             "sensors": "processor, 2 memory modules, 1 drive, 2 other chips, 2 fans",
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
