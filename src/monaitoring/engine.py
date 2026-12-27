@@ -763,9 +763,7 @@ class Engine:
             if signal.worse or self.store.subjects_of(incident.id)[0][0] == signal.key:
                 incident = self._set_title(incident, signal, numbers=True)
             if higher:
-                self.store.raise_severity(incident.id, signal.severity)
-                if signal.severity is Severity.CRITICAL:  # a link may never hide one of those
-                    self.store.end_link_mute(incident.id)
+                self._raise(incident.id, signal.severity)
             updated = self.store.get_incident(incident.id, signal.ts)
             quiet = self._quiet(signal, updated.severity)
             notify = not updated.muted and not quiet
@@ -787,6 +785,11 @@ class Engine:
                 more = ""
             return [Event(kind, updated, notify=notify, more=more)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
+
+    def _raise(self, incident_id: int, severity: Severity) -> None:
+        self.store.raise_severity(incident_id, severity)
+        if severity is Severity.CRITICAL:  # a link may never hide one of those
+            self.store.end_link_mute(incident_id)
 
     def _told_twice(self, incident: Incident, signal: Signal) -> bool:
         """Whether "worse" without a higher severity must stay quiet: a drive has two
@@ -879,6 +882,7 @@ class Engine:
     def _reopen(self, incident: Incident, signal: Signal) -> list[Event]:
         now = signal.ts
         severity = max(incident.severity, signal.severity, key=lambda s: s.rank)
+        higher = severity is not incident.severity
         quiet = self._quiet(signal, severity)
         # Its "Recovered" waits and the on-call page is closed already: if it is still down
         # at the end of the quiet hours, the summary names it and the page opens again.
@@ -887,11 +891,14 @@ class Engine:
         self.store.set_state(incident.id, IncidentState.OPEN, now)
         self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
         self.store.add_signal(signal, incident.id)
-        if len(self.store.subjects_of(incident.id)) > 1:
-            self._set_title(incident, signal)  # what fails now, not what failed first
+        if higher or len(self.store.subjects_of(incident.id)) > 1:
+            # What fails now, not what failed first.
+            self._set_title(incident, signal, numbers=higher)
         else:
             self._retitle(incident, signal)
         self._retime(incident.id, signal)
+        if higher:
+            self._raise(incident.id, severity)
         flaps = self.store.record_reopen(incident.id, now, self.rules.flap_window_s)
         flapping = flaps >= self.rules.flap_threshold
         newly_flapping = flapping and not incident.flapping
@@ -899,18 +906,17 @@ class Engine:
         updated = self.store.get_incident(incident.id, now)
 
         # Tell the user unless their last word is already "down", or the incident is
-        # flapping (then exactly one notice, when flapping starts).
+        # flapping (then exactly one notice, when flapping starts). Worse is always news.
         needs_word = incident.user_state is not UserState.DOWN
-        if flapping:
-            notify = newly_flapping and not updated.muted
-            kind = EventKind.FLAPPING
-        else:
-            notify = needs_word and not updated.muted
-            kind = EventKind.REOPENED
+        kind = EventKind.ESCALATED if higher and not needs_word else EventKind.REOPENED
+        notify = needs_word or higher
+        if flapping and (newly_flapping or not higher):
+            kind, notify = EventKind.FLAPPING, newly_flapping
+        notify = notify and not updated.muted
         if notify and quiet:
             # If it is still down when the quiet time ends, the summary says so.
             notify = False
-            self._hold_for_summary(incident.id, now)
+            self._hold_for_summary(incident.id, now, worse=higher)
         if notify:
             self.store.set_user_state(incident.id, UserState.DOWN)
             updated = self.store.get_incident(incident.id, now)
