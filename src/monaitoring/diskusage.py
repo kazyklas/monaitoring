@@ -27,6 +27,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -34,7 +35,7 @@ from . import enginedisk
 from .containers import DF_TIMEOUT_S, ContainerClient, ContainerInfo, Engines
 from .disks import DiskList
 from .host import NIX_PROFILES, in_image, nixos_generations
-from .images import LOGS_S, disk_use
+from .images import BIGGEST_VOLUMES, LOGS_S, build_cache, disk_use, unused_images
 from .journaloutput import run_bounded
 from .mounts import HOST, printable, read_mounts, within
 from .mounts import above as mounts_above
@@ -458,12 +459,13 @@ class DiskWalker:
         root = self.root(path)
         if (known := self._said.get(root)) and self.clock() - known[0] < GOOD_FOR_S:
             return known[1]
-        parts: dict[str, asyncio.Task[list[str]]] = {}
+        parts: dict[str, asyncio.Task[Any]] = {}
+        engines: list[tuple[str, str]] = []  # who, and the key of its parts
         late: list[str] = []
         try:
             async with asyncio.timeout(ENGINE_S) as limit:
                 for client in list(self.containers.clients):
-                    await self._ask_engine(client, root, parts)
+                    await self._ask_engine(client, root, parts, engines)
                 if parts:
                     await asyncio.wait(parts.values())
         except TimeoutError:
@@ -472,17 +474,19 @@ class DiskWalker:
         finally:
             for task in parts.values():
                 task.cancel()
-        lines: list[str] = []
+        said: dict[str, Any] = {}
         for what, task in parts.items():
             if not task.done() or task.cancelled():
                 late.append(what)
             elif isinstance(exc := task.exception(), (httpx.HTTPError, ValueError)):
                 log.debug("evidence: no %s (%s)", what, type(exc).__name__)
             else:
-                lines += task.result()  # raises what is a bug of ours
+                said[what] = task.result()  # raises what is a bug of ours
+        lines = [line for who, key in engines for line in _engine_said(who, key, said)]
         if late:
             lines = lines[: ENGINE_LINES - 1]
-            lines.append(f"(not answered in time: {', '.join(late)})")
+            named = ", ".join(_without_number(what) for what in late)
+            lines.append(f"(not answered in time: {named})")
         elif lines:  # an engine that was slow is asked again
             self._said[root] = self.clock(), lines[:ENGINE_LINES]
         return lines[:ENGINE_LINES]
@@ -520,51 +524,25 @@ class DiskWalker:
         return containers if folder and await self._holds(root, folder) else None
 
     async def _ask_engine(
-        self, client: ContainerClient, root: str, parts: dict[str, asyncio.Task[list[str]]]
+        self,
+        client: ContainerClient,
+        root: str,
+        parts: dict[str, asyncio.Task[Any]],
+        engines: list[tuple[str, str]],
     ) -> None:
-        """Adds the questions for one engine, when its files are on the disk of `root`."""
+        """Starts the questions for one engine, when its files are on the disk of `root`."""
         containers = await self._on_this_disk(client, root)
         if containers is None:
             return
-        engine = client.engine
         own_user = client.entry.startswith("/run/user/")
-        who = f"{engine} of one user" if own_user else engine
-
-        async def images() -> list[str]:
-            found = disk_use(engine, own_user, await client.image_disk_use())
-            said = [
-                f"{size(n)} of {what}"
-                for n, what in (
-                    (found.unused_bytes, "images that no container uses"),
-                    (found.build_cache_bytes, "build cache"),
-                )
-                if n is not None
-            ]
-            return [f"{who}: {', '.join(said)}"] if said else []
-
-        async def logs() -> list[str]:
-            names = await enginedisk.unlimited_logs(client, containers, LOGS_S)
-            return [f"{who}: logs without a size limit: {_few(names)}"] if names else []
-
-        async def volumes() -> list[str]:
-            data = await client.volume_disk_use()
-            out: list[str] = []
-            writers = [w for w in enginedisk.written(data) or () if w[1] >= WORTH]
-            if writers:
-                said = [f"{n} {size(b)}" for n, b, _running in writers]
-                out.append(f"{who}: written inside containers: {_few(said)}")
-            unused = enginedisk.unused_volumes(data) or []
-            if (total := sum(v[1] for v in unused)) >= WORTH:
-                said = [f"{n} {size(b)}" for n, b, _project in unused]
-                out.append(
-                    f"{who}: {size(total)} in volumes that no container uses (they hold data, "
-                    f"remove one only by name): {_few(said)}"
-                )
-            return out
-
-        parts[f"{who} images"] = asyncio.create_task(images())
-        parts[f"{who} logs"] = asyncio.create_task(logs())
-        parts[f"{who} volumes and containers"] = asyncio.create_task(volumes())
+        who = f"{client.engine} of one user" if own_user else client.engine
+        key = f"{who} {len(engines)}"
+        engines.append((who, key))
+        parts[f"{key} images"] = asyncio.create_task(client.image_disk_use())
+        parts[f"{key} logs"] = asyncio.create_task(
+            enginedisk.unlimited_logs(client, containers, LOGS_S)
+        )
+        parts[f"{key} volumes and containers"] = asyncio.create_task(client.volume_disk_use())
 
     async def _holds(self, root: str, folder: str) -> bool:
         """Whether an engine's folder is on the disk of `root`."""
@@ -680,6 +658,45 @@ class DiskWalker:
             f"NixOS generations: {count} (old ones keep their packages: "
             "sudo nix-collect-garbage --delete-older-than 30d)"
         ]
+
+
+def _without_number(part: str) -> str:
+    return re.sub(r" \d+ ", " ", part)
+
+
+def _engine_said(who: str, key: str, said: dict[str, Any]) -> list[str]:
+    """The lines about one engine, of what it answered in time."""
+    sums: list[str] = []
+    images = said.get(f"{key} images")
+    if images is not None:
+        total, unused = unused_images(images)
+        if total is not None and total >= WORTH:
+            left = f" ({size(unused)} not in use)" if unused and unused >= WORTH else ""
+            sums.append(f"images {size(total)}{left}")
+        if (cache := build_cache(images)) and cache >= WORTH:
+            sums.append(f"build cache {size(cache)}")
+    data = said.get(f"{key} volumes and containers") or {}
+    written = enginedisk.written(data) or []
+    if (inside := sum(c[1] for c in written)) >= WORTH:
+        sums.append(f"containers {size(inside)}")
+    volumes = enginedisk.volumes(data) or []
+    if (total := sum(v[1] for v in volumes)) >= WORTH:
+        left_over = sum(v[1] for v in volumes if v[3])
+        left = f" ({size(left_over)} not in use)" if left_over >= WORTH else ""
+        sums.append(f"volumes {size(total)}{left}")
+    out = [f"{who}: {', '.join(sums)}"] if sums else []
+    biggest = [v for v in volumes[:BIGGEST_VOLUMES] if v[1] >= WORTH]
+    if biggest:
+        named = ", ".join(
+            f"{printable(n)} {size(b)}" + (" (no container uses it)" if unused else "")
+            for n, b, _project, unused in biggest
+        )
+        out.append(f"{who}: biggest volumes (they hold data, remove one only by name): {named}")
+    if writers := [f"{n} {size(b)}" for n, b, _running in written if b >= WORTH]:
+        out.append(f"{who}: written inside containers: {_few(writers)}")
+    if names := said.get(f"{key} logs"):
+        out.append(f"{who}: logs without a size limit: {_few(names)}")
+    return out
 
 
 def _few(said: list[str]) -> str:

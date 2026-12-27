@@ -75,6 +75,23 @@ def test_only_what_is_worth_it_is_on_the_page() -> None:
     assert (big.logs, big.logs_more) == (list("abcde"), 2)
 
 
+async def test_the_lists_are_asked_for_also_when_they_are_not_sent_without() -> None:
+    asked: list[httpx.URL] = []
+
+    def engine(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url)
+        return httpx.Response(200, json={"VolumeUsage": {"Items": VOLUMES}})
+
+    client = FakeClient()
+    client._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(engine), base_url="http://fake.test"
+    )
+    found = enginedisk.unused_volumes(await client.volume_disk_use())
+    await client.aclose()
+    assert found and found[0][0] == "photos"
+    assert asked[0].params["verbose"] == "1"
+
+
 class Engine(FakeClient):
     """Docker or Podman: what it answers is set in the test."""
 
@@ -184,11 +201,15 @@ def _walker(tmp_path: Path, client: Engine) -> DiskWalker:
 
 async def test_a_full_disk_says_what_the_engine_on_it_holds(tmp_path: Path) -> None:
     here = _walker(tmp_path, Engine(root=str(tmp_path / "docker")))
-    text = "\n".join(await here.engine_lines(str(tmp_path)))
-    assert "Docker: 2.0 GiB of images that no container uses" in text
-    assert "Docker: written inside containers: web 2.0 GiB" in text
-    assert "4.0 GiB in volumes that no container uses" in text and "photos 3.0 GiB" in text
-    assert "Docker: logs without a size limit: web" in text
+    assert await here.engine_lines(str(tmp_path)) == [
+        "Docker: images 9.0 GiB (2.0 GiB not in use), containers 2.0 GiB, "
+        "volumes 13.0 GiB (4.0 GiB not in use)",
+        # The biggest first, also one that a database is using.
+        "Docker: biggest volumes (they hold data, remove one only by name): in-use 9.0 GiB, "
+        "photos 3.0 GiB (no container uses it), 4f1c9a0b7d2e 1.0 GiB (no container uses it)",
+        "Docker: written inside containers: web 2.0 GiB",
+        "Docker: logs without a size limit: web",
+    ]
     # /proc is another file system than the folder of the tests.
     elsewhere = _walker(tmp_path, Engine(root="/proc"))
     assert await elsewhere.engine_lines(str(tmp_path)) == []
@@ -203,7 +224,7 @@ async def test_what_the_engine_does_not_say_in_time_is_one_line(
     client.df = "hang"
     lines = await asyncio.wait_for(_walker(tmp_path, client).engine_lines(str(tmp_path)), 10)
     assert lines[-1] == "(not answered in time: Docker volumes and containers)"
-    assert any("images that no container uses" in line for line in lines)
+    assert "Docker: images 9.0 GiB (2.0 GiB not in use)" in lines
 
 
 @pytest.mark.parametrize(("free", "said"), [(38 * GIB, True), (GIB - 1, False)])

@@ -579,8 +579,9 @@ class ContainerClient:
 
     async def volume_disk_use(self) -> dict[str, Any]:
         """`/system/df` for containers and volumes: the engine walks through all their files,
-        which can take many minutes. It stops when we give up. Podman ignores `type`."""
-        only = {"type": ["container", "volume"]}
+        which can take many minutes. It stops when we give up. Podman ignores `type`.
+        Without `verbose`, Docker's version after 1.52 sends only the sums."""
+        only = {"type": ["container", "volume"], "verbose": "1"}
         data = (await self._get_within(DF_TIMEOUT_S, "/system/df", only)).json()
         if not isinstance(data, dict):
             raise ValueError("unexpected answer to /system/df")

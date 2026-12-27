@@ -46,19 +46,25 @@ def short_name(name: str) -> str:
     return name[:12] if _ANONYMOUS.fullmatch(name) else name
 
 
-def unused_volumes(data: dict[str, Any]) -> list[tuple[str, int, str]] | None:
-    """(name, bytes, Compose project) of the volumes that no container has, also no stopped
-    one, the biggest first. None when the engine does not say."""
+def volumes(data: dict[str, Any]) -> list[tuple[str, int, str, bool]] | None:
+    """(name, bytes, Compose project, whether no container has it, also no stopped one) of
+    each volume, the biggest first. None when the engine does not say."""
     rows = _rows(data, "VolumeUsage", "Volumes")
     if rows is None:
         return None
     out = []
     for row in rows:
         used = as_dict(row.get("UsageData"))
-        if used.get("RefCount") == 0:
-            project = str(as_dict(row.get("Labels")).get("com.docker.compose.project") or "")
-            out.append((short_name(str(row.get("Name") or "")), _size(used.get("Size")), project))
+        project = str(as_dict(row.get("Labels")).get("com.docker.compose.project") or "")
+        name = short_name(str(row.get("Name") or ""))
+        out.append((name, _size(used.get("Size")), project, used.get("RefCount") == 0))
     return sorted(out, key=lambda v: (-v[1], v[0]))
+
+
+def unused_volumes(data: dict[str, Any]) -> list[tuple[str, int, str]] | None:
+    """Those of `volumes` that no container has."""
+    found = volumes(data)
+    return None if found is None else [(n, size, p) for n, size, p, unused in found if unused]
 
 
 def written(data: dict[str, Any]) -> list[tuple[str, int, bool]] | None:
