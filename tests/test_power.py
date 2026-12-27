@@ -594,7 +594,7 @@ async def test_a_night_on_battery_is_two_messages_and_a_recovery(tmp_path: Path)
     assert render(laptop.told[-1])[0] == "Recovered: Battery: on the charger again"
 
 
-async def test_after_a_message_it_learns_again_once_the_plug_is_back(tmp_path: Path) -> None:
+async def test_a_server_hears_of_every_power_cut_until_it_sleeps(tmp_path: Path) -> None:
     thinkpad(tmp_path)
     laptop = Laptop(tmp_path)
     await laptop.run(8 * DAY, 60)
@@ -602,8 +602,17 @@ async def test_after_a_message_it_learns_again_once_the_plug_is_back(tmp_path: P
     [title] = await laptop.run(360)
     assert "no power from the charger" in title
     assert "set detectors.power.battery: false" in laptop.told[-1].more
+    laptop.mono += 5 * 3600  # the battery was empty, and the power came back
+    laptop.detector = laptop.new()
     plug(tmp_path)
-    await laptop.run(2 * 3600)
+    await laptop.run(3600)
+    assert laptop.told[-1].kind is EventKind.RECOVERED
+    pull(tmp_path)  # the next storm, on the same day
+    assert title.partition(",")[0] in (await laptop.run(360))[0]
+    plug(tmp_path)
+    await laptop.run(3600)
+    laptop.slept += 60  # the lid was closed: it is carried around
+    await laptop.run(60)
     assert "plugged in since" in laptop.coverage()
     told = len(laptop.told)
     pull(tmp_path)

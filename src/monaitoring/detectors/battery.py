@@ -3,8 +3,9 @@ reads. Part of the power detector (power.py); subjects `Battery` and `Battery we
 
 A missing plug is normal for a laptop that is carried around. So with `battery: auto` there
 are messages only once the computer was plugged in for 7 days without a break and without
-sleeping, and after a message the 7 days start again, once the plug has been back for an
-hour. What was learned is one row in `meta`.
+sleeping. That lasts until it sleeps or is away for 2 hours; not in a power failure that was
+told, because an empty battery switches a server off too, and storms come in series. What was
+learned is one row in `meta`.
 
 Many files are missing on many computers: a missing or strange value is "not known", never 0.
 """
@@ -43,7 +44,6 @@ META = "power_battery"
 NAME = "laptop"  # in /metrics, and no UPS may be called so
 LEARN_S = 7 * 86400.0
 UNPLUGGED_S = 300.0  # a shorter pull of the plug is no break and no message
-BACK_S = 3600.0  # plugged in again this long after a message: learning starts again
 AWAY_S = 7200.0  # nobody looked for longer: a break
 SLEPT_S = 10.0
 SAVE_S = 900.0  # what only counts time is written this often
@@ -231,7 +231,6 @@ class Laptop:
             "since": None,  # plugged in since
             "plugged_s": 0.0,  # counted by our own looks
             "armed": False,  # auto: learned that this computer stays plugged in
-            "spent": False,  # a message was sent: learn again once the plug is back
             "told": False,
             "critical": False,
             "worn_s": 0.0,
@@ -279,7 +278,7 @@ class Laptop:
 
     def _count(self, mono: float, most_apart: float) -> float:
         """The seconds since the last look that count. After a sleep or a long time without a
-        look, everything starts again."""
+        look, everything starts again, but what was learned survives a power failure."""
         state, now, asleep = self._state, self.now(), self.asleep()
         since_last = 0.0
         if self._last is not None:
@@ -292,7 +291,7 @@ class Laptop:
         if self._last is not None and since_last <= most_apart and not broken:
             counts = since_last
         if broken:
-            state.update(since=None, plugged_s=0.0, armed=False, spent=False)
+            state.update(since=None, plugged_s=0.0, armed=state["armed"] and state["told"])
         if broken or since_last > most_apart:
             self._off_s = self._off_since = None
             self._good = 0
@@ -366,7 +365,7 @@ class Laptop:
         long = self._off_s is not None and self._off_s >= UNPLUGGED_S
 
         if armed and (critical or (not plugged and (state["told"] or long))):
-            state.update(told=True, spent=True, plugged_s=0.0, since=None)
+            state.update(told=True, plugged_s=0.0, since=None)
             state["critical"] = state["critical"] or critical
             if not plugged and self._off_since is not None:
                 self.remember(reading.charge, self._off_since)
@@ -381,8 +380,6 @@ class Laptop:
         if state["since"] is None:
             state["since"] = self.now().isoformat()
         state["plugged_s"] += counts
-        if state["spent"] and state["plugged_s"] >= BACK_S:
-            state.update(armed=False, spent=False)
         if state["plugged_s"] >= LEARN_S:
             state["armed"] = True
         if self._good < 2:
