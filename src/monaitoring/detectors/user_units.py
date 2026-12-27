@@ -16,11 +16,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from ..config import SystemdDetector as SystemdSettings
 from ..host import Journal, JournalError
@@ -40,18 +41,20 @@ FAILED = "failed"
 STARTED = "started"
 STOPPED = "stopped"
 RESTART = "restart"
+NOT_STARTED = "not started"  # follows FAILED: only its text is read
 MESSAGE_IDS = {
     "d9b373ed55a64feb8242e02dbe79a49c": FAILED,
     "39f53479d3a045ac8e11786248231fbf": STARTED,
     "9d1aaa27d60140bd96365438aad20286": STOPPED,
     "5eb03494b6584870a536b337290809b3": RESTART,
+    "be02cf6855d2428ba40df7e9d022f03d": NOT_STARTED,
 }
-FIELDS = ("MESSAGE_ID", "_COMM", "_UID", "_SYSTEMD_UNIT", "USER_UNIT", "UNIT_RESULT")
+FIELDS = ("MESSAGE_ID", "MESSAGE", "_COMM", "_UID", "_PID", "_SYSTEMD_UNIT", "USER_UNIT")
 MATCHES = (*(f"MESSAGE_ID={i}" for i in MESSAGE_IDS), "_COMM=systemd")
 LINES = 5000  # of one read: the newest
 YIELD_EVERY = 500
 HOLD_S = 60  # a failure or a stop must stay the newest entry this long
-NOT_HEARD = timedelta(hours=1)  # after a boot, for an incident from before it
+NOT_HEARD = timedelta(hours=1)  # after a boot or a new login, for an incident from before it
 CATCH_UP_TRIES = 5  # then the log of before is given up
 LOGIND_EVERY_S = 600
 MOST_OPEN = 20  # of one user
@@ -59,6 +62,7 @@ MOST_SERVICES = 200  # of one user, in memory
 MOST_TOLD = 200  # in `meta`
 MOST_USERS = 500
 NAME_CHARS = 100
+_START = re.compile(r"(?:Started|Finished|Failed to start) (.+)", re.DOTALL)
 
 LOGIND = "org.freedesktop.login1"
 LOGIND_PATH = "/org/freedesktop/login1"
@@ -120,6 +124,15 @@ async def read_lingering(bus_address: str | None = None) -> dict[int, bool] | No
             bus.disconnect()
 
 
+def _is_command(message: str, name: str) -> bool:
+    """Whether the line about a start is about a command of `systemd-run`. Its unit is
+    described by the command: "[systemd-run] /bin/sh ...", before systemd 257 without the
+    brackets, but with the full path. Some systems write the name of the unit before it."""
+    found = _START.match(message)
+    text = found[1].removeprefix(f"{name} - ") if found else ""
+    return text.startswith(("[systemd-run] ", "[run0] ", "/"))
+
+
 @dataclass
 class _Service:
     at: int = 0  # of the newest entry, microseconds
@@ -128,6 +141,8 @@ class _Service:
     failed_at: int = 0
     restarts: list[int] = field(default_factory=list)  # the newest, oldest first
     baseline: bool = False  # the newest entry was there when monaitoring started
+    # Started by `systemd-run`. It may be gone at once (`--collect`), and no entry says so.
+    command: bool = False
 
 
 class UserUnitsDetector:
@@ -164,6 +179,8 @@ class UserUnitsDetector:
         self._users: dict[int, bool] | None = None  # number -> lingers; None: no answer yet
         self._ask_at = 0.0
         self._services: dict[tuple[int, str], _Service] = {}
+        self._managers: dict[int, str] = {}  # the process id of each user's systemd
+        self._anew: dict[int, datetime] = {}  # when it was seen to be another one
         self._read: set[int] = set()  # users whose log of this boot was read
         self._given_up: set[int] = set()
         self._tries = 0
@@ -173,6 +190,7 @@ class UserUnitsDetector:
         # For "What is watched".
         self.users: frozenset[int] | None = None  # watched; None: not known yet
         self.logind_silent = False
+        self.unwatched = 0  # users who have a systemd now, but whose services are not read
         self.left_out = 0  # broken services above the limit of their user
 
     def not_watched(self, key: str) -> str | None:
@@ -222,7 +240,9 @@ class UserUnitsDetector:
             return []
         await self._ask_logind()
         managers = self.managers()
-        watched = self._watched(managers[0] if managers else frozenset())
+        running = managers[0] if managers else frozenset()
+        watched = self._watched(running)
+        self.unwatched = len({n for n in running if n >= 1000} - watched)
         self.users = watched if self._users is not None or watched else None
         now = utcnow()
         await self._follow(watched, now)
@@ -319,14 +339,24 @@ class UserUnitsDetector:
                 or entry.get("_BOOT_ID") != self.boot
                 or not (number.isascii() and number.isdigit() and int(number) in watched)
                 or entry.get("_SYSTEMD_UNIT") != f"user@{number}.service"
-                or len(name) > NAME_CHARS
-                or not (is_unit_name(name) and name.endswith(KINDS))
-                or made_up(name)
             ):
                 continue
             try:
                 at = int(entry["ts"])
             except (KeyError, ValueError):
+                continue
+            self._same_manager(int(number), entry.get("_PID", ""), at)
+            if (
+                len(name) > NAME_CHARS
+                or not (is_unit_name(name) and name.endswith(KINDS))
+                or made_up(name)
+            ):
+                continue
+            command = _is_command(entry.get("MESSAGE", ""), name)
+            if kind == NOT_STARTED:
+                failed = self._services.get((int(number), name))
+                if failed is not None and at >= failed.at:
+                    failed.command = command
                 continue
             service = self._services.setdefault((int(number), name), _Service())
             if kind == RESTART and at not in service.restarts:
@@ -339,6 +369,19 @@ class UserUnitsDetector:
             service.baseline = baseline
             if kind == FAILED:
                 service.failed_at = at
+            elif kind == STARTED:
+                service.command = command
+
+    def _same_manager(self, number: int, pid: str, at: int) -> None:
+        """The systemd of a user is started again when they log out and in. The new one knows
+        nothing of what failed before, like a computer after a restart. What stops at a
+        logout often "fails", and must not be told after the next login."""
+        if self._managers.setdefault(number, pid) == pid:
+            return
+        self._managers[number] = pid
+        self._anew[number] = datetime.fromtimestamp(at / 1e6, UTC)
+        for key in [key for key in self._services if key[0] == number]:
+            del self._services[key]
 
     # -- what follows from it -------------------------------------------------------------
 
@@ -359,7 +402,7 @@ class UserUnitsDetector:
         ordered = sorted(self._services.items(), key=lambda item: item[1].at)
         for (number, name), service in ordered:
             subject = user_subject(name, number)
-            if self._ignored(name, subject):
+            if service.command or self._ignored(name, subject):
                 continue
             key = f"{SOURCE}:{subject}"
             recent = [t for t in service.restarts if now_us - t <= window]
@@ -371,17 +414,22 @@ class UserUnitsDetector:
             running = managers is not None and number in managers[0]
             if looping or (service.kind == FAILED and held):
                 at = max(service.failed_at, recent[-1]) if looping else service.failed_at
-                if at <= self._told.get(key, 0) or not asked:
+                new = at > self._told.get(key, 0)
+                # Told once. As long as its incident is open it is said again, like that of a
+                # service of the system, so that what fails later joins it.
+                if not (new or key in open_) or not asked:
                     continue
                 if not running:  # a logout: what failed then is never told
-                    self._pending[key] = at
+                    if new:
+                        self._pending[key] = at
                     continue
                 if key not in open_:
                     if count.get(number, 0) >= MOST_OPEN:
                         self.left_out += 1
                         continue
                     count[number] = count.get(number, 0) + 1
-                self._pending[key] = at
+                if new:
+                    self._pending[key] = at
                 out.append(self._failing(number, name, service, len(recent) if looping else 0, now))
             elif key not in open_:
                 continue
@@ -428,27 +476,31 @@ class UserUnitsDetector:
         return signal.model_copy(update={"source": SOURCE, "details": details})
 
     def _close_not_heard(self, open_: dict[str, tuple[int, str]], now: datetime) -> None:
-        """An incident from before this boot about something that has not been heard of."""
-        if self.booted is None or self._users is None or now - self.booted < NOT_HEARD:
+        """An incident from before this boot (or before the user logged in again) about
+        something that has not been heard of since."""
+        if self.booted is None or self._users is None:
             return
         for key, (incident_id, subject) in open_.items():
             found = user_unit_of(subject)
             if found is None or (found[0], found[1]) in self._services:
                 continue
             number = found[0]
+            began = max(self.booted, self._anew.get(number, self.booted))
+            if now - began < NOT_HEARD:
+                continue
             if self.users and number in self.users and number not in self._read:
                 continue  # its log was not read: nothing is known
-            if self.store.get_incident(incident_id, now).opened_at >= self.booted:
+            if self.store.get_incident(incident_id, now).opened_at >= began:
                 continue  # the log may have been shortened
-            note = "nothing was heard of it since the computer started"
-            self.close(incident_id, key, subject, note)
+            since = "the computer started" if began == self.booted else "the user logged in again"
+            self.close(incident_id, key, subject, f"nothing was heard of it since {since}")
 
     def _forget(self, open_: dict[str, tuple[int, str]]) -> None:
         """A user can write any name into the log: keep the newest, and what is broken."""
         by_user: dict[int, list[tuple[bool, int, tuple[int, str]]]] = {}
         for (number, name), service in self._services.items():
             keep = f"{SOURCE}:{user_subject(name, number)}" in open_
-            keep = keep or service.kind == FAILED
+            keep = keep or (service.kind == FAILED and not service.command)
             by_user.setdefault(number, []).append((keep, service.at, (number, name)))
         for services in by_user.values():
             for _, _, key in sorted(services)[:-MOST_SERVICES]:

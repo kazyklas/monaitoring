@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from monaitoring import coverage
 from monaitoring.config import NotifyRules
 from monaitoring.config import SystemdDetector as Settings
 from monaitoring.detectors import user_units
@@ -24,17 +25,23 @@ IDS = {kind: ident for ident, kind in MESSAGE_IDS.items()}
 
 
 def entry(
-    kind: str, ago: float = 120, unit: str = "web.service", uid: int = 1000, boot: str = BOOT
+    kind: str,
+    ago: float = 120,
+    unit: str = "web.service",
+    uid: int = 1000,
+    pid: str = "900",
+    message: str = "",
 ) -> dict[str, str]:
     at = utcnow() - timedelta(seconds=ago)
     return {
         "MESSAGE_ID": IDS[kind],
+        "MESSAGE": message,
         "_COMM": "systemd",
         "_UID": str(uid),
+        "_PID": pid,
         "_SYSTEMD_UNIT": f"user@{uid}.service",
         "USER_UNIT": unit,
-        "UNIT_RESULT": "exit-code" if kind == "failed" else "",
-        "_BOOT_ID": boot,
+        "_BOOT_ID": BOOT,
         "ts": str(int(at.timestamp() * 1e6)),
     }
 
@@ -117,7 +124,8 @@ async def test_a_failure_that_stays_for_a_minute_is_told_like_one_of_the_system(
         "This belongs to the user with the number 1000; if you do not need it any more, press "
         "Resolve. As that user, run: systemctl --user status web.service"
     )
-    assert await world.check() == []  # once
+    [(_, events)] = await world.check()  # it still fails: a website of it may join it later
+    assert [e.notify for e in events] == [False]
 
 
 async def test_started_recovers_and_the_next_failure_is_told_again() -> None:
@@ -141,7 +149,8 @@ async def test_three_planned_restarts_are_one_incident_until_they_end() -> None:
     [signal] = await world.look()
     assert (signal.key, signal.message) == (KEY, "restarting repeatedly")
     assert "Resolve" not in signal.details["what_to_do"]
-    assert await world.check() == []  # no new restart, no new word; "started" is not the end
+    [(signal, [event])] = await world.check()  # "started" is not the end
+    assert signal.status is SignalStatus.FAILING and not event.notify
     world.detector.cfg.restart_window_s = 0  # type: ignore[misc]
     [(signal, _)] = await world.check()
     assert signal.status is SignalStatus.OK
@@ -166,6 +175,24 @@ async def test_what_fails_while_a_user_logs_out_is_never_told() -> None:
     assert await world.look() == []
     world.running = frozenset({1000})  # logged in again
     assert await world.check() == []
+
+
+async def test_a_quick_login_after_a_logout_is_a_new_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No check saw the user without a systemd: only its process id is another one."""
+    world = World(entry("failed", ago=300))
+    await world.look()
+    world.log.entries += [
+        entry("failed", ago=2, unit="desktop.service"),  # while it was stopped
+        entry("started", ago=0, unit="default.target", pid="901"),
+    ]
+    await world.check()
+    assert await world.check(wait=60) == []
+    assert world.closed == []
+    monkeypatch.setattr(user_units, "NOT_HEARD", timedelta(0))
+    await world.check()  # of the service that failed before, nothing was heard since
+    assert world.closed == [(WEB, "nothing was heard of it since the user logged in again")]
 
 
 async def test_after_resolve_and_a_restart_only_a_newer_failure_is_told() -> None:
@@ -222,6 +249,36 @@ async def test_names_that_are_not_watched() -> None:
     assert ignored.detector.not_watched(KEY)
 
 
+@pytest.mark.parametrize(
+    ("message", "told"),
+    [
+        ("Started [systemd-run] /bin/sh -c 'exit 1'.", False),
+        ("Started web.service - [systemd-run] /bin/false.", False),
+        ("Started /usr/bin/false.", False),  # before systemd 257
+        ("Started web.service.", True),
+        ("Started Backup - /data.", True),
+    ],
+)
+async def test_a_command_of_systemd_run_is_not_told(message: str, told: bool) -> None:
+    """With `--collect` it is gone as soon as it failed, and the log does not say that."""
+    world = World(entry("started", ago=121, message=message), entry("failed"))
+    assert len(await world.look()) == told
+    # One that never got as far as "Started" (Type=oneshot) is described after its failure.
+    text = message.replace("Started", "Failed to start")
+    oneshot = World(entry("failed"), entry("not started", ago=119, message=text))
+    assert len(await oneshot.look()) == told
+
+
+async def test_the_hint_about_users_who_are_not_watched() -> None:
+    world = World(users={1000: False})
+    monitor: Any = SimpleNamespace(detectors=[world.detector])
+    for running, hint in ((frozenset({1000}), True), (frozenset({42}), False)):
+        world.running = running
+        await world.check()
+        row = coverage._of_users(monitor, "3 services")
+        assert ("enable-linger" in row["fix"]) is hint
+
+
 async def test_whose_services_are_read() -> None:
     users = {0: True, 998: True, 1000: False, 1001: True}
     for setting, watched in (("auto", {998, 1001}), (True, {998, 1000, 1001})):
@@ -235,7 +292,7 @@ async def test_whose_services_are_read() -> None:
     nobody.log.entries.append(entry("failed"))
     assert await nobody.look() == []  # logind is asked again after 10 minutes
     assert len([s for s, _ in await nobody.check(wait=600)]) == 0
-    assert len(await nobody.look()) == 1
+    assert len(await nobody.check()) == 1
 
 
 async def test_at_most_20_services_of_one_user_open_incidents() -> None:

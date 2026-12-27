@@ -131,7 +131,8 @@
               <tr><td>it is started again</td><td>"Recovered".</td></tr>
               <tr><td>a person stopped it</td><td>An open incident ends without a message.</td></tr>
               <tr><td>the user logged out, or the computer shut down</td><td>Nothing new.</td></tr>
-              <tr><td>nothing about it for an hour after a restart of the computer</td><td>An older incident ends without a message.</td></tr>
+              <tr><td>nothing about it for an hour after a restart of the computer, or a new login</td><td>An older incident ends without a message.</td></tr>
+              <tr><td>a command that was started with <code>systemd-run</code> failed</td><td>Nothing. To hear of it, use <a href="/docs/jobs/"><code>monaitoring job</code></a>.</td></tr>
             </tbody>
           </table></div>
           <p>If you do not need a broken service any more, press <b>Resolve</b>. Each user can have 20 such incidents at most.</p>

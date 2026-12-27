@@ -199,8 +199,11 @@ def _of_users(m: Monitor, said: str) -> dict[str, Any]:
         reason = "logind does not answer, so services of users are not watched."
         return _is("watching", said, reason, f"Check that systemd-logind runs, or {switch}.")
     if not found.users:
-        reason = "No user may run services without being logged in."
-        fix = f"Run sudo loginctl enable-linger NAME for a user with services, or {switch}."
+        if not found.unwatched:
+            return _is("watching", said)
+        who = _count(found.unwatched, "logged-in user")
+        reason = f"The services of {who} are not watched: they stop at the logout."
+        fix = f"To watch them, run sudo loginctl enable-linger NAME, or {switch}."
         return _is("watching", said, reason, fix)
     said += f", and the services of {_count(len(found.users), 'user')}"
     if found.left_out:
