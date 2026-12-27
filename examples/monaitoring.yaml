@@ -130,6 +130,7 @@
 #  #containers:                             # every socket that works is used (Docker and Podman)
 #  #  sockets: ["/run/podman/podman.sock"]   # or a read-only proxy: http://127.0.0.1:2375
 #  #  ignore: ["*-backup"]
+#  #  memory_limit_percent: 95   # near its own memory limit for 5 minutes; 0: off
 #  #tls:       { warn_days: 14 }
 #  #accounts:  { enabled: false }
 ##       A message about a new user or administrator (/etc/passwd, /etc/group). On by default.
