@@ -169,6 +169,24 @@ async def test_one_that_somebody_stopped_long_before_is_not_missed(
         assert watch.events == []
 
 
+async def test_the_new_one_of_a_crashed_container_that_cannot_start_is_no_recovery(
+    tmp_path: Path, folder: Path, boot: Boot, clock: Clock
+) -> None:
+    fake = engine(folder, web=box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes["web"] = box(state="exited", code=1, events=[(0, "die", "")])
+        await watch.check()
+        await later(watch, clock, 2 * 3600)  # fixed the next morning, or so one hopes
+        fake.boxes["web"] = box(NEW, 0, state="created", error="port is already allocated")
+        await watch.check(3)
+        assert watch.open() == {
+            "container:web": "container could not be started: port is already allocated"
+        }
+        assert [kind for kind, _title in watch.events] == ["opened"]
+
+
 async def test_what_is_gone_for_a_known_reason_says_nothing(
     tmp_path: Path, folder: Path, boot: Boot, clock: Clock
 ) -> None:

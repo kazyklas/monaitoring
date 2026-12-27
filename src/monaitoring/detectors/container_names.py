@@ -114,6 +114,8 @@ class Names:
             return
         record = self.records.get(c.name)
         if record is None:
+            if len(self.records) >= MAX_NAMES:
+                return  # not one in and another out at every check
             since = min(now, c.created) if c.created else now
             record = self.records[c.name] = {"id": c.id, "since": since}
         elif record["id"] != c.id:
@@ -178,7 +180,10 @@ class Names:
             elif found.state not in RAN_STATES:
                 for key in ("told", "at"):
                     record.pop(key, None)
-                if at - record.setdefault("stopped", at) >= STOPPED_LONG_S:
+                long = at - record.setdefault("stopped", at) >= STOPPED_LONG_S
+                # One with an open problem stays known: what replaces it must not read as
+                # its recovery.
+                if long and f"{SOURCE}:{name}" not in failing:
                     del self.records[name]
         for name in set(self._absent) | set(self._misses):
             if name not in self.records:
@@ -186,8 +191,6 @@ class Names:
                 self._misses.pop(name, None)
         for name in set(self._created) - set(present):
             del self._created[name]
-        for name in list(self.records)[: max(0, len(self.records) - MAX_NAMES)]:
-            del self.records[name]
         self._last_at = at
         return signals
 
@@ -290,7 +293,8 @@ class Names:
         others = project and any(
             c.state in RAN_STATES and _project(c.compose) == project for c in containers
         )
-        if told == "info" and (not others or at - int(record.get("at") or at) >= INFO_FOR_S):
+        old_note = at - int(record.get("at") or at) >= INFO_FOR_S
+        if told == "info" and (old_note or (judge and not others)):
             self.watch.parent.close({name}, "no longer noted")
             del self.records[name]
             return []
@@ -298,7 +302,7 @@ class Names:
             self.held.add(name)
             return []
         gone = record.setdefault("gone", self._last_at or at)
-        if at - gone >= 0 and gone - int(record.get("stopped") or gone) >= STOPPED_LONG_S:
+        if gone - int(record.get("stopped") or gone) >= STOPPED_LONG_S:
             del self.records[name]
             return []
         if self._replaced(record, containers):

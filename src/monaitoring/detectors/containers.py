@@ -544,7 +544,7 @@ class _EngineWatch:
                     continue
                 problem, severity, details = self._problem(c, now, window, outcome == "bad")
                 if not problem and c.state == "running":
-                    if problem := self._near_limit(c):
+                    if problem := self._near_limit(c, failing_keys):
                         severity, marker = Severity.MINOR, f"{MEMORY_MARKER}{c.name}"
                         real = parent.engines.real_name(self.key, c.name)
                         details = {"more": container_memory.advice(self.kind, real)}
@@ -564,7 +564,9 @@ class _EngineWatch:
                     )
                 )
             elif c.name not in self.lost and (
-                c.state == "running" or f"{SOURCE}:{c.name}" in failing_keys
+                c.state == "running"
+                # One that was only made has not recovered from anything.
+                or (c.state != "created" and f"{SOURCE}:{c.name}" in failing_keys)
             ):
                 signals.append(
                     Signal(
@@ -746,10 +748,11 @@ class _EngineWatch:
         self.answering, self.hung_checks = True, 0
         return answer
 
-    def _near_limit(self, c: ContainerInfo) -> str:
+    def _near_limit(self, c: ContainerInfo, failing: set[str]) -> str:
         key = f"{SOURCE}:{c.name}"
         told = ""
-        for incident_id, found, _s in self.parent.store.active_failing_keys(key):
+        open_ones = self.parent.store.active_failing_keys(key) if key in failing else []
+        for incident_id, found, _s in open_ones:
             if found == key:
                 said = self.parent.store.last_message(incident_id, key)
                 told = said if said.startswith(container_memory.SAID) else ""

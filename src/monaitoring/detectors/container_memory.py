@@ -80,7 +80,7 @@ class MemoryLimits:
             elif state.used * 100 >= self.percent * state.limit:
                 recent = old is not None and now - old.seen <= GAP_S
                 state.since = old.since if old and recent and old.since is not None else now
-            elif state.used * 100 < (self.percent - BELOW) * state.limit:
+            elif state.used * 100 < max(self.percent - BELOW, self.percent / 2) * state.limit:
                 state.low = (old.low if old else 0) + 1
             states[c.id] = state
         self._states = states
@@ -108,6 +108,6 @@ def advice(kind: str, name: str) -> str:
     command = "podman" if kind == "Podman" else "docker"
     return (
         "At the limit Linux ends one of its programs, or it gets very slow. To give it more, "
-        "raise `mem_limit` (or `deploy.resources.limits.memory`) and `memswap_limit` in "
-        f"compose.yaml, or run `{command} update --memory 2g --memory-swap 2g {name}`."
+        "raise `mem_limit` (or `deploy.resources.limits.memory`) in compose.yaml, or run "
+        f"`{command} update --memory 2g --memory-swap 2g {name}`."
     )
