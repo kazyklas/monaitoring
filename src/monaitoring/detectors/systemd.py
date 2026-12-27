@@ -113,8 +113,8 @@ BUILTIN_IGNORED = ("monaitoring-report@*.service",)
 # The kinds of units that can fail. Devices, scopes, slices and targets are left out.
 KINDS = (".service", *OTHER_UNITS)
 # Podman makes a service and a timer for the health check of every container, named after its
-# id. Up to 5.6 the service "fails" at every check of an unhealthy container, which the
-# container check reports itself.
+# id. Before Podman 6.0 the service "fails" at every check of an unhealthy container, which
+# the container check reports itself.
 _HEALTHCHECK = re.compile(r"(?:libpod-healthcheck-)?[0-9a-f]{64}(?:-[0-9a-f]+)?\.(?:service|timer)")
 _MANAGER = re.compile(r"user@(\d{1,10})\.service")  # the systemd of one user
 HEALTHCHECK_NOT_WATCHED = (
