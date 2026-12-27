@@ -64,6 +64,10 @@ POWER_MARKER = "power:"
 BATTERY = "Battery"
 BATTERY_WEAR = "Battery wear"
 
+# The beginning of the cause marker of a container near its memory limit, followed by its
+# name: a kill for lack of memory in that container belongs to this incident.
+MEMORY_MARKER = "container-memory:"
+
 # The beginning of a cause marker that names one certificate (`cert:<fingerprint>`). Such a
 # marker is exact, so symptoms that carry it are one problem however far apart they come.
 CERT_MARKER = "cert:"

@@ -366,6 +366,8 @@ def _engine_containers(m: Monitor) -> dict[str, Any]:
             f"Nothing answers on {which}.",
             "Start that engine, or remove the entry from detectors.containers.sockets.",
         )
+    if detector.memory.reason:
+        return _is("watching", detail, "Memory limits are not watched.", detector.memory.reason)
     return _is("watching", detail)
 
 

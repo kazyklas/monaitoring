@@ -63,6 +63,7 @@ from .models import (
     CERT_MARKER,
     HAPPENINGS,
     INTERNET_KEY,
+    MEMORY_MARKER,
     OUTAGE_MARKER,
     POWER_MARKER,
     HostEvent,
@@ -350,6 +351,16 @@ class Engine:
         if signal.source == "journal" and service and signal.since:
             if self._only_old_lines(signal, service, incident):
                 return []
+        of = signal.details.get("of") if signal.source == "oom" else None
+        if incident is None and of and signal.details.get("of_kind") == "container":
+            marker = f"{MEMORY_MARKER}{of}"
+            incident = self.store.find_active_by_marker(
+                marker, self._marker_since(marker, now), info=False
+            )
+            if incident is None and not self.store.key_muted(key, now):
+                late = self._late_memory_kill(signal, str(of), marker)
+                if late is not None:
+                    return late
         if incident is None and signal.source in ("oom", "crashes") and service:
             if not self.store.key_muted(key, now):
                 late = self._late_kill(signal, service)
@@ -615,6 +626,20 @@ class Engine:
         # A notifier for major problems only would never hear of a kill in a minor one.
         if incident is None or incident.severity.rank < signal.severity.rank:
             return None
+        return self._add_late(incident, signal)
+
+    def _late_memory_kill(self, signal: Signal, of: str, marker: str) -> list[Event] | None:
+        """The same for a container that was near its memory limit and recovered, by the
+        kill itself, before the kill was read."""
+        since = signal.ts - timedelta(seconds=self.rules.cause_window_s)
+        incident = self.store.find_recovered_by_key(f"container:{of}", since, info=False)
+        if incident is None or incident.cause_marker != marker or incident.muted:
+            return None
+        if incident.user_state is not UserState.DOWN:
+            return None  # "Recovered" was said: a new problem, told as one
+        return self._add_late(incident, signal)
+
+    def _add_late(self, incident: Incident, signal: Signal) -> list[Event]:
         self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
         self.store.clear_subject(incident.id, signal.key, signal.ts)  # it is over already
         self.store.add_signal(signal, incident.id)
@@ -946,13 +971,19 @@ class Engine:
         if signal.source in FOLLOWERS:
             return remaining
         service = self.service_of(signal.source, signal.subject)
-        if service is None:
+        marker = self.store.get_incident(incident_id, signal.ts).cause_marker
+        of_memory = signal.source == "container" and marker == f"{MEMORY_MARKER}{signal.subject}"
+        if service is None and not of_memory:
             return remaining
-        mine = [
-            (_source(key, subject), key, subject)
-            for key, subject, failing in self.store.subjects_of(incident_id)
-            if failing and self.service_of(_source(key, subject), subject) == service
-        ]
+        mine = []
+        for key, subject, failing in self.store.subjects_of(incident_id):
+            source = _source(key, subject)
+            # A kill in the container that was near its limit is over with it.
+            ours = of_memory and source == "oom"
+            if not ours and service is not None:
+                ours = self.service_of(source, subject) == service
+            if failing and ours:
+                mine.append((source, key, subject))
         if any(source not in FOLLOWERS for source, _, _ in mine):
             return remaining
         for source, key, subject in mine:

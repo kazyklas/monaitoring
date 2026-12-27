@@ -52,6 +52,11 @@ class Box:
     events: list[tuple[float, str, str]] | None = None
     end: int = 1  # another number: another `FinishedAt`
     stop_signal: str = ""
+    ident: str = ""  # its id, when the engine gives it a new one
+    made: int = 0  # `Created`
+    image: str = "img:1"  # what the list calls it: an id once the tag has moved
+    labels: dict[str, str] | None = None
+    removed_after: bool = False  # `--rm`
 
 
 EPOCH = 1_700_000_000
@@ -80,7 +85,8 @@ class Fake:
         self.server: asyncio.Server | None = None
 
     def id(self, name: str) -> str:
-        return f"{self.kind}-{self.path.stem}-{name}"
+        box = self.boxes.get(name)
+        return (box and box.ident) or f"{self.kind}-{self.path.stem}-{name}"
 
     def _entry(self, name: str) -> dict[str, Any]:
         box = self.boxes[name]
@@ -88,8 +94,10 @@ class Fake:
         return {
             "Id": self.id(name),
             "Names": [f"/{name}"],
-            "Image": "img:1",
+            "Image": box.image,
             "ImageID": "sha256:" + "a" * 64,
+            "Created": box.made,
+            "Labels": box.labels or {},
             "State": box.state,
             "Status": status,
         }
@@ -120,8 +128,15 @@ class Fake:
                 "FinishedAt": finished(box),
             },
             "RestartCount": 0,
-            "Config": {"StopSignal": box.stop_signal, "StopTimeout": 10},
-            "HostConfig": {"RestartPolicy": {"Name": box.policy}},
+            "Config": {
+                "Image": "img:1" if box.image.startswith("sha256:") else box.image,
+                "StopSignal": box.stop_signal,
+                "StopTimeout": 10,
+            },
+            "HostConfig": {
+                "RestartPolicy": {"Name": box.policy},
+                "AutoRemove": box.removed_after,
+            },
         }
 
     def _events(self, path: str) -> tuple[int, str]:

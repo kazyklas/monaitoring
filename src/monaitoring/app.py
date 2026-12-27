@@ -1688,7 +1688,9 @@ class Monitor:
     def _close_containers(self, names: set[str], note: str) -> None:
         """Containers that are not waited for any more: stopped on purpose, or of an engine
         that was removed."""
-        for incident_id, key, subject in self.store.active_failing_keys("container:"):
+        found = self.store.active_failing_keys("container:")
+        found += self.store.active_failing_keys("container-none:")
+        for incident_id, key, subject in found:
             if subject in names:
                 self._close_quietly(incident_id, key, subject, note)
 

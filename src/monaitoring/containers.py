@@ -100,6 +100,8 @@ class ContainerInfo:
     ports: tuple[tuple[str, int], ...] = ()  # published TCP ports: (address, port)
     addresses: tuple[str, ...] = ()  # its own addresses in the engine's networks
     engine: str = ""  # "Docker" or "Podman", once the engine has said so
+    created: int = 0  # when it was made, in seconds since 1970; 0: not said
+    swarm: bool = False  # a task of Docker Swarm, which looks after it
 
     @property
     def unhealthy(self) -> bool:
@@ -143,7 +145,14 @@ def parse_container(c: dict[str, Any]) -> ContainerInfo:
         compose=f"{project}/{service}" if project and service else "",
         ports=tuple(published),
         addresses=tuple(a for a in addresses if a),
+        created=_made(c.get("Created")),
+        swarm="com.docker.swarm.task.id" in labels,
     )
+
+
+def _made(value: object) -> int:
+    """`Created` of the list: seconds since 1970 (Docker, Podman)."""
+    return int(value) if isinstance(value, int | float) and 0 < value < 2**40 else 0
 
 
 def _bound_ports(details: dict[str, Any]) -> tuple[tuple[str, int], ...]:
