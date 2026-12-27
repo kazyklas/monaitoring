@@ -172,6 +172,10 @@ async def test_every_route_and_page_answers() -> None:
             assert row["summary"], row["title"]
             assert detail["signals"] and detail["evidence"]
             assert detail["diagnoses"][0]["quote_check"]["missing"] == [], row["title"]
+        for row in incidents[:1]:
+            await call(
+                "GET", "/api/incidents/{incident_id}/case", f"/api/incidents/{row['id']}/case"
+            )
         for summary in overview["services"]:
             url = f"/api/services/{quote(summary['key'], safe='')}"
             await call("GET", "/api/services/{name:path}", url)

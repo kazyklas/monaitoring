@@ -500,6 +500,7 @@ async def _ask(
 def _eval(args: argparse.Namespace) -> int:
     import asyncio
 
+    from .casefile import CaseError, read_case
     from .evaluate import Run, load_cases, preamble, report_json, report_text
     from .redact import Redactor
 
@@ -511,8 +512,8 @@ def _eval(args: argparse.Namespace) -> int:
         print(f"monaitoring: the config has no {name}; set one and try again", file=sys.stderr)
         return 1
     cases = load_cases()
+    known = [c.name for c in cases]
     if args.case:
-        known = [c.name for c in cases]
         if missing := [repr(name) for name in args.case if name not in known]:
             print(
                 f"monaitoring: there is no case {', '.join(missing)}; "
@@ -521,6 +522,20 @@ def _eval(args: argparse.Namespace) -> int:
             )
             return 2
         cases = [c for c in cases if c.name in args.case]
+    elif args.file:
+        cases = []
+    for path in args.file or ():
+        # The path is the name in the report, so two files are two lines there.
+        label, number = str(path), 1
+        while label in known:
+            number += 1
+            label = f"{path} ({number})"
+        known.append(label)
+        try:
+            cases.append(read_case(path, label))
+        except CaseError as exc:
+            print(f"monaitoring: {path}: {exc}", file=sys.stderr)
+            return 2
     if why := _not_asked(model, config, os.environ.get("HOME", "")):
         print(
             f"monaitoring: cannot ask this model: {why.rstrip('.')}. To test it, use a copy "
@@ -529,7 +544,7 @@ def _eval(args: argparse.Namespace) -> int:
         )
         return 1
     redact = Redactor.from_config(config)
-    run = Run(model, tier, cases, args.runs, redact, config.diagnosis)
+    run = Run(model, tier, cases, args.runs, redact, config.diagnosis, real=bool(args.file))
     print(preamble(run), file=sys.stderr, flush=True)
     if model.hosted() and not args.yes:
         if sys.stdin is None or not sys.stdin.isatty():
@@ -1271,6 +1286,13 @@ def main(argv: list[str] | None = None) -> None:
         metavar="NAME",
         action="append",
         help="ask about this case only (give it again for more cases)",
+    )
+    test_set.add_argument(
+        "--file",
+        metavar="FILE",
+        type=Path,
+        action="append",
+        help="ask about a problem that its page saved as a test case (give it again for more)",
     )
     test_set.add_argument("--runs", type=_runs, default=1, help="ask every case N times")
     test_set.add_argument(

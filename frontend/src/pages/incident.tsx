@@ -881,7 +881,7 @@ function Evidence({
               key={i}
               ref={i === last ? end : undefined}
               className={cn(
-                "px-1 whitespace-pre-wrap break-all",
+                "px-1 whitespace-pre-wrap wrap-anywhere",
                 ln.startsWith("## ") && "pt-1 font-semibold text-fg",
                 ERROR_LINE.test(ln) && "border-l-2 border-bad bg-bad/10",
               )}
@@ -890,6 +890,17 @@ function Evidence({
             </div>
           ))}
         </pre>
+        {Object.keys(data.evidence).length > 0 && (
+          <p className="mt-2 text-xs text-fg-2">
+            <a
+              href={`/api/incidents/${data.incident.id}/case`}
+              className="text-accent underline underline-offset-2"
+            >
+              Save as a test case
+            </a>
+            : a file for monaitoring eval. It holds log lines of this computer.
+          </p>
+        )}
       </CardContent>
     </Card>
   );

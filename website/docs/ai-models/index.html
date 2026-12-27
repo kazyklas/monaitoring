@@ -204,10 +204,23 @@ Wrong answers:
               <tr><td><code>--escalation</code></td><td>Ask the first provider of <code>models.escalation</code> instead. Fallbacks are never asked.</td></tr>
               <tr><td><code>--runs 3</code></td><td>Ask every problem 3 times (1 to 100), because answers differ.</td></tr>
               <tr><td><code>--case disk-full</code></td><td>Ask only this problem. Repeat it for more.</td></tr>
+              <tr><td><code>--file FILE</code></td><td>Ask about <a href="#eval-own">your own problem</a> instead. Repeat it for more.</td></tr>
               <tr><td><code>--json</code></td><td>Print the counts and every answer.</td></tr>
               <tr><td><code>--yes</code></td><td>Do not ask first.</td></tr>
             </tbody>
           </table></div>
+        </section>
+
+        <section>
+          <h2 id="eval-own">Your own problems</h2>
+          <p>Was the AI wrong? Check whether another model would have got it right.</p>
+          <ol>
+            <li>On the page of the problem, under <b>Evidence</b>, click <b>Save as a test case</b>.</li>
+            <li>Open the file. In <code>cause_any: []</code>, write words of which one must be in a right answer.</li>
+          </ol>
+          <p>Then run <code>monaitoring eval CONFIG --file monaitoring-case-41.yaml</code>. Use <code>--runs 5</code> to ask five times, and another config to try another model.</p>
+          <p>In the container, put the file next to <code>config.yaml</code>. Its path is then <code>/config/monaitoring-case-41.yaml</code>.</p>
+          <p><b>Read the file before you give it to anybody.</b> Known secrets are taken out. Log lines, names, addresses of your home network and your site notes are still in it.</p>
         </section>
 
         <section>

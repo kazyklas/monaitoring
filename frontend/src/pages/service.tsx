@@ -180,7 +180,7 @@ export function ServicePage() {
             <CardContent>
               <pre className="num max-h-[480px] overflow-auto rounded-xl border border-border bg-bg/50 p-3 text-xs">
                 {data.logs.map((ln, i) => (
-                  <div key={i} className={cn("whitespace-pre-wrap break-all", /error|fail/i.test(ln) && "text-bad")}>
+                  <div key={i} className={cn("whitespace-pre-wrap wrap-anywhere", /error|fail/i.test(ln) && "text-bad")}>
                     {ln}
                   </div>
                 ))}
