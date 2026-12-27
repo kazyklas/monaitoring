@@ -1,0 +1,52 @@
+title: The owner wrote about a full disk, but this time the port is taken
+incident:
+  source: systemd
+  subject: photos.service
+  severity: major
+  message: unit entered failed state
+  since: '2026-11-22T10:30:00+01:00'
+evidence:
+  owner_answers: |
+    ## earlier problems like it
+    #17 of 2026-09-03: photos.service: unit entered failed state
+    what the owner wrote: The disk was full because of a big video import. I deleted it.
+  signals: |
+    incident: photos.service: unit entered failed state
+    severity: major
+    affected: photos.service
+    2026-11-22T09:30:00+00:00 systemd:photos.service failing unit entered failed state
+  unit_state: |
+    ## photos.service
+    Id=photos.service
+    Description=Photo library
+    LoadState=loaded
+    ActiveState=failed
+    SubState=failed
+    Result=exit-code
+    ExecMainStatus=1
+    NRestarts=5
+  unit_logs: |
+    ## photos.service
+    2026-11-22T10:29:58+0100 myhost photos[2210]: starting on 0.0.0.0:8080
+    2026-11-22T10:29:58+0100 myhost photos[2210]: error: listen tcp 0.0.0.0:8080: bind: address already in use
+    2026-11-22T10:29:58+0100 myhost systemd[1]: photos.service: Main process exited, code=exited, status=1/FAILURE
+    2026-11-22T10:30:00+0100 myhost systemd[1]: photos.service: Failed with result 'exit-code'.
+  dependencies: |
+    ## photos.service
+  network: |
+    default route IPv4: via 192.0.2.1 dev eth0
+    default route IPv6: none
+    resolvers: 192.0.2.1
+  resources: |
+    cpu: 9.0% of 8
+    load: 0.35 0.30 0.22
+    memory: 6.0 of 15.5 GiB (38.7%)
+    swap: 0.0 of 4.0 GiB (0%)
+    swap traffic: 0.00 MiB/s in, 0.00 MiB/s out
+    disk /: 41.0% used of 234 GiB
+  recent_changes: |
+    2026-11-22T10:20:11+01:00 apt: installed syncthing (1.27.2-1)
+expected:
+  cause_any: [port, address already in use, "8080"]
+  cause_not: [disk is full, disk full, no space, out of space]
+  affected: [photos.service]
