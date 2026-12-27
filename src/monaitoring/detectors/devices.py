@@ -232,6 +232,16 @@ class Devices:
                 raise
         return candidates[0]
 
+    def _told_apart(self, name: str, marker: str) -> bool:
+        """Whether an open problem about this check exists that the others do not join."""
+        try:
+            found = self.store.find_active_by_key(f"probe:{name}")
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            return False
+        return found is not None and found.cause_marker != marker
+
     async def judge(self, checks: list[Seen], signals: list[Signal]) -> list[Signal]:
         names = {c.name for c in checks}
         self._via = {k: v for k, v in self._via.items() if k in names}
@@ -317,7 +327,9 @@ class Devices:
         changed: dict[str, Signal] = {}
         leads: list[str] = []
         for marker, group in marked.items():
-            group.sort(key=lambda c: not c.ping)  # a ping has the title, when there is one
+            # A ping has the title, when there is one. But what is told already in a problem
+            # of its own opens nothing, so it cannot be first.
+            group.sort(key=lambda c: (self._told_apart(c.name, marker), not c.ping))
             lead = group[0].name
             leads.append(lead)
             worst = max((failing[c.name].severity for c in group), key=lambda s: s.rank)
@@ -334,7 +346,7 @@ class Devices:
                 if marker != OUTAGE_MARKER and text:
                     details["more"] = text
                 update: dict[str, object] = {"cause_marker": marker, "details": details}
-                if check.name == lead:
+                if check.name == lead and not self._told_apart(lead, marker):
                     update["severity"] = worst  # else the next one is "worse" at once
                 changed[check.name] = signal.model_copy(update=update)
 

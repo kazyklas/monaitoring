@@ -940,6 +940,10 @@ class Engine:
         self.store.set_state(incident.id, IncidentState.OPEN, now)
         self.store.touch_subject(incident.id, signal.key, signal.subject, signal)
         self.store.add_signal(signal, incident.id)
+        marker = signal.cause_marker or ""
+        if marker.startswith((DEVICE_MARKER, TUNNEL_MARKER)):
+            # The whole device is silent now: what else is behind it joins this problem.
+            self.store.set_cause_marker(incident.id, marker)
         if higher or len(self.store.subjects_of(incident.id)) > 1:
             # What fails now, not what failed first.
             self._set_title(incident, signal, numbers=higher)

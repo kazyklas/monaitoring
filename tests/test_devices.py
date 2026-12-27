@@ -326,3 +326,17 @@ async def test_a_server_that_takes_the_connection_and_says_nothing_is_reached() 
     for writer in held:
         writer.close()
     assert detector._reached == {"a": True}
+
+
+async def test_what_is_told_already_is_not_told_twice_when_the_whole_device_goes(
+    home: Any,
+) -> None:
+    house: Home = home([{**FOUR[0], "severity": "minor"}, *FOUR[1:]])
+    house.dark.add(NAS)  # its pings are blocked; the websites go by name and answer
+    house.detector.probes = house.detector.probes[:3]
+    await house.round()
+    [ping] = house.open()
+    house.dark.add("nas.test")
+    await house.round()
+    assert [e.incident.id for e in house.events if e.notify] != [ping.id]
+    assert len([e for e in house.events if e.notify]) == 1

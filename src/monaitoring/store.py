@@ -1206,6 +1206,10 @@ class Store:
         with self._tx() as c:
             c.execute("UPDATE incidents SET title=? WHERE id=?", (title, incident_id))
 
+    def set_cause_marker(self, incident_id: int, marker: str) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET cause_marker=? WHERE id=?", (marker, incident_id))
+
     def set_user_state(self, incident_id: int, state: UserState | None) -> None:
         with self._tx() as c:
             c.execute(

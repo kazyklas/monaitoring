@@ -716,3 +716,27 @@ def test_two_folders_of_one_silent_server_are_one_problem_at_any_time() -> None:
         )
     [incident] = engine.store.list_incidents()
     assert incident.affected == ["/mnt/a", "/mnt/b"]
+
+
+def test_a_problem_that_comes_back_for_a_silent_device_takes_what_is_behind_it() -> None:
+    engine = Engine(Store(":memory:"), NotifyRules())
+    now = datetime.now(UTC)
+
+    def check(name: str, minutes: int, marker: str | None, ok: bool = False) -> None:
+        engine.process(
+            Signal(
+                source="probe",
+                subject=name,
+                status=SignalStatus.OK if ok else SignalStatus.FAILING,
+                message="no answer within 10 s",
+                cause_marker=marker,
+                ts=now + timedelta(minutes=minutes),
+            )
+        )
+
+    check("NAS", 0, None)  # only its pings were blocked
+    check("NAS", 1, None, ok=True)
+    for name in ("NAS", "photos"):
+        check(name, 5, "device:192.0.2.20")
+    [incident] = engine.store.list_incidents()
+    assert incident.affected == ["NAS", "photos"]
