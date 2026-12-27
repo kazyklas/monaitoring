@@ -26,7 +26,7 @@ from monaitoring import __version__, backup, cli, storage_alarm
 from monaitoring.app import READ_ONLY_DISKS, SEEN_DISKS
 from monaitoring.cli import main
 from monaitoring.config import Config, ServerConfig
-from monaitoring.detectors import drives, gpu, power, storage
+from monaitoring.detectors import battery, drives, gpu, power, storage
 from monaitoring.redact import Redactor
 from monaitoring.store import MIGRATIONS, Store
 
@@ -609,6 +609,7 @@ def test_restore_forgets_the_hardware(tmp_path: Path) -> None:
         storage.META,
         power.KNOWN_META,
         power.FAILED_META,
+        battery.META,
     }
     state = make_state(tmp_path / "state")
     with closing(Store(state / "monaitoring.db")) as store:
