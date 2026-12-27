@@ -1,6 +1,7 @@
 // Written by scripts/check_docs.py --write: the page of every old /docs/#... address.
 window.DOCS_IDS = {
   "access": "/docs/access/",
+  "accounts": "/docs/checks/",
   "actions-401": "/docs/trouble-start/",
   "after-boot": "/docs/troubleshooting/",
   "ai": "/docs/ai/",

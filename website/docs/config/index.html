@@ -225,6 +225,9 @@ links:
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads (<code>5s</code> to <code>7d</code>).</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Rules to switch off: <code>restart</code>, <code>coredump</code> (crashed programs), <code>hung-task</code>, <code>lockup</code>, <code>oops</code>, <code>hardware</code>, <code>pcie</code>, <code>network-card</code>, <code>drive-timeout</code>, <code>drive-io</code>, <code>power-supply</code>. An ignored line is not reported by <code>journal</code> either.</td></tr>
               <tr><td><code>ignore_units</code></td><td><code>[]</code></td><td>Services, programs, containers or devices to skip, with <code>*</code>, such as <code>chromium*</code>.</td></tr>
+              <tr><td colspan="3"><b>detectors.accounts</b> (see <a href="/docs/checks/#accounts">New users and administrators</a>)</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code></td><td>Tell about new users and new administrators.</td></tr>
+              <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between looks (<code>10s</code> to <code>1h</code>).</td></tr>
               <tr><td colspan="3"><b>detectors.logins</b> (see <a href="/docs/checks/#logins">Logins over SSH</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>false</code></td><td>Tell about logins over SSH from a new network.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between reads of the log (<code>10s</code> to <code>1h</code>).</td></tr>

@@ -190,7 +190,7 @@ class AccountsDetector:
         self._reader: OneThread[Accounts] = OneThread("accounts")
         self._memory: Memory | None = None  # None: the first look learns
         self._loaded = False
-        self._saved: tuple[str, datetime] | None = None  # what the row holds, and its time
+        self._saved: Memory | None = None  # what the row holds
         # Seen once: told, or forgotten, when the next look sees the same.
         self._pending: dict[str, News] = {}
         self._gone: set[tuple[str, str]] = set()  # (name, "") a user, (name, right) a right
@@ -232,23 +232,26 @@ class AccountsDetector:
         memory = self._memory
         if memory is None:
             return
-        known = json.dumps(
+        if self._saved is not None:
+            saved = self._saved
+            # Compared before it is written out: that is slow for a very long list.
+            same = saved.users == memory.users and saved.rights == memory.rights
+            if same and abs(memory.at - saved.at) < SAVE_AT:
+                return
+        text = json.dumps(
             {
-                "users": sorted(memory.users),
-                "rights": {n: sorted(r) for n, r in sorted(memory.rights.items())},
+                "at": memory.at.isoformat(),
+                "users": list(memory.users),
+                "rights": {name: sorted(rights) for name, rights in memory.rights.items()},
             }
         )
-        if self._saved is not None:
-            saved, at = self._saved
-            if saved == known and abs(memory.at - at) < SAVE_AT:
-                return
         try:
-            self.store.set_meta(META, f'{{"at": "{memory.at.isoformat()}", {known[1:]}')
+            self.store.set_meta(META, text)
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
             return  # the store has logged why; tried again with the next check
-        self._saved = known, memory.at
+        self._saved = memory
 
     # -- a check ----------------------------------------------------------------------------
 
@@ -343,7 +346,10 @@ class AccountsDetector:
             text += f" If not, lock the user with: sudo usermod --lock --expiredate 1 {name}"
         else:
             text += " If not, lock this user"
-        text += " - then look at: last, and journalctl -t sudo"
+        text += (
+            " (then see who logged in and what was run: "
+            "sudo journalctl -t sshd -t sshd-session -t sudo)."
+        )
         subject = f"{shown} ({', '.join(groups or ['user number 0'])})" if what.rights else shown
         kind = "administrator" if what.rights else "user"
         return self._signal(
@@ -369,7 +375,7 @@ class AccountsDetector:
             f"Since {_since(since)}: {', '.join(names[:MOST_SINGLE])} and "
             f"{len(names) - MOST_SINGLE} more. If you or a program that you installed did this, "
             "there is nothing to do. If not, look who is there with: getent passwd, and "
-            f"getent group {' '.join(ADMIN_GROUPS)} - and lock each user that you do not know."
+            f"getent group {' '.join(ADMIN_GROUPS)} (then lock each user that you do not know)."
         )
         subject = f"{len(ready)} users: {', '.join(names[:3])}"
         severity = Severity.MAJOR if admins else Severity.MINOR

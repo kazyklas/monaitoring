@@ -54,7 +54,7 @@ SEARCH_S = 30.0  # for all searches of one check: a check that takes too long te
 YIELD_EVERY = 500
 HOUR = timedelta(hours=1)
 PIECES = 6  # reads of one hour, each of at most LINES
-COUNT_S = 20.0  # for catching up in one check
+COUNT_S = 20.0  # for catching up in one check, and for the reads of one hour
 COUNT_TRIES = 3  # then an hour that cannot be read is counted as far as it was
 # The lines that say that somebody tried to log in, and those that say that it worked after
 # all: a key agent offers some keys in vain first.
@@ -485,7 +485,11 @@ class LoginsDetector:
         ends = time.monotonic() + COUNT_S
         while now - counted >= HOUR and time.monotonic() < ends:
             number, more = 0, False
+            slow = time.monotonic() + COUNT_S  # a log this slow is not read to the end
             for piece in range(PIECES):
+                if time.monotonic() > slow:
+                    more = True
+                    break
                 since = counted + piece * HOUR / PIECES
                 until = since + HOUR / PIECES
                 try:
