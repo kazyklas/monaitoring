@@ -198,7 +198,7 @@
 <div class="code"><pre data-lang="yaml">detectors:
   network:
     public_names: [home.example.org]</pre></div>
-          <p>Every 10 minutes monaitoring asks the public DNS for the name and an outside service for your address. You get one message when they differ for 30 minutes, with both addresses. <code>monaitoring doctor</code> says it at once.</p>
+          <p>Every 10 minutes monaitoring asks the public DNS for the name and an outside service for your address. You get one message when they differ for 30 minutes, with both addresses, also when several names are wrong together. <code>monaitoring doctor</code> says it at once.</p>
           <ul>
             <li><b>Leave out</b> a name behind a proxy or tunnel, such as Cloudflare: it never points to your home. The check does not work either when this computer sends everything through a VPN.</li>
             <li><b>A message after each new address?</b> Set the TTL of the name to 5 minutes at your DNS provider. It says how long others keep the old address.</li>

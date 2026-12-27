@@ -6,7 +6,8 @@ inside. An A record must be an address of this computer, or the one that the add
 tells over IPv4. An AAAA record is only compared when the name had one in the /64 of this
 computer before: many routers publish their own address, which lies in another network. A
 name is reported after half an hour of wrong looks, so that a new address in the night stays
-silent. No answer is never right and never wrong.
+silent. Names that go wrong at the same look are one problem. No answer is never right and
+never wrong.
 
 The addresses are private: they are in the message, never in a log, and not in what a model
 reads (`without_addresses`).
@@ -56,7 +57,7 @@ _GAP = timedelta(hours=1)
 SERVICE_LIMIT_S = 10.0
 SERVICE_MOST_BYTES = 4096
 _REDIRECTS = 3
-_SHOWN = 4  # addresses of one name in a message
+_SHOWN = 4  # addresses of one name in a message, and other names
 
 # (name, "A" or "AAAA") -> the addresses; [] when there is none; None when nobody answered.
 Lookup = Callable[[str, str], Awaitable[list[str] | None]]
@@ -245,14 +246,18 @@ DELETED = (
 )
 
 
-def _text(look: Look, since: datetime) -> str:
+def _text(look: Look, since: datetime, others: list[str]) -> str:
     then = since.astimezone()
     start = f"Wrong since {then.day} {then:%b} {then:%H:%M}"
+    also = ""
+    if others:
+        more = f" and {len(others) - _SHOWN} more" if len(others) > _SHOWN else ""
+        also = f"Also wrong since then: {', '.join(others[:_SHOWN])}{more}. "
     if look.empty:
-        return f"{start}: public DNS has no address for this name. {ADVICE} {DELETED}"
+        return f"{start}: public DNS has no address for this name. {also}{ADVICE} {DELETED}"
     return (
         f"{start}: public DNS says {', '.join(look.records)}, but this home has "
-        f"{', '.join(look.home)}. {ADVICE} {PROXY}"
+        f"{', '.join(look.home)}. {also}{ADVICE} {PROXY}"
     )
 
 
@@ -311,6 +316,7 @@ class PublicNameDetector:
         found = await look_at(self.names, self.lookup, self.ask, self.own, ours)
         now = self.now()
         out = []
+        told: list[tuple[str, _Name, Look, datetime]] = []
         self.why = {}
         for name, look in found.items():
             entry = state.setdefault(name, _Name())
@@ -324,16 +330,20 @@ class PublicNameDetector:
                 out.append(self._signal(name, SignalStatus.OK, "points to this home", now))
                 continue
             since = self._count(entry, now)
-            if not entry.told:
-                continue
+            if entry.told:
+                told.append((name, entry, look, since))
+        for name, entry, look, since in told:
+            # Names that went wrong at the same look have one cause: one problem, one message.
+            others = [n for n, e, _, _ in told if e.since == entry.since and n != name]
             message = "does not point to this home" + (" any more" if entry.was_right else "")
             signal = self._signal(name, SignalStatus.FAILING, message, now)
             signal.severity = Severity.MAJOR
+            signal.cause_marker = f"{PUBLIC_NAME_SOURCE}:{entry.since}"
             signal.details = {
                 "records": list(look.records),
                 "home": list(look.home),
                 "since": since.isoformat(),
-                "more": _text(look, since),
+                "more": _text(look, since, others),
             }
             out.append(signal)
         self._save(state)

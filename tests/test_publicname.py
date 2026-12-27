@@ -37,7 +37,9 @@ START = datetime(2027, 3, 1, 2, 0, tzinfo=UTC)
 class World:
     """The made-up resolvers, address service and clock."""
 
-    def __init__(self, store: Store | None = None) -> None:
+    def __init__(self, store: Store | None = None, names: tuple[str, ...] = (NAME,)) -> None:
+        self.names = names
+        self.apart: dict[str, list[str]] = {}  # name -> its own A records
         self.a: list[str] | None = [HOME]
         self.aaaa: list[str] | None = []
         self.home: str | None = HOME
@@ -48,13 +50,13 @@ class World:
 
     def start(self) -> PublicNameDetector:
         async def lookup(name: str, rdtype: str) -> list[str] | None:
-            return self.a if rdtype == "A" else self.aaaa
+            return self.apart.get(name, self.a) if rdtype == "A" else self.aaaa
 
         async def ask() -> str | None:
             return self.home
 
         return PublicNameDetector(
-            Settings(public_names=[NAME]),
+            Settings(public_names=list(self.names)),
             [],
             self.store,
             lookup=lookup,
@@ -88,6 +90,24 @@ async def test_told_after_half_an_hour_and_recovered_at_once() -> None:
     assert event.incident.title == f"{NAME}: does not point to this home any more"
     world.a = [OLD, HOME]  # one of them is enough
     assert [s.status for s in await world.looks()] == [SignalStatus.OK]
+
+
+async def test_names_that_go_wrong_at_the_same_look_are_one_problem() -> None:
+    late = "late.example.org"
+    world = World(names=(NAME, "files.example.org", late))
+    engine = Engine(world.store, NotifyRules())
+    await world.looks()
+    world.a = [OLD]
+    world.apart[late] = [HOME]
+    await world.looks(2)
+    world.apart.clear()  # twenty minutes later, so for a reason of its own
+    events = [e for _ in range(4) for s in await world.looks() for e in engine.process(s)]
+    opened = [e.incident for e in events if e.kind is EventKind.OPENED]
+    assert [i.title.partition(":")[0] for i in opened] == [NAME, late]
+    subjects = [subject for _, subject, _ in world.store.subjects_of(opened[0].id)]
+    assert subjects == [NAME, "files.example.org"]
+    more = [s.details["more"] for s in world.store.signals_for(opened[0].id)]
+    assert "Also wrong since then: files.example.org." in more[0]
 
 
 async def test_never_right_and_no_record_at_all() -> None:
