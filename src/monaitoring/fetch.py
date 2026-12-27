@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import zlib
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 import httpx
 
@@ -47,6 +47,7 @@ async def fetch(
     json: object = None,
     enough: Callable[[httpx.Response, bytes], bool] | None = None,
     private: Mapping[str, str] | None = None,
+    connected: Callable[[], None] | None = None,
 ) -> httpx.Response:
     """One request, finished within `deadline_s` seconds, redirects included.
 
@@ -62,6 +63,9 @@ async def fetch(
     `private` headers (tokens of a website check) are sent like `headers`, but only as long as
     the redirects stay at the same host and port, or go from `http` to `https` on the
     usual ports of one host. Elsewhere they are left out, and do not come back.
+
+    `connected` is called when a connection came about, also when the request fails after
+    that.
 
     A redirect gets the cookies that were set earlier in this call, by the usual rules for
     domain, path and `Secure`. They are forgotten when the call ends.
@@ -82,6 +86,8 @@ async def fetch(
     try:
         async with asyncio.timeout(deadline_s) as deadline:
             for _ in range(client.max_redirects + 1):
+                if connected is not None:
+                    request.extensions["trace"] = _watch(connected)
                 response = await client.send(request, stream=True, follow_redirects=False)
                 try:
                     # Followed by hand: httpx reads the whole body of every redirect.
@@ -115,6 +121,14 @@ async def fetch(
         raise DeadlineExceeded(
             f"no complete answer within {deadline_s:g} s", request=request
         ) from None
+
+
+def _watch(connected: Callable[[], None]) -> Callable[..., Awaitable[None]]:
+    async def trace(event: str, info: object) -> None:
+        if event in ("connection.connect_tcp.complete", "connection.connect_unix_socket.complete"):
+            connected()
+
+    return trace
 
 
 def _same_place(before: httpx.URL, after: httpx.URL) -> bool:

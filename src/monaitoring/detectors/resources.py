@@ -52,6 +52,7 @@ from ..oomkills import (
     parse_context,
     why,
 )
+from ..powerhold import on_this_computer
 from ..store import Store, is_storage_error
 from ..usage import container_names, label, owner_of, size
 from ..volumes import drive_marks, mount_table, mounted_devices
@@ -85,6 +86,7 @@ def _disk_problems(
     now: datetime,
     marks: dict[str, tuple[str, ...]],
     shared: set[str],
+    servers: dict[str, str],
 ) -> list[Signal]:
     """A path that hangs or cannot be read, under the same key as a full disk. One that has
     not answered yet says nothing: not fine, and not broken."""
@@ -99,6 +101,7 @@ def _disk_problems(
             retitle=True,
             drive=marks.get(p.path, ()),
             outside=p.path in shared,
+            cause_marker=servers.get(p.path),
         )
         for p in problems
         if p.kind not in ("waiting", "missing")
@@ -135,6 +138,19 @@ def _on_network(path: str, table: dict[str, Mount]) -> bool:
         if found := table.get(point):
             return on_network(found.kind)
     return False
+
+
+def _server(path: str, table: dict[str, Mount]) -> str:
+    """The address of the server of an NFS or SMB mount, "" when it says none or is this
+    computer."""
+    for point in (path, *map(str, PurePosixPath(path).parents)):
+        if found := table.get(point):
+            for option in found.super_options:
+                if option.startswith("addr="):
+                    address = option.removeprefix("addr=")
+                    return "" if on_this_computer(address) else address
+            return ""
+    return ""
 
 
 def _named(users: list[str]) -> str:
@@ -229,8 +245,11 @@ class ResourcesDetector:
         units: Callable[[str], Awaitable[dict[str, object] | None]] | None = None,
         freeable: Callable[[str], Awaitable[tuple[int, str]]] | None = None,
         clock: Callable[[], float] = _since_boot,
+        marker_of: Callable[[str], str] | None = None,
     ) -> None:
         self.clock = clock
+        self.marker_of = marker_of  # of the server of a network folder (devices.py)
+        self._servers: dict[str, str] = {}  # hung network folder -> address of its server
         self._held: dict[str, Held] = {}  # signal key -> what the last readings said
         # disk -> the drive below it, as it was last seen: a drive that is gone says nothing
         self._drives: dict[str, tuple[str, ...]] = {}
@@ -275,7 +294,7 @@ class ResourcesDetector:
         self._move_mute(v, now)
         self._look_below(v)
         out = self._disks(v, now, at)
-        out += _disk_problems(v.disk_problems, now, self._drives, self._shared)
+        out += _disk_problems(v.disk_problems, now, self._drives, self._shared, self._servers)
         out += await self._memory(v, now, at)
         out += await self._oom(now)
         # Last: a Resolve that is pressed while this check waits must still count.
@@ -289,6 +308,11 @@ class ResourcesDetector:
         here += [(p.path, True) for p in v.disk_problems if p.kind in ("no-answer", "error")]
         table = mount_table(container=container) if here else {}
         self._shared = {name for name, _ in here if _on_network(name, table)}
+        self._servers = {}
+        hung = {p.path for p in v.disk_problems if p.kind == "no-answer"}
+        for name in self._shared & hung:
+            if self.marker_of is not None and (address := _server(name, table)):
+                self._servers[name] = self.marker_of(address)
         moved, self._moved = self._moved, {}
         for name, exact in here:
             devices = mounted_devices(name, table, container=container, exact=exact)

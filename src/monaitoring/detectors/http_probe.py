@@ -7,7 +7,9 @@ import asyncio
 import codecs
 import ipaddress
 import logging
+import os
 import socket
+import ssl
 import time
 import urllib.request
 from collections.abc import Awaitable, Callable
@@ -25,6 +27,7 @@ from ..powerhold import on_this_computer
 from ..store import Store
 from ..trust import refusal
 from . import NOT_IN_CONFIG, netcheck
+from .devices import Devices, Seen
 from .dns import SystemResolver
 from .network import held_interval, with_internet
 
@@ -126,6 +129,37 @@ def page_text_of(probe: ProbeConfig) -> PageText | None:
     return PageText(probe) if probe.expect_text or probe.reject_text else None
 
 
+def _causes(exc: BaseException) -> list[BaseException]:
+    """The error and everything behind it, also each address that was tried."""
+    out: list[BaseException] = []
+    todo = [exc]
+    while todo and len(out) < 50:
+        found = todo.pop(0)
+        out.append(found)
+        todo += getattr(found, "exceptions", ())
+        if behind := found.__cause__ or found.__context__:
+            todo.append(behind)
+    return out
+
+
+def _no_connection(exc: Exception, port: int, timeout_s: float) -> tuple[bool | None, str | None]:
+    """(reached, words) for a request to which no connection came about. Words as the port
+    check says them; None: the error stays as it is."""
+    causes = _causes(exc)
+    if any(isinstance(e, socket.gaierror) for e in causes):
+        return None, None
+    if any(isinstance(e, ConnectionRefusedError) for e in causes):
+        return True, f"nothing answers at port {port}"
+    if any(isinstance(e, ssl.SSLError | ConnectionError) for e in causes):
+        return True, None
+    if isinstance(exc, httpx.ConnectTimeout | DeadlineExceeded):
+        return False, f"no answer within {timeout_s:g} s"
+    for e in causes:
+        if isinstance(e, OSError) and e.errno in netcheck.SILENT_ERRNOS:
+            return False, f"no connection: {os.strerror(e.errno)}"
+    return None, None
+
+
 def _asked(exc: Exception, url: str) -> tuple[str, int]:
     """(host, port) of the request that failed: after a redirect it is not that of `url`."""
     parts = urlsplit(url)
@@ -156,7 +190,11 @@ class HttpProbeDetector:
         names: Callable[[str], Awaitable[str | None]] | None = None,
         certificate: Callable[[str, int], Awaitable[tuple[str, bool] | None]] | None = None,
         unverified: httpx.AsyncClient | None = None,
+        devices: Devices | None = None,
     ) -> None:
+        self.devices = devices
+        # probe -> whether a connection came about in the last check (None: cannot be told)
+        self._reached: dict[str, bool | None] = {}
         # (host, port) -> (cause marker, expired), as the certificate check sees it
         self.certificate = certificate
         self.redact = redact
@@ -197,6 +235,7 @@ class HttpProbeDetector:
     async def check(self) -> list[Signal]:
         # Concurrent, so a few hung probes cannot push detection past the 2 minute goal.
         probes = list(self.probes)
+        self._reached = {}
         self.pings_refused &= {p.name for p in probes}
         if self.outside is not None:
             self.outside.keep("probe:", {f"probe:{p.name}" for p in probes})
@@ -214,6 +253,8 @@ class HttpProbeDetector:
                 log.error("probe %s: result lost", probe.name, exc_info=group)
             else:
                 raise group
+        if self.devices is not None:
+            signals = await self.devices.judge([self._seen(p) for p in probes], signals)
         if self.outside is None:
             return signals
         self.interval_s = held_interval(self._configured_s, self.outside, "probe:")
@@ -223,18 +264,29 @@ class HttpProbeDetector:
         """Whether a website or device is on another computer, as far as the checks know
         its address: nothing is looked up for this."""
         url = next((str(p.url) for p in self.probes if p.name == name), "")
-        host = (urlsplit(url).hostname or "").partition("%")[0]
-        try:
-            found = [str(ipaddress.ip_address(host))]
-        except ValueError:
-            if peer := self._peers.get(url):
-                found = [peer]
-            else:
-                found = getattr(self.names, "found", {}).get(host, [])
+        host, found = self._known(url)
         if not found:
             here = host in ("localhost", socket.gethostname().lower())
             return not (here or host.endswith(".localhost"))
         return not all(on_this_computer(a) for a in found)
+
+    def _known(self, url: str) -> tuple[str, list[str]]:
+        """(host, its addresses as far as they are known): nothing is looked up."""
+        host = (urlsplit(url).hostname or "").partition("%")[0]
+        try:
+            return host, [str(ipaddress.ip_address(host))]
+        except ValueError:
+            if peer := self._peers.get(url):
+                return host, [peer]
+            return host, list(getattr(self.names, "found", {}).get(host, []))
+
+    def _seen(self, probe: ProbeConfig) -> Seen:
+        url = str(probe.url)
+        host, found = self._known(url)
+        reached = self._reached.get(probe.name)
+        if self._proxied and is_web(probe):
+            found, host, reached = [], "", None  # the proxy says nothing about who is silent
+        return Seen(probe.name, host.lower(), tuple(found), reached, url.startswith("ping:"))
 
     async def _needs_the_internet(self, outside: Outside, url: str) -> bool:
         """Whether a URL can fail because the internet is gone. It leads out of the own
@@ -266,6 +318,7 @@ class HttpProbeDetector:
         page: PageText | None,
         headers: dict[str, str],
         timeout_s: float,
+        connected: Callable[[], None],
     ) -> tuple[bool, int, str | None]:
         """(ok, status, what is wrong) of an http(s) check. Errors of the request are raised."""
         url = str(probe.url)
@@ -281,7 +334,9 @@ class HttpProbeDetector:
             follow_redirects=True,
             enough=page,
             private=headers,
+            connected=connected,
         )
+        connected()
         status = resp.status_code
         if not status_ok(probe, status):
             return False, status, f"HTTP {status}"
@@ -322,27 +377,44 @@ class HttpProbeDetector:
         page = page_text_of(probe)
         headers: dict[str, str] | None = None
         answer: netcheck.Answer | None = None
+        connections: list[bool] = []
         try:
             if not is_web(probe):
                 answer = await self._check_net(probe, timeout_s)
                 if answer is None:  # pings are not allowed: nothing is known about the device
                     return []
                 ok, error = answer.error is None, answer.error
+                self._reached[probe.name] = answer.reached
                 if ok and answer.peer:
                     self._peers[url] = answer.peer
             elif (headers := probe.request_headers()) is None:
                 ok, error = False, NO_HEADERS
             else:
-                ok, status, error = await self._check_web(probe, page, headers, timeout_s)
+                ok, status, error = await self._check_web(
+                    probe, page, headers, timeout_s, lambda: connections.append(True)
+                )
         except DeadlineExceeded as exc:
             ok = False
             error = str(exc)
+            if not connections:
+                self._reached[probe.name], words = _no_connection(exc, 0, timeout_s)
+                error = words or error
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             ok = False
             detail = str(exc)
             error = refusal(exc)
+            words = None
+            if error is None and not connections and isinstance(exc, httpx.HTTPError):
+                asked = urlsplit(
+                    str(exc.request.url) if isinstance(exc, httpx.RequestError) else url
+                )
+                port = asked.port or (443 if asked.scheme == "https" else 80)
+                self._reached[probe.name], words = _no_connection(exc, port, timeout_s)
             if error is not None:
                 refused = _asked(exc, url)
+                self._reached[probe.name] = True
+            elif words is not None:
+                error = words
             else:
                 error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
                 if page is not None and page.answered_at is not None:
@@ -358,6 +430,8 @@ class HttpProbeDetector:
                 log.exception("probe %s: the check itself failed", probe.name)
         else:
             self._crashed.discard(probe.name)
+        if connections:
+            self._reached[probe.name] = True
         # The time until the status is there, also when the page is read after it.
         answered = page.answered_at if page is not None and status is not None else None
         latency = ((answered or time.perf_counter()) - started) * 1000

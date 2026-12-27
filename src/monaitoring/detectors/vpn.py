@@ -31,6 +31,7 @@ from ..containers import own_addresses
 from ..models import (
     LOGIN_ENDS,
     OUTAGE_MARKER,
+    TUNNEL_MARKER,
     Severity,
     Signal,
     SignalStatus,
@@ -58,6 +59,7 @@ ENDS_MAJOR = timedelta(days=4)
 RENEWED_BY = timedelta(hours=1)  # an end that is later by this: a new key
 SHORTEST_LIFE = timedelta(hours=23)  # an admin can choose 1 to 180 days
 ANSWER_S = 5.0
+TAILSCALE_INTERFACE = "tailscale0"
 
 RENEW = (
     "Run sudo tailscale up --force-reauth at the computer itself or over your home network, "
@@ -273,7 +275,10 @@ class VpnDetector:
         *,
         marker: str | None = None,
         worse: bool = False,
+        tunnel: str = "",
     ) -> Signal:
+        """`tunnel`: the interface, when it lets nothing through. What is behind it has the
+        same marker (devices.py), and this says more than that."""
         return Signal(
             source=SOURCE,
             subject=subject,
@@ -285,7 +290,8 @@ class VpnDetector:
             retitle=True,
             new_numbers=True,  # "ends in 13 days" counts down
             worse=worse,
-            cause_marker=marker,
+            cause_marker=marker or (f"{TUNNEL_MARKER}{tunnel}" if tunnel else None),
+            headline=bool(tunnel),
             details={"what_to_do": advice, "more": advice},
         )
 
@@ -418,14 +424,31 @@ class VpnDetector:
             self.memory.said.pop("out", None)
             message = "the key of this computer has ended"
             return [
-                self._signal(LOGIN, "has ended", message, LOG_IN_AGAIN, Severity.MAJOR, worse=first)
+                self._signal(
+                    LOGIN,
+                    "has ended",
+                    message,
+                    LOG_IN_AGAIN,
+                    Severity.MAJOR,
+                    worse=first,
+                    tunnel=TAILSCALE_INTERFACE,
+                )
             ]
         self._end(LOGIN, "this computer is not logged in now")
         self.memory.said.setdefault("out", now)
         headline, advice = "this computer is logged out", LOG_IN
         if status.state == "NeedsMachineAuth":
             headline, advice = "an admin must approve this computer", APPROVE
-        return [self._signal(TAILSCALE, headline, headline, advice, Severity.MAJOR)]
+        return [
+            self._signal(
+                TAILSCALE,
+                headline,
+                headline,
+                advice,
+                Severity.MAJOR,
+                tunnel=TAILSCALE_INTERFACE,
+            )
+        ]
 
     def _login(self, status: tailscale.Status) -> list[Signal]:
         """About the end of the key, while it runs."""
@@ -496,6 +519,7 @@ class VpnDetector:
                     f"Start the program that makes {name}; for WireGuard with wg-quick: "
                     f"sudo systemctl restart wg-quick@{name}.",
                     began,
+                    name,
                 )
             if not up:  # one problem, one message: nothing about its addresses
                 for entry in self.cfg.tunnels[name]:
@@ -518,6 +542,7 @@ class VpnDetector:
                 "the other side does not answer",
                 OTHER_SIDE,
                 began,
+                name,
             )
         self.own_addresses, self.no_ping = own, no_ping
         if self.outside is not None:
@@ -532,6 +557,7 @@ class VpnDetector:
         headline: str,
         advice: str,
         began: float,
+        tunnel: str,
     ) -> list[Signal]:
         """A problem after `LOOKS` failures in a row. While the internet is away it belongs
         to that incident."""
@@ -562,4 +588,8 @@ class VpnDetector:
                 return []
             if verdict == "outage":
                 marker = OUTAGE_MARKER
-        return [self._signal(subject, headline, error, advice, Severity.MAJOR, marker=marker)]
+        return [
+            self._signal(
+                subject, headline, error, advice, Severity.MAJOR, marker=marker, tunnel=tunnel
+            )
+        ]

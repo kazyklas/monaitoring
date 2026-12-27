@@ -58,6 +58,8 @@ _RTM_NEWROUTE = 24
 _RTM_GETROUTE = 26
 _RTA_DST = 1
 _RTA_OIF = 4
+_RTA_GATEWAY = 5
+_RTA_VIA = 18  # a gateway of the other family
 _RTMSG = struct.Struct("=BBBBBBBBI")
 _RTM_NEWNEIGH = 28
 _RTM_GETNEIGH = 30
@@ -236,26 +238,34 @@ def read_neighbours() -> list[tuple[int, str, int]]:
     return found
 
 
-def parse_way_out(data: bytes) -> int:
-    """The interface index in the answer to an RTM_GETROUTE; 0: there is no way."""
+def parse_route(data: bytes) -> tuple[int, bool]:
+    """(interface index, whether a gateway is on the way) in the answer to an RTM_GETROUTE;
+    index 0: there is no way."""
     length, kind, _flags, _seq, _pid = _HEADER.unpack_from(data)
     if kind == _NLMSG_ERROR:
-        return 0
+        return 0, False
     pos = _HEADER.size + _RTMSG.size
     end = min(length, len(data))
-    while kind == _RTM_NEWROUTE and pos + 8 <= end:
+    index, gateway = 0, False
+    while kind == _RTM_NEWROUTE and pos + 4 <= end:
         size, attribute = struct.unpack_from("=HH", data, pos)
-        if attribute == _RTA_OIF and size == 8:
-            return int(struct.unpack_from("=I", data, pos + 4)[0])
+        if attribute == _RTA_OIF and size == 8 and pos + 8 <= end:
+            index = int(struct.unpack_from("=I", data, pos + 4)[0])
+        gateway = gateway or attribute in (_RTA_GATEWAY, _RTA_VIA)
         if size < 4:
             break
         pos += (size + 3) & ~3
-    return 0
+    return index, gateway
 
 
-def way_out(address: str) -> int:
-    """The index of the interface through which this computer reaches an address, 0 when
-    there is no way. Only the kernel is asked, nothing is sent. Raises OSError."""
+def parse_way_out(data: bytes) -> int:
+    """The interface index in the answer to an RTM_GETROUTE; 0: there is no way."""
+    return parse_route(data)[0]
+
+
+def route_to(address: str) -> tuple[int, bool]:
+    """How this computer reaches an address, as `parse_route` says it. Only the kernel is
+    asked, nothing is sent. Raises OSError."""
     packed = ipaddress.ip_address(address.partition("%")[0]).packed
     family = socket.AF_INET if len(packed) == 4 else socket.AF_INET6
     body = _RTMSG.pack(family, len(packed) * 8, 0, 0, 0, 0, 0, 0, 0)
@@ -265,7 +275,13 @@ def way_out(address: str) -> int:
         netlink.send(
             _HEADER.pack(_HEADER.size + len(body), _RTM_GETROUTE, _NLM_F_REQUEST, 1, 0) + body
         )
-        return parse_way_out(netlink.recv(65536))
+        return parse_route(netlink.recv(65536))
+
+
+def way_out(address: str) -> int:
+    """The index of the interface through which this computer reaches an address, 0 when
+    there is no way. Raises OSError."""
+    return route_to(address)[0]
 
 
 def _read(path: Path) -> str:

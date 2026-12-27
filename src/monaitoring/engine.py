@@ -61,11 +61,13 @@ from .crashrules import RESTART_KEY
 from .disks import FULL_MARKER
 from .models import (
     CERT_MARKER,
+    DEVICE_MARKER,
     HAPPENINGS,
     INTERNET_KEY,
     MEMORY_MARKER,
     OUTAGE_MARKER,
     POWER_MARKER,
+    TUNNEL_MARKER,
     HostEvent,
     Incident,
     IncidentState,
@@ -110,6 +112,8 @@ OF_A_DRIVE = {"drive": 2, "storage": 1, "disk": 1}
 # again they must not keep its incident open, and they never open it again by themselves.
 # Kills and crashes are often read after the service runs again.
 FOLLOWERS = ("journal", "oom", "crashes")
+# Markers that name one thing: any open incident with them takes a symptom.
+EXACT_MARKERS = (CERT_MARKER, DEVICE_MARKER, TUNNEL_MARKER)
 # What runs behind a website.
 BEHIND = ("container", "user-container", "systemd", "systemd-restart", "systemd-user")
 
@@ -482,13 +486,17 @@ class Engine:
 
     def _marker_since(self, marker: str, now: datetime) -> datetime:
         """How old the last news of an incident may be for a symptom with `marker` to join."""
-        if marker.startswith(CERT_MARKER):
+        if marker.startswith(EXACT_MARKERS):
             return datetime(1970, 1, 1, tzinfo=UTC)  # any open one: a host was off for days
         return now - timedelta(seconds=self.rules.cause_window_s)
 
     def _left_over(self, incident_id: int, signal: Signal) -> bool:
-        """Whether `signal` is a failure that has nothing to do with the internet outage of
-        this incident, which is over."""
+        """Whether `signal` is a failure that has nothing to do with the internet outage, the
+        silent device or the silent tunnel of this incident, which is over."""
+        if signal.details.get("alone"):  # its device is reached again since 5 minutes
+            marker = self.store.get_incident(incident_id, signal.ts).cause_marker or ""
+            if marker.startswith((DEVICE_MARKER, TUNNEL_MARKER)) and marker != signal.cause_marker:
+                return True
         if signal.cause_marker == OUTAGE_MARKER or signal.key == INTERNET_KEY:
             return False
         subjects = self.store.subjects_of(incident_id)
@@ -501,7 +509,7 @@ class Engine:
         that fail; when it was the last, the incident recovers."""
         if key not in self.store.failing_keys(incident_id):
             return []
-        note = "still failing after the connection came back; told on its own"
+        note = "still failing although the rest answers again; told on its own"
         self.store.add_signal(
             Signal(source=source, subject=subject, status=SignalStatus.OK, message=note, ts=now),
             incident_id,
@@ -722,6 +730,8 @@ class Engine:
 
     def _unrelated(self, incident: Incident, signal: Signal) -> bool:
         """Whether a signal with the cause marker of this incident is a problem of its own."""
+        if (signal.cause_marker or "").startswith((DEVICE_MARKER, TUNNEL_MARKER)):
+            return False  # also two folders of one server
         if signal.drive:
             marks = self.store.drive_marks_of(incident.id)
             if marks and not marks & set(signal.drive):

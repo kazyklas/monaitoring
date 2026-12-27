@@ -150,6 +150,7 @@ class ServiceSummary(BaseModel):
     # A website or DNS name that is checked. For everything else `ok` only says that
     # no problem is open.
     own_check: bool = False
+    group: str | None = None  # the heading it stands under; None: with the others
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,8 @@ class Checked:
     public_names: list[str] = field(default_factory=list)  # that must point to this home
     address_every_s: float | None = None
     address_looks: Mapping[str, tuple[datetime, bool]] = field(default_factory=dict)
+    # website or device -> its group, in the order of the config
+    groups: Mapping[str, str] = field(default_factory=dict)
 
 
 def _result(now: datetime, look: tuple[datetime, bool] | None, every_s: float) -> bool | None:
@@ -408,6 +411,7 @@ def services(
                 open_incident=inc_id,
                 last_checked=last[0].ts if last else None,
                 own_check=every is not None,
+                group=checked.groups.get(name),
             )
         )
     every = checked.dns_every_s
@@ -488,7 +492,9 @@ def services(
                 )
             )
     else:
-        out.sort(key=lambda s: ORDER[s.status])  # stable: the order within a group stays
+        # Groups below the others, in the order of the config; stable within each.
+        order = {g: n for n, g in enumerate(dict.fromkeys(checked.groups.values()), 1)}
+        out.sort(key=lambda s: (order.get(s.group or "", 0), ORDER[s.status]))
     if links is not None:
         for summary in out:
             summary.links = links.get(summary.name, summary.kind)

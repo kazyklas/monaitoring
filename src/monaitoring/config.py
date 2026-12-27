@@ -483,6 +483,8 @@ class ProbeConfig(_Section):
     # Where a person opens this service (the dashboard shows it as a link). Replaces the
     # URL found by discovery. Not probed.
     link: HttpUrl | None = None
+    # Checks with the same group stand together on the dashboard, below the other services.
+    group: str | None = Field(default=None, min_length=1, max_length=40)
     # A text that the page must hold, or must not hold. Only with one of them is the page read.
     expect_text: str | None = Field(default=None, min_length=1, max_length=200)
     reject_text: str | None = Field(default=None, min_length=1, max_length=200)

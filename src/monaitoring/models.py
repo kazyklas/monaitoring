@@ -55,6 +55,9 @@ OTHER_UNITS = (".mount", ".automount", ".swap", ".socket", ".timer", ".path")
 # The connection to outside. What fails because of it joins its incident by the marker.
 INTERNET_KEY = "network:internet"
 OUTAGE_MARKER = "network"
+# Cause markers of a silent device, and of a silent tunnel (detectors/devices.py).
+DEVICE_MARKER = "device:"
+TUNNEL_MARKER = "tunnel:"
 
 # The beginning of the cause marker of "the power failed" (detectors/power.py), one for each
 # UPS or laptop battery. Such a problem goes out at once: no model is asked, and no quiet
