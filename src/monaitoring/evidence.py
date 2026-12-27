@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import websites
+from . import owner, websites
 from .config import Config, ProbeConfig
 from .containers import Engines, describe_container
 from .detectors.http_probe import (
@@ -143,10 +143,14 @@ _GATEWAY = (502, 503, 504)
 LINE_HEAD = 300
 LINE_TAIL = 100
 LINE_CHARS = LINE_HEAD + LINE_TAIL
+# What a person wrote, in lines as long as they like: never cut in the middle. And the part
+# of the room (1/n) that each gets at most, before the rest is shared (`fit`).
+WRITTEN = {"owner_answers": 2, "site_notes": 4}
 
 # Order is the order the model (and the dashboard) sees.
 PARTS = (
     "site_notes",
+    "owner_answers",
     "nixos_config",
     "signals",
     "job",
@@ -550,6 +554,9 @@ class Collector:
 
         steps: dict[str, Callable[[], Awaitable[str]]] = {
             "site_notes": self._async(self.site_notes),
+            "owner_answers": self._async(
+                lambda: owner.evidence_text(self.store, incident, self.redactor())
+            ),
             "nixos_config": lambda: self._nixos_config(
                 list(dict.fromkeys(units + containers + probes))
             ),
@@ -590,8 +597,7 @@ class Collector:
                 text = redact(text)  # before the cut: a cut secret no longer looks like one
                 for scrub in scrubs:
                     text = scrub(text)
-                # The owner wrote the site notes, in lines as long as they like.
-                parts[name] = text if name == "site_notes" else cut_lines(text)
+                parts[name] = text if name in WRITTEN else cut_lines(text)
         return parts
 
     # -- websites -------------------------------------------------------------------------
@@ -1791,8 +1797,7 @@ def fit(parts: dict[str, str], limit: int) -> Fitted:
     are the same but for times and ids are folded, whether there is room or not; nothing
     else is folded or left out when everything fits."""
     sections = {
-        name: [] if name == "site_notes" else _sections(name, content)
-        for name, content in parts.items()
+        name: [] if name in WRITTEN else _sections(name, content) for name, content in parts.items()
     }
     full = {
         name: "\n\n".join(s.full() for s in sections[name]) if sections[name] else content
@@ -1804,11 +1809,12 @@ def fit(parts: dict[str, str], limit: int) -> Fitted:
     given: dict[str, int] = {}
     room = limit
     shares = _SHARES_RESOURCES if _ABOUT_RESOURCES.search(full.get("signals", "")) else _SHARES
-    if notes := full.get("site_notes"):
-        given["site_notes"] = max(0, min(len(notes), room // 4 - _wrapper("site_notes")))
-        room -= given["site_notes"] + _wrapper("site_notes")
+    for name, part_of in WRITTEN.items():
+        if text := full.get(name):
+            given[name] = max(0, min(len(text), room // part_of - _wrapper(name)))
+            room -= given[name] + _wrapper(name)
     listed = [n for names, _ in shares for n in names]
-    groups = [*shares, (tuple(n for n in full if n not in listed and n != "site_notes"), 0.0)]
+    groups = [*shares, (tuple(n for n in full if n not in listed and n not in WRITTEN), 0.0)]
     present = [n for names, _ in groups for n in names if n in full]
     room -= sum(map(_wrapper, present))
     text_room = max(0, room)
@@ -1831,7 +1837,7 @@ def fit(parts: dict[str, str], limit: int) -> Fitted:
             shown[name] = content
         elif most < _MIN_PART:
             continue
-        elif name == "site_notes":
+        elif name in WRITTEN:
             shown[name] = content[:most]
         else:
             several = sections[name]

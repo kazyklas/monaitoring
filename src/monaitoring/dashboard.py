@@ -39,6 +39,7 @@ from .models import (
     SignalRecord,
     clean_link,
 )
+from .owner import LastTime
 from .selfwatch import BrokenCheck
 from .store import Store
 from .usage import Usage
@@ -296,6 +297,9 @@ class IncidentDetail(BaseModel):
     ai: AiState
     job_outputs: list[JobOutput] = []  # of the failed runs
     link_presses: list[LinkPress] = []  # what was done with links in messages
+    # Private, so only here: what the owner wrote, and about the last time (owner.py).
+    owner_note: str = ""
+    last_time: LastTime | None = None
 
 
 def incident_row(store: Store, incident: Incident) -> IncidentRow:

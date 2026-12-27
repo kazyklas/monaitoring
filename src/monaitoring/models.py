@@ -245,6 +245,7 @@ class DiagnosisRecord(BaseModel):
     tool_calls: list[dict[str, Any]]
     quote_check: dict[str, Any] | None
     fallback: bool = False  # a later provider of the tier's chain, after the one before failed
+    verdict: Literal["right", "wrong"] | None = None  # "Was this right?", the owner's answer
 
 
 class MessageRecord(BaseModel):

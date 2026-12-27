@@ -39,6 +39,7 @@ COMMON_PARTS = (
 )
 # The parts about one problem: given for the oldest ones, each under its number.
 OWN_PARTS = (
+    "owner_answers",
     "signals",
     "job",
     "account_log",
