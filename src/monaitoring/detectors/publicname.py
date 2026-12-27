@@ -2,10 +2,11 @@
 
 For the names in `detectors.network.public_names` only. A name is asked at the public
 resolvers, never at the system's one: at home the router often answers with the address
-inside. An A record must be the address that the address service tells over IPv4; an AAAA
-record must lie in the /64 of a global address of this computer. A name is reported after
-half an hour of wrong looks, so that a new address in the night stays silent. No answer is
-never right and never wrong.
+inside. An A record must be an address of this computer, or the one that the address service
+tells over IPv4. An AAAA record is only compared when the name had one in the /64 of this
+computer before: many routers publish their own address, which lies in another network. A
+name is reported after half an hour of wrong looks, so that a new address in the night stays
+silent. No answer is never right and never wrong.
 
 The addresses are private: they are in the message, never in a log, and not in what a model
 reads (`without_addresses`).
@@ -19,7 +20,7 @@ import json
 import logging
 import re
 import sqlite3
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Container, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -137,20 +138,23 @@ class Look:
     records: tuple[str, ...] = ()  # wrong: the addresses of the name that do not fit
     home: tuple[str, ...] = ()  # wrong: what this home has instead
     empty: bool = False  # wrong: the name has no address at all
+    own_ipv6: bool = False  # it has an IPv6 address in a network of this computer
 
 
 NO_RESOLVER = "No public resolver answers."
 NO_SERVICE = "The address service gives no public address."
-NO_IPV6 = (
-    "The name has only IPv6 addresses (AAAA), and this computer has no public IPv6 address "
-    "to compare them with."
+NO_IPV6 = "This computer has no public IPv6 address to compare the one of the name (AAAA) with."
+OTHER_IPV6 = (
+    "The name has only an IPv6 address (AAAA) of another network than this computer. It may be "
+    "the one of your router, so it cannot be compared."
 )
 OFFLINE = "There is no connection to the internet."
 # What to do about each reason; being offline is told elsewhere.
 FIXES = {
     NO_RESOLVER: "Check detectors.dns.public_resolvers.",
     NO_SERVICE: "Check detectors.network.address_service.",
-    NO_IPV6: "Give the name an A record too.",
+    NO_IPV6: "Give the name an A record, and no AAAA record while you have no IPv6.",
+    OTHER_IPV6: "Give the name an A record too, or the address of this computer.",
 }
 
 
@@ -164,17 +168,24 @@ def home_networks(addresses: Iterable[str]) -> list[ipaddress.IPv6Network]:
 
 
 async def look_at(
-    names: list[str], lookup: Lookup, ask: Ask, own: Callable[[], list[str]] = own_addresses
+    names: list[str],
+    lookup: Lookup,
+    ask: Ask,
+    own: Callable[[], list[str]] = own_addresses,
+    ours: Container[str] = (),
 ) -> dict[str, Look]:
-    """One look at all names. The address service is asked at most once, and not at all when
-    no name has an A record."""
+    """One look at all names. `ours`: those that had an IPv6 address of this computer's network
+    before. The address service is asked at most once, and not at all when no name has an A
+    record, or this computer itself has the address, as a rented server does."""
 
     async def records(name: str) -> tuple[list[str] | None, list[str] | None]:
         return await asyncio.gather(lookup(name, "A"), lookup(name, "AAAA"))
 
     found = dict(zip(names, await asyncio.gather(*map(records, names)), strict=True))
-    home4 = await ask() if any(a for a, _ in found.values()) else None
-    networks = home_networks(own())
+    mine = own()
+    here = {a for a in mine if ":" not in a and is_public(a)}
+    told = await ask() if any(a and here.isdisjoint(a) for a, _ in found.values()) else None
+    networks = home_networks(mine)
     out: dict[str, Look] = {}
     for name, (four, six) in found.items():
         if four is None or six is None:
@@ -183,24 +194,26 @@ async def look_at(
         if not four and not six:
             out[name] = Look("wrong", empty=True)
             continue
+        # One address that fits is enough, for both kinds.
+        fits4 = told in four or not here.isdisjoint(four)
+        fits6 = any(ipaddress.ip_address(a) in n for a in six for n in networks)
         wrong: list[str] = []
         instead: list[str] = []
-        if four and home4 and home4 not in four:
+        if four and told and not fits4:
             wrong += four[:_SHOWN]
-            instead.append(home4)
-        if six and networks:
-            strangers = [a for a in six if not any(ipaddress.ip_address(a) in n for n in networks)]
-            if strangers:
-                wrong += strangers[:_SHOWN]
-                instead += [str(n) for n in networks[:_SHOWN]]
+            instead.append(told)
+        if six and networks and not fits6 and name in ours:
+            wrong += six[:_SHOWN]
+            instead += [str(n) for n in networks[:_SHOWN]]
         if wrong:
-            out[name] = Look("wrong", records=tuple(wrong), home=tuple(instead))
-        elif four and not home4:
-            out[name] = Look("unknown", NO_SERVICE)
-        elif six and not networks and not four:
-            out[name] = Look("unknown", NO_IPV6)
+            look = Look("wrong", records=tuple(wrong), home=tuple(instead), own_ipv6=fits6)
+        elif four and not fits4:
+            look = Look("unknown", NO_SERVICE, own_ipv6=fits6)
+        elif six and not fits6 and (name in ours or not four):
+            look = Look("unknown", OTHER_IPV6 if networks else NO_IPV6)
         else:
-            out[name] = Look("right")
+            look = Look("right", own_ipv6=fits6)
+        out[name] = look
     return out
 
 
@@ -211,6 +224,7 @@ class _Name:
     last: str = ""  # of the newest wrong look, until it is told
     looks: int = 0
     told: bool = False
+    own_ipv6: bool = False  # it had an IPv6 address of this computer's network
 
 
 def _load(text: str | None) -> dict[str, _Name]:
@@ -292,19 +306,21 @@ class PublicNameDetector:
                 self.why = {n: OFFLINE for n in self.names}
                 self.checked = True
                 return []
-        found = await look_at(self.names, self.lookup, self.ask, self.own)
         state = self._read()
+        ours = {name for name, entry in state.items() if entry.own_ipv6}
+        found = await look_at(self.names, self.lookup, self.ask, self.own, ours)
         now = self.now()
         out = []
         self.why = {}
         for name, look in found.items():
             entry = state.setdefault(name, _Name())
+            entry.own_ipv6 = entry.own_ipv6 or look.own_ipv6
             if look.verdict == "unknown":
                 self.why[name] = look.why
                 continue
             self.looks[name] = (now, look.verdict == "right")
             if look.verdict == "right":
-                state[name] = _Name(was_right=True)
+                state[name] = _Name(was_right=True, own_ipv6=entry.own_ipv6)
                 out.append(self._signal(name, SignalStatus.OK, "points to this home", now))
                 continue
             since = self._count(entry, now)

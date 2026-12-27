@@ -199,7 +199,11 @@
   network:
     public_names: [home.example.org]</pre></div>
           <p>Every 10 minutes monaitoring asks the public DNS for the name and an outside service for your address. You get one message when they differ for 30 minutes, with both addresses. <code>monaitoring doctor</code> says it at once.</p>
-          <p>A name behind a proxy or tunnel, such as Cloudflare, never points to your home: leave it out. The same is true when this computer sends everything through a VPN.</p>
+          <ul>
+            <li><b>Leave out</b> a name behind a proxy or tunnel, such as Cloudflare: it never points to your home. The check does not work either when this computer sends everything through a VPN.</li>
+            <li><b>A message after each new address?</b> Set the TTL of the name to 5 minutes at your DNS provider. It says how long others keep the old address.</li>
+            <li><b>IPv6:</b> an address is compared only when the name once had one of the network of this computer. Many routers publish their own, which is in another network.</li>
+          </ul>
 
           <h3 id="vpn">VPN: Tailscale and tunnels</h3>
           <p>So you hear about it before you are away and cannot reach home.</p>

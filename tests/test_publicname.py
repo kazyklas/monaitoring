@@ -123,15 +123,29 @@ async def test_no_answer_is_neither_right_nor_wrong(silent: str) -> None:
     assert len(await world.looks()) == 1  # the two looks before still count
 
 
-async def test_aaaa_records_must_be_in_a_network_of_this_computer() -> None:
+async def test_an_ipv6_address_counts_once_it_was_of_this_computers_network() -> None:
     world = World()
-    world.aaaa = ["2001:4860:4860::1"]
-    assert [s.status for s in await world.looks()] == [SignalStatus.OK]  # no IPv6: no word
     world.own = ["192.0.2.5", "fe80::1", "fd00::1", HOME6]
+    world.aaaa = ["2620:fe::9"]  # the router's own, as many routers publish it
+    assert [s.status for s in await world.looks(5)] == [SignalStatus.OK]
+    world.a = []
+    assert await world.looks(5) == []
+    assert "router" in world.detector.why[NAME]
+    world.aaaa = ["2620:fe::9", "2001:4860:4860::1"]  # one that fits is enough
     assert [s.status for s in await world.looks()] == [SignalStatus.OK]
-    world.aaaa = ["2001:4860:4860::1", "2620:fe::9"]
+    world.a, world.aaaa = [HOME], ["2620:fe::9"]  # the provider gave other addresses
+    world.detector = world.start()
     (signal,) = await world.looks(4)
     assert signal.details["records"] == ["2620:fe::9"]
+    assert signal.details["home"] == ["2001:4860:4860::/64"]
+    world.own = ["192.0.2.5"]  # nothing to compare with just now: not recovered
+    assert await world.looks() == [] and "no public IPv6" in world.detector.why[NAME]
+
+
+async def test_an_address_of_this_computer_needs_no_service() -> None:
+    world = World()
+    world.own, world.home = [HOME], None
+    assert [s.status for s in await world.looks()] == [SignalStatus.OK]
 
 
 async def test_a_restart_keeps_the_count_but_a_long_hole_does_not() -> None:
