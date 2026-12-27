@@ -20,7 +20,8 @@ NOTE_CHARS = 500  # of the owner's text
 MESSAGE_CHARS = 200  # of the line in a message
 CAUSE_CHARS = 200  # of an explanation's cause, for the AI
 EARLIER = 3  # problems that the AI is told about
-OWN_ANSWERED = 2  # explanations of this problem that the AI is told about
+OWN_CAUSES = 3  # of this problem's answered explanations
+EARLIER_CAUSES = 2  # of each earlier one's
 
 
 class LastTime(BaseModel):
@@ -69,26 +70,25 @@ def message_line(
     return f"Last time ({day.day} {day:%B}{year}): {one_line(redact(text), MESSAGE_CHARS)}"
 
 
-def _answered(records: list[DiagnosisRecord], redact: Callable[[str], str]) -> list[str]:
-    """The newest of each answer: the explanations without one are left out, as they would
-    only lead the model back to the same idea."""
-    lines: list[str] = []
-    seen: set[str] = set()
+def _answered(records: list[DiagnosisRecord], redact: Callable[[str], str], most: int) -> list[str]:
+    """The newest `most` answered explanations, the same cause once. Those without an
+    answer are not among them: they would only lead the model back to the same idea."""
+    lines: dict[str, str] = {}
     for record in records:  # newest first
-        cause = str((record.result or {}).get("probable_cause") or "")
-        if record.verdict is None or record.verdict in seen or not cause:
-            continue
-        seen.add(record.verdict)
-        cause = one_line(redact(cause), CAUSE_CHARS)
-        lines.append(f'the owner called this explanation "{record.verdict}": {cause}')
-    return lines
+        cause = one_line(
+            redact(str((record.result or {}).get("probable_cause") or "")), CAUSE_CHARS
+        )
+        if cause and len(lines) < most:
+            said = f'the owner called this explanation "{record.verdict}": {cause}'
+            lines.setdefault(cause, said)
+    return list(lines.values())
 
 
 def evidence_text(store: Store, incident: Incident, redact: Callable[[str], str]) -> str:
     """The `owner_answers` part of the evidence: first this problem, then older ones like
     it. Short by itself, so that it fits into a small model's window."""
     out = []
-    own = _answered(store.answered_diagnoses(incident.id)[: OWN_ANSWERED * 4], redact)
+    own = _answered(store.answered_diagnoses(incident.id), redact, OWN_CAUSES)
     if note := store.owner_note(incident.id):
         own.append(f"what the owner wrote: {one_line(redact(note), NOTE_CHARS)}")
     if own:
@@ -100,7 +100,7 @@ def evidence_text(store: Store, incident: Incident, redact: Callable[[str], str]
         lines = [f"#{row['id']} of {day:%Y-%m-%d}: {one_line(redact(row['title']), 120)}"]
         if note := store.owner_note(row["id"]):
             lines.append(f"what the owner wrote: {one_line(redact(note), NOTE_CHARS)}")
-        lines += _answered(store.answered_diagnoses(row["id"]), redact)
+        lines += _answered(store.answered_diagnoses(row["id"]), redact, EARLIER_CAUSES)
         earlier.append("\n".join(lines))
     if earlier:
         out.append("\n".join(["## earlier problems like it", *earlier]))

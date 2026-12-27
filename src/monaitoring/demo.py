@@ -21,7 +21,7 @@ import secrets
 import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,7 +45,7 @@ from .detectors.upkeep import UpdatesDetector, UpkeepDetector
 from .diagnosis import DiagnosisResult, quote_check
 from .discovery import AddressSource, Discovery
 from .disks import DiskUsage, judge, words
-from .engine import Engine, Event, EventKind
+from .engine import Engine, Event
 from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
@@ -68,7 +68,6 @@ from .models import (
 )
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
-from .owner import message_line
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
 from .redact import Redactor
 from .references import Problem
@@ -1111,10 +1110,6 @@ class DemoMonitor(Monitor):
     def _record(self, event: Event, when: datetime) -> None:
         """The history of an incident shows its messages. Nothing is sent."""
         if event.notify:
-            if event.kind in (EventKind.OPENED, EventKind.REOPENED):
-                again = event.kind is EventKind.REOPENED
-                line = message_line(self.store, str, event.incident, when, again=again)
-                event = replace(event, before=line)
             title, body, priority = render(event)
             for notifier in self.config.notify:
                 if event.incident.severity.rank < notifier.min_severity.rank:
