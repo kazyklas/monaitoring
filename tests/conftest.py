@@ -11,8 +11,19 @@ import uvicorn
 from fastapi import FastAPI
 
 from monaitoring import app as app_module
+from monaitoring import (
+    appchanges,
+    connection,
+    drives,
+    gpu,
+    listeners,
+    sensors,
+    settle,
+    tailscale,
+    ups,
+    volumes,
+)
 from monaitoring import config as config_module
-from monaitoring import connection, drives, gpu, listeners, sensors, settle, tailscale, ups, volumes
 from monaitoring.app import Monitor, create_app
 from monaitoring.cli import server_config
 from monaitoring.config import Config
@@ -33,6 +44,17 @@ def _no_real_host_events(
     monkeypatch.setattr(settle, "PROC_DIR", empty)
     monkeypatch.setattr(settle, "CURRENT_SYSTEM", empty / "current-system")
     monkeypatch.setattr(settle, "NIX_PROFILES", empty)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_apps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Snap and Flatpak of the machine that runs the tests are not theirs to ask
+    (test_changes.py makes its own)."""
+    empty = tmp_path_factory.mktemp("no-apps")
+    monkeypatch.setattr(appchanges, "SNAPD_SOCKET", empty / "snapd.socket")
+    monkeypatch.setattr(appchanges, "FLATPAK_DIR", empty / "flatpak")
 
 
 @pytest.fixture(autouse=True)
