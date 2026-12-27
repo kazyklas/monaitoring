@@ -294,9 +294,7 @@ async def test_nixos_goes_by_the_date_of_the_packages(tmp_path: Path) -> None:
     await world.look()  # 29 days
     assert world.line() == ""
     await world.look(days=1)
-    assert world.line() == (
-        "The packages of this system are from 26 November 2026 (30 days old)."
-    )
+    assert world.line() == ("The packages of this system are from 26 November 2026 (30 days old).")
     assert world.open() == ["updates: the packages are 30 days old"]
     version.write_text("26.05pre-git")  # no date: nothing is said, and no all-clear
     await world.look()

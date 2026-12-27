@@ -513,17 +513,26 @@ inside cp -p /tmp/config.before /etc/monaitoring/config.yaml
 
 # The updates of this system as the AI gets them: from the real log, and as if that could
 # not be read (then from the RPM database), by the service's user, inside the unit's limits.
+# The same way: what apt or dnf say about the updates that wait.
 step="the updates of the system"
 cat >"$work/updates.py" <<'PY'
 import asyncio, os, pathlib
 from datetime import UTC, datetime, timedelta
 
 from monaitoring import host
+from monaitoring.updates import UpdatesReader
 
 text = ""
 for title, logs in (("logs", None), ("without logs", {})):
     found = asyncio.run(host.recent_changes(datetime.now(UTC) - timedelta(hours=24), logs=logs))
     text += f"--- {title}, uid {os.getuid()}: looked at {found.looked}\n{found.text(24, 50)}\n"
+# The waiting updates (#96): apt or dnf answers inside the unit's limits. It only looks.
+reader = UpdatesReader(pathlib.Path(os.environ["STATE_DIRECTORY"], "updates"))
+seen = reader.look()
+assert seen.system in ("apt", "dnf") and not seen.why, seen
+waiting = asyncio.run(reader.ask(seen))
+security = "not said" if waiting.security is None else len(waiting.security)
+text += f"waiting updates: {seen.system} answered: {len(waiting.names)}, security: {security}\n"
 pathlib.Path(os.environ["STATE_DIRECTORY"], "updates.txt").write_text(text)
 PY
 chmod a+r "$work/updates.py"
@@ -543,6 +552,7 @@ if inside sh -c 'command -v rpm' >/dev/null; then expected=2; fi
 [ "$(grep -cE 'installed (or updated )?tree ' <<<"$updates")" -ge "$expected" ] ||
   die "the installed package is not in the list of updates"
 grep -q ", uid $(inside id -u monaitoring):" <<<"$updates" || die "not read as the service's user"
+grep -qE '^waiting updates: (apt|dnf) answered: ' <<<"$updates" || die "no answer about waiting updates"
 
 run hook
 step="the files of the hook"
