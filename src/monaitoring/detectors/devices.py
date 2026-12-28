@@ -22,7 +22,6 @@ import struct
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 
 from .. import tailscale
@@ -43,7 +42,6 @@ log = logging.getLogger(__name__)
 BACK_S = 300.0
 NAMED = 5
 ASK_S = 5.0
-_NEVER = datetime(1970, 1, 1, tzinfo=UTC)
 _IFF_LOOPBACK = 0x8
 _IFF_NOARP = 0x80
 _REACHABLE = 0x02
@@ -109,7 +107,7 @@ class Devices:
         self.neighbours = neighbours
         self.clock = clock
         self._thread: OneThread[_Looked] = OneThread("devices")
-        self._table: OneThread[tuple[str, bool]] = OneThread("device neighbours")
+        self._table: OneThread[dict[str, tuple[str, bool]]] = OneThread("device neighbours")
         self._via: dict[str, str] = {}  # check -> interface of its last good answer
         self._up: dict[str, float] = {}  # check -> since when its device is reached
         self._answered: dict[str, float] = {}  # check -> when it was reached last
@@ -137,34 +135,38 @@ class Devices:
                 pass  # no way: nothing is remembered
         return out
 
-    def _card(self, addresses: tuple[str, ...]) -> tuple[str, bool]:
-        """(what the neighbour table says, whether an address is in a network of this
-        computer). Only for such an address does the table say anything."""
-        table = self.neighbours()
+    def _cards(self, asked: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, bool]]:
+        """For each marker (what the neighbour table says about its addresses, whether one
+        of them is in a network of this computer). The table is read once for all."""
+        table: dict[tuple[int, str], list[int]] = {}
+        for index, address, state in self.neighbours():
+            table.setdefault((index, address), []).append(state)
+        return {marker: self._card(addresses, table) for marker, addresses in asked.items()}
+
+    def _card(
+        self, addresses: tuple[str, ...], table: dict[tuple[int, str], list[int]]
+    ) -> tuple[str, bool]:
         found: set[str] = set()
         here = False
         for address in addresses:
             index, gateway = self.route(address)
             if not index or gateway:
-                continue
+                continue  # behind a router: the table says nothing about it
             here = True
             flags = self.sys_net / socket.if_indextoname(index) / "flags"
             if int(flags.read_text().strip(), 16) & (_IFF_NOARP | _IFF_LOOPBACK):
                 continue  # such as a tunnel: there is no card to ask for
-            wanted = str(ipaddress.ip_address(address.partition("%")[0]))
-            states = [s for i, a, s in table if i == index and a == wanted]
+            states = table.get((index, str(ipaddress.ip_address(address.partition("%")[0]))), [])
             if any(s & _REACHABLE for s in states):
                 return CARD_ANSWERS, here
             found.add(CARD_SILENT if all(s & _DEAD for s in states) else "")
         return CARD_SILENT if found == {CARD_SILENT} else "", here
 
-    async def _advice(self, addresses: tuple[str, ...], answered_at: float) -> str:
+    def _advice(
+        self, card: tuple[str, bool], addresses: tuple[str, ...], answered_at: float
+    ) -> str:
         """About a silent device. "" for what is somebody else's, out on the internet."""
-        sentence, here = "", False
-        try:
-            sentence, here = await self._table.run(lambda: self._card(addresses), 3.0)
-        except (OSError, ValueError, struct.error, TimeoutError, RuntimeError) as exc:
-            log.debug("cannot read the neighbour table: %s", exc)
+        sentence, here = card
         if sentence == CARD_ANSWERS and self.clock() - answered_at < REACHABLE_AFTER_S:
             sentence = ""
         if sentence:
@@ -216,31 +218,13 @@ class Devices:
 
     # -- the round ----------------------------------------------------------------------
 
-    def _open_marker(self, names: list[str], candidates: list[str]) -> str:
-        """The marker that an open incident has already, so that it stays the same when the
-        addresses that are known change, as after a restart. Else the first."""
+    def _open_markers(self) -> dict[str, str]:
         try:
-            for name in names:
-                found = self.store.find_active_by_key(f"probe:{name}")
-                if found and (found.cause_marker or "").startswith(DEVICE_MARKER):
-                    return found.cause_marker or ""
-            for marker in candidates:
-                if self.store.find_active_by_marker(marker, _NEVER):
-                    return marker
+            return self.store.active_markers()
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
-        return candidates[0]
-
-    def _told_apart(self, name: str, marker: str) -> bool:
-        """Whether an open problem about this check exists that the others do not join."""
-        try:
-            found = self.store.find_active_by_key(f"probe:{name}")
-        except sqlite3.DatabaseError as exc:
-            if not is_storage_error(exc):
-                raise
-            return False
-        return found is not None and found.cause_marker != marker
+            return {}
 
     async def judge(self, checks: list[Seen], signals: list[Signal]) -> list[Signal]:
         names = {c.name for c in checks}
@@ -264,7 +248,8 @@ class Devices:
             [
                 c
                 for c in checks
-                if (
+                if c.host
+                and (
                     any(a not in looked.local for a in c.addresses)
                     if c.addresses
                     else _remote(c.host)
@@ -277,18 +262,30 @@ class Devices:
             for s in signals
             if s.source == "probe" and s.status is SignalStatus.FAILING and s.cause_marker is None
         }
-        asked: dict[str, bool | None] = {}  # interface -> whether it answers
         marked: dict[str, list[Seen]] = {}  # marker -> the failing checks that get it
         cards: dict[str, tuple[str, ...]] = {}  # marker -> addresses of its devices
         self._answered = {k: v for k, v in self._answered.items() if k in names}
         self._markers = {}
         answered: dict[str, float] = {}  # marker -> when one of its devices answered last
+        through: list[tuple[list[Seen], list[str], str]] = []  # device, addresses, tunnel
         for device in devices:
             addresses = sorted({a for c in device for a in c.addresses})
             way = next((self._via[c.name] for c in device if c.name in self._via), "") or next(
                 filter(None, map(looked.ways.get, addresses)), ""
             )
-            tunnel = way if self._is_tunnel(way) else ""
+            through.append((device, addresses, way if self._is_tunnel(way) else ""))
+        # All at once, so that many silent tunnels do not make the round much longer.
+        silent = {
+            tunnel
+            for device, _, tunnel in through
+            if tunnel
+            and not any(c.reached for c in device)
+            and any(c.reached is False for c in device)
+        }
+        asked = dict(zip(silent, await asyncio.gather(*map(self._ask_tunnel, silent)), strict=True))
+        open_ = self._open_markers()
+        used = set(open_.values())
+        for device, addresses, tunnel in through:
             if any(c.reached for c in device):
                 for check in device:
                     self._up.setdefault(check.name, now)
@@ -301,8 +298,7 @@ class Devices:
                 continue
             for check in device:
                 self._up.pop(check.name, None)
-            if tunnel and tunnel not in asked:
-                asked[tunnel] = await self._ask_tunnel(tunnel)
+            if tunnel:
                 if asked[tunnel]:
                     self._tunnel_up.setdefault(tunnel, now)
                 elif asked[tunnel] is False:
@@ -312,8 +308,11 @@ class Devices:
                 marker = OUTAGE_MARKER if down else f"{TUNNEL_MARKER}{tunnel}"
             else:
                 candidates = [*addresses, *sorted({c.host for c in device})]
-                marker = self._open_marker(
-                    [c.name for c in device], [f"{DEVICE_MARKER}{x}" for x in candidates]
+                marker = _open_marker(
+                    open_,
+                    used,
+                    [c.name for c in device],
+                    [f"{DEVICE_MARKER}{x}" for x in candidates],
                 )
             last = max(self._answered.get(c.name, self._started) for c in device)
             answered[marker] = max(last, answered.get(marker, last))
@@ -324,12 +323,19 @@ class Devices:
                 marked.setdefault(marker, []).extend(found)
                 cards[marker] = cards.get(marker, ()) + tuple(addresses)
 
+        cards_said: dict[str, tuple[str, bool]] = {}
+        wanted_cards = {m: a for m, a in cards.items() if m.startswith(DEVICE_MARKER)}
+        if wanted_cards:
+            try:
+                cards_said = await self._table.run(lambda: self._cards(wanted_cards), 3.0)
+            except (OSError, ValueError, struct.error, TimeoutError, RuntimeError) as exc:
+                log.debug("cannot read the neighbour table: %s", exc)
         changed: dict[str, Signal] = {}
         leads: list[str] = []
         for marker, group in marked.items():
             # A ping has the title, when there is one. But what is told already in a problem
             # of its own opens nothing, so it cannot be first.
-            group.sort(key=lambda c: (self._told_apart(c.name, marker), not c.ping))
+            group.sort(key=lambda c: (_told_apart(open_, c.name, marker), not c.ping))
             lead = group[0].name
             leads.append(lead)
             worst = max((failing[c.name].severity for c in group), key=lambda s: s.rank)
@@ -337,7 +343,8 @@ class Devices:
             if marker.startswith(TUNNEL_MARKER):
                 after = "Check the tunnel and the computer or router at its other end."
             elif marker.startswith(DEVICE_MARKER):
-                after = await self._advice(cards[marker], answered[marker])
+                card = cards_said.get(marker, ("", False))
+                after = self._advice(card, cards[marker], answered[marker])
             for check in group:
                 signal = failing[check.name]
                 others = [c.name for c in group if c.name != check.name]
@@ -346,7 +353,7 @@ class Devices:
                 if marker != OUTAGE_MARKER and text:
                     details["more"] = text
                 update: dict[str, object] = {"cause_marker": marker, "details": details}
-                if check.name == lead and not self._told_apart(lead, marker):
+                if check.name == lead and not _told_apart(open_, lead, marker):
                     update["severity"] = worst  # else the next one is "worse" at once
                 changed[check.name] = signal.model_copy(update=update)
 
@@ -377,6 +384,23 @@ class Devices:
         for check in checks:
             out.setdefault(root(f"h {check.host}"), []).append(check)
         return list(out.values())
+
+
+def _open_marker(
+    open_: dict[str, str], used: set[str], names: list[str], candidates: list[str]
+) -> str:
+    """The marker that an open incident has already, so that it stays the same when the
+    addresses that are known change, as after a restart. Else the first."""
+    for name in names:
+        if (marker := open_.get(f"probe:{name}", "")).startswith(DEVICE_MARKER):
+            return marker
+    return next((m for m in candidates if m in used), candidates[0])
+
+
+def _told_apart(open_: dict[str, str], name: str, marker: str) -> bool:
+    """Whether an open problem about this check exists that the others do not join."""
+    key = f"probe:{name}"
+    return key in open_ and open_[key] != marker
 
 
 def _remote(host: str) -> bool:
