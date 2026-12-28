@@ -361,8 +361,10 @@ def test_a_secret_file_that_cannot_be_used_does_not_stop_the_start(
 
 def test_a_repaired_secret_file_works_without_a_restart(tmp_path: Path) -> None:
     state = tmp_path / "state"
-    for name in ("admin-token", "hook-token", "proxy-secret"):
+    for name in ("admin-token", "hook-token"):
         (state / name).mkdir(parents=True)
+    secret = state / "proxy-secret"
+    secret.write_bytes(b"\xff\xfe")  # not text
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     more = "auth:\n  identity_header: Remote-User\n  trusted_proxies: [127.0.0.1]\n"
@@ -374,8 +376,10 @@ def test_a_repaired_secret_file_works_without_a_restart(tmp_path: Path) -> None:
         assert program.output().count("cannot use ") == 3
         for name in ("admin-token", "hook-token"):  # a new one is made
             (state / name).rmdir()
-        (state / "proxy-secret").rmdir()
-        (state / "proxy-secret").write_text("made by hand\n")
+        # In one step: while there is no file, or an empty one, the program makes its own.
+        by_hand = tmp_path / "by-hand"
+        by_hand.write_text("made by hand\n")
+        by_hand.replace(secret)
         program.wait_for(lambda: program.output().count(" can be used now") == 3)
         token, hook = ((state / f"{name}-token").read_text().strip() for name in ("admin", "hook"))
         for headers in (
