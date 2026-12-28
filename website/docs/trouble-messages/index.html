@@ -85,6 +85,11 @@
               <tr><td>"M_FORBIDDEN"</td><td>The Matrix account has not joined the room.</td></tr>
               <tr><td>"SMTP 535"</td><td>Wrong mail password.</td></tr>
               <tr><td>"SMTP ConnectionRefusedError" or "TimeoutError"</td><td>Wrong <code>smtp_host</code> or <code>smtp_port</code>, or a firewall.</td></tr>
+              <tr><td>"SMTP SSLError"</td><td>Usually <code>smtp_security: tls</code> on port 587. Leave <code>smtp_security</code> out there.</td></tr>
+              <tr><td>"SMTP SMTPServerDisconnected"</td><td>Usually port 465 without <code>smtp_security: tls</code>.</td></tr>
+              <tr><td>"SMTP 530"</td><td>The server wants encryption or a login first. Check <code>smtp_security</code>, <code>username</code> and <code>password_file</code>.</td></tr>
+              <tr><td>"ConnectError"</td><td>Nothing answers at that address. Check the address, the port and the firewall.</td></tr>
+              <tr><td>"the certificate is not signed by an authority that this computer trusts"</td><td>Install <a href="/docs/trouble-checks/#own-certificate">your own authority</a> on this computer.</td></tr>
               <tr><td>"url_file could not be read" (or <code>token_file</code>, <code>password_file</code>)</td><td>The user of monaitoring may not read the secret file.</td></tr>
             </tbody>
           </table></div>

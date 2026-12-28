@@ -150,7 +150,7 @@
 
         <section>
           <h2 id="webhook">What a webhook receives</h2>
-          <p>A <code>webhook</code> notifier sends one <code>POST</code> with a JSON body for every event, in order. Later versions only add fields, so read the fields you need.</p>
+          <p>A <code>webhook</code> notifier sends one <code>POST</code> with a JSON body for every event, in order. After a failed try, a message about another problem can come first, so that one bad message never holds up the rest. Later versions only add fields, so read the fields you need.</p>
           <div class="table-wrap"><table id="webhook-fields">
             <thead><tr><th>Field</th><th>Type</th><th>Example</th><th>Meaning, and when it is <code>null</code></th></tr></thead>
             <tbody>
@@ -176,7 +176,7 @@
               <tr><td><code>improved</code></td><td>A second look by the AI found a different cause. The incident with the new <code>diagnosis</code>.</td></tr>
               <tr><td><code>baseline</code></td><td>One summary of what was already broken at the start, after a boot or rebuild, or at the end of a pause or of quiet hours. The first of these incidents, and <code>covers</code> with the numbers of all of them.</td></tr>
               <tr><td><code>open_problems</code></td><td>The list of what is open, for a <a href="#new-notifier">new webhook</a>. The worst <code>severity</code> and <code>incidents</code>, each with <code>id</code>, <code>title</code> and <code>severity</code>.</td></tr>
-              <tr><td><code>reminder</code></td><td>A serious problem is still open and nobody has acknowledged it (<a href="/docs/alerts/#reminders">reminders</a>). The same two fields as <code>open_problems</code>.</td></tr>
+              <tr><td><code>reminder</code></td><td>A serious problem is still open and nobody has acknowledged it (<a href="/docs/alerts/#reminders">reminders</a>). The same two fields as <code>open_problems</code>, and each incident also has <code>opened_at</code>.</td></tr>
               <tr><td><code>channel_failing</code></td><td>Another notifier does not work. Its name as <code>notifier</code>, and <code>since</code>.</td></tr>
               <tr><td><code>digest</code></td><td>The daily digest. <code>digest_id</code> and the data of the digest.</td></tr>
               <tr><td><code>test</code></td><td>You pressed <b>Send test</b>, or ran <code>check-config --send-test</code>. An empty object.</td></tr>
@@ -276,7 +276,7 @@ function fromMonaitoring(headers, body, keyText) {
           <ul>
             <li>You get them for a new problem, one that is down again or worse, a new cause, and a reminder about one problem. A problem that somebody acknowledged has no <b>Seen</b>.</li>
             <li>A link works for 24 hours, and <b>Mute</b> works once. Opening a link changes nothing. Only the button on its page does.</li>
-            <li><b>Your phone must reach the dashboard</b> (<a href="#message-links">public_url</a>). Without an address there are no buttons. If your <a href="/docs/proxy/#proxy">reverse proxy</a> asks for a login, let it pass paths that start with <code>/a/</code>.</li>
+            <li><b>Your phone must reach the dashboard</b> (<a href="#message-links">public_url</a>). Without an address there are no buttons. If your reverse proxy asks for a login, let it pass paths that start with <code>/a/</code>: <a href="/docs/proxy/#proxy">the examples</a> do that.</li>
             <li><b>Anyone who can read the channel can use them.</b> So a topic on <code>ntfy.sh</code> without a token gets none, unless you write <code>action_links: true</code> in the entry.</li>
             <li>Switch them off with <code>notify_rules.action_links: false</code>, or <code>action_links: false</code> in one entry. <b>Settings</b> and <code>monaitoring check-config</code> say for each channel whether it gets them.</li>
           </ul>

@@ -21,11 +21,13 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import threading
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from http.client import HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,8 +36,9 @@ import pytest
 import yaml
 
 from monaitoring import app as app_module
+from monaitoring import message_links
 from monaitoring.config import Config, parse_config
-from monaitoring.models import Signal, SignalStatus
+from monaitoring.models import Signal, SignalStatus, utcnow
 
 from .conftest import Live, live_server
 from .docs_pages import docs_text
@@ -362,6 +365,67 @@ async def test_the_example_logs_a_person_in_and_nobody_else(
                 assert proxy.acked_by() is None
 
             await the_dashboard_loads_and_updates_live(proxy)
+            await a_link_of_a_message_works_and_nothing_else(proxy)
+
+
+# Without a login these give nothing: they look like the path of a link to the proxy or to
+# monaitoring, but not to both.
+NOT_A_LINK = (
+    "/a",
+    "/a/",
+    "/A/x",
+    "//a/x",
+    "/a/../api/incidents",
+    "/a/%2e%2e/api/incidents",
+    "/a/..%2fapi/incidents",
+    "/a/x/../../api/incidents",
+    "/a//api/incidents",
+    "/a/x/x",
+    "/api/incidents/../../a/x",
+    "/api/incidents/..%2f..%2fa/x",
+    "/api/services/../../a/x",
+)
+
+
+def as_it_is(proxy: Proxy, method: str, path: str, headers: dict[str, str]) -> tuple[int, str]:
+    """A request without a login, with the path as written (httpx would tidy it)."""
+    if proxy.scheme == "https":
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        connection: HTTPConnection = HTTPSConnection(
+            "127.0.0.1", proxy.port, timeout=20, context=context
+        )
+    else:
+        connection = HTTPConnection("127.0.0.1", proxy.port, timeout=20)
+    try:
+        connection.request(method, path, headers={"Host": f"{SITE}:{proxy.port}", **headers})
+        response = connection.getresponse()
+        return response.status, response.read().decode()
+    finally:
+        connection.close()
+
+
+async def a_link_of_a_message_works_and_nothing_else(proxy: Proxy) -> None:
+    store = proxy.live.monitor.store
+    store.set_ack(1, None)
+    sign = proxy.live.monitor.auth.sign_link
+    link = message_links.make(sign, store.get_incident(1), message_links.SEEN, utcnow())
+    assert link
+
+    async def send(method: str, path: str, **headers: str) -> tuple[int, str]:
+        return await asyncio.to_thread(as_it_is, proxy, method, path, headers)
+
+    forged = {"Remote-User": "root", "X-Monaitoring-Proxy-Secret": "g" * 20}
+    status, text = await send("GET", f"/a/{link}", **forged)
+    assert status == 200 and "I have seen it" in text, (status, text)
+    status, text = await send("POST", f"/a/{link}", **forged)
+    assert (status, proxy.acked_by()) == (200, message_links.ACTOR), (status, text)
+
+    for path in NOT_A_LINK:
+        status, text = await send("GET", path, **forged)
+        assert status in (400, 401, 404), (path, status, text)
+        assert "dashboard</title>" not in text and '"title"' not in text, (path, text)
 
 
 async def the_dashboard_loads_and_updates_live(proxy: Proxy) -> None:
