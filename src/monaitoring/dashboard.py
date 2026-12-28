@@ -242,7 +242,8 @@ class Overview(BaseModel):
     version: str
     status: Literal["ok", "incidents"]
     open_count: int
-    headline: str | None  # the first open incident's one-line cause
+    headline: str | None  # the one-line cause of the most serious open incident
+    headline_id: int | None = None  # which one that is
     incidents: list[IncidentRow]
     services: list[ServiceSummary]
     vitals: Vitals | None
@@ -541,16 +542,15 @@ def overview(
         for key in store.failing_keys(incident.id)
         if key.startswith("journal:") and not is_covered(key, muted)
     }
-    headline = None
-    if rows:
-        first = rows[0]
-        headline = first.summary or first.title
+    # `rows` begins with the newest one, and `max` takes the first of equals.
+    worst = max(rows, key=lambda row: (not row.muted, row.severity.rank), default=None)
     return Overview(
         host=host or socket.gethostname(),
         version=__version__,
         status="incidents" if rows else "ok",
         open_count=open_count(store),  # `rows` ends at 100
-        headline=headline,
+        headline=(worst.summary or worst.title) if worst else None,
+        headline_id=worst.id if worst else None,
         incidents=rows,
         services=services(store, now, probes, dns_names, links, checked=checked),
         vitals=vitals,

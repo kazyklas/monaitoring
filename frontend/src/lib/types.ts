@@ -288,6 +288,8 @@ export interface Overview {
   status: "ok" | "incidents";
   open_count: number;
   headline: string | null;
+  /** The incident that the headline is about: the most serious one. */
+  headline_id?: number | null;
   incidents: IncidentRow[];
   services: Service[];
   vitals: Vitals | null;
