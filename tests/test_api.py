@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -7,14 +8,17 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import uvicorn
 from fastapi import FastAPI
 
 from monaitoring import unit_hook
 from monaitoring.app import Monitor, create_app
+from monaitoring.cli import _end_requests_first, server_config
 from monaitoring.config import (
     AppConfig,
     AuthConfig,
     Config,
+    ModelsConfig,
     NotifierConfig,
     NotifyRules,
     ProbeConfig,
@@ -28,6 +32,7 @@ from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.journalwatch import LogRead
 from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
 from monaitoring.detectors.tls import CertStatus, TlsDetector
+from monaitoring.listener import open_sockets
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import NotifierError, channel
 from monaitoring.store import Store
@@ -1236,3 +1241,114 @@ async def test_health_is_503_when_degraded(tmp_path: Path) -> None:
                 await m.outbox.deliver_pending(datetime.now(UTC) + timedelta(minutes=minute))
             r = await c.get("/api/health")
             assert (r.status_code, r.json()["status"]) == (503, "degraded")
+
+
+# -- the test of the AI -------------------------------------------------------------------
+
+
+def _pretend_claude(tmp_path: Path, name: str, then: str) -> str:
+    script = tmp_path / name
+    script.write_text(f'#!/bin/sh\necho $$ > "{script}.pid"\n{then}\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def _ended(command: str) -> bool:
+    try:
+        stat = Path(f"/proc/{Path(command + '.pid').read_text().strip()}/stat").read_text()
+    except FileNotFoundError:
+        return True
+    return stat.rsplit(")", 1)[1].split()[0] == "Z"
+
+
+def _models_app(tmp_path: Path, command: str) -> FastAPI:
+    """Tier 1: a model that answers, with a fallback that refuses the key. Tier 2: Claude
+    Code, run by the pretend `command`."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "broken.test":
+            return httpx.Response(401, json={"error": {"message": "wrong key"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    good = {"provider": "openai", "url": "http://good.test/v1", "model": "small"}
+    broken = {**good, "url": "http://broken.test/v1", "model": "gone"}
+    models = ModelsConfig.model_validate(
+        {
+            "default": {**good, "fallbacks": [broken]},
+            "escalation": {"provider": "claude-code", "command": command},
+        }
+    )
+    return create_app(
+        make_config(tmp_path, models=models),
+        start_background=False,
+        store=Store(":memory:"),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+    )
+
+
+async def test_the_models_are_tested_from_the_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = _pretend_claude(tmp_path, "claude", "exec sleep 60")
+    application = _models_app(tmp_path, command)
+    async with application.router.lifespan_context(application):
+        m = monitor(application)
+        m.diagnoser.failed = {1, 2}
+        m.claude_problem = "log in"
+        async with client(application) as anon:
+            assert (await anon.post("/api/models/test")).status_code == 401
+        async with client(application, headers=admin(application)) as c:
+            monkeypatch.setattr("monaitoring.app.MODEL_TEST_S", 2.0)
+            one, two = await asyncio.gather(c.post("/api/models/test"), c.post("/api/models/test"))
+            done, refused = sorted((one, two), key=lambda r: r.status_code)
+            assert (refused.status_code, refused.json()["detail"]) == (
+                409,
+                "A test is running already.",
+            )
+            good, broken, slow = done.json()
+            assert (good["tier"], good["fallback"], good["model"]) == (1, 0, "small")
+            assert good["ok"] and good["error"] is None
+            assert (broken["fallback"], broken["ok"]) == (1, False)
+            assert "HTTP 401" in broken["error"] and "wrong key" in broken["error"]
+            assert (slow["tier"], slow["provider"], slow["ok"]) == (2, "claude-code", False)
+            assert slow["error"].startswith("no answer within 2 s.")
+            assert _ended(command)
+            # Only what answered is fine again, and nothing was stored or counted.
+            assert m.diagnoser.failed == {2} and m.claude_problem == "log in"
+            for table in ("diagnoses", "ai_use"):
+                assert m.store._conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+            # Now Claude Code answers too: both warnings about the AI go away.
+            _pretend_claude(tmp_path, "claude", """echo '{"result": "ok"}'""")
+            monkeypatch.setattr("monaitoring.app.MODEL_TEST_S", 30.0)
+            assert (await c.post("/api/models/test")).json()[2]["ok"]
+            assert m.diagnoser.failed == set() and m.claude_problem == ""
+            areas = m.coverage().areas
+            assert next(a for a in areas if a.id == "ai").state == "watching"
+
+
+async def test_a_stop_ends_the_test_of_the_models(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    command = _pretend_claude(tmp_path, "claude", "exec sleep 60")
+    application = _models_app(tmp_path, command)
+    config = make_config(tmp_path)
+    server = uvicorn.Server(server_config(application, config, port=0))
+    _end_requests_first(server, application)  # as `monaitoring run` does
+    sockets = open_sockets(config.server, port=0)
+    running = asyncio.create_task(server.serve(sockets=sockets))
+    async with asyncio.timeout(30):
+        while not server.started:  # noqa: ASYNC110 (uvicorn has no event for it)
+            await asyncio.sleep(0.01)
+        url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/api/models/test"
+        async with raw_client() as c:
+            asked = asyncio.create_task(c.post(url, headers=admin(application)))
+            pid = Path(command + ".pid")
+            while not (pid.exists() and pid.read_text().strip()):  # noqa: ASYNC110, ASYNC240
+                await asyncio.sleep(0.01)
+            server.should_exit = True
+            answer = await asked
+        await running
+    assert (answer.status_code, answer.json()["detail"]) == (503, "monaitoring is stopping")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert _ended(command)

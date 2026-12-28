@@ -30,7 +30,7 @@ from fastapi import FastAPI, Request
 
 from . import message_links
 from .aiuse import DailyLimit, daily_limit, day_of
-from .app import Monitor, build_app
+from .app import ModelTest, Monitor, build_app
 from .auth import bearer
 from .clients import new_client
 from .clock import Measurements, read_timedate
@@ -923,6 +923,7 @@ class DemoMonitor(Monitor):
         self.logins = _Logins()  # type: ignore[assignment]
         self.power = None
         self.probe_detector = None
+        self.model_test = None
         self._running = set()
         self._gathering = set()
         self.answering = {}
@@ -1085,6 +1086,15 @@ class DemoMonitor(Monitor):
         self._explain(incident_id, story, self.now(), tier or 2)
         self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
         return True
+
+    async def test_models(self) -> list[ModelTest]:
+        return [  # nothing is asked, the times are made up
+            ModelTest(
+                tier=tier, fallback=0, provider=p.name, model=p.model, ok=True, seconds=seconds
+            )
+            for tier, seconds in ((1, 1.4), (2, 2.3))
+            for _, p in self.diagnoser.chain(tier)
+        ]
 
     async def ask(self, incident_id: int, question: str) -> None:
         self.store.add_message(incident_id, "assistant", ANSWER, self.now())

@@ -154,6 +154,18 @@ def _load_for_run(args: argparse.Namespace) -> tuple[Config, Document | None]:
     return config, document
 
 
+def _end_requests_first(server: Any, app: Any) -> None:
+    """A stop of `server` first ends the requests that would wait, such as the stream that
+    an open dashboard holds for ever."""
+    shutdown = server.shutdown
+
+    async def end_first(sockets: Any = None) -> None:
+        app.state.monitor.end_waiting_requests()
+        await shutdown(sockets=sockets)
+
+    server.shutdown = end_first
+
+
 def _serve(server: Any, app: Any, sockets: Any) -> int:
     """Run until SIGTERM or Ctrl+C, and say which it was with the exit code.
 
@@ -168,14 +180,7 @@ def _serve(server: Any, app: Any, sockets: Any) -> int:
         server.should_exit = True
 
     server.handle_exit = stop
-    shutdown = server.shutdown
-
-    async def end_live_streams_first(sockets: Any = None) -> None:
-        # An open dashboard holds a stream for ever; cut off, it is logged with a trace.
-        app.state.monitor.bus.close()
-        await shutdown(sockets=sockets)
-
-    server.shutdown = end_live_streams_first
+    _end_requests_first(server, app)
     before = signal.signal(signal.SIGTERM, stop)  # until uvicorn takes the signals over
     try:
         server.run(sockets=sockets)
@@ -450,7 +455,7 @@ def _not_asked(cfg: ProviderConfig, config: Config, home: str) -> str | None:
     if folder.resolve().is_relative_to(config.server.state_dir.resolve()):
         return (
             "its login is in the data folder of monaitoring, and asking would write there; "
-            "the first diagnosis shows whether it works."
+            "the button Test in Settings asks it."
         )
     with contextlib.suppress(OSError):
         if cfg.config_dir is not None and cfg.config_dir.stat().st_uid != os.geteuid():
@@ -484,17 +489,12 @@ async def _ask(
     scratch: str,
 ) -> str | None:
     """One tiny question, with the provider's own time limit. What went wrong, or None."""
-    from .providers import ProviderError, ask_for_a_word, build_provider
+    from .providers import build_provider, word_error
 
-    try:
-        with _as_a_test(cfg, config, scratch) as (cfg, server):
-            await ask_for_a_word(build_provider(cfg, client, server=server, redact=redact))
-    except ProviderError as exc:
-        return redact(str(exc))
-    except Exception as exc:  # the other providers are still to be asked
-        log.error("the test of a model failed unexpectedly: %s", type(exc).__name__)
-        return f"failed ({type(exc).__name__}); please report this as a bug"
-    return None
+    with _as_a_test(cfg, config, scratch) as (cfg, server):
+        return await word_error(
+            lambda: build_provider(cfg, client, server=server, redact=redact), redact
+        )
 
 
 def _eval(args: argparse.Namespace) -> int:

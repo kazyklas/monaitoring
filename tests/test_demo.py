@@ -257,6 +257,8 @@ async def test_every_route_and_page_answers() -> None:
         await call("POST", path, url, ok=204, headers=AUTH, json={"verdict": "right"})
 
         await call("POST", "/api/notify/test", headers=AUTH)
+        tested = (await call("POST", "/api/models/test", headers=AUTH)).json()
+        assert [(r["tier"], r["ok"]) for r in tested] == [(1, True), (2, True)]
         await call("POST", "/api/digest/send", ok=202, headers=AUTH)
         # Open, and nothing to warn about, also for a visitor without the key.
         session = (await call("GET", "/api/session")).json()
