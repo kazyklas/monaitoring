@@ -1,4 +1,5 @@
-"""A new notifier hears about the problems that are already open (issue #153)."""
+"""A new notifier hears about the problems that are already open (issue #153), and a problem that
+becomes worse is told whole to a channel that did not hear of it yet (#310)."""
 
 import asyncio
 import json
@@ -16,6 +17,8 @@ from monaitoring.app import Monitor
 from monaitoring.config import Config
 from monaitoring.models import Severity, Signal, SignalStatus, utcnow
 from monaitoring.store import MIGRATIONS, Store, _split
+
+from .helpers import baseline_signal
 
 SLACK: dict[str, Any] = {"type": "slack", "url": "https://slack.test/x"}
 NTFY: dict[str, Any] = {"type": "ntfy", "url": "https://ntfy.test/topic"}
@@ -579,3 +582,84 @@ async def test_the_list_has_the_title_of_the_moment_it_is_sent(tmp_path: Path) -
     await world.run(600)
     [(_, message)] = world.got
     assert message["message"].splitlines()[0] == "worker: killed for lack of memory"
+
+
+@pytest.mark.parametrize("back", [False, True])
+async def test_worse_is_said_whole_when_the_first_message_did_not_get_through(
+    tmp_path: Path, back: bool
+) -> None:
+    """It was only "Worse: ...", in the place of the message that had failed."""
+    world = World(tmp_path)
+    world.start(NTFY, HOOK)
+    if back:  # the last word was "Recovered"
+        await world.signal("a")
+        await world.run()
+        await world.signal("a", ok=True)
+        await world.run(300)
+        world.got.clear()
+    world.code = {"ntfy.test": 503, "hook.test": 503}
+    await world.signal("a")
+    await world.run(60)
+    await world.signal("a", severity="critical")
+    await world.run(30)
+    world.code.clear()
+    await world.run(600)
+    [message] = [body for host, body in world.got if host == "ntfy.test"]
+    assert message["title"] == ("Down again: " if back else "") + "a: it broke"
+    assert message["priority"] == 5
+    events = [body["event"] for host, body in world.got if host == "hook.test"]
+    assert events == ["reopened" if back else "opened", "escalated"]  # a program gets both
+
+
+async def test_a_channel_for_critical_problems_hears_all_of_it(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.start(NTFY, HOOK | {"min_severity": "critical"})
+    await world.signal("a")
+    await world.run()
+    await world.signal("a", severity="critical")
+    await world.run()
+    assert world.titles("ntfy.test") == ["a: it broke", "Worse: a: it broke"]
+    assert [body["event"] for host, body in world.got if host == "hook.test"] == ["opened"]
+
+
+@pytest.mark.parametrize("told", ["by the list", "at the start"])
+async def test_a_problem_that_a_summary_named_is_known(tmp_path: Path, told: str) -> None:
+    world = World(tmp_path)
+
+    async def unit(name: str, **changed: Any) -> None:
+        changed["ts"] = world.t
+        await world.m.emit(baseline_signal(name).model_copy(update=changed))
+
+    world.start(*[NTFY] if told == "at the start" else [])
+    await unit("a.service")
+    await unit("b.service")
+    await world.run()
+    world.start(NTFY)
+    await world.run()
+    assert len(world.got) == 1
+    await unit("b.service", severity=Severity.CRITICAL, baseline=False)
+    await world.run()
+    assert len(world.got) == 2 and world.titles("ntfy.test")[1].startswith("Worse: b.service: ")
+
+
+async def test_worse_while_the_first_message_is_on_its_way(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.start(NTFY)
+
+    def worse() -> None:
+        [first] = world.m.engine.process(
+            Signal(
+                source="probe",
+                subject="a",
+                status=SignalStatus.FAILING,
+                message="it broke",
+                severity=Severity.CRITICAL,
+                ts=world.t,
+            )
+        )
+        world.m.dispatch(first)
+
+    world.during = worse
+    await world.signal("a")
+    await world.run()
+    assert world.titles("ntfy.test") == ["a: it broke", "Worse: a: it broke"]

@@ -84,7 +84,7 @@ Fix: Use a public resolver instead of the router</pre></div>
           <ul>
             <li>The page of the problem has more: how sure the AI is (confidence), the log lines that support the answer, steps to fix it and commands to check it.</li>
             <li>If the model fails, the message goes out at once without the answer. If it is slow, the message goes out after the wait.</li>
-            <li>It also goes out at once when the problem recovers, gets worse or comes back. If you resolve or mute it while it waits, it is not sent.</li>
+            <li>It also goes out at once when the problem recovers or comes back. If the problem gets worse, you still get this one message, with the new severity. If you resolve or mute it while it waits, it is not sent.</li>
             <li>If monaitoring stops while a message waits, it is sent after the next start, without the answer.</li>
             <li>Under <b>Ask a follow-up</b> you can ask questions about the problem.</li>
           </ul>

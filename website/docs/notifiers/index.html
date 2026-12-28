@@ -168,9 +168,9 @@
           <div class="table-wrap"><table id="webhook-events">
             <thead><tr><th><code>event</code></th><th>When it comes, and what <code>incident</code> holds</th></tr></thead>
             <tbody>
-              <tr><td><code>opened</code></td><td>A new problem. The incident. Also "monaitoring cannot save anything".</td></tr>
+              <tr><td><code>opened</code></td><td>A new problem, or one that now reaches <code>min_severity</code>. The incident. Also "monaitoring cannot save anything".</td></tr>
               <tr><td><code>reopened</code></td><td>A problem that had recovered is back. The incident.</td></tr>
-              <tr><td><code>escalated</code></td><td>A problem became worse. The incident.</td></tr>
+              <tr><td><code>escalated</code></td><td>A problem you know of became worse. The incident.</td></tr>
               <tr><td><code>flapping</code></td><td>A problem keeps failing and recovering, so it stays quiet from now on. The incident.</td></tr>
               <tr><td><code>recovered</code></td><td>A problem is over. The incident. Also "monaitoring can save again".</td></tr>
               <tr><td><code>improved</code></td><td>A second look by the AI found a different cause. The incident with the new <code>diagnosis</code>.</td></tr>
@@ -300,7 +300,8 @@ function fromMonaitoring(headers, body, keyText) {
 
         <section>
           <h2 id="delivery">When a message does not arrive</h2>
-          <p>monaitoring keeps a message and tries again, for 24 hours (<code>delivery_ttl_s</code>). Then it gives it up. A broken notifier delays only its own messages. When one gets through, the waiting ones follow at once. A chat or phone gets only the newest news about a problem, a webhook every event.</p>
+          <p>monaitoring keeps a message and tries again, for 24 hours (<code>delivery_ttl_s</code>). Then it gives it up. A broken notifier delays only its own messages. When one gets through, the waiting ones follow at once.</p>
+          <p>A chat or phone gets only the newest news about a problem, a webhook every event. The first message that arrives always describes the whole problem, also when it got worse meanwhile.</p>
           <ul>
             <li><b>No answer, or a server error:</b> it tries after 20, 40, 80 and 160 seconds, then every 5 minutes. A new alert is tried at once if the last try is over 30 seconds old.</li>
             <li><b>A "no"</b> (wrong key, deleted webhook, unknown chat): it tries after 30 seconds, 2, 5 and then every 15 minutes. After a restart it tries at once.</li>

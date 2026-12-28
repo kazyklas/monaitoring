@@ -467,6 +467,7 @@ _TELLS_DOWN = ("opened", "reopened", "escalated", "flapping", "improved", "basel
 # still gets every end of a problem at once.
 WAIT_AT_NIGHT = (*_TELLS_DOWN, OPEN_PROBLEMS, REMINDER, "recovered")
 PAGES_WAIT_AT_NIGHT = _TELLS_DOWN
+_TELLS_OVER = ("recovered", "resolved", "expired")  # the last two only for on-call tools
 RESTART_DAYS = 2  # only the last 24 h are shown
 VACUUM_IN_MEMORY = 128 * 1024 * 1024  # a VACUUM in memory takes about 1.4 times the size
 # After a failed write, saving counts as working again only if this much new data fits and
@@ -578,6 +579,7 @@ class HeldRow:
     kind: str
     notifier: str
     more: str = ""  # lines about the problem, to write the message again
+    due: datetime | None = None  # only from `first_waiting`: its time, unless it was tried
 
 
 @dataclass(frozen=True)
@@ -2291,6 +2293,38 @@ class Store:
             (notifier, UserState.DOWN.value),
         )
         return [self._incident(r, now) for r in rows]
+
+    def first_waiting(self, incident_id: int, notifier: str) -> HeldRow | None:
+        """The message that tells this notifier of the problem, or that it is back, while it
+        did not get through: it waits for the AI, for its turn or for the next try."""
+        r = self._one(
+            "SELECT * FROM notifications WHERE state='pending' AND incident_id=? AND notifier=?"
+            " AND kind IN ('opened','reopened') ORDER BY id LIMIT 1",
+            (incident_id, notifier),
+        )
+        if r is None:
+            return None
+        more = str(_json_object(r["payload"]).get("more") or "")
+        due = None if r["attempts"] else _dt(r["next_attempt_at"])
+        return HeldRow(r["id"], incident_id, r["kind"], notifier, more, due)
+
+    def last_word(self, incident_id: int, notifier: str) -> bool | None:
+        """What the newest message that got through to this notifier said about the problem:
+        down (True) or over (False). None: it never heard of it."""
+        down = ",".join("?" for _ in _TELLS_DOWN)
+        over = ",".join("?" for _ in _TELLS_OVER)
+        r = self._one(
+            "SELECT kind FROM notifications WHERE state='sent' AND notifier=? AND ("
+            f"(incident_id=? AND kind IN ({down},{over}))"
+            " OR (kind='baseline' AND EXISTS"
+            " (SELECT 1 FROM json_each(payload, '$.covers') WHERE value=?))"
+            " OR (kind=? AND EXISTS (SELECT 1 FROM json_each(payload, '$.incidents') AS named"
+            " WHERE json_extract(named.value, '$.id')=?))"
+            ") ORDER BY next_attempt_at DESC, id DESC LIMIT 1",
+            (notifier, incident_id, *_TELLS_DOWN, *_TELLS_OVER)
+            + (incident_id, OPEN_PROBLEMS, incident_id),
+        )
+        return r["kind"] not in _TELLS_OVER if r else None
 
     def has_open_list(self, notifier: str, failed_after: datetime) -> bool:
         """Does a list wait for this notifier, or was one given up since `failed_after`?"""

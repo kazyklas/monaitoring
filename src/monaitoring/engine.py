@@ -92,6 +92,7 @@ from .store import SIGNAL_LOG_REFRESH, Store, Watched, is_storage_error
 
 log = logging.getLogger(__name__)
 
+NEW = "New: "  # before what made a problem worse, when it is not what the title is about
 # How much a symptom says about what happened; the most telling one gives the title. Only
 # sources that can belong to a service are here.
 TELLING = {
@@ -829,7 +830,7 @@ class Engine:
             new = _title_of(signal)
             said = normalise_message(new) == normalise_message(updated.title)
             first = self.store.subjects_of(incident.id)[0][0] == signal.key
-            more = "" if said or first or not higher else f"New: {new}"
+            more = "" if said or first or not higher else f"{NEW}{new}"
             if kind is not EventKind.ESCALATED:
                 more = ""
             return [Event(kind, updated, notify=notify, more=more)]

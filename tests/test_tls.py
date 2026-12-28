@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -289,6 +289,8 @@ async def test_a_certificate_that_expires_while_running_is_told_once_by_the_cert
         m = monitor(store, client)
         m.tls = sites.detector
         await m.emit_together(await m.tls.check())
+        [told] = store._all("SELECT id FROM notifications")
+        store.mark_sent(told["id"], datetime.now(UTC))
         sites.certs = dict.fromkeys(sites.certs, cert("a", -0.01))
         looks.clear()
         # Both websites fail in the same second, before the next certificate check.
