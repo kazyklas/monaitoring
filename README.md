@@ -3,7 +3,7 @@
 monaitoring watches one Linux computer. When something breaks, it tells you once, says why,
 and shows the log lines that prove it.
 
-![The monaitoring dashboard with made-up data: three open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
+![The monaitoring dashboard with made-up data: four open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
 
 **Documentation:** <https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/>
 
