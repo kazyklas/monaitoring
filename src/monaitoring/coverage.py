@@ -1030,7 +1030,7 @@ def _ai(m: Monitor) -> dict[str, Any]:
         return _is(
             "failing",
             reason="The last AI explanation failed.",
-            fix="Open the incident to read why, then press Try again.",
+            fix="Press Test in Settings to try the model, or open the incident to read why.",
         )
     if m.claude_problem:
         fix = "Open Settings on the dashboard, it says what is missing."

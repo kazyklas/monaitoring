@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -7,10 +8,12 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+import uvicorn
 from fastapi import FastAPI
 
 from monaitoring import unit_hook
 from monaitoring.app import Monitor, create_app
+from monaitoring.cli import _end_requests_first, server_config
 from monaitoring.config import (
     AppConfig,
     AuthConfig,
@@ -29,6 +32,7 @@ from monaitoring.detectors.journal import JournalDetector
 from monaitoring.detectors.journalwatch import LogRead
 from monaitoring.detectors.systemd import UnitInfo, UnitScanDetector
 from monaitoring.detectors.tls import CertStatus, TlsDetector
+from monaitoring.listener import open_sockets
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.notifiers import NotifierError, channel
 from monaitoring.store import Store
@@ -1323,16 +1327,28 @@ async def test_the_models_are_tested_from_the_dashboard(
             assert next(a for a in areas if a.id == "ai").state == "watching"
 
 
-async def test_a_stop_ends_the_test_of_the_models(tmp_path: Path) -> None:
+async def test_a_stop_ends_the_test_of_the_models(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     command = _pretend_claude(tmp_path, "claude", "exec sleep 60")
     application = _models_app(tmp_path, command)
-    async with application.router.lifespan_context(application):
-        async with client(application, headers=admin(application)) as c:
-            asked = asyncio.create_task(c.post("/api/models/test"))
-            async with asyncio.timeout(20):
-                pid = Path(command + ".pid")
-                while not (pid.exists() and pid.read_text().strip()):  # noqa: ASYNC110, ASYNC240
-                    await asyncio.sleep(0.05)
-    await asyncio.wait({asked}, timeout=20)
-    assert asked.done() and monitor(application).model_test.cancelled()  # type: ignore[union-attr]
+    config = make_config(tmp_path)
+    server = uvicorn.Server(server_config(application, config, port=0))
+    _end_requests_first(server, application)  # as `monaitoring run` does
+    sockets = open_sockets(config.server, port=0)
+    running = asyncio.create_task(server.serve(sockets=sockets))
+    async with asyncio.timeout(30):
+        while not server.started:  # noqa: ASYNC110 (uvicorn has no event for it)
+            await asyncio.sleep(0.01)
+        url = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/api/models/test"
+        async with raw_client() as c:
+            asked = asyncio.create_task(c.post(url, headers=admin(application)))
+            pid = Path(command + ".pid")
+            while not (pid.exists() and pid.read_text().strip()):  # noqa: ASYNC110, ASYNC240
+                await asyncio.sleep(0.01)
+            server.should_exit = True
+            answer = await asked
+        await running
+    assert (answer.status_code, answer.json()["detail"]) == (503, "monaitoring is stopping")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert _ended(command)

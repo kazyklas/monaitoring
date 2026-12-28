@@ -1239,6 +1239,13 @@ class Monitor:
             else:
                 log.info("claude-code (%s): %s %s", label, st["cli"], st["version"] or "")
 
+    def end_waiting_requests(self) -> None:
+        """For a stop, before the server waits for its requests: the live streams and the
+        test of the models would hold it up, and be cut off with a trace."""
+        self.bus.close()
+        if self.model_test is not None:
+            self.model_test.cancel()
+
     async def test_models(self) -> list[ModelTest]:
         """Ask every model one tiny question, all at once and past the line of the
         explanations. Nothing is stored or counted. An answer ends what an earlier failure
@@ -3731,8 +3738,12 @@ def build_app(
         if monitor.model_test is not None and not monitor.model_test.done():
             raise HTTPException(409, "A test is running already.")
         # A task that the stop of monaitoring cancels and waits for.
-        monitor.model_test = monitor._spawn(monitor.test_models())
-        return await monitor.model_test
+        monitor.model_test = task = monitor._spawn(monitor.test_models())
+        # Not `await task`: a stop cancels it, and that must not end this request in a trace.
+        await asyncio.wait({task})
+        if task.cancelled():
+            raise HTTPException(503, "monaitoring is stopping")
+        return task.result()
 
     @app.get("/api/digests")
     async def list_digests(monitor: MonitorDep) -> list[Digest]:

@@ -154,6 +154,18 @@ def _load_for_run(args: argparse.Namespace) -> tuple[Config, Document | None]:
     return config, document
 
 
+def _end_requests_first(server: Any, app: Any) -> None:
+    """A stop of `server` first ends the requests that would wait, such as the stream that
+    an open dashboard holds for ever."""
+    shutdown = server.shutdown
+
+    async def end_first(sockets: Any = None) -> None:
+        app.state.monitor.end_waiting_requests()
+        await shutdown(sockets=sockets)
+
+    server.shutdown = end_first
+
+
 def _serve(server: Any, app: Any, sockets: Any) -> int:
     """Run until SIGTERM or Ctrl+C, and say which it was with the exit code.
 
@@ -168,14 +180,7 @@ def _serve(server: Any, app: Any, sockets: Any) -> int:
         server.should_exit = True
 
     server.handle_exit = stop
-    shutdown = server.shutdown
-
-    async def end_live_streams_first(sockets: Any = None) -> None:
-        # An open dashboard holds a stream for ever; cut off, it is logged with a trace.
-        app.state.monitor.bus.close()
-        await shutdown(sockets=sockets)
-
-    server.shutdown = end_live_streams_first
+    _end_requests_first(server, app)
     before = signal.signal(signal.SIGTERM, stop)  # until uvicorn takes the signals over
     try:
         server.run(sockets=sockets)
