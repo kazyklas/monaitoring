@@ -204,8 +204,11 @@ major · affected: monaitoring-demo.service</pre></div>
             to 1: how sure the AI is. It is its own guess, not a proof. monaitoring lowers it when the AI quotes a line
             that is not in the logs.
           </p>
-          <figure>
-            <img src="/docs/guides/incident.png" width="1100" height="700" loading="lazy" alt="The page of an incident. At the top: the name of the broken service, a label major and a label Diagnosed. Below: the buttons Investigate deeper, Acknowledge, Resolve, Mute 24 h and Mute forever. Then a box Diagnosis with the cause, a confidence of 0.30 and a fix, a box Evidence with logs, and a timeline on the right." />
+          <figure class="shot">
+            <picture>
+              <source data-light media="(prefers-color-scheme: light)" srcset="/assets/incident-light.webp" />
+              <img src="/assets/incident-dark.webp" width="2560" height="1720" loading="lazy" alt="The page of an incident. At the top: the names of what is broken, a label critical and a label Diagnosed. Below: the buttons Investigate deeper, Acknowledge, Resolve, Mute 24 h and Mute forever. Then a box Diagnosis with the cause, a confidence of 0.95, the steps to fix it, the commands to check it and the log lines that prove it. On the right: a field for a question, and a timeline." />
+            </picture>
             <figcaption>The page of an incident, from a demo with a made-up computer.</figcaption>
           </figure>
           <ol>

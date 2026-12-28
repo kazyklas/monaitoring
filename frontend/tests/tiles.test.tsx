@@ -40,13 +40,13 @@ test("many good tiles are folded, a bad one never is", async () => {
   expect(screen.getAllByRole("link", { name: /^good-/ })).toHaveLength(30);
 });
 
-test("without tiles the page says why, and shows no share of healthy ones", async () => {
+test("without tiles the page says why, and shows no share of good checks", async () => {
   serve([]);
   await screen.findByText("Nothing has a problem right now.");
   expect(screen.getByRole("link", { name: "What is watched" }).getAttribute("href")).toBe(
     "/settings#watching",
   );
-  expect(screen.queryByText("Healthy")).toBeNull();
+  expect(screen.queryByText("Checks OK")).toBeNull();
 });
 
 test("a thing without a check of its own is not called OK", async () => {

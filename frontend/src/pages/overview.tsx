@@ -196,7 +196,7 @@ function Hero({ data }: { data: Overview }) {
   const avgLatency = withLatency.length
     ? withLatency.reduce((a, s) => a + (s.latency_ms ?? 0), 0) / withLatency.length
     : null;
-  // Only what has a check of its own can be counted as healthy.
+  // Only what has a check of its own can be OK; a disk or a service is listed while it fails.
   const checked = data.services.filter((s) => s.own_check);
   const healthy = checked.filter((s) => s.status === "ok").length;
 
@@ -272,7 +272,7 @@ function Hero({ data }: { data: Overview }) {
             {checked.length > 0 && (
               <Kpi
                 icon={Server}
-                label="Healthy"
+                label="Checks OK"
                 value={
                   <>
                     {healthy}
