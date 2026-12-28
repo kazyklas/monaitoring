@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -292,6 +292,9 @@ class FakeApprise:
         def __init__(self, asset: object) -> None: ...
 
         def add(self, url: str) -> None: ...
+
+        def __iter__(self) -> Iterator[object]:
+            return iter(())
 
         def notify(self, body: str, title: str) -> bool:
             FakeApprise.bodies.append(body)

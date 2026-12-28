@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -1098,7 +1099,8 @@ class NotifierConfig(_Section):
     # Both only from a file and read at send time.
     secret_file: Path | None = None
     headers_file: Path | None = None
-    # apprise: notification URLs (tgram://..., discord://..., mailto://...).
+    # apprise: notification URLs (tgram://..., discord://..., mailto://...). Each becomes a
+    # channel of its own (`Config._one_url_each`).
     urls: list[str] = Field(default_factory=list)
     # On-call tools: the alert's source and part of its dedup key. Default: the host name.
     source: str | None = Field(default=None, min_length=1, max_length=100)
@@ -1124,6 +1126,12 @@ class NotifierConfig(_Section):
         default_factory=list, max_length=50
     )
     timeout_s: float = Field(default=15, ge=1, le=120)  # per request or SMTP session
+    _position: int = PrivateAttr(default=0)
+
+    @property
+    def position(self) -> int:
+        """Which entry of the file this comes from."""
+        return self._position
 
     @field_validator("name")
     @classmethod
@@ -1958,6 +1966,28 @@ class Config(_Section):
         if double is not None:
             raise ValueError(f"two entries are called '{double}', each needs its own name")
         return entries
+
+    @field_validator("notify")
+    @classmethod
+    def _one_url_each(cls, entries: list[NotifierConfig]) -> list[NotifierConfig]:
+        """Each of the `urls` of an apprise entry becomes a channel of its own. As one
+        channel, an address that is broken would keep every message waiting, and the others
+        would get it again at each try."""
+        taken = {n.name for n in entries}
+        channels = []
+        for position, entry in enumerate(entries):
+            parts = [entry]
+            if entry.type == "apprise":
+                parts = [entry.model_copy(update={"urls": [url]}) for url in entry.urls]
+            for part in parts[1:]:
+                if entry.name is not None:  # else they are `apprise`, `apprise-2`, as always
+                    names = (f"{entry.name}-{n}" for n in count(2))
+                    part.name = next(name for name in names if name not in taken)
+                    taken.add(part.name)
+            for part in parts:
+                part._position = position
+            channels += parts
+        return channels
 
     @field_validator("notify")
     @classmethod

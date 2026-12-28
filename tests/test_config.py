@@ -389,6 +389,31 @@ def test_notifier_field_validation() -> None:
     parse_config({"notify": [matrix | {"room_id": f"!{'AbC_-' * 8}xyz"}]})
 
 
+def test_each_address_of_an_apprise_entry_is_a_channel_of_its_own() -> None:
+    def entry(*hosts: str, **more: str) -> dict[str, Any]:
+        return {"type": "apprise", "urls": [f"json://{h}.test" for h in hosts], **more}
+
+    notify = parse_config(
+        {
+            "notify": [
+                entry("a", "b", "c", name="phone", min_severity="major"),
+                entry("d", "e"),
+                entry("f", name="phone-2"),
+            ]
+        }
+    ).notify
+    names = notifier_names(notify)
+    assert [(name, *n.urls, n.position) for name, n in zip(names, notify, strict=True)] == [
+        ("phone", "json://a.test", 0),
+        ("phone-3", "json://b.test", 0),
+        ("phone-4", "json://c.test", 0),
+        ("apprise", "json://d.test", 1),
+        ("apprise-2", "json://e.test", 1),
+        ("phone-2", "json://f.test", 2),
+    ]
+    assert [n.min_severity.value for n in notify] == ["major"] * 3 + ["minor"] * 3
+
+
 def test_new_notifier_defaults_and_existing_entries_unchanged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

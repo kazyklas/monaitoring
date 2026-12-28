@@ -313,7 +313,7 @@ Notifiers are plugins; several can be on at once, each with a minimum severity. 
 | --- | --- |
 | ntfy | Self-hostable push with action buttons; the recommended default |
 | Gotify | Common self-hosted alternative |
-| Apprise | The long tail in one library: Rocket.Chat, Mattermost, Zulip, Signal, SMS gateways and many more |
+| Apprise | The long tail in one library: Rocket.Chat, Mattermost, Zulip, Signal, SMS gateways and many more. Each of its URLs is a channel of its own: as one channel, a broken URL kept every message waiting, and the others got it again at each try |
 | Webhook | JSON POST to any URL: Home Assistant, n8n, an agent’s task queue. Optional bearer token, Standard Webhooks signature and headers from a file |
 | PagerDuty, incident.io, Jira Service Management, Splunk On-Call | On-call tools: one alert per incident, triggered and resolved by a stable key, so a recovery closes the page |
 | Slack, Discord, Microsoft Teams, Telegram, Pushover, Matrix, email | The chat, push and mail channels most teams and self-hosters already use, with native formatting (Block Kit, embeds, Adaptive Cards, HTML, threads) |

@@ -4,15 +4,16 @@ import asyncio
 import gc
 import logging
 import socket
+import sys
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from monaitoring.config import NotifierConfig, NotifyRules
+from monaitoring.config import Config, NotifierConfig, NotifyRules
 from monaitoring.engine import Engine, Event, EventKind
 from monaitoring.models import Signal, SignalStatus
 from monaitoring.notifiers import (
@@ -366,6 +367,43 @@ async def test_a_mail_server_that_hangs_leaves_no_thread_behind(
     assert rows(store, "email")[0][:2] == ("pending", 1)
     gc.collect()  # asyncio reports an error nobody looked at when the future is freed
     assert "never retrieved" not in caplog.text
+
+
+async def test_a_broken_address_of_an_apprise_entry_does_not_disturb_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    got: list[str] = []
+
+    class Fake:
+        def __init__(self, asset: object) -> None:
+            self.url = ""
+
+        def add(self, url: str) -> None:
+            self.url = url
+
+        def __iter__(self) -> Iterator[object]:
+            return iter(())
+
+        def notify(self, body: str, title: str) -> bool:
+            if self.url != GOOD:
+                return False
+            got.append(title)
+            return True
+
+    module = type("apprise", (), {"Apprise": Fake, "AppriseAsset": lambda **_: None})
+    monkeypatch.setitem(sys.modules, "apprise", module)
+    config = Config(notify=[NotifierConfig(type="apprise", urls=[DEAD, GOOD])])
+    store = Store(":memory:")
+    async with httpx.AsyncClient() as client:
+        box = Outbox(store, build_notifiers(config.notify, client), NotifyRules())
+        event = opened(store, "wiki")
+        box.enqueue(event, T0)
+        for seconds in (0, 300, 1800):
+            await box.deliver_pending(at(seconds))
+        box.enqueue(Event(EventKind.RECOVERED, event.incident, True), at(2000))
+        await box.deliver_pending(at(2000))
+    warning = "Alerts to apprise are not arriving"
+    assert got == ["wiki: HTTP 503", warning, "Recovered: wiki: HTTP 503"]
 
 
 async def test_apprise_sends_from_one_thread_that_does_not_hold_up_a_stop() -> None:

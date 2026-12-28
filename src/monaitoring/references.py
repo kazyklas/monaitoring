@@ -432,14 +432,22 @@ class _Check:
                     "this file does not hold a token; make one with `monaitoring gen-token`.",
                 )
 
+    def channels(self) -> dict[int, NotifierConfig]:
+        """The entries of `notify` by their place in the file. One that became several
+        channels (apprise with several `urls`) is there once."""
+        found: dict[int, NotifierConfig] = {}
+        for entry in self.config.notify:
+            found.setdefault(entry.position, entry)
+        return found
+
     def notifiers(self) -> None:
-        for i, entry in enumerate(self.config.notify):
+        for i, entry in self.channels().items():
             self.notifier(i, entry)
-        if any(n.type == "apprise" for n in self.config.notify) and not _installed("apprise"):
-            i = next(i for i, n in enumerate(self.config.notify) if n.type == "apprise")
+        apprise = [i for i, n in self.channels().items() if n.type == "apprise"]
+        if apprise and not _installed("apprise"):
             self.add(
                 "error",
-                ("notify", i, "type"),
+                ("notify", apprise[0], "type"),
                 "the package apprise is not installed; install monaitoring[apprise].",
             )
 
@@ -526,7 +534,7 @@ class _Check:
 
     def unused_keys(self) -> None:
         """A key that is written and that the type does not use (`NOTIFIER_KEYS`)."""
-        for i, entry in enumerate(self.config.notify):
+        for i, entry in self.channels().items():
             used = NOTIFIER_KEYS[entry.type]
             for field in type(entry).model_fields:
                 if field in entry.model_fields_set and field not in used:
@@ -539,7 +547,7 @@ class _Check:
     def topics(self) -> None:
         """An ntfy address without a topic, written in the config itself. An error here and
         not at load: a config that started before must still start."""
-        for i, entry in enumerate(self.config.notify):
+        for i, entry in self.channels().items():
             if entry.type == "ntfy" and entry.url_file is None and entry.url is not None:
                 if not (entry.url.path or "").strip("/"):
                     self.add("error", ("notify", i, "url"), NO_TOPIC)
@@ -869,7 +877,7 @@ class _Check:
                     "such a link opens only on this computer; write the address that you "
                     "type on your phone.",
                 )
-        for i, entry in enumerate(self.config.notify):
+        for i, entry in self.channels().items():
             if entry.base_url:
                 try:
                     dashboard_url(entry.base_url)

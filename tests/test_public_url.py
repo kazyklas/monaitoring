@@ -138,6 +138,9 @@ async def test_apprise_links_to_the_page(kind: str, monkeypatch: pytest.MonkeyPa
         def add(self, _: str) -> None:
             pass
 
+        def __iter__(self) -> Iterator[Any]:
+            return iter(())
+
         def notify(self, body: str, title: str) -> bool:
             bodies.append(body)
             return True
@@ -376,6 +379,20 @@ def recorder() -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+async def test_apprise_says_that_the_text_is_plain_where_html_is_shown(recorder: str) -> None:
+    """In a mail or in Telegram "<dir>" and the ends of the lines would vanish."""
+    pytest.importorskip("apprise")
+    said = Message("opened", "a < b", "Fix:\nrun `rm <dir>`", "default", 1, {})
+    async with httpx.AsyncClient() as client:
+        for query in ("?format=html", ""):
+            url = f"{recorder.replace('http:', 'json:')}/x{query}"
+            [notifier] = build_notifiers([ncfg("apprise", urls=[url])], client)
+            await notifier.send(said)
+    html, plain = (sent["message"] for sent in Recorder.sent)
+    assert "&lt;dir&gt;" in html and "<br" in html
+    assert plain == said.body
 
 
 @pytest.mark.parametrize("public", [True, False])

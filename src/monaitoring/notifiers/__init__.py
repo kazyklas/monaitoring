@@ -507,6 +507,14 @@ class AppriseError(Exception):
         self.refused = refused
 
 
+def _shows_html(service: Any) -> bool:
+    """Whether a service of Apprise takes our text for HTML, such as a mail or Telegram:
+    there `<dir>` and the ends of the lines vanish, or the message is refused."""
+    resolve = getattr(service, "resolve_format", None)  # since some services know several
+    chosen = resolve() if resolve is not None else service.notify_format
+    return str(getattr(chosen, "value", chosen)) == "html"
+
+
 class AppriseNotifier:
     """Apprise (Telegram, Discord, Slack, Matrix, email, ...): `pip install
     monaitoring[apprise]`. Its URLs hold credentials, so they are never logged."""
@@ -543,9 +551,14 @@ class AppriseNotifier:
                 options["service_timeout"] = 0
             obj = apprise.Apprise(asset=apprise.AppriseAsset(**options))
             for url in self.cfg.urls:
-                obj.add(url)
-            if not obj.notify(body=body, title=message.title):
-                raise AppriseError("delivery failed")
+                if obj.add(url) is False:
+                    raise AppriseError("Apprise cannot read this address", refused=True)
+            # Said only where it is needed: Rocket.Chat and others that show Markdown would
+            # get a `\\` in front of each sign, also in links.
+            plain = {"body_format": "text"} if any(map(_shows_html, obj)) else {}
+            if not obj.notify(body=body, title=message.title, **plain):
+                service = "".join(f"{s.service_name}: " for s in obj)
+                raise AppriseError(f"{service}delivery failed")
 
         key = (message.outbox_id, message.title, message.body) if message.outbox_id else object()
         await self._thread.run(key, notify)
