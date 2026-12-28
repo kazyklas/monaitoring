@@ -560,6 +560,10 @@ def config(server: ServerConfig) -> Config:
 def _past(key: str, value: float, hours_ago: float) -> float:
     """What a value was some hours ago, made up so that it ends at what is shown now."""
     began = OPEN[0].ago / 60  # hours since the newest problem began
+    if key == "memory":  # what ollama holds is part of what the computer uses
+        value_then = value + (_memory(hours_ago)["service:ollama.service:memory"] - 320) / 327.68
+        if value_then > value:
+            return min(94.0, value_then)
     if key == "memory" and began <= hours_ago < began + 9:  # a program that leaks
         return value + 46 * (1 - (hours_ago - began) / 9)
     if key == "disk:/srv/backup":  # grew slowly, then filled up in one night
