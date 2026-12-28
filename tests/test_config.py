@@ -382,9 +382,11 @@ def test_notifier_field_validation() -> None:
     email = {"type": "email", "smtp_host": "h", "from_address": "a@b.c", "to": ["x"]}
     with pytest.raises(ConfigError, match=r"to\[0\]"):
         parse_config({"notify": [email]})
-    matrix = {"type": "matrix", "url": "https://m.x", "token": "t", "room_id": "#a"}
-    with pytest.raises(ConfigError, match="room_id"):
+    matrix = {"type": "matrix", "url": "https://m.x", "token": "t", "room_id": "#a:m.x"}
+    with pytest.raises(ConfigError, match=r'room_id: write the room id, .* begins with "!"'):
         parse_config({"notify": [matrix]})
+    # Since version 12, a room's id is a hash without the name of a server.
+    parse_config({"notify": [matrix | {"room_id": f"!{'AbC_-' * 8}xyz"}]})
 
 
 def test_new_notifier_defaults_and_existing_entries_unchanged(

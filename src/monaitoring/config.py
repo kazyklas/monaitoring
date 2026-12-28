@@ -1109,8 +1109,9 @@ class NotifierConfig(_Section):
     user_key: str | None = None
     user_key_file: Path | None = None
     device: str | None = Field(default=None, max_length=100)  # pushover: only these devices
-    # matrix: the room to post in (`!id:server`; the account must have joined it).
-    room_id: str | None = Field(default=None, pattern=r"^!\S+:\S+$")
+    # matrix: the room to post in; the account must have joined it. `!id:server`, and only
+    # `!id` since version 12 of the rooms.
+    room_id: str | None = Field(default=None, pattern=r"^!\S+$")
     # email (SMTP)
     smtp_host: str | None = Field(default=None, min_length=1, max_length=253)
     smtp_port: int | None = Field(default=None, ge=1, le=65535)  # default 587 / 465 / 25
