@@ -76,6 +76,7 @@
     url: http://127.0.0.1:11434/v1
     model: qwen4                      # download it first: ollama pull qwen4</pre></div>
           <p>For other models see <a href="/docs/ai-models/">Models and providers</a>, or <a href="/docs/claude/">Claude subscription</a>.</p>
+          <p>To try it, press <b>Test</b> under <b>Settings</b>. Each model answers <code>ok</code>, or says why not.</p>
           <h3>What you will see</h3>
           <p>The message about a new problem waits for the AI, at most 90 seconds (<a href="/docs/config/#cfg-other"><code>diagnosis.notify_wait_s</code></a>). Then it carries the answer:</p>
 <div class="code"><pre data-lang="text">Bank sync fails because DNS lookups fail
@@ -104,6 +105,7 @@ Fix: Use a public resolver instead of the router</pre></div>
           <p>A model on your own computer costs no money. A paid model is asked by itself at most 50 times a day, see <a href="/docs/ai-models/#ai-cost">What it costs</a>.</p>
           <h3>If there is no answer</h3>
           <ul>
+            <li>Press <b>Test</b> under <b>Settings</b> to see which model fails.</li>
             <li><code>No AI explanation: the limit of 50 for today is used up.</code> Press <b>Ask now</b> on the page, or see <a href="/docs/trouble-ai/#ai-limit">this case</a>.</li>
             <li><b>No diagnosis:</b> and a reason. The reason says what to do, and <a href="/docs/troubleshooting/">Troubleshooting</a> lists the common ones.</li>
             <li><b>The AI saw about … % of the collected text.</b> The model did not get all of it, see <a href="/docs/ai-models/#ai-size">How much the model gets</a>.</li>
