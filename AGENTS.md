@@ -104,7 +104,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/service_install.py` | `monaitoring install-service`, the only code that writes outside of the data folder; run by a person as root, never by the service. Tests in `tests/test_service_install.py`. |
 | `src/monaitoring/setup_guide.py` | `monaitoring init`: the four questions, then the steps of `install-service` (or only files with `--config`; NixOS and the image only get text to copy). Every question's text is in class `T`; never imported by the service. Tests in `tests/test_setup_guide.py` run whole sessions in a pseudo terminal (`tests/init_session.py`). |
 | `src/monaitoring/doctor.py` | `monaitoring doctor`: looks at an installation and prints what is wrong. Only reads; never imported by the service. Without `--details` the output is pasted into public bug reports, so it may hold no name, path, address or config value: build texts from our own words, and add a word-marker test in `tests/test_doctor.py` for anything new. Coverage areas are read from `/api/coverage?names=0`, so a new detector needs nothing extra here (a name put into an area's text goes through `_names()`). |
-| `packaging/linux/` | The `.deb` and `.rpm`: `build.sh WHEEL FOLDER` (own Python, the versions of `uv.lock`, a pinned nfpm), `nfpm.yaml` and the scripts of the package. They hold only the program; user, config and units come from `install-service`. Tried by `.github/scripts/systemd-install.sh IMAGE FOLDER`; script rules in `tests/test_packages.py`. |
+| `packaging/linux/` | The `.deb` and `.rpm`: `build.sh WHEEL FOLDER` (own Python, the versions of `uv.lock`, a pinned nfpm), `nfpm.yaml` and the scripts of the package. They hold only the program; user, config and units come from `install-service`. Tried by `.github/scripts/systemd-install.sh IMAGE FOLDER`; script rules in `tests/test_packages.py`. `install.sh` is the one command of the docs (a file of each release, not part of the packages); tests in `tests/test_install_script.py`. |
 | `packaging/container/` | `compose.yaml` (host networking, read-only mounts, socket proxy), the image's default `config.yaml`, `start-test.sh` and `config/` (empty in git: where a user's `config.yaml` goes). Its steps are in the docs (`#install-container`). |
 | `Containerfile` | Multi-stage image: dashboard, then Python venv, then a slim runtime. |
 | `flake.nix`, `nix/package.nix`, `nix/module.nix`, `nix/test.nix`, `nix/eval-test.nix` | Nix package, NixOS module (`services.monaitoring`), its VM test, and a module evaluation test (no VM: generated YAML, PATH, units). |
@@ -335,7 +335,7 @@ To release:
    and removed on systems with systemd (`try-packages`); the `image` for amd64 and arm64, each built and started on its own
    kind of machine; both put together in a throwaway registry (`manifest`).
 4. Publish: `pypi`, then `ghcr` (push, sign, then the other tags), then `github-release` (wheel,
-   sdist, `.deb`, `.rpm` and `SHA256SUMS`).
+   sdist, `.deb`, `.rpm`, `install.sh` and `SHA256SUMS`).
 
 The image gets the tag of its version. `0.2` and `latest` are added only when no higher
 normal version has a git tag, and never for a test version (`.github/scripts/release.py`).

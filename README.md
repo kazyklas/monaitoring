@@ -65,14 +65,11 @@ sudo docker compose up -d    # Podman needs two more settings: see the docs
 sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml
 ```
 
-**Debian, Ubuntu, Fedora, RHEL** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-package), also for the `.rpm`)
+**Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#one-command), also by hand)
 
 ```sh
-cd /tmp
-wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring_$(dpkg --print-architecture).deb
-sudo apt install ./monaitoring.deb
-# Four questions, a test message, then the user, settings and service. It asks before it writes.
-sudo monaitoring init
+# Installs the package, then asks four questions. It asks before it writes settings.
+curl -fsSL https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh | sudo sh
 ```
 
 **Other systems with systemd**: [install it with `uv`](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-with-uv).

@@ -81,7 +81,12 @@
             <b>There is no package before the first release.</b> The package is for 64-bit computers and needs about
             170 MB of disk space.
           </p>
-          <p>Debian, Ubuntu and Raspberry Pi OS:</p>
+          <p>One command does it on Debian, Ubuntu, Raspberry Pi OS, Fedora and RHEL. It also <a href="#package-update">updates</a> (<a href="/docs/#one-command">what it does</a>):</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">curl -fsSL https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh | sudo sh</pre>
+          </div>
+          <p>By hand, on Debian, Ubuntu and Raspberry Pi OS:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
 <pre id="install-deb" data-lang="sh">cd /tmp
@@ -106,8 +111,8 @@ sudo dnf install ./monaitoring.rpm</pre>
           </p>
           <h3 id="package-update">Update the package</h3>
           <p>
-            <a href="/docs/upkeep/#backup-systemd">Back up</a> first, then run your install commands again. The service
-            restarts.
+            <a href="/docs/upkeep/#backup-systemd">Back up</a> first, then run the one command or your install commands again.
+            The service restarts. The command does not ask the four questions again.
           </p>
           <h3 id="package-remove">Remove the package</h3>
           <p>This removes the program and the service. Your settings and data stay.</p>
@@ -128,7 +133,7 @@ sudo dnf install ./monaitoring.rpm</pre>
           <p>To delete the data there too, see <a href="#install-remove-data-step">delete the data</a>.</p>
           <h3 id="install-change">Change from <code>uv</code> to the package</h3>
           <p>
-            Install the package and run <code>sudo /usr/bin/monaitoring install-service</code>. Then
+            Install the package by hand (the one command refuses here) and run <code>sudo /usr/bin/monaitoring install-service</code>. Then
             <a href="#install-remove-program-step">remove the old program</a>.
           </p>
         </section>

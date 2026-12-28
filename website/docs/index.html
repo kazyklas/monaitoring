@@ -90,7 +90,7 @@
 
           <h2 id="get-started">Get started</h2>
           <p>
-            <b>There is no release yet, so there is no package yet.</b> Until the first one,
+            <b>There is no release yet, so there is no package yet, and no <code>install.sh</code>.</b> Until the first one,
             <a href="#quickstart">run monaitoring from the source</a>.
           </p>
           <p>Pick your system:</p>
@@ -98,14 +98,35 @@
             <table>
               <thead><tr><th>Your system</th><th>How to install</th></tr></thead>
               <tbody>
-                <tr><td>Debian, Ubuntu, Raspberry Pi OS (64-bit)</td><td>The package: <a href="#package-deb">commands below</a></td></tr>
-                <tr><td>Fedora, RHEL 9 and its clones (64-bit)</td><td>The package: <a href="#package-rpm">commands below</a></td></tr>
+                <tr><td>Debian, Ubuntu, Raspberry Pi OS (64-bit)</td><td><a href="#one-command">One command</a>, or <a href="#package-deb">by hand</a></td></tr>
+                <tr><td>Fedora, RHEL 9 and its clones (64-bit)</td><td><a href="#one-command">One command</a>, or <a href="#package-rpm">by hand</a></td></tr>
                 <tr><td>NixOS</td><td><a href="/docs/nixos/#install-nixos">The NixOS module</a></td></tr>
                 <tr><td>Docker or Podman, as root</td><td><a href="/docs/container/#install-container">The container</a></td></tr>
                 <tr><td>Another system with systemd</td><td><a href="/docs/systemd/#install-with-uv">Install with <code>uv</code></a></td></tr>
               </tbody>
             </table>
           </div>
+          <h3 id="one-command">One command</h3>
+          <p>Debian, Ubuntu, Raspberry Pi OS, Fedora and RHEL:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">curl -fsSL https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh | sudo sh</pre>
+          </div>
+          <ul>
+            <li>It downloads the package for your system and compares it with the list of the release.</li>
+            <li>It installs it and starts the four questions. It adds no package source.</li>
+            <li>Run it again to update.</li>
+            <li>No <code>curl</code>? Use <code>wget -qO- https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh | sudo sh</code>.</li>
+          </ul>
+          <p>To read the script first:</p>
+          <div class="code">
+            <div class="code-head"><span>shell</span></div>
+<pre data-lang="sh">curl -fLO https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh
+less install.sh
+sudo sh install.sh</pre>
+          </div>
+
+          <h3 id="by-hand">By hand</h3>
           <p id="package-deb">Debian, Ubuntu and Raspberry Pi OS:</p>
           <div class="code">
             <div class="code-head"><span>shell</span></div>
