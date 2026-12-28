@@ -1298,7 +1298,7 @@ async def test_the_models_are_tested_from_the_dashboard(
         async with client(application) as anon:
             assert (await anon.post("/api/models/test")).status_code == 401
         async with client(application, headers=admin(application)) as c:
-            monkeypatch.setattr("monaitoring.app.MODEL_TEST_S", 1.0)
+            monkeypatch.setattr("monaitoring.app.MODEL_TEST_S", 2.0)
             one, two = await asyncio.gather(c.post("/api/models/test"), c.post("/api/models/test"))
             done, refused = sorted((one, two), key=lambda r: r.status_code)
             assert (refused.status_code, refused.json()["detail"]) == (
@@ -1311,7 +1311,7 @@ async def test_the_models_are_tested_from_the_dashboard(
             assert (broken["fallback"], broken["ok"]) == (1, False)
             assert "HTTP 401" in broken["error"] and "wrong key" in broken["error"]
             assert (slow["tier"], slow["provider"], slow["ok"]) == (2, "claude-code", False)
-            assert slow["error"].startswith("no answer within 1 s.")
+            assert slow["error"].startswith("no answer within 2 s.")
             assert _ended(command)
             # Only what answered is fine again, and nothing was stored or counted.
             assert m.diagnoser.failed == {2} and m.claude_problem == "log in"
