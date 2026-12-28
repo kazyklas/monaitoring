@@ -894,6 +894,7 @@ class DemoMonitor(Monitor):
         self.unit_reports = None
         self.nixos = _Nixos(self.now())  # type: ignore[assignment]
         self.drives = None
+        self.sensors = None
         self.upkeep = self._upkeep()
         self.updates = self._updates()
         self.logins = _Logins()  # type: ignore[assignment]
@@ -1025,7 +1026,10 @@ class DemoMonitor(Monitor):
             "crashes": "restarts, crashed programs, kernel and hardware errors",
             "logins": "logins over SSH from a new network",
             "accounts": "new users and new administrators",
-            "sensors": "processor, 2 memory modules, 1 drive, 2 other chips, 2 fans",
+            "sensors": (
+                "processor, 2 memory modules, 1 drive, 2 other chips, "
+                "1 fan, 1 more is being learned"
+            ),
             "memory": "memory use and out-of-memory kills",
             "pressure": "memory, drive and processor pressure, swap",
             "gpu": f"temperature of {GPU}",
@@ -1446,7 +1450,10 @@ class DemoMonitor(Monitor):
                 SensorInfo(key="drive/WDC WD40EFRX-68N32N0 (…A1B2)", group="drive", celsius=34),
                 SensorInfo(key="acpitz/temp1", group="other", celsius=33, aside=True),
             ],
-            fans=[FanInfo(key="nct6798/fan1", rpm=920), FanInfo(key="nct6798/fan2", rpm=1140)],
+            fans=[
+                FanInfo(key="nct6798/fan1", rpm=920),
+                FanInfo(key="nct6798/fan2", rpm=1140, always=True),
+            ],
             uptime_s=23 * 86400 + 4 * 3600,
             last_switch=None,
             swap_total_bytes=8 * gib,

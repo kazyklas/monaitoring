@@ -416,6 +416,7 @@ class SensorInfo(BaseModel):
 class FanInfo(BaseModel):
     key: str
     rpm: int | None = None
+    always: bool = False  # named in `fans` or learned: a stop is told
 
 
 class GpuInfo(BaseModel):

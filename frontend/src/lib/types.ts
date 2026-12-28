@@ -203,6 +203,8 @@ export interface Sensor {
 export interface FanSpeed {
   key: string;
   rpm: number | null;
+  /** Named in `fans` or learned: a stop is told. */
+  always: boolean;
 }
 
 export interface Vitals {

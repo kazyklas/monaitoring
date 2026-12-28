@@ -4,6 +4,7 @@ made-up hwmon folders."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -28,6 +29,7 @@ from monaitoring.notifiers import render
 from monaitoring.sensors import MAX_FANS, MAX_SENSORS, Reading, SensorReader
 from monaitoring.store import Store
 
+from .conftest import live_server, raw_client
 from .test_coverage import make_config, watching
 
 
@@ -690,7 +692,7 @@ async def test_heat_and_a_fan_are_one_incident_and_heat_names_it(tmp_path: Path)
     [worse] = await run.minutes(6)
     assert worse.kind is EventKind.ESCALATED and worse.incident.id == fan.incident.id
     assert worse.incident.title == "The computer is too hot: processor 97 °C"
-    assert "fan nct6798/fan1 stands still" in run.told()
+    assert "Check the fan nct6798/fan1, which stands still, and clean" in run.told()
     put(cpu, "temp1", 50_000)
     await run.minutes(6)
     assert run.recovered() == []  # the fan still stands
@@ -707,7 +709,7 @@ async def test_a_fan_beside_heat_is_no_second_message(tmp_path: Path) -> None:
     run = Run(machine, fans=["nct6798/fan1"])
     [opened] = await run.minutes(10)
     assert opened.incident.title.startswith(HOT_SUBJECT)
-    assert "Also: fan nct6798/fan1 stands still." in run.told()
+    assert run.told().count("the fan nct6798/fan1, which stands still") == 1
     [incident] = run.store.list_incidents()
     assert set(incident.affected) == {HOT_SUBJECT, FAN_SUBJECT}
 
@@ -843,3 +845,323 @@ async def test_the_card_when_the_only_chip_hangs(tmp_path: Path) -> None:
         [area] = [a for a in collect(monitor).areas if a.id == "sensors"]
         assert area.state == "failing" and area.reason == "No answer from nct6798."
     release(broken / "temp1_input")
+
+
+# -- fans that are learned ----------------------------------------------------------------------
+
+
+class Fanned(Run):
+    """A processor at 50 °C and one fan that nobody named."""
+
+    def __init__(self, machine: Machine, **settings: Any) -> None:
+        machine.busy = 1.0
+        self.cpu = machine.chip("k10temp", [("Tctl", 50, None)])
+        self.chip = machine.chip("nct6798", fans=[("", 900)])
+        super().__init__(machine, **settings)
+
+    async def learn(self) -> None:
+        """14 days in three looks: the watched time is put into the memory."""
+        await self.minutes(2)
+        self.detector.known["nct6798/fan1"].turned = 14 * 86400 - 60
+        await self.minutes(1)
+        assert self.detector.fans[0].always
+        self.warm(60)  # it turned at 50, so a stop is told from 55
+
+    def fan(self, rpm: int) -> None:
+        put(self.chip, "fan1", rpm)
+
+    def warm(self, celsius: int) -> None:
+        put(self.cpu, "temp1", celsius * 1000)
+
+
+async def test_a_fan_is_learned_after_14_watched_days_and_a_restart_does_not_begin_again(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.minutes(2)
+    run.detector.known["nct6798/fan1"].turned = 14 * 86400 - 3600  # an hour is missing
+    await run.minutes(10)
+    run.restart()
+    run.now += 30 * 86400  # off for a month, which is not watched
+    run.days += 365  # and the clock on the wall says anything
+    await run.minutes(30)
+    assert not run.detector.fans[0].always and run.detector.learning == 1
+    await run.minutes(40)  # a restart loses at most the 10 minutes since the last write
+    assert run.detector.fans[0].always and run.detector.learning == 0
+    run.warm(60)
+    run.fan(0)
+    assert await run.minutes(5) == []
+    [opened] = await run.minutes(1)
+    assert opened.incident.severity is Severity.MINOR
+    title, body, _ = render(opened)
+    assert title == "A fan stands still: nct6798/fan1"
+    assert (
+        "nct6798/fan1 turned without a stop for 14 days (about 900 turns a minute). Check that "
+        "nothing blocks it, and replace it if it does not turn. If it may stop, press Resolve."
+    ) in body
+    run.restart()
+    run.warm(30)  # it was told: cooling down does not take it back
+    assert await run.minutes(10) == []
+    assert run.recovered() == []
+    run.fan(900)
+    await run.minutes(6)
+    assert len(run.recovered()) == 1
+    run.warm(60)
+    run.fan(0)  # it turned again without a Resolve, so it stays learned
+    await run.minutes(6)
+    assert "used to turn without a stop" in run.detector._why("nct6798/fan1")
+
+
+async def test_a_fan_that_stops_colder_than_ever_may_stop_and_is_learned_again(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.warm(45)
+    run.fan(0)
+    await run.minutes(2)
+    run.warm(70)  # it warms up without the fan
+    assert await run.minutes(20) == []
+    assert not run.detector.fans[0].always and run.detector.known == {}
+    run.fan(900)
+    await run.minutes(1)
+    run.fan(0)
+    assert await run.minutes(20) == []
+
+
+async def test_a_fan_waiting_to_start_is_not_told_until_it_is_5_degrees_warmer(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.restart()  # the controller begins with "off" and waits for more warmth
+    run.warm(52)
+    run.fan(0)
+    assert await run.minutes(20) == []
+    assert run.detector.known["nct6798/fan1"].learned
+    run.warm(55)
+    assert await run.minutes(5) == []
+    assert len(await run.minutes(1)) == 1
+
+
+def booted(run: Fanned, name: str) -> None:
+    """The computer starts: cold, and the fan does not turn."""
+    file = run.machine.proc / "sys/kernel/random/boot_id"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(name * 8 + "\n")
+    run.restart()
+
+
+async def test_a_fan_that_does_not_start_with_the_computer_is_told_when_it_is_warm(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    booted(run, "a")
+    await run.learn()
+    run.warm(30)
+    run.fan(0)
+    booted(run, "b")
+    assert await run.minutes(30) == []
+    run.warm(55)
+    [opened] = await run.minutes(6)
+    body = render(opened)[1]
+    assert "(about 900 turns a minute), but has not turned since the computer started. " in body
+
+
+async def test_a_fan_that_starts_late_after_a_boot_may_stop(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    booted(run, "a")
+    await run.learn()
+    run.warm(30)
+    run.fan(0)
+    booted(run, "b")
+    await run.minutes(3)
+    assert run.detector.fans[0].always  # nobody knows yet
+    run.warm(48)
+    run.fan(900)
+    await run.minutes(1)
+    assert not run.detector.fans[0].always and run.detector.learning == 1
+    # And one that is never warm enough to tell is forgotten after a day.
+    run.detector.known["nct6798/fan1"].learned = True
+    run.detector.handed_over()  # saves it
+    run.warm(30)
+    run.fan(0)
+    booted(run, "c")
+    await run.minutes(24 * 60)
+    assert run.detector.known
+    await run.minutes(2)
+    assert run.detector.known == {}
+
+
+async def test_one_look_with_0_and_a_look_without_a_value_change_nothing(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    turned = run.detector.known["nct6798/fan1"].turned
+    run.warm(30)  # as after a boot
+    run.fan(0)
+    await run.minutes(1)
+    (run.chip / "fan1_input").unlink()
+    assert await run.minutes(10) == []
+    run.warm(50)
+    run.fan(900)
+    await run.minutes(3)
+    known = run.detector.known["nct6798/fan1"]
+    assert known.learned and known.low == 50 and not known.stopped
+    assert known.turned >= turned
+    run.detector.interval_s = 10  # looks close together: some seconds of 0 are still a slip
+    run.warm(30)
+    run.fan(0)
+    for _ in range(2):
+        run.now += 10
+        await run.detector.check()
+    assert run.detector.known["nct6798/fan1"].learned
+
+
+async def test_resolve_after_the_fan_turned_again_counts_too(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    cpu = machine.chip("k10temp", [("Tctl", 50, None)])
+    chip = machine.chip("nct6798", fans=[("", 900)])
+    now = [1000.0]
+    async with live_server(make_config(tmp_path)) as live:
+        monitor = live.app.state.monitor
+        detector = monitor.sensors
+        detector.reader, detector.proc, detector.clock = (
+            machine.reader(),
+            machine.proc,
+            lambda: now[0],
+        )
+
+        async def minutes(number: int) -> None:
+            for _ in range(number):
+                now[0] += 60
+                for signal in await detector.check():
+                    monitor.engine.process(signal)
+                detector.handed_over()
+
+        await minutes(2)
+        detector.known["nct6798/fan1"].learned = True
+        put(chip, "fan1", 0)
+        put(cpu, "temp1", 60_000)
+        await minutes(8)
+        put(chip, "fan1", 900)
+        await minutes(7)  # recovered, and the button is still there
+        [incident] = monitor.store.list_incidents()
+        assert incident.state is IncidentState.RECOVERED and detector.known
+        admin = (monitor.config.server.state_dir / "admin-token").read_text().strip()
+        async with raw_client(base_url=live.url) as client:
+            answer = await client.post(
+                f"/api/incidents/{incident.id}/resolve",
+                headers={"Authorization": f"Bearer {admin}"},
+            )
+        assert answer.status_code == 200, answer.text
+        assert detector.known == {}
+
+
+async def test_resolve_means_this_fan_may_stop(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.fan(0)
+    [opened] = await run.minutes(6)
+    run.engine.resolve_by_hand(opened.incident.id, utcnow())
+    assert await run.minutes(20) == []
+    assert run.detector.known == {} and not run.detector.fans[0].always
+
+
+async def test_named_and_ignored_fans_are_not_learned(tmp_path: Path) -> None:
+    for settings in ({"fans": ["nct6798/fan1"]}, {"ignore": ["nct6798/*"]}):
+        run = Fanned(Machine(tmp_path / next(iter(settings))), **settings)
+        await run.minutes(3)
+        assert run.detector.known == {}
+    # Named while its alert is open: the same alert goes on, as major like every named one.
+    run = Fanned(Machine(tmp_path / "later"))
+    await run.learn()
+    run.fan(0)
+    assert len(await run.minutes(6)) == 1
+    run.settings = Settings(fans=["nct6798/fan1"])
+    run.restart()
+    [raised] = await run.minutes(10)
+    assert raised.kind is EventKind.ESCALATED and len(run.store.list_incidents()) == 1
+    assert run.detector.known == {} and list(run.detector.on) == ["fan:nct6798/fan1"]
+
+
+async def test_a_fan_that_is_gone_for_30_days_is_forgotten_and_its_alert_closed(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.fan(0)
+    await run.minutes(6)
+    (run.chip / "fan1_input").unlink()
+    await run.minutes(1)
+    run.detector.known["nct6798/fan1"].gone = 30 * 86400 - 90
+    await run.minutes(1)
+    assert run.detector.known
+    await run.minutes(1)
+    assert run.detector.known == {}
+    assert [i.state for i in run.store.list_incidents()] == [IncidentState.RESOLVED]
+    assert run.recovered() == []
+
+
+async def test_heat_names_the_learned_fan_that_stands_still(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.machine.busy = 0.0
+    run.fan(0)
+    [fan] = await run.minutes(6)
+    run.warm(97)
+    [worse] = await run.minutes(6)
+    assert worse.incident.id == fan.incident.id and worse.incident.severity is Severity.MAJOR
+    assert "Check the fan nct6798/fan1, which stands still, and clean out the dust." in run.told()
+
+
+async def test_resolve_of_a_heat_problem_does_not_forget_the_fan(tmp_path: Path) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.learn()
+    run.machine.busy = 0.0
+    run.fan(0)
+    run.warm(97)
+    [opened] = await run.minutes(7)
+    assert opened.incident.title.startswith(HOT_SUBJECT) and "press Resolve" not in run.told()
+    run.engine.resolve_by_hand(opened.incident.id, utcnow())
+    run.detector.resolved_by_hand(opened.incident.id)
+    run.warm(60)
+    [again] = await run.minutes(12)
+    assert again.incident.title == "A fan stands still: nct6798/fan1"
+
+
+async def test_what_is_learned_is_saved_every_10_minutes_and_damage_starts_anew(
+    tmp_path: Path,
+) -> None:
+    run = Fanned(Machine(tmp_path))
+    await run.minutes(30)
+    stored = json.loads(run.store.meta(META) or "")["fans"]["nct6798/fan1"]
+    assert 19 * 60 <= stored["turned"] < 29 * 60
+    run.store.set_meta(META, '{"on": {}, "doubled": [], "slowed_at": null}')  # the old row
+    run.restart()
+    await run.minutes(2)
+    assert run.detector.known["nct6798/fan1"].turned == 60
+    run.store.set_meta(
+        META, '{"on": {}, "doubled": [], "slowed_at": null, "fans": {"a": {"low": NaN}}}'
+    )
+    run.restart()
+    await run.minutes(1)
+    assert list(run.detector.known) == ["nct6798/fan1"]
+
+
+async def test_the_card_and_the_page_show_which_fans_are_watched(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    machine.chip("k10temp", [("Tctl", 50, None)])
+    machine.chip("nct6798", fans=[("", 900), ("", 800), ("", 0)])
+    async with watching(make_config(tmp_path)) as monitor:
+        detector = monitor.sensors
+        assert detector is not None
+        detector.reader = machine.reader()
+        await detector.check()
+        [area] = [a for a in collect(monitor).areas if a.id == "sensors"]
+        assert area.detail == "processor, 1 other chip, 2 fans are being learned"
+        detector.known["nct6798/fan1"].learned = True
+        await detector.check()
+        [area] = [a for a in collect(monitor).areas if a.id == "sensors"]
+        assert area.detail == "processor, 1 other chip, 1 fan, 1 more is being learned"
+        vitals = await monitor.vitals_reader.read(disk_wait_s=0.5, gpu_wait_s=0.5)
+        assert [f.always for f in vitals.fans] == [True, False, False]

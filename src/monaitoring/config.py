@@ -662,7 +662,7 @@ class SensorsDetector(_Section):
     # Sensors and fans that are not wanted, as shell patterns: ["nct6798/*"]. Names can
     # have spaces ("coretemp/Package id 0").
     ignore: list[str] = Field(default_factory=list)
-    # Fans that must always turn: ["nct6798/fan2"].
+    # Fans that must never stop: ["nct6798/fan2"]. Others are learned.
     fans: list[str] = Field(default_factory=list)
 
 

@@ -274,7 +274,7 @@ links:
               <tr><td><code>for_s</code></td><td><code>5m</code></td><td>How long something must be too hot, or a fan stand still. 0 to <code>1d</code>. Also how long it must be fine again.</td></tr>
               <tr><td><code>limits</code></td><td><code>{}</code></td><td>Your own limit in °C for a sensor, 30 to 125: <code>{"k10temp/Tctl": 90}</code>.</td></tr>
               <tr><td><code>ignore</code></td><td><code>[]</code></td><td>Sensors and fans that are not wanted, with <code>*</code>: <code>["nct6798/*"]</code>. They are not shown either.</td></tr>
-              <tr><td><code>fans</code></td><td><code>[]</code></td><td>Fans that must always turn: <code>["nct6798/fan2"]</code>.</td></tr>
+              <tr><td><code>fans</code></td><td><code>[]</code></td><td>Fans that must never stop: <code>["nct6798/fan2"]</code>. Others are <a href="/docs/hardware/#fan-names">learned</a>.</td></tr>
               <tr><td colspan="3"><b>detectors.upkeep</b> (see <a href="/docs/checks/#upkeep">Clock, restart and end of support</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the clock, a needed restart, waiting updates and the end of support.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>1h</code></td><td>Time between checks. <code>1m</code> to <code>1d</code>. The first one is 2 minutes after the start.</td></tr>

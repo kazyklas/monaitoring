@@ -68,7 +68,7 @@
 
         <section>
           <h1>Hardware</h1>
-          <p>This page says when monaitoring tells you about heat, fans, graphics cards, crashes and a battery backup, and what to do. Only fans and a UPS on another machine need a setting.</p>
+          <p>This page says when monaitoring tells you about heat, fans, graphics cards, crashes and a battery backup, and what to do. Only a UPS on another machine needs a setting.</p>
         </section>
 
         <section>
@@ -86,6 +86,7 @@
               <tr><td>Memory, a drive, a network card or another card</td><td>At most 5 degrees below the limit that the device reports. A device without a limit never alerts.</td><td>major</td></tr>
               <tr><td>A sensor in <code>limits</code></td><td>At or above your number (30 to 125 °C). This replaces the rules above for that sensor.</td><td>major</td></tr>
               <tr><td>A fan in <code>fans</code></td><td>It does not turn.</td><td>major</td></tr>
+              <tr><td>A <a href="#fan-names">learned fan</a></td><td>It does not turn, and the processor is 5 degrees warmer than the coolest it was while the fan turned.</td><td>minor</td></tr>
             </tbody>
           </table></div>
           <p>All that is too hot is <b>one alert</b>, "The computer is too hot", named after the worst part. A fan that stands still joins it. Alone it is called "A fan stands still". A problem ends when the value stays 5 degrees below the opening number for 5 minutes. A value that cannot be read changes nothing.</p>
@@ -101,8 +102,12 @@
           </ul>
           <p>A Raspberry Pi whose <b>power supply is too weak</b> is reported under <a href="#crashes">Crashes and hardware errors</a>.</p>
 
-          <h3 id="fan-names">Fans, and how to find the name of one</h3>
-          <p>Many fans stop on purpose when it is cool. So a fan alerts only when you name it. Find a fan that always turns under <b>All sensors and fans</b>, and write its name into the config:</p>
+          <h3 id="fan-names">Fans</h3>
+          <p>Many fans stop on purpose when it is cool. So monaitoring first learns which fans always turn. This takes 14 days of running, without a stop of the fan. It also needs a temperature of the processor. <b>All sensors and fans</b> then says <b>always turns</b>.</p>
+          <p>You are told when such a fan stands still for 5 minutes (<code>for_s</code>), and the processor is at least 5 degrees warmer than the coolest it was while the fan turned. <b>If it may stop, press Resolve.</b> It is then learned again.</p>
+          <p>A fan that stops while the processor is colder than that coolest value is learned again, too. This is different after a start of the computer. Worn fans often fail then, so a fan that has not turned since the start is told as soon as the processor is warm enough.</p>
+          <p>A fan that is gone for 30 days of running is forgotten.</p>
+          <p>For a fan that must <b>never</b> stop, write its name into the config. A stop of 5 minutes is then told at any temperature:</p>
 <div class="code"><pre data-lang="yaml">detectors:
   sensors:
     fans: ["nct6798/fan2"]</pre></div>
