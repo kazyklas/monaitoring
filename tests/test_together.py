@@ -213,6 +213,7 @@ async def test_an_answer_after_the_alerts_went_out_is_one_message(
         later = hits.bodies[6:]
         assert [b["event"] for b in later] == [EventKind.IMPROVED.value]
         assert later[0]["body"].startswith("6 problems have probably one cause:")
+        assert later[0]["title"].startswith("Explained: ") and later[0]["priority"] == "low"
 
 
 async def test_ask_now_waits_and_then_asks_about_one(tmp_path: Any, hits: Hits) -> None:

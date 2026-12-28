@@ -885,7 +885,7 @@ async def test_at_night_only_critical_reminders_go_out_and_a_new_channel_waits(
     m.tell_new_notifiers(clock(23))
     assert reminded() == [[web.id], [db.id]]
     # A new diagnosis of the smaller problem stays on the page.
-    m._announce_improved_from(web.id, None, {"summary": "x"}, now=clock(23))
+    m._announce_improved_from(web.id, {"summary": "x", "confidence": 0.9}, now=clock(23))
     assert m.store.held_notifications(clock(23)) == []
     listed: list[datetime] = []
     zone.setattr(m.outbox, "tell_unheard", listed.append)

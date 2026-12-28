@@ -125,7 +125,7 @@ from .detectors.upkeep import UpdatesDetector, UpkeepDetector
 from .detectors.user_containers import UserContainersDetector
 from .detectors.user_units import UserUnitsDetector
 from .detectors.vpn import VpnDetector
-from .diagnosis import Diagnoser, DiagnosisResult, GroupAnswer
+from .diagnosis import UNSURE_AT_MOST, Diagnoser, DiagnosisResult, GroupAnswer
 from .discovery import AddressSource, Discovery, dashboard_address
 from .disks import DiskList, DiskReader
 from .diskusage import DiskWalker
@@ -218,6 +218,10 @@ from .watchdog import Watchdog
 log = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_S = 15
+ASK_AGAIN_AFTER_S = 60  # after a start: the checks need a round to see what works again
+ASK_AGAIN_FOR = timedelta(hours=24)  # a problem older than this is not asked about again
+ASKED_AGAIN = "asked_again"  # in `meta`: the open problems that had their second question
+INTERRUPTED = "interrupted by restart"  # the error of a run that a stop cut off
 DIGEST_FIRST_S = 60.0  # before the first look for a summary that is due
 DIGEST_LOOK_S = 60.0  # how often the wall clock is looked at
 DIGEST_AHEAD = timedelta(days=1)  # more than any clock set back by hand
@@ -428,6 +432,7 @@ class Monitor:
         ]
         self.outbox.gate = self.still_down
         self.outbox.offline = self.offline
+        self.outbox.looking = lambda incident_id: incident_id in self._looking
         self.outbox.hush = lambda now: self.settle.night(now) is not None
         self.outbox.public_url = self.public_url
         self.outbox.sign_link = self.auth.sign_link
@@ -616,6 +621,7 @@ class Monitor:
         }
         self._clock = time.monotonic
         self._running: set[int] = set()  # incidents with an investigation in progress
+        self._looking: set[int] = set()  # of those: their explanation is still to come
         self.answering: dict[int, datetime] = {}  # incident: since when its question runs
         # A hundred problems at once must not start a hundred readers of the system log.
         self._collecting = asyncio.Semaphore(EVIDENCE_AT_ONCE)
@@ -1951,7 +1957,14 @@ class Monitor:
         except KeyError:
             log.info("#%d is gone; its unsent push is dropped", event.incident.id)
             return
-        down = (EventKind.OPENED, EventKind.REOPENED, EventKind.ESCALATED, EventKind.FLAPPING)
+        down: tuple[EventKind, ...] = (
+            EventKind.OPENED,
+            EventKind.REOPENED,
+            EventKind.ESCALATED,
+            EventKind.FLAPPING,
+        )
+        if event.explained:
+            down += (EventKind.IMPROVED,)
         # "Down" after the user heard "recovered", or the other way round, would be wrong.
         stale = (event.kind in down and incident.user_state is not UserState.DOWN) or (
             event.kind is EventKind.RECOVERED and incident.user_state is not UserState.RECOVERED
@@ -2148,8 +2161,54 @@ class Monitor:
         self._running.add(incident_id)
         # In line from now on, so that others see it while it still collects its evidence.
         entry = self.diagnoser.line.join(incident_id) if tier is None else None
+        # What monaitoring asks by itself is told in the message, if a model is left to ask.
+        if tier is None and self.diagnoser.left_out_now(utcnow()) is None:
+            self._looking.add(incident_id)
         self._spawn(self._investigation(incident_id, tier, entry))
         return True
+
+    async def ask_again_after_start(self) -> None:
+        """Once the checks had their round and no boot or pause holds messages: ask about
+        the open problems that the last run left without an answer."""
+        await asyncio.sleep(ASK_AGAIN_AFTER_S)
+        while self.settle.settling(utcnow()):  # noqa: ASYNC110 (no event tells the end)
+            await asyncio.sleep(SWEEP_INTERVAL_S)
+        try:
+            self.ask_unanswered(utcnow())
+        except Exception:
+            log.exception("could not ask again about the open problems")
+
+    def ask_unanswered(self, now: datetime) -> None:
+        """Ask about the open problems of the last 24 h that have no answer: nobody was
+        asked, or a restart cut the question off. Once for each problem, so that a question
+        that ends monaitoring cannot do so again and again."""
+        if not self.diagnoser.enabled:
+            return
+        found = self.store.list_incidents(list(ACTIVE), limit=500, info=False)
+        before = set(json.loads(self.store.meta(ASKED_AGAIN) or "[]"))
+        ask = []
+        for incident in sorted(found, key=lambda i: (-i.severity.rank, i.opened_at)):
+            if (
+                incident.id in before
+                or incident.muted
+                or asks_no_model(incident)
+                or now - incident.opened_at > ASK_AGAIN_FOR
+            ):
+                continue
+            runs = self.store.diagnoses_for(incident.id)
+            cut = sum(r.error == INTERRUPTED for r in runs)
+            if runs and (
+                runs[-1].error != INTERRUPTED or cut > 1 or any(r.status == "done" for r in runs)
+            ):
+                continue
+            ask.append(incident.id)
+        # Saved before the questions are asked.
+        kept = before & {i.id for i in found}
+        self.store.set_meta(ASKED_AGAIN, json.dumps(sorted(kept.union(ask))))
+        if ask:
+            log.info("asking about %d open problem(s) that have no answer", len(ask))
+        for incident_id in ask:
+            self.start_investigation(incident_id)
 
     async def _investigation(
         self, incident_id: int, tier: int | None, entry: together.Entry | None
@@ -2159,10 +2218,12 @@ class Monitor:
             await self._investigate(incident_id, tier, entry)
         except Exception:
             log.exception("investigation of #%d failed", incident_id)
+            self._looking.discard(incident_id)
             self._release(incident_id, None)
         finally:
             if entry is not None:
                 self.diagnoser.line.leave(entry)
+            self._looking.discard(incident_id)
             self._running.discard(incident_id)
             self.bus.publish("diagnosis", {"id": incident_id, "state": "finished"})
 
@@ -2193,7 +2254,11 @@ class Monitor:
             self.store.mark_diagnosed(incident_id)
             self.claude_problem = ""  # a model answers, whatever was missing at the start
         payload = result.model_dump(mode="json") if result else None
+        self._looking.discard(incident_id)
+        waited = auto and self._message_waits(incident_id, utcnow())
         self._release(incident_id, payload, note=left_out)
+        if auto and payload and not waited:  # the message went out without it
+            self._announce_improved_from(incident_id, payload)
         self.bus.publish("incident", {"id": incident_id, "kind": "diagnosed"})
         if left_out:
             return  # no second AI in place of the first one
@@ -2203,9 +2268,10 @@ class Monitor:
             reason = self.diagnoser.should_escalate(incident, result, utcnow())
             if reason is not None:
                 await self._escalate(incident, parts, result, reason)
-        elif result is not None and previous and previous.result:
+        elif payload and previous and previous.result:
             # Asked for by hand: tell the user only if the cause actually changed.
-            self._announce_improved_from(incident_id, previous.result, payload)
+            if not _same_cause(previous.result, payload):
+                self._announce_improved_from(incident_id, payload, asked=True)
 
     async def _first_answer(
         self, incident: Incident, parts: dict[str, str], entry: together.Entry
@@ -2264,7 +2330,7 @@ class Monitor:
         better = await self.diagnoser.diagnose(incident, parts, 2, utcnow(), auto=True, group=group)
         if better is not None:
             self.store.mark_diagnosed(incident.id)
-            self._announce_improved(incident.id, result, better.model_dump(mode="json"))
+            self._announce_improved_from(incident.id, better.model_dump(mode="json"))
 
     def _began_together(
         self, entry: together.Entry, now: datetime
@@ -2388,15 +2454,13 @@ class Monitor:
         group.first, group.count = first.id, len(found)
         group.critical = any(i.severity is Severity.CRITICAL for i in found)
         group.explained = frozenset(ids)
+        self._looking.difference_update(ids)
 
         # Nothing is said about what recovered, was resolved or is muted meanwhile.
         failing = [i for i in found if i.state in ACTIVE and not i.muted]
         payload = answer.result.model_dump(mode="json")
         headline = f"{len(failing)} problems have probably one cause: " if len(failing) > 1 else ""
-        pages = {n.name for n in self.outbox.notifiers.values() if n.pages}
-        waiting = [
-            i for i in failing if any(r.notifier not in pages for r in self.outbox.held(now, i.id))
-        ]
+        waiting = [i for i in failing if self._message_waits(i.id, now)]
         if waiting:
             teller = waiting[0]
             title = one_line(self.redact(teller.title), 200)
@@ -2409,35 +2473,50 @@ class Monitor:
             for incident in failing:  # waiting pages of on-call tools
                 self._release(incident.id, payload)
             if failing:
-                self._announce_improved_from(failing[0].id, None, payload, headline=headline)
+                self._announce_improved_from(failing[0].id, payload, headline=headline)
         for incident in found:
             self.bus.publish("incident", {"id": incident.id, "kind": "diagnosed"})
 
-    def _announce_improved(self, incident_id: int, before: Any, after: dict[str, Any]) -> None:
-        old = before.model_dump(mode="json") if before is not None else None
-        self._announce_improved_from(incident_id, old, after)
+    def _message_waits(self, incident_id: int, now: datetime) -> bool:
+        """Does a message about this problem still wait that a chat channel or webhook
+        gets? It then carries the answer."""
+        pages = {n.name for n in self.outbox.notifiers.values() if n.pages}
+        return any(r.notifier not in pages for r in self.outbox.held(now, incident_id))
 
     def _announce_improved_from(
         self,
         incident_id: int,
-        before: dict[str, Any] | None,
-        after: dict[str, Any] | None,
+        after: dict[str, Any],
         *,
         headline: str = "",
+        asked: bool = False,
         now: datetime | None = None,
     ) -> None:
-        if after is None:
-            return
-        if before and _same_cause(before, after):
+        """Send an answer as a message of its own: "Explained" when no message has told a
+        cause yet, "New diagnosis" when it names another one than was told. `asked`: a
+        person pressed the button and looks at it, so only a changed cause is news."""
+        chats = [n.name for n in self.outbox.notifiers.values() if not n.pages]
+        told = self.store.told_explanation(incident_id, chats)
+        if told is None:
+            if asked or after.get("confidence", 0) <= UNSURE_AT_MOST:
+                return
+        elif _same_cause(told, after):
             return
         incident = self.store.get_incident(incident_id)
+        # `state`: it can work again before the user is told so.
         notify = incident.user_state is UserState.DOWN and not incident.muted
+        notify &= incident.state in ACTIVE
         now = now or utcnow()
         night = self.settle.night(now) is not None
         notify &= self.settle.paused(now) is None
         notify &= incident.severity is Severity.CRITICAL or not night
         event = Event(
-            EventKind.IMPROVED, incident, notify=notify, diagnosis=after, headline=headline
+            EventKind.IMPROVED,
+            incident,
+            notify=notify,
+            diagnosis=after,
+            headline=headline,
+            explained=told is None,
         )
         self._count_event(event)
         self._enqueue(event)
@@ -3048,13 +3127,15 @@ def create_app(
                 sockets = config.detectors.containers.sockets
                 tasks.append(asyncio.create_task(check_container_api(sockets)))
         with _storage_may_fail("mark interrupted diagnoses as failed"):
-            if db.interrupted_diagnoses():
+            if db.interrupted_diagnoses(INTERRUPTED):
                 log.info("marked diagnoses interrupted by the last restart as failed")
         with _storage_may_fail("answer the questions that the last run left open"):
             db.answer_lost_questions(LOST_ANSWER, utcnow())
         with _storage_may_fail("send the pushes that waited for a diagnosis"):
             # No answer can come for them any more, and one that failed gets a new try.
             db.release_waiting(utcnow())
+        if start_background:
+            monitor._spawn(monitor.ask_again_after_start())
         if watchdog is not None:  # the server is about to run: now the loop has to be alive
             tasks.append(asyncio.create_task(watchdog.run_beat()))
         if start_background:

@@ -2157,12 +2157,12 @@ class Store:
             "SELECT * FROM ai_use WHERE day>=? ORDER BY tier, provider, model, day", (day,)
         )
 
-    def interrupted_diagnoses(self) -> int:
+    def interrupted_diagnoses(self, error: str) -> int:
         """Diagnoses left `running` by a restart can never finish; mark them so."""
         with self._tx() as c:
             return c.execute(
-                "UPDATE diagnoses SET status='failed', error='interrupted by restart'"
-                " WHERE status='running'"
+                "UPDATE diagnoses SET status='failed', error=? WHERE status='running'",
+                (error,),
             ).rowcount
 
     def answer_lost_questions(self, note: str, when: datetime) -> int:
@@ -2307,6 +2307,31 @@ class Store:
         more = str(_json_object(r["payload"]).get("more") or "")
         due = None if r["attempts"] else _dt(r["next_attempt_at"])
         return HeldRow(r["id"], incident_id, r["kind"], notifier, more, due)
+
+    def had_own_message(self, incident_id: int, notifier: str) -> bool:
+        """Did this notifier get, or will it get, a message about this problem itself (not
+        a summary or a list) since it was last over?"""
+        kinds = ("opened", "reopened", *_TELLS_OVER)
+        r = self._one(
+            "SELECT kind FROM notifications WHERE incident_id=? AND notifier=?"
+            f" AND state IN ('sent','pending') AND kind IN ({','.join('?' * len(kinds))})"
+            " ORDER BY id DESC LIMIT 1",
+            (incident_id, notifier, *kinds),
+        )
+        return r is not None and r["kind"] not in _TELLS_OVER
+
+    def told_explanation(self, incident_id: int, notifiers: Sequence[str]) -> dict[str, Any] | None:
+        """The explanation that the newest message to one of `notifiers` carries, sent or
+        waiting. None: none of them was told a cause."""
+        r = self._one(
+            "SELECT json_extract(payload, '$.diagnosis') AS told FROM notifications"
+            " WHERE incident_id=? AND state IN ('sent','pending')"
+            " AND json_type(payload, '$.diagnosis')='object'"
+            f" AND notifier IN ({','.join('?' * len(notifiers))})"
+            " ORDER BY id DESC LIMIT 1",
+            (incident_id, *notifiers),
+        )
+        return _json_object(r["told"]) if r else None
 
     def last_word(self, incident_id: int, notifier: str) -> bool | None:
         """What the newest message that got through to this notifier said about the problem:

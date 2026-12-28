@@ -244,6 +244,8 @@ class Event:
     before: str = ""
     # What the diagnosis of this message starts with, when it is about other problems too.
     headline: str = ""
+    # IMPROVED: the first explanation of a problem, after its message. It is quiet.
+    explained: bool = False
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)

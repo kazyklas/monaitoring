@@ -159,6 +159,8 @@ DOWN_EVENTS = frozenset(
 )
 # The first message about a problem: a new one, or one that is down again.
 FIRST_EVENTS = (EventKind.OPENED, EventKind.REOPENED)
+# At the end of a first message that goes out while the model is still at work.
+STILL_LOOKING = "The AI is still looking for the cause."
 # News about a problem that the reader knows already.
 LATER_EVENTS = (EventKind.ESCALATED, EventKind.IMPROVED)
 # The kinds of `enqueue_message`, about no incident.
@@ -315,6 +317,8 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                 "low",
             )
         case EventKind.IMPROVED:
+            if event.explained:  # the phone has rung for this problem already
+                return f"Explained: {title}", _diagnosis_body(event, affected), "low"
             return f"New diagnosis: {title}", _diagnosis_body(event, affected), "default"
         case _:
             if event.diagnosis:
@@ -814,6 +818,8 @@ class Outbox:
         # Set by the monitor: quiet hours. No warning about a channel goes out, and what is
         # queued already waits too, unless it is about something critical.
         self.hush: Callable[[datetime], bool] = lambda _: False
+        # Set by the monitor: is a model at work on the explanation of this incident?
+        self.looking: Callable[[int], bool] = lambda _: False
 
     def sync(self) -> None:
         """Give stored rows the names of this config. Every method that writes by name calls
@@ -835,6 +841,10 @@ class Outbox:
         them. `rewrite_held()` can send them earlier. News about a known problem does not
         wait, only the whole message in its place (`_said_to`).
 
+        A first explanation (`explained`) goes only to chat channels and webhooks, and only
+        to those that got a message about this problem itself (a common one for several
+        problems goes as any news does). It starts no reminder clock and replaces nothing.
+
         A chat channel or webhook that has not heard of an incident (`unheard`) gets only
         news that it is down; an on-call tool gets everything, so that no page stays open.
         """
@@ -846,7 +856,7 @@ class Outbox:
         inc = event.incident
         down = event.kind in DOWN_EVENTS
         told = event.incident_ids if event.kind is EventKind.BASELINE else (inc.id,)
-        if event.notify and (down or event.kind is EventKind.IMPROVED):
+        if event.notify and (down or event.kind is EventKind.IMPROVED and not event.explained):
             self.store.set_told(told, not_before or now)
         queued = 0
         for notifier in self.notifiers.values():
@@ -858,6 +868,12 @@ class Outbox:
                 continue
             if not notifier.pages and not down and self.store.is_unheard(notifier.name, inc.id):
                 continue
+            if event.explained and (
+                notifier.pages
+                or not event.headline
+                and not self.store.had_own_message(inc.id, notifier.name)
+            ):
+                continue
             said, due = event, not_before
             if event.kind in LATER_EVENTS:
                 said, due = self._said_to(notifier, event, now, not_before)
@@ -866,7 +882,9 @@ class Outbox:
             if event.kind is EventKind.BASELINE:
                 payload["covers"] = list(told)  # for a sync while the summary still waits
             pages_it = notifier.pages and said.kind.value in TRIGGER_KINDS
-            if notifier.coalesce:
+            # An explanation must not take the place of news that still waits.
+            added = said.explained and said.kind is EventKind.IMPROVED
+            if notifier.coalesce and not added:
                 self.store.supersede_pending(inc.id, notifier.name)
             self.store.enqueue_notification(
                 incident_id=inc.id,
@@ -1439,6 +1457,7 @@ class Outbox:
                         if verdict == "wait":
                             blocked = True
                             continue
+                    row = self._still_looking(notifier, row)
                     started = clock()
                     # A message that was itself refused twice goes short the third time: a
                     # firewall in front of the service may refuse words in it. Then full
@@ -1492,6 +1511,20 @@ class Outbox:
             if state.resting(clock()):
                 self._expire(state, clock())
         return sent
+
+    def _still_looking(self, notifier: Notifier, row: OutboxRow) -> OutboxRow:
+        """The first message with the line that an explanation is on its way. Added at each
+        try and not stored, so that it goes away with the answer or the failure. Not for
+        an on-call tool: it gets nothing later."""
+        if (
+            notifier.pages
+            or row.kind not in FIRST_EVENTS
+            or row.incident_id is None
+            or row.payload.get("diagnosis") is not None
+            or not self.looking(row.incident_id)
+        ):
+            return row
+        return replace(row, body=f"{row.body}\n{STILL_LOOKING}")
 
     async def close(self, wait_s: float) -> None:
         """For the stop of the program: no message is begun from now on, and those on their
