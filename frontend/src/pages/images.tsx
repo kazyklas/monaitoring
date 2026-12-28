@@ -34,6 +34,12 @@ export const IMAGE_STATUS: Record<ImageStatus, { label: string; color: string; i
 // The headings of the table. On a phone there is none, so two cells say theirs themselves.
 const COLUMN = { used: "Used by", newer: "Newer version" };
 
+/** In front of the cell on a phone: "Newer version: newest" would say both. */
+function versionLabel(row: ImageRow): string {
+  const nothingNewer = row.versioned && row.newer == null && row.newer_major == null && !row.versions_error;
+  return nothingNewer ? "Version: " : `${COLUMN.newer}: `;
+}
+
 const PHONE_LABEL = "max-md:before:text-xs max-md:before:text-fg-2 max-md:before:content-[attr(data-label)]";
 
 type Filter = "all" | "updates" | "versions" | "recreate" | "used";
@@ -375,7 +381,7 @@ export function ImagesPage() {
                       <td className="num px-3 py-2.5 text-right whitespace-nowrap text-fg-2 max-md:hidden">{bytes(r.size_bytes)}</td>
                       <td
                         className={cn("px-3 py-2.5 max-md:order-2 max-md:px-5 max-md:py-1", PHONE_LABEL)}
-                        data-label={`${COLUMN.newer}: `}
+                        data-label={versionLabel(r)}
                       >
                         <NewerCell row={r} majors={data.majors} />
                       </td>

@@ -125,6 +125,7 @@ function Line({ d, width = 1.5, dashed }: { d: string; width?: number; dashed?: 
 
 const W = 600;
 const LEGEND = "Solid line: average. Dashed line: highest.";
+const MARK = " Upright line: a problem began.";
 
 /** Average (solid) and highest (dashed), with the times below and marks of problems. */
 export function HistoryGraph({
@@ -234,7 +235,7 @@ export function HistoryGraph({
       <p className="num min-h-4 text-xs break-words text-fg-2">
         {hover
           ? `${clock(new Date(hover[0] * 1000).toISOString())}: average ${amount(key, hover[1])}, highest ${amount(key, hover[2])}`
-          : legend && LEGEND}
+          : legend && LEGEND + (shown.length ? MARK : "")}
       </p>
     </div>
   );
