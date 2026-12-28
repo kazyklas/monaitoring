@@ -185,7 +185,7 @@ function Hero({ data }: { data: Overview }) {
   const ok = data.status === "ok";
   // Nothing is open, but a box above says that something is not watched or does not arrive.
   const look = ok && !!(data.checks?.length || data.failing?.length || data.hints?.length);
-  const first = data.incidents[0];
+  const worst = data.incidents.find((i) => i.id === data.headline_id) ?? data.incidents[0];
   const Icon = look ? AlertTriangle : ok ? CheckCircle2 : XCircle;
   const v = data.vitals;
   const withUptime = data.services.filter((s) => s.uptime_24h != null);
@@ -230,8 +230,8 @@ function Hero({ data }: { data: Overview }) {
         {!ok && data.headline ? (
           <div className="mt-0.5 line-clamp-2 text-sm">
             {/* A title begins with its source already. */}
-            {first?.affected[0] && !data.headline.startsWith(`${first.affected[0]}:`) && (
-              <span className="font-medium">{first.affected[0]}: </span>
+            {worst?.affected[0] && !data.headline.startsWith(`${worst.affected[0]}:`) && (
+              <span className="font-medium">{worst.affected[0]}: </span>
             )}
             {data.headline}
           </div>
@@ -239,7 +239,7 @@ function Hero({ data }: { data: Overview }) {
           <div className="text-sm text-fg-2">{look ? "See the box above." : "Nothing is failing right now."}</div>
         )}
       </div>
-      {!ok && first && (
+      {!ok && worst && (
         <ChevronRight className="mt-2 size-4 shrink-0 text-fg-2 group-hover:text-fg" aria-hidden />
       )}
     </div>
@@ -263,7 +263,7 @@ function Hero({ data }: { data: Overview }) {
             </div>
             <h1 className="mt-1 text-3xl font-semibold tracking-tight">Overview</h1>
           </div>
-          {!ok && first ? <Link to={`/incidents/${first.id}`}>{status}</Link> : status}
+          {!ok && worst ? <Link to={`/incidents/${worst.id}`}>{status}</Link> : status}
           <QuietLines data={data} />
           <Part>
             <WatchingLine />

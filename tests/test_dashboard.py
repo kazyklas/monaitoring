@@ -131,6 +131,33 @@ async def open_incident(m: Monitor) -> int:
     return m.store.list_incidents()[0].id
 
 
+async def test_the_banner_names_the_most_serious_problem(app: FastAPI) -> None:
+    """It named the newest one: "wallpaper: not changed" while the database was down."""
+    m = mon(app)
+
+    async def open_one(subject: str, severity: Severity) -> int:
+        failing = SignalStatus.FAILING
+        await m.emit(
+            Signal(source="app:x", subject=subject, status=failing, message="", severity=severity)
+        )
+        await settle(m)
+        return m.store.list_incidents()[0].id
+
+    async def named() -> int:
+        async with client(app) as c:
+            data = (await c.get("/api/overview")).json()
+        [row] = [i for i in data["incidents"] if i["id"] == data["headline_id"]]
+        assert data["headline"] == (row["summary"] or row["title"])
+        return data["headline_id"]
+
+    old = await open_one("old", Severity.CRITICAL)
+    new = await open_one("new", Severity.CRITICAL)
+    await open_one("wallpaper", Severity.MINOR)
+    assert await named() == new
+    m.store.mute_incident(new, datetime.now(UTC) + timedelta(hours=8))
+    assert await named() == old
+
+
 async def test_overview_has_banner_services_and_diagnosis(app: FastAPI) -> None:
     async with client(app) as c:
         data = (await c.get("/api/overview")).json()

@@ -23,6 +23,20 @@ test("no green banner while monaitoring itself has a problem", async () => {
   expect(screen.queryByText("All systems operational")).toBeNull();
 });
 
+test("the red banner leads to the incident that it names", async () => {
+  const incident = { severity: "minor", state: "open", affected: [], opened_at: new Date().toISOString() };
+  const incidents = [
+    { ...incident, id: 2, title: "wallpaper: not changed" },
+    { ...incident, id: 1, title: "db: is down", severity: "critical" },
+  ];
+  const body = { ...overview, status: "incidents", open_count: 2, headline: "db: is down", headline_id: 1, incidents };
+  fakeApi((path) => (path === "/api/overview" ? { body } : undefined));
+  open("/");
+  const banner = (await screen.findByText("2 open incidents")).closest("a");
+  expect(banner?.textContent).toContain("db: is down");
+  expect(banner?.getAttribute("href")).toBe("/incidents/1");
+});
+
 test("the browser tab says how many incidents are open, on every page", async () => {
   const icon = document.createElement("link");
   icon.rel = "icon";
