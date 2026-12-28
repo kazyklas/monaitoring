@@ -243,6 +243,29 @@ async def test_the_new_one_of_a_crashed_container_that_cannot_start_is_no_recove
         assert [kind for kind, _title in watch.events] == ["opened"]
 
 
+@pytest.mark.parametrize("between", ["created", "gone", "stopped"])
+async def test_a_new_version_that_ends_at_once_whatever_the_check_before_saw(
+    tmp_path: Path, folder: Path, boot: Boot, between: str
+) -> None:
+    fake = engine(folder, web=box(), db=box("2" * 64))
+    seen = {
+        "created": box(NEW, 0, state="created"),
+        "stopped": box(state="exited", events=[(0, "die", ""), (-0.1, "stop", "")]),
+    }
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes = {"db": fake.boxes["db"]} | ({"web": seen[between]} if between in seen else {})
+        await watch.check()
+        fake.boxes["web"] = box(NEW, 0, state="exited", code=3)
+        await watch.check(2)
+        assert watch.events == [("opened", "web: container exited with code 3")]
+        [incident] = watch.store.list_incidents()
+        watch.engine.resolve_by_hand(incident.id, utcnow())
+        await watch.check(2)
+        assert watch.open() == {}
+
+
 async def test_what_is_gone_for_a_known_reason_says_nothing(
     tmp_path: Path, folder: Path, boot: Boot, clock: Clock
 ) -> None:

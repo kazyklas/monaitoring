@@ -8,6 +8,8 @@ name. So the name is what counts, not the id:
   is gone since an update. An image that was newer for hours before that was only pulled.
   Without a newer image only a Compose service whose project still runs is noted, on the
   dashboard.
+- A name that ran, whose new container has stopped already, ran between two checks: how it
+  ended counts, as if it had been seen running.
 - What one update leaves behind is found at different checks: once one is told, the others
   need only half the wait and are told with it.
 
@@ -130,10 +132,7 @@ class Names:
                 return  # not one in and another out at every check
             since = min(now, c.created) if self._first and c.created else now
             record = self.records[c.name] = {"id": c.id, "since": since}
-        elif record["id"] != c.id:
-            record.pop("checked", None)
-            record.pop("ref", None)
-        record["id"] = c.id
+        self._taken_over(record, c)
         record["image"] = c.image_id
         record["compose"] = c.compose
         # The list shows only an id once the tag has moved: the details keep the name.
@@ -149,6 +148,21 @@ class Names:
             record["checked"] = True
         for key in ("stopped", "gone", "told", "at"):
             record.pop(key, None)
+
+    def _taken_over(self, record: dict[str, Any], c: ContainerInfo) -> bool:
+        """Whether the name now belongs to another container than before."""
+        if record["id"] == c.id:
+            return False
+        record.pop("checked", None)
+        record.pop("ref", None)
+        record["id"] = c.id
+        return True
+
+    def ended_unseen(self, stopped: list[ContainerInfo]) -> set[str]:
+        """The names that ran, and whose new container has stopped before a check saw it
+        run. Each is given once, so nothing comes again after a Resolve."""
+        known = [(self.records[c.name], c) for c in stopped if c.name in self.records]
+        return {c.name for record, c in known if self._taken_over(record, c)}
 
     async def check(
         self,
