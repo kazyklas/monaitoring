@@ -12,6 +12,7 @@ import functools
 import logging
 import os
 import ssl
+import warnings
 from collections.abc import Iterator
 
 import certifi
@@ -81,6 +82,32 @@ def _warn_once(why: str) -> None:
 def http_trust() -> ssl.SSLContext:
     """The one context of all HTTP clients: reading the lists takes a while."""
     return trust_context()
+
+
+def lax_context() -> ssl.SSLContext:
+    """For `tls: ignore`: any certificate, and also the old encryption of old devices. A newer
+    server still gets the newest that it speaks."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
+    def old_versions() -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # TLS 1.0, on purpose
+            ctx.minimum_version = ssl.TLSVersion.TLSv1
+
+    def old_ciphers() -> None:
+        ctx.set_ciphers("ALL:@SECLEVEL=0")  # also short keys and SHA-1
+
+    def old_renegotiation() -> None:
+        ctx.options |= ssl.OP_LEGACY_SERVER_CONNECT
+
+    for allow in (old_versions, old_ciphers, old_renegotiation):
+        try:
+            allow()
+        except (ssl.SSLError, ValueError) as exc:  # this OpenSSL does not have it
+            log.warning("`tls: ignore` cannot accept all old devices: %s", exc)
+    return ctx
 
 
 def causes(exc: BaseException) -> Iterator[BaseException]:

@@ -23,7 +23,7 @@ import httpx
 
 from . import __version__, clock
 from .fetch import peer_of
-from .trust import http_trust
+from .trust import http_trust, lax_context
 
 log = logging.getLogger(__name__)
 
@@ -113,5 +113,5 @@ def app_clients() -> Clients:
         checks=new_client(**checks),
         send=new_client(),
         ai=new_client(),
-        unverified=new_client(**checks, verify=False),
+        unverified=new_client(**checks, verify=lax_context()),
     )
