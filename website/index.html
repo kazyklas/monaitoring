@@ -456,18 +456,8 @@ sudo docker compose up -d
             <div class="tabpanel" role="tabpanel" id="p-pkg" aria-labelledby="t-pkg" hidden>
               <p>One package for 64-bit computers. Then <code>monaitoring init</code> asks four questions, sends a test message and sets up the service. It asks before it writes. <a href="/docs/systemd/#install-package">All steps</a></p>
               <div class="code">
-                <div class="code-head"><span>Debian, Ubuntu, Raspberry Pi OS</span></div>
-<pre data-lang="sh">cd /tmp
-wget -O monaitoring.deb https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring_$(dpkg --print-architecture).deb
-sudo apt install ./monaitoring.deb
-sudo monaitoring init</pre>
-              </div>
-              <div class="code">
-                <div class="code-head"><span>Fedora, RHEL 9 and its clones</span></div>
-<pre data-lang="sh">cd /tmp
-curl -fLo monaitoring.rpm https://github.com/kazyklas/monaitoring/releases/latest/download/monaitoring.$(uname -m).rpm
-sudo dnf install ./monaitoring.rpm
-sudo monaitoring init</pre>
+                <div class="code-head"><span>Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL 9 and clones</span></div>
+<pre data-lang="sh">curl -fsSL https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh | sudo sh</pre>
               </div>
               <p>Another system with systemd? <a href="/docs/systemd/#install-with-uv">Install it with <code>uv</code></a>. Something not working? <code>monaitoring doctor</code> says what is wrong and what to do.</p>
             </div>
