@@ -188,7 +188,7 @@ def test_where_it_cannot_help_it_changes_nothing(
     box.env.update(env)
     done = box.run()
     assert done.returncode == 1 and said in done.stderr
-    assert done.stderr.endswith(f"See {DOCS}{page}\n")
+    assert done.stderr.splitlines()[-1] == f"See {DOCS}{page}"
     assert box.calls("curl") + box.calls("apt-get") + box.calls("mktemp") == []
 
 
@@ -295,7 +295,7 @@ def test_a_download_that_breaks_off_does_nothing(box: Box) -> None:
 
 def test_the_pages_it_names_are_those_of_the_docs() -> None:
     text = SCRIPT.read_text()
-    assert f"\nDOCS={DOCS}\n" in text
+    assert re.findall(r"^DOCS=(.*)$", text, re.MULTILINE) == [DOCS]
     named = set(re.findall(r'[ "]((?:[a-z-]+/)?#[a-z-]+)', text))
     assert len(named) >= 5
     for address in named:

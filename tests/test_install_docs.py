@@ -96,21 +96,19 @@ def test_sudo_gets_the_full_path(page: str) -> None:
 
 
 def test_the_package_is_installed_with_the_same_commands_everywhere() -> None:
-    """CI runs those of the systemd page. The others would break without anybody seeing it."""
-    blocks = {}
-    text = (ROOT / "website/docs/systemd/index.html").read_text()
+    """CI runs those of the systemd page and install.sh. The others would break unseen."""
+    release = "https://github.com/kazyklas/monaitoring/releases/latest/download/"
+    one = f"curl -fsSL {release}install.sh | sudo sh"
+    pages = ["README.md", "website/index.html", "website/docs/index.html"]
+    for page in (*pages, "website/docs/systemd/index.html"):
+        said = re.findall(r"curl -fsSL \S+ \| sudo sh", (ROOT / page).read_text())
+        assert set(said) == {one}, page
+    # By hand: the same blocks on the start page of the docs as on the page that CI runs.
+    systemd = (ROOT / "website/docs/systemd/index.html").read_text()
+    start = html.unescape((ROOT / "website/docs/index.html").read_text())
     for kind in ("deb", "rpm"):
-        blocks[kind] = html.unescape(text.split(f'<pre id="install-{kind}" data-lang="sh">')[1])
-        blocks[kind] = blocks[kind].split("</pre>")[0]
-    for page, kinds in {
-        "README.md": ["deb"],
-        "website/index.html": ["deb", "rpm"],
-        "website/docs/index.html": ["deb", "rpm"],
-    }.items():
-        shown = html.unescape((ROOT / page).read_text())
-        assert shown.count("/releases/latest/download/") == len(kinds), page
-        for kind in kinds:
-            assert blocks[kind] in shown, f"{page}: {kind}"
+        block = systemd.split(f'<pre id="install-{kind}" data-lang="sh">')[1].split("</pre>")[0]
+        assert html.unescape(block) in start, kind
 
 
 @pytest.mark.parametrize(
