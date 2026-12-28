@@ -878,7 +878,7 @@ def _reason(
     if kind == "string_pattern_mismatch":
         forms = {
             "at": 'write a time as "08:00", in quotes.',
-            "room_id": 'write the room id, in quotes: "!name:server".',
+            "room_id": 'write the room id, in quotes: it begins with "!", not with "#".',
             "path": "write a path that starts with /.",
             "from_address": "write one e-mail address, such as monaitoring@myhost.lan",
             "api_key_env": "write the name of an environment variable, not the key itself.",

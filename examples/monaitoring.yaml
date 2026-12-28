@@ -48,7 +48,7 @@
 #  #- type: matrix                    # a bot account that has joined the room
 #  #  url: https://matrix.example.org
 #  #  token_file: /etc/monaitoring/matrix-token
-#  #  room_id: "!AbCdEf:example.org"
+#  #  room_id: "!AbCdEf:example.org"          # a newer room has no ":example.org"
 #  #- type: email                     # SMTP; smtp_security: starttls (587), tls (465), none (25)
 #  #  smtp_host: smtp.example.org
 #  #  username: monaitoring@example.org

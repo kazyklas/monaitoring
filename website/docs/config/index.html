@@ -373,7 +373,7 @@ links:
               <tr><td><code>thread_id</code></td><td>none</td><td>telegram: forum topic id.</td></tr>
               <tr><td><code>user_key</code> / <code>user_key_file</code></td><td>none</td><td>pushover: the user or group key. Required.</td></tr>
               <tr><td><code>device</code></td><td>none</td><td>pushover: send only to these devices (comma-separated).</td></tr>
-              <tr><td><code>room_id</code></td><td>none</td><td>matrix: <code>!id:server</code> of a room the account has joined. Required.</td></tr>
+              <tr><td><code>room_id</code></td><td>none</td><td>matrix: the id of a room the account has joined, such as <code>!AbCdEf:example.org</code>. Rooms made with a newer server have no <code>:example.org</code>. Required.</td></tr>
               <tr><td><code>smtp_host</code></td><td>none</td><td>email: the SMTP server. Required with <code>from_address</code> and <code>to</code>.</td></tr>
               <tr><td><code>smtp_security</code></td><td><code>starttls</code></td><td>email: <code>starttls</code>, <code>tls</code> or <code>none</code>. <code>none</code> refuses a password; certificates are checked (<a href="/docs/trouble-checks/#own-certificate">your own</a> too).</td></tr>
               <tr><td><code>smtp_port</code></td><td>587 / 465 / 25</td><td>email: by <code>smtp_security</code>.</td></tr>
