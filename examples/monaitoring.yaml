@@ -78,7 +78,7 @@
 #    group: Office                # a heading on the dashboard; a ping without one: Devices
 #  - name: router
 #    url: https://192.0.2.1/
-#    tls: ignore                  # accept its own certificate; its date is not checked then
+#    tls: ignore                  # accept its own certificate and old encryption; no date check
 #detectors:
 #  dns:
 #    names: [example.com]   # names this host must be able to resolve

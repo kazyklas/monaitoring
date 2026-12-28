@@ -96,7 +96,7 @@ class Clients:
     checks: httpx.AsyncClient  # probes, http_check, route discovery, the image registry
     send: httpx.AsyncClient  # notifiers, the heartbeat, pull requests
     ai: httpx.AsyncClient  # the model provider
-    # Like `checks`, but it accepts any certificate: for the websites with `tls: ignore`
+    # Like `checks`, but it accepts any certificate and old encryption: for `tls: ignore`
     unverified: httpx.AsyncClient
 
     async def aclose(self) -> None:
