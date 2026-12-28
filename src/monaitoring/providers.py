@@ -163,6 +163,18 @@ async def ask_for_a_word(provider: Provider) -> None:
     )
 
 
+async def word_error(build: Callable[[], Provider], redact: Callable[[str], str]) -> str | None:
+    """The test of one model: what went wrong, redacted, or None."""
+    try:
+        await ask_for_a_word(build())
+    except ProviderError as exc:
+        return redact(str(exc))
+    except Exception as exc:  # the other models are still to be asked
+        log.error("the test of a model failed unexpectedly: %s", type(exc).__name__)
+        return f"failed ({type(exc).__name__}); please report this as a bug"
+    return None
+
+
 def _read_key(cfg: ProviderConfig) -> str | None:
     if cfg.api_key_file is None:
         if cfg.api_key_env is None:

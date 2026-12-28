@@ -15,7 +15,15 @@ import socket
 import sqlite3
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterator,
+    Mapping,
+)
 from contextlib import (
     AbstractAsyncContextManager,
     aclosing,
@@ -182,9 +190,11 @@ from .providers import (
     ClaudeCodeProvider,
     McpSessions,
     OpenAIProvider,
+    Provider,
     ProviderError,
     build_provider,
     credential_source,
+    word_error,
 )
 from .reach import Problem, name_key
 from .redact import RedactorCache
@@ -237,6 +247,8 @@ STOP_WAIT_S = 5  # for background tasks to end after they were cancelled
 # For a message that is on its way at the stop. Part of STOP_WAIT_S, not on top of it: the
 # whole stop must stay below the 10 s after which `docker stop` kills.
 OUTBOX_WAIT_S = 3
+# The test of the models from the dashboard. A reverse proxy often ends a request after 60 s.
+MODEL_TEST_S = 50.0
 OUTBOX_TASK = "outbox"
 # The answer to a question that a restart left without one.
 LOST_ANSWER = "(no answer: monaitoring was restarted while the AI was working; please ask again)"
@@ -592,6 +604,7 @@ class Monitor:
         self.diagnoser.metrics = self.metrics
         self.diagnoser.redactor = self.redaction
         self.claude_problem = ""  # what a claude-code provider was missing at the start
+        self.model_test: asyncio.Task[list[ModelTest]] | None = None  # the one that runs
         # The last heartbeat: (why it did not go out, what to do), both empty when it did.
         self.heartbeat_last: tuple[str, str] | None = None
         # key -> since when (monotonic) its failing website has no route
@@ -608,7 +621,7 @@ class Monitor:
         self._collecting = asyncio.Semaphore(EVIDENCE_AT_ONCE)
         self._gathering: set[int] = set()  # incidents whose evidence is collected just now
         self._gathered: deque[float] = deque()  # monotonic: the collections started by itself
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[Any]] = set()
         # Looks at a unit the hook reports before believing it is down. Only with the scan,
         # which counts the restarts; without it every report is an incident.
         self.unit_reports: UnitReports | None = None
@@ -1225,6 +1238,44 @@ class Monitor:
                 )
             else:
                 log.info("claude-code (%s): %s %s", label, st["cli"], st["version"] or "")
+
+    async def test_models(self) -> list[ModelTest]:
+        """Ask every model one tiny question, all at once and past the line of the
+        explanations. Nothing is stored or counted. An answer ends what an earlier failure
+        left on the dashboard."""
+
+        async def one(tier: int, fallback: int, provider: Provider) -> ModelTest:
+            started = time.monotonic()
+            try:
+                async with asyncio.timeout(MODEL_TEST_S):
+                    error = await word_error(lambda: provider, self.redact)
+            except TimeoutError:
+                error = (
+                    f"no answer within {MODEL_TEST_S:g} s. A model at home may still be "
+                    "loading: press Test again."
+                )
+            return ModelTest(
+                tier=tier,
+                fallback=fallback,
+                provider=provider.name,
+                model=provider.model,
+                ok=error is None,
+                error=error,
+                seconds=round(time.monotonic() - started, 1),
+            )
+
+        results = await asyncio.gather(
+            *(
+                one(tier, i, provider)
+                for tier in (1, 2)
+                for i, (_, provider) in enumerate(self.diagnoser.chain(tier))
+            )
+        )
+        self.diagnoser.failed -= {r.tier for r in results if r.ok}
+        claude = [r.ok for r in results if r.provider == "claude-code"]
+        if claude and all(claude):
+            self.claude_problem = ""
+        return results
 
     async def units_still_broken(self, incident_id: int) -> list[str]:
         """Units of an incident that the next systemd scan would report again: still in
@@ -2022,10 +2073,11 @@ class Monitor:
             level = logging.WARNING if send else logging.DEBUG
             log.log(level, "could not change the waiting push for #%d", incident_id)
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn[T](self, coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     # -- evidence ------------------------------------------------------------------------
 
@@ -2817,6 +2869,16 @@ class TestResult(BaseModel):
     notifier: str
     ok: bool
     error: str | None = None
+
+
+class ModelTest(BaseModel):
+    tier: int
+    fallback: int  # 0 is the first model of the tier
+    provider: str
+    model: str
+    ok: bool
+    error: str | None = None
+    seconds: float
 
 
 class Accepted(BaseModel):
@@ -3662,6 +3724,15 @@ def build_app(
             if error is None:
                 monitor.outbox.note_success(notifier.name)
         return [TestResult(notifier=n.name, ok=e is None, error=e) for n, e in results]
+
+    @app.post("/api/models/test")
+    async def models_test(monitor: MonitorDep, actor: ActorDep) -> list[ModelTest]:
+        # No await from here to the task: two presses at once cannot both pass.
+        if monitor.model_test is not None and not monitor.model_test.done():
+            raise HTTPException(409, "A test is running already.")
+        # A task that the stop of monaitoring cancels and waits for.
+        monitor.model_test = monitor._spawn(monitor.test_models())
+        return await monitor.model_test
 
     @app.get("/api/digests")
     async def list_digests(monitor: MonitorDep) -> list[Digest]:
