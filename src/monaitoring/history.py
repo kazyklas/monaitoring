@@ -103,6 +103,7 @@ class Grown(NamedTuple):
     now: float
     ago: int = 0  # seconds; 0: it did not grow
     before: float | None = None  # None with `ago`: it was not among the biggest then
+    most: float = 0  # then: the most that it can have had
 
 
 def memory_key(kind: str, name: str) -> str | None:
@@ -435,18 +436,21 @@ class History:
     ) -> list[Grown]:
         """Services and containers at `at` (or with the values of `current`): first those that
         grew, the most first, then the biggest. It grew when it is at least half bigger than 1
-        hour, 1 day or 7 days before, and by 200 MiB; the shortest of the times counts. One
-        without a row 1 hour or 1 day before, while others have one, was not among the biggest
-        then: it grew from nothing."""
+        hour, 1 day or 7 days before, and by 200 MiB; the shortest of the times counts.
+
+        One without a row 1 hour or 1 day before was not among the 10 biggest then, if others
+        of its kind have one (else nothing was recorded of them). It then had at most as much
+        as the tenth, or less than 32 MiB when there were not ten: only that growth counts."""
         if not self.config.enabled:
             return []
         every = [k for k in self.store.sample_keys() if is_memory_key(k)]
-        recorded: dict[int, bool] = {}  # whether anything was written that long ago
+        written: dict[int, dict[str, float]] = {}  # ago -> what has a row that long before
 
-        def anything(ago: int) -> bool:
-            if ago not in recorded:
-                recorded[ago] = any(self._value_at(k, at - ago) is not None for k in every)
-            return recorded[ago]
+        def then(ago: int) -> dict[str, float]:
+            if ago not in written:
+                found = ((k, self._value_at(k, at - ago)) for k in every)
+                written[ago] = {k: v for k, v in found if v is not None}
+            return written[ago]
 
         if current is None:
             current = {}
@@ -456,24 +460,23 @@ class History:
         out: list[Grown] = []
         for key, value in current.items():
             grown = Grown(key, value)
+            kind = key.partition(":")[0] + ":"
             for ago in AGO if value >= GREW_MIB else ():
                 before = self._value_at(key, at - ago)
+                most = before
                 if before is None:
                     # Not for a week: what was installed this week would be told for days.
-                    if ago <= DAY and anything(ago):
-                        grown = Grown(key, value, ago)
-                        break
-                elif value >= GREW_FACTOR * before and value - before >= GREW_MIB:
-                    grown = Grown(key, value, ago, before)
+                    others = then(ago) if ago <= DAY else {}
+                    if not any(k.startswith(kind) for k in others):
+                        continue
+                    biggest = sorted(others.values(), reverse=True)
+                    full = len(biggest) >= KEEP_BIGGEST
+                    most = biggest[KEEP_BIGGEST - 1] if full else KEEP_LEAST
+                if most is not None and value >= GREW_FACTOR * most and value - most >= GREW_MIB:
+                    grown = Grown(key, value, ago, before, most)
                     break
             out.append(grown)
-        out.sort(
-            key=lambda g: (
-                not g.ago,
-                -(g.now - (g.before or 0)),
-                g.key,
-            )
-        )
+        out.sort(key=lambda g: (not g.ago, -(g.now - g.most), g.key))
         return out
 
     def memory_of(self, began: datetime, signals: Sequence[SignalRecord]) -> list[str]:

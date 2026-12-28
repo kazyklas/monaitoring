@@ -515,6 +515,27 @@ async def test_one_that_was_not_among_the_biggest_has_grown(tmp_path: Path) -> N
     assert lines[2].startswith("service leak: not among the 10 biggest 1 h ago, 6.0 GiB now")
 
 
+def test_places_ten_and_eleven_are_not_growth() -> None:
+    h = history()
+    for n in range(10):  # an hour ago ten rows, the tenth with 300 MiB
+        mib(h, f"service:s{n}.service:memory", (1.02, 300 + 20 * n), (0.02, 300 + 20 * n))
+    mib(h, "service:eleventh.service:memory", (0.02, 310))
+    mib(h, "service:slow.service:memory", (1.02, 600), (0.02, 910))
+    mib(h, "service:leak.service:memory", (0.02, 6000))
+    found = {g.key.split(":")[1]: g for g in h.who_grew(T0)}
+    assert [k for k, g in found.items() if g.ago] == ["leak.service", "slow.service"]
+    assert found["leak.service"].before is None and found["leak.service"].most == 320
+
+
+def test_only_rows_of_the_same_kind_say_that_something_was_recorded() -> None:
+    h = history()
+    mib(h, "service:wiki.service:memory", (24.02, 100), (1.02, 100), (0.02, 100))
+    mib(h, "container:new:memory", (0.02, 4000))  # the engine was connected today
+    assert not any(g.ago for g in h.who_grew(T0))
+    mib(h, "container:old:memory", (1.02, 100), (0.02, 100))
+    assert [(g.key, g.ago) for g in h.who_grew(T0) if g.ago] == [("container:new:memory", HOUR)]
+
+
 async def test_the_message_names_the_one_that_grew(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

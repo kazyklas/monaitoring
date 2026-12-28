@@ -297,7 +297,7 @@
             </tbody>
           </table></div>
           <ul>
-            <li>Memory and swap problems, and "memory over 95 %", are <b>one</b> incident. Its message names the services and containers that use the most memory, and says which one grew: <code>immich 6.3 GiB (1.2 GiB a day ago)</code>. A container without the <code>/sys/fs/cgroup</code> line cannot name them.</li>
+            <li>Memory and swap problems, and "memory over 95 %", are <b>one</b> incident. Its message names the services and containers with the most memory, and which one grew: <code>immich 6.3 GiB (1.2 GiB a day ago)</code>. Or <code>(not among the 10 biggest an hour ago)</code>. A container without the <code>/sys/fs/cgroup</code> line cannot name them.</li>
             <li>Without pressure data in the kernel, only the swap problem can open. <code>psi=1</code> on the kernel command line turns it on.</li>
             <li><b>Kills.</b> monaitoring reports programs that the kernel, <code>systemd-oomd</code> or <code>earlyoom</code> killed for lack of memory. Set <code>detectors.resources.oom: false</code> to switch this off.</li>
           </ul>
