@@ -379,6 +379,18 @@ export interface ModelInfo extends ProviderInfo {
   fallbacks?: ProviderInfo[];
 }
 
+/** What one model said to the button Test (`POST /api/models/test`). */
+export interface ModelTest {
+  tier: number;
+  /** 0 is the first model of the tier. */
+  fallback: number;
+  provider: string;
+  model: string;
+  ok: boolean;
+  error: string | null;
+  seconds: number;
+}
+
 /** One answer for several problems that began at the same time. */
 export interface DiagnosisGroup {
   /** The oldest of them. */

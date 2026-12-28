@@ -12,12 +12,17 @@ import { api, getToken, setToken } from "@/lib/api";
 import { clock, settingText } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { signIn, signOut, useSession } from "@/lib/session";
-import type { ContextSource, Settings } from "@/lib/types";
+import type { ContextSource, ModelTest, Settings } from "@/lib/types";
 
 /** The type is added when the name does not say it: "phone (ntfy)", but "ntfy-2". */
 function notifierLabel(name: string, type: string): string {
   const madeUp = name === type || (name.startsWith(`${type}-`) && /^\d+$/.test(name.slice(type.length + 1)));
   return madeUp ? name : `${name} (${type})`;
+}
+
+function testLine(r: ModelTest): string {
+  const label = `Tier ${r.tier}${r.fallback ? ` fallback ${r.fallback}` : ""} · ${r.provider} · ${r.model}`;
+  return `${label}: ${r.ok ? `ok (${r.seconds} s)` : r.error}`;
 }
 
 /** Where the size of a model's context comes from. */
@@ -37,6 +42,8 @@ export function SettingsPage() {
   const [refused, setRefused] = useState<string | null>(null);
   const { info } = useSession();
   const [test, setTest] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [answers, setAnswers] = useState("");
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "system");
 
   if (error && !data) return <p className="text-bad">{error}</p>;
@@ -49,6 +56,20 @@ export function SettingsPage() {
       setTest(out.length ? out.map((r) => `${r.notifier}: ${r.ok ? "sent" : r.error}`).join("\n") : "No notifiers configured.");
     } catch (e) {
       setTest(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function testModels() {
+    setAsking(true);
+    setAnswers("");
+    try {
+      const out = await api.post<ModelTest[]>("/api/models/test");
+      setAnswers(out.map(testLine).join("\n"));
+      reload(); // the state of Claude Code may have changed
+    } catch (e) {
+      setAnswers(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAsking(false);
     }
   }
 
@@ -195,8 +216,17 @@ export function SettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle>AI diagnosis</CardTitle>
+          {Object.values(data.models).some(Boolean) && (
+            <Button size="sm" disabled={asking} onClick={() => void testModels()}>
+              {asking ? "Asking…" : "Test"}
+            </Button>
+          )}
         </CardHeader>
         <CardContent>
+          {/* Always there, so that a screen reader hears what appears in it. */}
+          <div role="status" className="text-xs break-words whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">
+            {answers}
+          </div>
           {Object.entries(data.models).map(([tier, m]) => (
             <div key={tier} className={row}>
               <span className="shrink-0">{tier === "default" ? "Tier 1" : "Tier 2 (escalation)"}</span>
