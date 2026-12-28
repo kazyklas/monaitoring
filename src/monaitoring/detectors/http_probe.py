@@ -161,11 +161,10 @@ _UNKNOWN_NAME: Final = frozenset({"TLSV1_UNRECOGNIZED_NAME"})
 _NO_AGREEMENT: Final = frozenset(
     {"SSLV3_ALERT_HANDSHAKE_FAILURE", "SSL_TLS_ALERT_HANDSHAKE_FAILURE"}
 )
-_WEAK_CERTIFICATE: Final = (66, 67, 68)  # X509_V_ERR_...: short key or weak signature
 _OLD: Final = 'the device only speaks an old, weak encryption: "tls: ignore" accepts it'
 
 
-def _secure_words(reason: str | None, host: str, port: int, lax: bool) -> str | None:
+def _secure_words(reason: str, host: str, port: int, lax: bool) -> str:
     """What a TLS error means. `lax`: the check has `tls: ignore`."""
     try:
         ipaddress.ip_address(host.partition("%")[0])
@@ -189,10 +188,10 @@ def _secure_words(reason: str | None, host: str, port: int, lax: bool) -> str | 
         if lax:
             return no_certificate
         return (
-            "the server refuses the secure connection: no certificate for "
-            f'{name}, or old encryption ("tls: ignore")'
+            f"the server refuses the secure connection: it has no certificate for {name}, "
+            'or only old encryption, which "tls: ignore" accepts'
         )
-    return None
+    return f"the secure connection failed: {reason.lower().replace('_', ' ')}"
 
 
 def _no_connection(
@@ -208,24 +207,23 @@ def _no_connection(
         # With a proxy, only its name is looked up here.
         return None, f"the name {'of the proxy' if proxied else host} cannot be resolved"
     if any(isinstance(e, ConnectionRefusedError) for e in causes):
-        return True, f"nothing answers at port {port}"
+        return True, f"nothing answers at {'the proxy' if proxied else f'port {port}'}"
     for e in causes:
         if isinstance(e, ssl.SSLCertVerificationError):
-            return True, _OLD if e.verify_code in _WEAK_CERTIFICATE and not lax else None
-        if isinstance(e, ssl.SSLError):
-            if words := _secure_words(getattr(e, "reason", None), host, port, lax):
-                return True, words
-    # h11 has read something that is no HTTP: that is another problem than a closed connection.
-    hung_up = isinstance(exc, httpx.RemoteProtocolError) and not any(
-        type(e).__module__.startswith("h11") for e in causes
-    )
-    if hung_up or any(isinstance(e, ConnectionError | ssl.SSLEOFError) for e in causes):
+            return True, None  # `refusal()` has the words
+        if isinstance(e, ssl.SSLError) and not isinstance(e, ssl.SSLEOFError) and e.reason:
+            return True, _secure_words(e.reason, host, port, lax)
+    plain = parts.scheme == "http" and not proxied
+    if any(type(e).__module__.startswith("h11") for e in causes):  # it read no HTTP
+        hint = "; does it want https://?" if plain else ""
+        return True, f"port {port} does not answer like a web server{hint}"
+    if isinstance(exc, httpx.RemoteProtocolError) or any(
+        isinstance(e, ConnectionError | ssl.SSLError) for e in causes
+    ):
         if proxied:
             return True, "the connection was closed without an answer"
-        hint = "; does it want https://?" if parts.scheme == "http" else "; its log may say why"
-        return True, f"port {port} closed the connection without an answer{hint}"
-    if any(isinstance(e, ssl.SSLError) for e in causes):
-        return True, None
+        hint = "does it want https://?" if plain else "look at the log of the service"
+        return True, f"port {port} closed the connection without an answer; {hint}"
     if isinstance(exc, httpx.ConnectTimeout | DeadlineExceeded):
         return False, f"no answer within {timeout_s:g} s"
     for e in causes:
@@ -511,8 +509,6 @@ class HttpProbeDetector:
                 raw = next(
                     (f"{type(e).__name__}: {e}" for e in causes if str(e)), type(exc).__name__
                 )
-                if words == _OLD and error is not None:
-                    error = words  # says more than "the certificate is refused"
             if error is not None:
                 refused = _asked(exc, url)
                 self._reached[probe.name] = True

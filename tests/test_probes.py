@@ -622,8 +622,14 @@ CLOSED = "port {port} closed the connection without an answer"
         ("https", {"send": PLAIN}, "port {port} does not speak HTTPS: try http:// in the address"),
         ("http", {"reset": True}, CLOSED + "; does it want https://?"),
         ("http", {}, CLOSED + "; does it want https://?"),
-        ("https", {"reset": True}, CLOSED + "; its log may say why"),
-        ("https", {}, CLOSED + "; its log may say why"),
+        ("https", {"reset": True}, CLOSED + "; look at the log of the service"),
+        ("https", {}, CLOSED + "; look at the log of the service"),
+        # Some answer a plain request on their TLS port like this.
+        (
+            "http",
+            {"send": alert(70)},
+            "port {port} does not answer like a web server; does it want https://?",
+        ),
         ("https", {"send": alert(80)}, NO_NAME),
         ("https", {"send": alert(112)}, "the server does not know this address: check the address"),
         (
@@ -634,8 +640,14 @@ CLOSED = "port {port} closed the connection without an answer"
         (
             "https",
             {"send": alert(40)},
-            "the server refuses the secure connection: no certificate for this address, "
-            'or old encryption ("tls: ignore")',
+            "the server refuses the secure connection: it has no certificate for this address, "
+            'or only old encryption, which "tls: ignore" accepts',
+        ),
+        # A reason that has no words of its own.
+        (
+            "https",
+            {"send": alert(116)},
+            "the secure connection failed: tlsv13 alert certificate required",
         ),
     ],
 )

@@ -166,10 +166,10 @@
           <div class="table-wrap"><table>
               <tr><th>The message says</th><th>What to do</th></tr>
               <tr><td>"does not speak HTTPS"</td><td>Write <code>http://</code> in the address.</td></tr>
-              <tr><td>"closed the connection without an answer"</td><td>Try <code>https://</code>, or look at the log of the website.</td></tr>
+              <tr><td>"closed the connection without an answer" or "does not answer like a web server"</td><td>Try <code>https://</code>, or look at the log of the website. For an old device, try <a href="/docs/websites/#own-certificate-check"><code>tls: ignore</code></a>.</td></tr>
               <tr><td>"the name ... cannot be resolved"</td><td>Check the spelling and your DNS.</td></tr>
               <tr><td>"the server refuses the secure connection" or "does not know the name"</td><td>Use the name that the web server is set up for.</td></tr>
-              <tr><td>"only speaks an old, weak encryption"</td><td>Add <a href="/docs/websites/#own-certificate-check"><code>tls: ignore</code></a>, if you trust the network to the device.</td></tr>
+              <tr><td>"old, weak encryption" or "its key or signature is too weak"</td><td>Add <code>tls: ignore</code>, if you trust the network to the device.</td></tr>
           </table></div>
 
           <h3 id="own-certificate">"the certificate is not signed by an authority that this computer trusts"</h3>

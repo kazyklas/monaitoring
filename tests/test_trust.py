@@ -149,6 +149,7 @@ async def test_the_words_for_another_name(home: Path, install: Callable[[Path], 
         (18, f"{UNKNOWN} (what OpenSSL says)"),
         (21, f"{UNKNOWN} (what OpenSSL says)"),
         (23, "the certificate is refused (what OpenSSL says)"),
+        (66, "the certificate is refused (its key or signature is too weak)"),
     ],
 )
 def test_the_words(code: int, says: str) -> None:

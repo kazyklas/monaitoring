@@ -30,6 +30,7 @@ _EXPIRED, _NOT_YET_VALID = 10, 9  # X509_V_ERR_..., which `ssl` has no names for
 _OTHER_NAME = (62, 64)  # host name, IP address
 # Signed by itself, by an unknown authority, or by one the server did not send.
 _UNKNOWN = (18, 19, 20, 21)
+_WEAK = (66, 67, 68)  # a short key of it or of its authority, an old signature
 
 
 def trust_context() -> ssl.SSLContext:
@@ -128,11 +129,16 @@ def clock_note() -> str:
     return f"(or the clock of this computer is wrong, it shows {today()})"
 
 
+def why_refused(exc: ssl.SSLCertVerificationError) -> str:
+    """OpenSSL's words, except where only experts know them ("EE certificate key too weak")."""
+    return "its key or signature is too weak" if exc.verify_code in _WEAK else exc.verify_message
+
+
 def refusal(exc: BaseException) -> str | None:
     """What is wrong with the certificate, if that is why there is no connection."""
     for cause in causes(exc):
         if isinstance(cause, ssl.SSLCertVerificationError):
-            code, why = cause.verify_code, cause.verify_message
+            code, why = cause.verify_code, why_refused(cause)
             if code == _EXPIRED:
                 return "the certificate has expired"
             if code == _NOT_YET_VALID:
