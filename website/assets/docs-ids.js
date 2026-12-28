@@ -9,6 +9,7 @@ window.DOCS_IDS = {
   "ai-cost": "/docs/ai-models/",
   "ai-evidence": "/docs/ai/",
   "ai-language": "/docs/ai/",
+  "ai-later": "/docs/ai/",
   "ai-limit": "/docs/trouble-ai/",
   "ai-many": "/docs/ai/",
   "ai-reach": "/docs/ai/",
