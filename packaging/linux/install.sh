@@ -33,6 +33,9 @@ find_system() {
   [ -d "$ROOT/run/systemd/system" ] ||
     fail "systemd does not run here, so there can be no service; use the container." \
       container/#install-container
+  [ ! -e "$ROOT/run/ostree-booted" ] ||
+    fail "this system is updated as a whole image (rpm-ostree) and takes no package; use the container." \
+      container/#install-container
   case " $ids " in
     *" debian "* | *" ubuntu "*) family=deb installer=apt-get manager=dpkg ;;
     *" fedora "* | *" rhel "*) family=rpm installer=dnf manager=rpm ;;
@@ -173,10 +176,13 @@ install_it() {
   fi
 
   step "Installing with $installer"
-  keep=
-  [ $family = rpm ] || keep=--no-remove
-  # shellcheck disable=SC2086
-  $installer install -y $keep "$tmp/$name" </dev/null ||
+  set --
+  if [ $family = deb ]; then
+    # A new computer often updates itself right now: apt waits until that is done.
+    set -- --no-remove -o DPkg::Lock::Timeout=120
+    export DEBIAN_FRONTEND=noninteractive
+  fi
+  $installer install -y "$@" "$tmp/$name" </dev/null ||
     fail "$installer could not install the package; its reason is above."
 }
 

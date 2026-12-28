@@ -22,7 +22,7 @@ from monaitoring.service_install import DOCS
 
 ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / "packaging" / "linux" / "install.sh"
-REAL = ("sh", "cat", "cp", "rm", "chmod", "grep", "sha256sum")
+REAL = ("sh", "cat", "cp", "chmod", "grep", "sha256sum")
 DEBIAN = 'ID=raspbian\nID_LIKE=debian\nVERSION_ID="12"\n'
 FEDORA = "ID=almalinux\nID_LIKE='rhel centos fedora'\n"
 
@@ -31,6 +31,8 @@ FEDORA = "ID=almalinux\nID_LIKE='rhel centos fedora'\n"
 FAKES = {
     "id": "echo ${FAKE_UID:-0}",
     "sleep": ":",
+    # The real one, with the real PATH: the stand-in for `rm` that coding agents have needs it.
+    "rm": 'PATH=$REAL_PATH; exec rm "$@"',
     "mktemp": 'made=$("$REAL_MKTEMP" "$@") && echo "$made" && echo "$made" >>$BOX/tmp',
     "dpkg": """case $1 in
 --print-architecture) echo ${FAKE_ARCH:-arm64} ;;
@@ -66,6 +68,7 @@ class Box:
             "BOX": str(path),
             "MONAITORING_TEST_ROOT": str(self.root),
             "REAL_MKTEMP": str(shutil.which("mktemp")),
+            "REAL_PATH": os.environ["PATH"],
         }
         (path / "bin").mkdir()
         for name in REAL:
@@ -120,7 +123,7 @@ class Box:
 
 @pytest.fixture
 def box(tmp_path: Path) -> Box:
-    if sys.platform != "linux" or not all(map(shutil.which, (*REAL, "mktemp"))):
+    if sys.platform != "linux" or not all(map(shutil.which, (*REAL, "rm", "mktemp"))):
         pytest.skip("a script for Linux, and it needs the usual small programs")
     return Box(tmp_path)
 
@@ -129,7 +132,9 @@ def test_a_first_install_downloads_compares_and_installs(box: Box) -> None:
     done = box.run()
     assert done.returncode == 0, done.stderr
     assert box.installed() == "0.2.0-1"
-    assert re.fullmatch(r"apt-get install -y --no-remove \S+_arm64\.deb", box.calls("apt-get")[0])
+    # It waits for another apt: a new computer often updates itself in the first minutes.
+    options = "--no-remove -o DPkg::Lock::Timeout=120"
+    assert re.fullmatch(rf"apt-get install -y {options} \S+_arm64\.deb", box.calls("apt-get")[0])
     for call in box.calls("curl"):
         assert "--proto =https --proto-redir =https" in call
         assert "/releases/latest/download/" in call
@@ -172,6 +177,7 @@ def test_an_older_version_is_never_installed(box: Box, system: str) -> None:
         ("os-release", "ID=nixos\n", {}, "NixOS", "nixos/#install-nixos"),
         ("os-release", "ID=arch\n", {}, "no package for this", "systemd/#install-with-uv"),
         ("no systemd", "", {}, "systemd does not run", "container/#install-container"),
+        ("silverblue", "", {}, "as a whole image", "container/#install-container"),
         ("", "", {"FAKE_ARCH": "armhf"}, "no package for armhf", "#get-started"),
         ("uv copy", "", {}, "installed in another way", "systemd/#install-change"),
     ],
@@ -183,6 +189,8 @@ def test_where_it_cannot_help_it_changes_nothing(
         box.write("root/etc/os-release", text)
     elif name == "no systemd":
         (box.root / "run/systemd/system").rmdir()
+    elif name == "silverblue":
+        box.write("root/run/ostree-booted", "")
     elif name == "uv copy":
         box.write("root/usr/local/bin/monaitoring", "")
     box.env.update(env)
