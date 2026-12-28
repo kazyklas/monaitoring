@@ -249,13 +249,14 @@ def config(
     tmp_path: Path,
     *,
     wait: float = 5,
+    kind: str = "webhook",
     escalation: bool = False,
     secrets: tuple[Path, ...] = (),
     **diagnosis: Any,
 ) -> Config:
     return Config(
         server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
-        notify=[NotifierConfig(type="webhook", url="http://hook.invalid/x")],
+        notify=[NotifierConfig(type=kind, url="http://hook.invalid/x")],
         models=ModelsConfig(
             default=ModelConfig(),
             escalation=EscalationConfig(provider="anthropic", daily_budget=1)
@@ -513,6 +514,27 @@ async def test_a_failure_seen_again_does_not_end_the_wait(tmp_path: Path, hits: 
         await settle(m)
         [body] = hits.bodies
         assert body["incident"]["diagnosis"]["probable_cause"] == GOOD["probable_cause"]
+
+
+async def test_a_problem_that_gets_worse_during_the_wait_is_one_whole_alert(
+    tmp_path: Path, hits: Hits
+) -> None:
+    """The phone got only "Worse: ...": it had taken the place of the alert with the cause."""
+    async with start(tmp_path, hits, wait=90, kind="ntfy", escalation=True) as app:
+        m = mon(app)
+        first = FakeProvider("openai", [json.dumps(GOOD)], delay=0.2)
+        second = FakeProvider("anthropic", [json.dumps(GOOD)])
+        m.diagnoser.tiers = {1: first, 2: second}
+        await m.emit(failing())
+        await asked(first)
+        await m.emit(failing().model_copy(update={"severity": Severity.CRITICAL}))
+        await m.outbox.deliver_pending()
+        assert hits.bodies == []
+        await settle(m)
+        [body] = hits.bodies
+        assert body["title"] == "finance: Name or service not known" and body["priority"] == 5
+        assert f"Cause: {GOOD['probable_cause']}" in body["message"]
+        assert second.calls  # which is asked about critical problems
 
 
 async def test_what_joins_during_the_wait_is_named_in_the_alert(tmp_path: Path, hits: Hits) -> None:

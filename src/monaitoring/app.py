@@ -1908,13 +1908,14 @@ class Monitor:
     def dispatch(self, event: Event) -> None:
         """Hand an engine event to the outbox, where a new incident's push waits for its
         diagnosis. News about that incident first sends the waiting push, so that nothing
-        newer is held up behind it. A failure that is only seen again (UPDATED) sends nothing
-        itself: the push keeps waiting, with what has joined the incident since."""
+        newer is held up behind it. A failure that is only seen again (UPDATED) or got worse
+        does not: the push keeps waiting, with what has joined the incident since."""
         inc_id = event.incident.id
         if event.kind is not EventKind.BASELINE or event.notify:
             self._count_event(event)
         if event.kind is not EventKind.BASELINE:
-            self._release(inc_id, None, send=event.kind is not EventKind.UPDATED)
+            again = event.kind in (EventKind.UPDATED, EventKind.ESCALATED)
+            self._release(inc_id, None, send=not again)
         if event.kind is EventKind.BASELINE and event.settle is not None:
             self._settled(event)
             self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
@@ -1935,7 +1936,6 @@ class Monitor:
             # Hold only while a diagnosis is actually on its way; a reopen of an incident
             # that was already diagnosed goes out at once, with the known cause.
             coming = inc_id in self._running or fresh
-            wait = self.config.diagnosis.notify_wait_s  # at most a day (config.py)
             # The daily limit leaves nobody to ask: no point in waiting, say why instead.
             left_out = ""
             if fresh and inc_id not in self._running:
@@ -1943,12 +1943,17 @@ class Monitor:
             if event.notify and left_out:
                 self._enqueue(replace(event, note=left_out))
             elif event.notify:
-                later = utcnow() + timedelta(seconds=wait) if coming and wait > 0 else None
+                later = self._wait_for_answer() if coming else None
                 self._enqueue(event.with_diagnosis(known, event.incident), later)
             if fresh and not event.quiet:  # settling: diagnosed when the period ends
                 self.start_investigation(inc_id)
         else:
-            self._enqueue(event)
+            later = None
+            if event.kind is EventKind.ESCALATED and self.diagnoser.enabled:
+                # For whom this is the first message: it waits for an answer on its way.
+                later = self._wait_for_answer() if inc_id in self._running else None
+                event = replace(event, note=self.diagnoser.left_out_note(inc_id))
+            self._enqueue(event, later)
             # Without an AI (else `starts` took the other way): the page gets the end of
             # the log all the same, and the message does not wait for it.
             if starts and not event.quiet:
@@ -1959,6 +1964,11 @@ class Monitor:
                     with contextlib.suppress(KeyError):
                         self._collect_by_itself(self.store.get_incident(incident_id))
         self.bus.publish("incident", {"id": inc_id, "kind": event.kind.value})
+
+    def _wait_for_answer(self) -> datetime | None:
+        """Until when a message waits for the AI, from now on."""
+        wait = self.config.diagnosis.notify_wait_s  # at most a day (config.py)
+        return utcnow() + timedelta(seconds=wait) if wait > 0 else None
 
     def _settled(self, event: Event) -> None:
         """The settle period ended and these incidents are still failing: one summary to the
@@ -2130,6 +2140,7 @@ class Monitor:
             return  # no second AI in place of the first one
 
         if auto:
+            incident = self.store.get_incident(incident_id)  # it may have got worse meanwhile
             reason = self.diagnoser.should_escalate(incident, result, utcnow())
             if reason is not None:
                 await self._escalate(incident, parts, result, reason)

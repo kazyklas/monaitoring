@@ -26,7 +26,7 @@ import httpx
 
 from .. import __version__, message_links
 from ..config import NotifierConfig, NotifyRules
-from ..engine import Event, EventKind, outage_line, power_line
+from ..engine import NEW, Event, EventKind, outage_line, power_line
 from ..logsources import is_user_container
 from ..models import (
     BATTERY,
@@ -159,6 +159,8 @@ DOWN_EVENTS = frozenset(
 )
 # The first message about a problem: a new one, or one that is down again.
 FIRST_EVENTS = (EventKind.OPENED, EventKind.REOPENED)
+# News about a problem that the reader knows already.
+LATER_EVENTS = (EventKind.ESCALATED, EventKind.IMPROVED)
 # The kinds of `enqueue_message`, about no incident.
 MessageKind = Literal["digest"]
 # What a `webhook` channel can get as `event`; the docs have a table of them. Not UPDATED
@@ -802,6 +804,7 @@ class Outbox:
         # By notifier: the list of open problems as it was last tried (after it got through:
         # in the form that was accepted), and the incidents it listed.
         self._listed: dict[str, tuple[OutboxRow, list[int]]] = {}
+        self._sending: dict[str, OutboxRow] = {}  # by notifier: what is on its way now
         self._closing = False  # monaitoring is stopping: begin no message
         # Set by the monitor. Whether the news that something is down is still worth
         # sending: "send", "wait" (not sure yet) or "drop" (it is over).
@@ -829,7 +832,8 @@ class Outbox:
         summary (one message for many incidents), and never the digest (`enqueue_message`).
 
         With `not_before` the rows wait until then, in the database, so a crash cannot lose
-        them. `rewrite_held()` can send them earlier.
+        them. `rewrite_held()` can send them earlier. News about a known problem does not
+        wait, only the whole message in its place (`_said_to`).
 
         A chat channel or webhook that has not heard of an incident (`unheard`) gets only
         news that it is down; an on-call tool gets everything, so that no page stays open.
@@ -839,13 +843,9 @@ class Outbox:
         self.sync()
         now = now or utcnow()
         event = self._with_last_time(event, now)
-        title, body, priority = render(event, self.redact)
         inc = event.incident
         down = event.kind in DOWN_EVENTS
         told = event.incident_ids if event.kind is EventKind.BASELINE else (inc.id,)
-        payload = _payload(event)
-        if event.kind is EventKind.BASELINE:
-            payload["covers"] = list(told)  # for a sync while the summary still waits
         if event.notify and (down or event.kind is EventKind.IMPROVED):
             self.store.set_told(told, not_before or now)
         queued = 0
@@ -858,23 +858,70 @@ class Outbox:
                 continue
             if not notifier.pages and not down and self.store.is_unheard(notifier.name, inc.id):
                 continue
-            pages_it = notifier.pages and event.kind.value in TRIGGER_KINDS
+            said, due = event, not_before
+            if event.kind in LATER_EVENTS:
+                said, due = self._said_to(notifier, event, now, not_before)
+            title, body, priority = render(said, self.redact)
+            payload = _payload(said)
+            if event.kind is EventKind.BASELINE:
+                payload["covers"] = list(told)  # for a sync while the summary still waits
+            pages_it = notifier.pages and said.kind.value in TRIGGER_KINDS
             if notifier.coalesce:
                 self.store.supersede_pending(inc.id, notifier.name)
             self.store.enqueue_notification(
                 incident_id=inc.id,
                 ts=now,
-                kind=event.kind.value,
+                kind=said.kind.value,
                 priority=priority,
                 notifier=notifier.name,
                 title=title,
                 body=body,
                 payload=payload,
-                not_before=not_before,
-                heard=told if down or pages_it else (),
+                not_before=due,
+                heard=told if said.kind in DOWN_EVENTS or pages_it else (),
             )
             queued += 1
         return queued
+
+    def _said_to(
+        self, notifier: Notifier, event: Event, now: datetime, not_before: datetime | None
+    ) -> tuple[Event, datetime | None]:
+        """News about a problem as this notifier gets it, and what it waits for.
+
+        "Worse: ..." and "New diagnosis: ..." are for a reader who knows of the problem. A
+        notifier may not: its first message still waits for the AI, it did not work, or the
+        severity was below its `min_severity`. It then gets the whole message instead, as
+        for a new problem, with what is known by now."""
+        inc = event.incident
+        on_its_way = self._sending.get(notifier.name)
+        if (
+            on_its_way is not None
+            and on_its_way.incident_id == inc.id
+            and on_its_way.kind in TRIGGER_KINDS
+        ):
+            return event, None
+        waiting = self.store.first_waiting(inc.id, notifier.name)
+        if waiting is not None:
+            if not notifier.coalesce:
+                return event, None  # a webhook gets every event, this one after the first
+            kind = EventKind(waiting.kind)
+        else:
+            down = self.store.last_word(inc.id, notifier.name)
+            if down:
+                return event, None
+            kind = EventKind.OPENED if down is None else EventKind.REOPENED
+        diagnosis, more = event.diagnosis, event.more
+        if diagnosis is None:
+            latest = self.store.latest_diagnosis(inc.id)
+            diagnosis = latest.result if latest else None
+        if waiting is not None and (not more or more.startswith(NEW)):
+            more = "\n".join(filter(None, (waiting.more, more)))
+        whole = replace(event, kind=kind, diagnosis=diagnosis, more=more)
+        if event.kind is EventKind.IMPROVED or (waiting is None and diagnosis is not None):
+            due = None  # nothing better comes
+        else:
+            due = waiting.due if waiting is not None else not_before
+        return self._with_last_time(whole, now), due
 
     def _with_last_time(self, event: Event, now: datetime) -> Event:
         """With what the owner said about the last time, for the first message."""
@@ -1397,6 +1444,7 @@ class Outbox:
                     # firewall in front of the service may refuse words in it. Then full
                     # again. A message that was never refused always goes in full.
                     short = notifier.coalesce and self._refused.get(row.id, 0) % 3 == 2
+                    self._sending[name] = row
                     try:
                         accepted = await self._send(notifier, row, short)
                     except Exception as exc:  # delivery failures must never take the loop down
@@ -1437,6 +1485,8 @@ class Outbox:
                         blocked |= not self._record_sent(row, clock())
                         if state.succeeded():
                             self._release(name, clock())
+                    finally:
+                        self._sending.pop(name, None)
                 if blocked:
                     break  # the same rows would come up again, or the channel rests
             if state.resting(clock()):
