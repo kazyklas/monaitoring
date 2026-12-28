@@ -38,6 +38,7 @@ from .config import Config, ServerConfig, SettleConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
+from .detectors.container_memory import OUT_OF_MEMORY
 from .detectors.drives import DriveView
 from .detectors.power import UpsView
 from .detectors.tls import CertStatus
@@ -49,7 +50,7 @@ from .engine import Engine, Event
 from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
-from .host import Vitals
+from .host import NetTraffic, Vitals
 from .images import DiskUse, Images, UnusedVolume, Writer, build_rows, parse_version
 from .jobs import Jobs
 from .limits import WrongGuesses
@@ -446,7 +447,7 @@ UNPLUGGED = [
 LIVE = Story(
     "container",
     "jellyfin",
-    "container exited with code 137 (out of memory)",
+    f"container exited with code 137 {OUT_OF_MEMORY}",
     ago=0,
     lasted=None,
     summary="Jellyfin was stopped because it reached its memory limit.",
@@ -559,6 +560,10 @@ def config(server: ServerConfig) -> Config:
 def _past(key: str, value: float, hours_ago: float) -> float:
     """What a value was some hours ago, made up so that it ends at what is shown now."""
     began = OPEN[0].ago / 60  # hours since the newest problem began
+    if key == "memory":  # what ollama holds is part of what the computer uses
+        value_then = value + (_memory(hours_ago)["service:ollama.service:memory"] - 320) / 327.68
+        if value_then > value:
+            return min(94.0, value_then)
     if key == "memory" and began <= hours_ago < began + 9:  # a program that leaks
         return value + 46 * (1 - (hours_ago - began) / 9)
     if key == "disk:/srv/backup":  # grew slowly, then filled up in one night
@@ -570,6 +575,22 @@ def _past(key: str, value: float, hours_ago: float) -> float:
     if key == "disk:/":
         return value - hours_ago / 24 * 0.05
     return value
+
+
+def _memory(hours_ago: float) -> dict[str, float]:
+    """The memory of services and containers in MiB: jellyfin grows over the day, and ollama
+    held a large model before the older memory problem."""
+    model = next(s for s in OLD if s.source == "memory").ago / 60  # hours since it began
+    ollama = 320.0
+    if model - 0.6 <= hours_ago < model + 5:
+        ollama += 19_500 * min(1.0, 1 - (hours_ago - model) / 5)
+    return {
+        "container:jellyfin:memory": 3990 - 2900 * min(1.0, hours_ago / 20),
+        "container:paperless:memory": 1640,
+        "container:paperless-db:memory": 920,
+        "container:nextcloud:memory": 820,
+        "service:ollama.service:memory": ollama,
+    }
 
 
 class DemoStore(Store):
@@ -1254,8 +1275,8 @@ class DemoMonitor(Monitor):
         return [(when, n, step) for n, (when, step) in enumerate(steps) if when <= self.started]
 
     def _seed_history(self) -> None:
-        """A month of values: disks that fill up, and memory that grew until the newest
-        problem began."""
+        """A month of values: disks that fill up, memory that grew until the newest problem
+        began, and a service that grows."""
         assert self.vitals is not None
         self.history.add(self.vitals)  # the sizes of the disks
         now = int(self.started.timestamp())
@@ -1268,6 +1289,8 @@ class DemoMonitor(Monitor):
                     avg = max(0.0, past + (0 if key.startswith("disk:") else wave))
                     high = avg if key.startswith("disk:") else avg + 2
                     rows.append((key, step, ts, round(10 * avg), round(10 * high)))
+                for key, mib in _memory((now - ts) / HOUR).items():
+                    rows.append((key, step, ts, round(10 * mib), round(10 * mib)))
         self.store.add_samples(rows)
 
     def _seed(self) -> None:
@@ -1463,6 +1486,7 @@ class DemoMonitor(Monitor):
             swap_in_per_s=0,
             swap_out_per_s=0,
             swap_devices=["zram"],
+            net=NetTraffic(interface="enp3s0", rx_mbit=12.3, tx_mbit=1.4),
             pressure=Pressure(memory=stall(0.0), io=stall(1.3), cpu=stall(0.8)),
         )
 

@@ -2925,6 +2925,15 @@ class Store:
         )
         return 0 if row is None else row["ts"] or 0
 
+    def sample_before(self, key: str, step: int, after: int, last: int) -> int | None:
+        """The average of the newest row with `after` < time <= `last`."""
+        row = self._one(
+            "SELECT avg FROM host_samples WHERE key=? AND step=? AND ts>? AND ts<=?"
+            " ORDER BY ts DESC LIMIT 1",
+            (key, step, after, last),
+        )
+        return None if row is None else row["avg"]
+
     def sample_series(
         self, key: str, levels: Sequence[int], start: int, end: int, width: int
     ) -> list[tuple[int, float, int]]:

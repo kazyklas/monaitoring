@@ -210,6 +210,8 @@ export interface FanSpeed {
 }
 
 export interface Vitals {
+  /** Traffic of the interface with the default route. */
+  net?: { interface: string; rx_mbit: number; tx_mbit: number } | null;
   ts: string;
   cpu_percent: number | null;
   load: [number, number, number] | null;
@@ -453,6 +455,8 @@ export interface AiState {
 }
 
 export interface IncidentDetail {
+  /** Keys of the history: the services and containers whose memory is shown, at most 3. */
+  memory_of?: string[];
   incident: Incident;
   signals: SignalRecord[];
   notifications: NotificationRecord[];
@@ -521,6 +525,8 @@ export interface ProbeRow {
 }
 
 export interface ServiceDetail {
+  /** In the history; null: its memory is not kept. */
+  memory_key?: string | null;
   service: Service;
   daily: UptimeBucket[];
   probes: ProbeRow[];

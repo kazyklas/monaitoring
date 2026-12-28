@@ -129,7 +129,7 @@ from .expected import Expected
 from .fetch import fetch
 from .files import read_secret_file
 from .gpu import GpuReader
-from .history import History, HostHistory
+from .history import Grown, History, HostHistory, ServiceMemory, memory_key
 from .host import Journal, JournalError, Vitals, VitalsReader, in_image
 from .hosts import HostMiddleware
 from .hostzone import HostZone
@@ -476,6 +476,7 @@ class Monitor:
         self.history = History(config.history, store)
         cont = config.detectors.containers
         self.containers: Engines | None = Engines(cont.sockets) if cont.enabled else None
+        self.service_memory = ServiceMemory(self.history, self.containers)
         # The Images page reads the same sockets; clients of its own when the containers detector
         # is off, so the detector, the evidence and the tools stay off with it.
         self.images: Images | None = None
@@ -892,7 +893,9 @@ class Monitor:
                         disks=self.vitals_reader.disks, gpu=self.gpu_reader, gpu_wait_s=0
                     ),
                     journal=self.journal,
-                    memory_users=lambda: describe_memory_users(containers=self.containers),
+                    memory_users=lambda: describe_memory_users(
+                        containers=self.containers, grew=self._memory_grew
+                    ),
                     containers=self.containers,
                     redact=self.redact,
                     health=self.log_reads,
@@ -984,7 +987,12 @@ class Monitor:
             switched_off(self.store)
         if det.pressure.enabled:
             self.detectors.append(
-                PressureDetector(det.pressure, self.store, containers=self.containers)
+                PressureDetector(
+                    det.pressure,
+                    self.store,
+                    containers=self.containers,
+                    grew=self._memory_grew,
+                )
             )
         if det.network.enabled:
             self.detectors.append(
@@ -2397,11 +2405,23 @@ class Monitor:
                 await self.keep_history(self.vitals)
             await asyncio.sleep(interval_s)
 
+    def _memory_grew(self, current: Mapping[str, float]) -> list[Grown]:
+        return self.history.who_grew(int(utcnow().timestamp()), current)
+
     async def keep_history(self, vitals: Vitals) -> None:
         """Hand a reading to the history; write the minute that it ended, if it did."""
         try:
             if (minute := self.history.add(vitals)) is not None:
-                await asyncio.to_thread(self.history.write, minute)
+                # In one transaction with the minute: no second write, no gap in the lines.
+                try:
+                    rows = await self.service_memory.rows(minute.ts)
+                except Exception as exc:  # the values of the computer are written anyway
+                    rows = []
+                    if self.metrics.loop_failed("history", exc):
+                        log.exception("reading the memory of the services failed")
+                await asyncio.to_thread(
+                    self.history.write, minute._replace(rows=[*minute.rows, *rows])
+                )
         except Exception as exc:
             if self.metrics.loop_failed("history", exc):
                 log.exception("keeping the history of the host values failed")
@@ -3164,9 +3184,13 @@ def build_app(
     async def get_incident(incident_id: int, monitor: MonitorDep) -> IncidentDetail:
         incident = _require(monitor, incident_id)
         store = monitor.store
+        signals = store.signals_for(incident_id)
+        # In a thread: it reads several values of every service.
+        memory_of = await asyncio.to_thread(monitor.history.memory_of, incident.down_since, signals)
         return IncidentDetail(
             incident=incident,
-            signals=store.signals_for(incident_id),
+            memory_of=memory_of,
+            signals=signals,
             notifications=store.notifications_for(incident_id),
             diagnoses=store.diagnoses_for(incident_id),
             evidence=store.evidence_for(incident_id),
@@ -3398,7 +3422,25 @@ def build_app(
                 lines = ["(the system log could not be read)"]
             if lines is not None:
                 logs = [monitor.collector.redactor()(ln) for ln in lines]
-        return dashboard.service_detail(monitor.store, now, match, logs)
+        memory = monitor.history.has_memory(_memory_keys(monitor, match))
+        return dashboard.service_detail(monitor.store, now, match, logs, memory)
+
+    def _memory_keys(monitor: Monitor, service: ServiceSummary) -> list[str | None]:
+        """Under which keys the memory of what is behind a page may be kept."""
+        name = service.name
+        if service.kind == "unit":
+            return [memory_key("service", name)]
+        if service.kind == "container":
+            return [memory_key("container", name)]
+        if service.kind != "probe":
+            return []
+        probe = next((p for p in monitor.config.probes if p.name == name), None)
+        said = []
+        if probe is not None and probe.container:
+            said.append(memory_key("container", probe.container))
+        if probe is not None and probe.unit:
+            said.append(memory_key("service", probe.unit))
+        return said or [memory_key("container", name), memory_key("service", f"{name}.service")]
 
     @app.get("/api/drives")
     async def list_drives(monitor: MonitorDep) -> list[DriveView]:

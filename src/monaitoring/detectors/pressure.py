@@ -24,7 +24,7 @@ from ..memstat import (
     read_swap,
     read_swap_devices,
 )
-from ..memusers import describe_memory_users
+from ..memusers import Grew, describe_memory_users
 from ..models import Severity, Signal, SignalStatus, utcnow
 from ..store import Store
 from ..usage import CGROUP_ROOT
@@ -57,6 +57,7 @@ class PressureDetector:
         proc: Path = Path("/proc"),
         cgroups: Path = CGROUP_ROOT,
         clock: Callable[[], float] = time.monotonic,
+        grew: Grew | None = None,
     ) -> None:
         self.cfg = cfg
         self.interval_s = cfg.interval_s
@@ -65,6 +66,7 @@ class PressureDetector:
         self.proc = proc
         self.cgroups = cgroups
         self.clock = clock
+        self.grew = grew
         self._rate = SwapRate(clock=clock)
         self.has_pressure: bool | None = None  # None: not looked yet
         self.swap_total = 0  # bytes, at the last check
@@ -200,7 +202,7 @@ class PressureDetector:
         if not state.message or worse or not self.store.find_active_by_key(f"{SOURCE}:{subject}"):
             state.message, state.severity = text, severity
             if name_users:
-                users = await describe_memory_users(self.cgroups, self.containers)
+                users = await describe_memory_users(self.cgroups, self.containers, grew=self.grew)
                 if users:
                     state.message += f". Most memory: {users}"
         return Signal(

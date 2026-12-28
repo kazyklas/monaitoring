@@ -273,6 +273,7 @@ class ServiceDetail(BaseModel):
     probes: list[ProbeRow]
     incidents: list[IncidentRow]
     logs: list[str] | None
+    memory_key: str | None = None  # in the history; None: its memory is not kept
 
 
 class AiState(BaseModel):
@@ -299,6 +300,7 @@ class IncidentDetail(BaseModel):
     now: datetime  # the clock of the server, so that the page counts without its own
     ai: AiState
     job_outputs: list[JobOutput] = []  # of the failed runs
+    memory_of: list[str] = []  # keys of the history: whose memory the page shows, at most 3
     link_presses: list[LinkPress] = []  # what was done with links in messages
     # Private, so only here: what the owner wrote, and about the last time (owner.py).
     owner_note: str = ""
@@ -570,6 +572,7 @@ def service_detail(
     now: datetime,
     summary: ServiceSummary,
     logs: list[str] | None,
+    memory_key: str | None = None,
 ) -> ServiceDetail:
     daily = _buckets(store, summary.name, now, 30 * 24, 86400) if summary.kind == "probe" else []
     probes = store.probe_history(summary.name, 60) if summary.kind == "probe" else []
@@ -577,5 +580,10 @@ def service_detail(
         incident_row(store, i) for i in store.list_incidents(service=summary.key, limit=50)
     ]
     return ServiceDetail(
-        service=summary, daily=daily, probes=probes, incidents=incidents, logs=logs
+        service=summary,
+        daily=daily,
+        probes=probes,
+        incidents=incidents,
+        logs=logs,
+        memory_key=memory_key,
     )

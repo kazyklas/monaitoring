@@ -3,6 +3,7 @@ import { Fragment, useState } from "react";
 import { useLocation } from "react-router";
 import { LatencyChart, UptimeBar } from "@/components/charts";
 import { NotFound, Part } from "@/components/errors";
+import { MemoryCard } from "@/components/history";
 import { IncidentItem } from "@/components/incident-list";
 import { linkLabel, linkSource, safeHref } from "@/components/links";
 import { StatusMark } from "@/components/status";
@@ -110,6 +111,12 @@ export function ServicePage() {
       {s.kind === "probe" && (
         <Part>
           <History data={data} />
+        </Part>
+      )}
+
+      {data.memory_key && (
+        <Part>
+          <MemoryCard key={data.memory_key} k={data.memory_key} />
         </Part>
       )}
 

@@ -244,8 +244,11 @@ async def test_every_route_and_page_answers() -> None:
             refused = await c.request(method, f"{url}/{action}", json=body)
             assert refused.status_code == 401
             await call(method, path, f"{url}/{action}", ok=ok, headers=AUTH, json=body)
+        jellyfin = (await c.get("/api/services/probe%3Ajellyfin")).json()
+        assert jellyfin["memory_key"] == "container:jellyfin:memory"
         # One problem came before, and its page says what the owner wrote then.
         details = [(await c.get(f"/api/incidents/{i['id']}")).json() for i in incidents]
+        assert any("service:ollama.service:memory" in d["memory_of"] for d in details)
         assert [d["last_time"]["text"] for d in details if d["last_time"]] == [BEFORE]
         explained = next(d for d in details if d["diagnoses"])
         ident = explained["diagnoses"][-1]["id"]

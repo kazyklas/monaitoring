@@ -46,7 +46,7 @@ from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
 from .files import MAX_SITE_NOTES_BYTES, read_start
-from .history import PROCESSOR_SENSORS, History
+from .history import NETWORK_SOURCES, PROCESSOR_SENSORS, History
 from .host import (
     NIX_PROFILES,
     Journal,
@@ -1212,7 +1212,15 @@ class Collector:
                 said.append(f"drive/{signal.subject}")
             if signal.source == "gpu":
                 about.append("gpu:")  # the values of every card
-        return await asyncio.to_thread(self.history.trend, began, now, about, said)
+            if signal.source in NETWORK_SOURCES:
+                about.append("net:")
+        history = self.history
+
+        def words_of() -> str:
+            memory = history.memory_of(began, signals)
+            return history.trend(began, now, about, said, memory)
+
+        return await asyncio.to_thread(words_of)
 
     async def _resources(self, signals: list[SignalRecord], own: set[str]) -> str:
         """The totals, then who uses them. What the incident is about comes early: what is

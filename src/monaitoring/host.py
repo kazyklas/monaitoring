@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import stat
+import time
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import suppress
@@ -73,6 +74,14 @@ UID_MAP = Path("/proc/self/uid_map")
 START_WITH_ROOT = "The container seems to run without root: start it with sudo."
 
 
+class NetTraffic(BaseModel):
+    """Traffic of the interface with the default route, over the last interval."""
+
+    interface: str
+    rx_mbit: float  # Mbit/s received
+    tx_mbit: float
+
+
 class Vitals(BaseModel):
     ts: datetime
     cpu_percent: float | None
@@ -95,6 +104,7 @@ class Vitals(BaseModel):
     sensors: list[SensorInfo] = []  # of the last check of the temperatures (sensors.py)
     fans: list[FanInfo] = []
     disk_problems: list[DiskProblem] = []  # watched paths that are not in `disks`
+    net: NetTraffic | None = None  # None: no default route, or no two readings yet
     # Where the memory alarm is, for the colour of the meter. None: nothing alerts for memory.
     memory_limit_percent: float | None = None
     # For the check and the coverage page, not for the API: every name that is watched (None:
@@ -118,6 +128,64 @@ def cpu_times(proc: Path) -> tuple[float, float] | None:
     return idle, sum(values[:8])
 
 
+class NetRate:
+    """Traffic in Mbit/s between two readings of the byte counters of the interface with the
+    default route. As `SwapRate`: a call soon after the last one gets the last result."""
+
+    MIN_S, MAX_AGE_S = 5.0, 120.0
+
+    def __init__(
+        self,
+        sys_net: Path = Path("/sys/class/net"),
+        clock: Callable[[], float] = lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
+    ) -> None:
+        # The time since the boot: a computer that slept did not read for that long.
+        self.sys_net, self.clock = sys_net, clock
+        self._prev: tuple[float, str, int, int] | None = None
+        self._last: NetTraffic | None = None
+
+    def _counters(self, proc: Path) -> tuple[str, int, int] | None:
+        routes = default_routes(proc)
+        if not routes:
+            return None
+        name = routes[0].interface
+        if "/" in name or name in (".", "..") or not name.isprintable():
+            return None
+        folder = self.sys_net / name
+        try:
+            # In a container with a network of its own the interface is the container's.
+            if in_image() and (folder / "iflink").read_text() != (folder / "ifindex").read_text():
+                return None
+            rx, tx = (
+                int((folder / "statistics" / f"{way}_bytes").read_text()) for way in ("rx", "tx")
+            )
+        except (OSError, ValueError):
+            return None
+        return name, rx, tx
+
+    def read(self, proc: Path) -> NetTraffic | None:
+        found = self._counters(proc)
+        now = self.clock()
+        if found is None:
+            self._prev = self._last = None
+            return None
+        prev = self._prev
+        if prev is not None and prev[1] == found[0] and now - prev[0] < self.MIN_S:
+            return self._last
+        self._prev, self._last = (now, *found), None
+        if prev is None or prev[1] != found[0]:
+            return None
+        seconds = now - prev[0]
+        rx, tx = found[1] - prev[2], found[2] - prev[3]
+        if 0 < seconds <= self.MAX_AGE_S and rx >= 0 and tx >= 0:
+            self._last = NetTraffic(
+                interface=found[0],
+                rx_mbit=round(rx * 8 / 1e6 / seconds, 2),
+                tx_mbit=round(tx * 8 / 1e6 / seconds, 2),
+            )
+        return self._last
+
+
 class VitalsReader:
     """Keeps the previous /proc/stat sample so CPU percent is over the last interval."""
 
@@ -139,6 +207,7 @@ class VitalsReader:
         self.gpu = gpu or GpuReader()
         self.gpu_wait_s = gpu_wait_s  # how long `read` waits for the card; None: until done
         self._swap_rate = SwapRate(min_s=5, max_age_s=120)
+        self.net = NetRate()
 
     def _cpu_percent(self) -> float | None:
         if (times := cpu_times(self.proc)) is None:
@@ -194,7 +263,10 @@ class VitalsReader:
         swap = read_swap(self.proc)
         rate = self._swap_rate.read(self.proc)
         sensors, fans = self.temperatures() if self.temperatures else ([], [])
+        # In a thread: a router's table of routes can be large.
+        net = await asyncio.to_thread(self.net.read, self.proc)
         return Vitals(
+            net=net,
             sensors=sensors,
             fans=fans,
             swap_total_bytes=swap[0] if swap else None,
