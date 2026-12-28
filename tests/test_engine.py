@@ -699,3 +699,44 @@ def test_a_muted_baseline_unit_is_left_out_of_the_summary() -> None:
     engine.process(baseline_signal("old.service"))
     [summary] = engine.sweep(T0 + timedelta(seconds=15))
     assert summary.subjects == ("old.service",)
+
+
+def test_two_folders_of_one_silent_server_are_one_problem_at_any_time() -> None:
+    engine = Engine(Store(":memory:"), NotifyRules())
+    for minutes, folder in ((0, "/mnt/a"), (600, "/mnt/b")):
+        engine.process(
+            Signal(
+                source="disk",
+                subject=folder,
+                status=SignalStatus.FAILING,
+                message=f"disk {folder} does not answer",
+                cause_marker="device:192.0.2.20",
+                ts=datetime.now(UTC) + timedelta(minutes=minutes),
+            )
+        )
+    [incident] = engine.store.list_incidents()
+    assert incident.affected == ["/mnt/a", "/mnt/b"]
+
+
+def test_a_problem_that_comes_back_for_a_silent_device_takes_what_is_behind_it() -> None:
+    engine = Engine(Store(":memory:"), NotifyRules())
+    now = datetime.now(UTC)
+
+    def check(name: str, minutes: int, marker: str | None, ok: bool = False) -> None:
+        engine.process(
+            Signal(
+                source="probe",
+                subject=name,
+                status=SignalStatus.OK if ok else SignalStatus.FAILING,
+                message="no answer within 10 s",
+                cause_marker=marker,
+                ts=now + timedelta(minutes=minutes),
+            )
+        )
+
+    check("NAS", 0, None)  # only its pings were blocked
+    check("NAS", 1, None, ok=True)
+    for name in ("NAS", "photos"):
+        check(name, 5, "device:192.0.2.20")
+    [incident] = engine.store.list_incidents()
+    assert incident.affected == ["NAS", "photos"]

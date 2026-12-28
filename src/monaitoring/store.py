@@ -1002,6 +1002,16 @@ class Store:
         )
         return [(r["incident_id"], r["key"], r["subject"]) for r in rows]
 
+    def active_markers(self) -> dict[str, str]:
+        """key -> the cause marker of the newest active incident that has it, "" for none.
+        One query, however many there are."""
+        rows = self._all(
+            "SELECT s.key, i.cause_marker FROM incident_subjects s"
+            " JOIN incidents i ON i.id=s.incident_id"
+            " WHERE i.state IN ('open','diagnosed') ORDER BY i.id"
+        )
+        return {r["key"]: r["cause_marker"] or "" for r in rows}
+
     def failing_keys(self, incident_id: int) -> list[str]:
         rows = self._all(
             "SELECT key FROM incident_subjects WHERE incident_id=? AND failing=1", (incident_id,)
@@ -1205,6 +1215,10 @@ class Store:
     def set_title(self, incident_id: int, title: str) -> None:
         with self._tx() as c:
             c.execute("UPDATE incidents SET title=? WHERE id=?", (title, incident_id))
+
+    def set_cause_marker(self, incident_id: int, marker: str) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE incidents SET cause_marker=? WHERE id=?", (marker, incident_id))
 
     def set_user_state(self, incident_id: int, state: UserState | None) -> None:
         with self._tx() as c:

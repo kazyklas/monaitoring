@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, ChevronRight, Clock, Gauge, Server, Siren, XCircle, type LucideIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { Meter, RadialGauge, UptimeBar } from "@/components/charts";
 import { byUrgency, Disks } from "@/components/disks";
@@ -113,7 +113,19 @@ export function OverviewPage() {
 const SHOWN = 24;
 const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 
-/** The tiles come ordered, the good ones last. Only good ones are folded. */
+/** The tiles come ordered by group, so each group is one stretch; "" is those without. */
+function grouped(services: Service[]): [string, Service[]][] {
+  const out: [string, Service[]][] = [];
+  for (const s of services) {
+    const group = s.group ?? "";
+    const last = out[out.length - 1];
+    if (last && last[0] === group) last[1].push(s);
+    else out.push([group, [s]]);
+  }
+  return out;
+}
+
+/** The tiles come ordered, the good ones last within a group. Only good ones are folded. */
 function ServiceGrid({ services, problems }: { services: Service[]; problems: boolean }) {
   const [all, setAll] = useState(false);
   const good = services.filter((s) => s.status === "ok");
@@ -139,15 +151,18 @@ function ServiceGrid({ services, problems }: { services: Service[]; problems: bo
   }
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-        {services
-          .filter((s) => all || !folded.has(s.key))
-          .map((s) => (
-            <Part key={s.key}>
-              <ServiceTile s={s} />
-            </Part>
-          ))}
-      </div>
+      {grouped(services.filter((s) => all || !folded.has(s.key))).map(([group, tiles]) => (
+        <Fragment key={group}>
+          {group && <h3 className="mt-2 text-sm font-medium break-words text-fg-2">{group}</h3>}
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+            {tiles.map((s) => (
+              <Part key={s.key}>
+                <ServiceTile s={s} />
+              </Part>
+            ))}
+          </div>
+        </Fragment>
+      ))}
       {folded.size > 0 && (
         <Button size="sm" className="self-start" onClick={() => setAll(!all)}>
           {all ? "Show fewer" : `Show all ${services.length}`}

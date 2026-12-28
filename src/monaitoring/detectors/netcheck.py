@@ -8,6 +8,7 @@ which groups may open one, for IPv4 and IPv6.
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
 import os
 import socket
@@ -23,6 +24,11 @@ _ICMP = {
 }
 
 
+# No connection came about for these. Anything else (refused, reset, an answer) says that
+# somebody is there.
+SILENT_ERRNOS = frozenset({errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ETIMEDOUT, errno.EHOSTDOWN})
+
+
 class PingNotAllowed(Exception):
     """The kernel gives this user no ping socket. Not the fault of the device."""
 
@@ -33,6 +39,7 @@ class Answer:
     peer: str | None = None  # the address that answered
     seconds: float | None = None  # the round trip of the ping that was answered
     unresolved: bool = False  # the name could not be resolved
+    reached: bool | None = None  # False: no connection came about. None: cannot be told
 
 
 def _icmp_socket(family: int) -> socket.socket:
@@ -62,6 +69,11 @@ def _unresolved(host: str) -> Answer:
     return Answer(f"the name {host} cannot be resolved", unresolved=True)
 
 
+def _silent(exc: OSError) -> bool | None:
+    """`reached` for an error that is no refusal."""
+    return False if exc.errno in SILENT_ERRNOS else None
+
+
 async def tcp(host: str, port: int, timeout_s: float) -> Answer:
     """Whether the port takes a connection. It is closed at once, and nothing is sent."""
     try:
@@ -71,7 +83,7 @@ async def tcp(host: str, port: int, timeout_s: float) -> Answer:
                 host, port, happy_eyeballs_delay=0.25, all_errors=True
             )
     except TimeoutError:
-        return Answer(f"no answer within {timeout_s:g} s")
+        return Answer(f"no answer within {timeout_s:g} s", reached=False)
     except (socket.gaierror, UnicodeError):
         return _unresolved(host)
     except ExceptionGroup as group:
@@ -79,13 +91,14 @@ async def tcp(host: str, port: int, timeout_s: float) -> Answer:
         if len(errors) != len(group.exceptions):
             raise
         if any(isinstance(e, ConnectionRefusedError) for e in errors):
-            return Answer(f"nothing answers at port {port}")
-        return Answer(f"no connection to port {port}: {_why(errors[0])}")
+            return Answer(f"nothing answers at port {port}", reached=True)
+        silent = False if all(_silent(e) is False for e in errors) else None
+        return Answer(f"no connection to port {port}: {_why(errors[0])}", reached=silent)
     except OSError as exc:
-        return Answer(f"no connection to port {port}: {_why(exc)}")
+        return Answer(f"no connection to port {port}: {_why(exc)}", reached=_silent(exc))
     peer = writer.get_extra_info("peername")
     writer.close()
-    return Answer(peer=str(peer[0]) if peer else None)
+    return Answer(peer=str(peer[0]) if peer else None, reached=True)
 
 
 async def _addresses(host: str) -> list[tuple[int, str]]:
@@ -126,6 +139,8 @@ async def ping(host: str, timeout_s: float) -> Answer:
     sent: dict[str, dict[int, float]] = {}
     waiting: dict[asyncio.Task[float], str] = {}
     problem = ""
+    reached: bool | None = False  # of a ping that could not be sent or was not answered
+    asked = False  # the name is resolved
     try:
         async with asyncio.timeout(timeout_s):
             try:
@@ -134,6 +149,7 @@ async def ping(host: str, timeout_s: float) -> Answer:
                 return _unresolved(host)
             if not addresses:
                 return _unresolved(host)
+            asked = True
             number = 0
             while number < PINGS or waiting:
                 if number < PINGS:
@@ -151,7 +167,7 @@ async def ping(host: str, timeout_s: float) -> Answer:
                         if address not in waiting.values():
                             waiting[loop.create_task(_reply(sock, answer, data, times))] = address
                     except OSError as exc:
-                        problem = _why(exc)
+                        problem, reached = _why(exc), _silent(exc)
                     number += 1
                 if not waiting:
                     continue
@@ -163,15 +179,15 @@ async def ping(host: str, timeout_s: float) -> Answer:
                 for task in done:
                     address = waiting.pop(task)
                     try:
-                        return Answer(peer=address, seconds=task.result())
+                        return Answer(peer=address, seconds=task.result(), reached=True)
                     except OSError as exc:  # the network said that it cannot be reached
-                        problem = _why(exc)
-    except TimeoutError:
-        return Answer(f"no answer within {timeout_s:g} s")
+                        problem, reached = _why(exc), _silent(exc)
+    except TimeoutError:  # a resolver that hangs says nothing about the device
+        return Answer(f"no answer within {timeout_s:g} s", reached=False if asked else None)
     finally:
         for task in waiting:
             task.cancel()
         await asyncio.gather(*waiting, return_exceptions=True)
         for sock in socks.values():
             sock.close()
-    return Answer(f"the ping cannot reach it: {problem}")
+    return Answer(f"the ping cannot reach it: {problem}", reached=reached)

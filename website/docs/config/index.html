@@ -180,9 +180,10 @@
               <tr><td><code>container</code></td><td>none</td><td>Container behind the address, so that a failed check joins its <a href="/docs/alerts/#one-service">problem</a>. Only needed when monaitoring does not find it.</td></tr>
               <tr><td><code>unit</code></td><td>none</td><td>The same for a systemd service: <code>nextcloud</code> means <code>nextcloud.service</code>. Set <code>unit</code> or <code>container</code>, not both.</td></tr>
               <tr><td><code>link</code></td><td>none</td><td>Where you open the service (<code>http</code> or <code>https</code>); shown, never checked. It replaces the <a href="/docs/dashboard/#links">links</a> found.</td></tr>
+              <tr><td><code>group</code></td><td>none</td><td>A heading on the dashboard, 1 to 40 characters. A <code>ping://</code> check without one stands under <b>Devices</b>.</td></tr>
             </tbody>
           </table></div>
-          <p>For <code>tcp://</code> and <code>ping://</code>, only <code>name</code>, <code>url</code>, <code>severity</code>, <code>timeout_s</code>, <code>failures_to_open</code>, <code>unit</code>, <code>container</code> and <code>link</code> make sense. The keys about web pages are an error there.</p>
+          <p>For <code>tcp://</code> and <code>ping://</code>, only <code>name</code>, <code>url</code>, <code>severity</code>, <code>timeout_s</code>, <code>failures_to_open</code>, <code>unit</code>, <code>container</code>, <code>link</code> and <code>group</code> make sense. The keys about web pages are an error there.</p>
           <p>The top-level <code>links</code> map sets the dashboard links of any service:</p>
 <div class="code"><pre data-lang="yaml">probes:
   - name: jellyfin

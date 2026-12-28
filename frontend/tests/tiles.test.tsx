@@ -56,3 +56,13 @@ test("a thing without a check of its own is not called OK", async () => {
   open("/services/a.service");
   await screen.findByText("No open problem");
 });
+
+test("tiles with a group stand under its name, below the others", async () => {
+  serve([tile("web", "ok"), { ...tile("printer", "down"), group: "Devices" }]);
+  const heading = await screen.findByRole("heading", { name: "Devices" });
+  const after = (name: string) =>
+    heading.compareDocumentPosition(screen.getByRole("link", { name })) &
+    Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(after("web")).toBeFalsy();
+  expect(after("printer")).toBeTruthy();
+});

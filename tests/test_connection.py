@@ -27,6 +27,7 @@ from monaitoring.connection import (
     Connection,
     Memory,
     parse_neighbours,
+    parse_route,
     parse_way_out,
     tcp_connect,
 )
@@ -392,6 +393,9 @@ def test_the_way_to_an_address() -> None:
     to = struct.pack("=HH4s", 8, 1, socket.inet_aton("192.168.1.5"))
     through = struct.pack("=HHI", 8, 4, 7)
     assert parse_way_out(answer(24, route + to + through)) == 7
+    assert parse_route(answer(24, route + to + through)) == (7, False)
+    router = struct.pack("=HH4s", 8, 5, socket.inet_aton("192.168.1.1"))
+    assert parse_route(answer(24, route + to + router + through)) == (7, True)
     assert parse_way_out(answer(2, struct.pack("=i", -errno.ENETUNREACH) + b"\0" * 16)) == 0
     assert parse_way_out(answer(24, route + b"\0\0\0\0" * 4)) == 0  # nonsense, no endless loop
 

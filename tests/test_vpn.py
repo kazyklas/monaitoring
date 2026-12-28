@@ -22,7 +22,7 @@ from monaitoring.connection import Connection, Outside
 from monaitoring.detectors import netcheck
 from monaitoring.detectors.vpn import VpnDetector
 from monaitoring.engine import Engine, Event, EventKind
-from monaitoring.models import OUTAGE_MARKER, Severity, Signal
+from monaitoring.models import OUTAGE_MARKER, Severity, Signal, SignalStatus
 from monaitoring.notifiers import render
 from monaitoring.store import Store
 
@@ -443,3 +443,21 @@ async def test_what_is_watched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         state, detail, reason = row(watch)
     assert (state, detail) == ("watching", "Tailscale, wg0")
     assert reason == "Pings are not allowed, so nothing asks wg0 to 10.0.0.1."
+
+
+async def test_the_tunnel_has_the_title_of_what_is_behind_it(tmp_path: Path) -> None:
+    watch = Watch(tmp_path, tunnels={"wg0": []})
+    watch.engine.process(
+        Signal(
+            source="probe",
+            subject="NAS",
+            status=SignalStatus.FAILING,
+            message="no answer within 10 s",
+            cause_marker="tunnel:wg0",
+            ts=watch.now,
+        )
+    )
+    await watch.looks(3)  # the interface is not there
+    [incident] = watch.store.list_incidents()
+    assert incident.title == "wg0: the tunnel interface is down or missing"
+    assert len(incident.affected) == 2

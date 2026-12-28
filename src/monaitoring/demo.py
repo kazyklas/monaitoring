@@ -107,6 +107,8 @@ SERVICES = [
     ("nas", "https://nas.example.org/", "https://nas.example.org", 64),
     ("printer", "ping://printer.example.org", None, 3),  # a device, no web page
 ]
+# Under a heading of their own on the dashboard.
+GROUPS = {"nas": "Devices", "printer": "Devices"}
 DNS_NAMES = ["example.org"]
 PUBLIC_NAMES = ["home.example.org"]
 GPU = "NVIDIA GeForce RTX 3060"
@@ -499,7 +501,7 @@ def config(server: ServerConfig) -> Config:
         {
             "auth": {"read": "open"},  # nothing here is real, also with --listen 0.0.0.0
             "probes": [
-                {"name": n, "url": u} | ({"link": link} if link else {})
+                {"name": n, "url": u, "group": GROUPS.get(n)} | ({"link": link} if link else {})
                 for n, u, link, _ in SERVICES
             ],
             "detectors": {

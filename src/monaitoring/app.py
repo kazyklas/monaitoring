@@ -80,6 +80,7 @@ from .detectors.containers import ContainerDetector
 from .detectors.crashes import SOURCE as CRASHES_SOURCE
 from .detectors.crashes import TTL_S as CRASHES_TTL_S
 from .detectors.crashes import CrashesDetector
+from .detectors.devices import Devices
 from .detectors.dns import DnsDetector
 from .detectors.drives import DrivesDetector, DriveView
 from .detectors.gpu import GpuDetector
@@ -858,6 +859,7 @@ class Monitor:
                 outside=outside,
                 certificate=self._certificate,
                 unverified=self.unverified_client,
+                devices=Devices(self.store, det.vpn if det.vpn.enabled else None, outside),
             )
             self.detectors.append(self.probe_detector)
         if det.tls.enabled and (self.config.probes or self.discovery.enabled):
@@ -874,6 +876,11 @@ class Monitor:
                 ResourcesDetector(
                     det.resources,
                     [],
+                    marker_of=(
+                        self.probe_detector.devices.marker_of
+                        if self.probe_detector and self.probe_detector.devices
+                        else None
+                    ),
                     store=self.store,
                     close=self._close_quietly,
                     units=getattr(self.units, "unit_properties", None),
@@ -4022,7 +4029,13 @@ def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:
 
 def _checked(monitor: Monitor) -> dashboard.Checked:
     det = monitor.config.detectors
+    groups = {
+        p.name: p.group or "Devices"
+        for p in monitor.all_probes()
+        if p.group or p.url.scheme == "ping"
+    }
     return dashboard.Checked(
+        groups=groups,
         probe_every_s=det.probes.interval_s if det.probes.enabled else None,
         dns_every_s=det.dns.interval_s if det.dns.enabled else None,
         dns_looks=monitor.dns_looks(),

@@ -26,6 +26,7 @@ from monaitoring.config import (
     ProbeConfig,
     ServerConfig,
 )
+from monaitoring.dashboard import Checked, services
 from monaitoring.detectors import dns as dns_module
 from monaitoring.events import EventBus
 from monaitoring.models import Severity, Signal, SignalStatus
@@ -544,3 +545,26 @@ async def test_a_script_file_of_an_older_version_is_not_found(
         r = await c.get(f"{live.url}/assets/index-old.js")
         assert r.status_code == 404
         assert "immutable" not in r.headers.get("cache-control", "")
+
+
+def test_groups_stand_below_the_others_in_the_order_of_the_config() -> None:
+    store = Store(":memory:")
+    now = datetime.now(UTC)
+    names = ["switch", "web", "nas", "tv", "printer"]
+    store.add_probe_result("nas", now, True, 1.0, None, None)
+    store.add_probe_result("printer", now, False, None, None, "no answer within 10 s")
+    groups = {"switch": "Network", "nas": "Devices", "tv": "Network", "printer": "Devices"}
+    tiles = services(
+        store,
+        now,
+        [(n, f"ping://{n}.test") for n in names],
+        [],
+        checked=Checked(groups=groups),
+    )
+    assert [(t.group, t.name) for t in tiles] == [
+        (None, "web"),
+        ("Network", "switch"),
+        ("Network", "tv"),
+        ("Devices", "printer"),  # a problem comes first inside its group
+        ("Devices", "nas"),
+    ]

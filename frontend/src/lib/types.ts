@@ -85,6 +85,8 @@ export interface Service {
   restarts_24h: number | null;
   /** A website or DNS name that is checked. Else "ok" only says: no open problem. */
   own_check: boolean;
+  /** The heading it stands under; null: with the other services. */
+  group: string | null;
 }
 
 export interface Disk {
