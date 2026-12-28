@@ -355,6 +355,7 @@ window.DOCS_IDS = {
   "webhook-events": "/docs/notifiers/",
   "webhook-fields": "/docs/notifiers/",
   "webhook-signature": "/docs/trouble-messages/",
+  "website-connection": "/docs/trouble-checks/",
   "websites": "/docs/websites/",
   "websites-help": "/docs/websites/",
   "what-is-down": "/docs/websites/",

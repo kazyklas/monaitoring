@@ -124,7 +124,7 @@
   - name: router
     url: https://192.0.2.1/
     tls: ignore</pre></div>
-          <p><b>This check then accepts any certificate,</b> also an expired one, also after a redirect to another host. monaitoring cannot tell your device from somebody who pretends to be it. You are not warned about its expiry date.</p>
+          <p><b>This check then accepts any certificate,</b> also an expired one, also after a redirect to another host. monaitoring cannot tell your device from somebody who pretends to be it. You are not warned about its expiry date. It also accepts the old, weak encryption of old devices.</p>
         </section>
 
         <section>
@@ -189,6 +189,7 @@ sudo sysctl --system</pre></div>
           <h2 id="websites-help">If it does not work</h2>
           <ul>
             <li><b><code>HTTP 401</code> or <code>403</code>:</b> the page needs a <a href="#probe-headers">token</a>, or a firewall blocks programs. Allow the user agent, or check another address.</li>
+            <li><b>No connection:</b> <a href="/docs/trouble-checks/#website-connection">what the message means</a>.</li>
             <li><b>A certificate error:</b> <a href="/docs/trouble-checks/#own-certificate">install the authority</a>, or use <a href="#own-certificate-check"><code>tls: ignore</code></a>.</li>
             <li><b>A ping stays unknown:</b> <a href="#ping-rights">allow pings</a>.</li>
           </ul>

@@ -162,6 +162,16 @@
         <section>
           <h2 id="trouble-websites">Websites and certificates</h2>
 
+          <h3 id="website-connection">A website cannot be reached</h3>
+          <div class="table-wrap"><table>
+              <tr><th>The message says</th><th>What to do</th></tr>
+              <tr><td>"does not speak HTTPS"</td><td>Write <code>http://</code> in the address.</td></tr>
+              <tr><td>"closed the connection without an answer" or "does not answer like a web server"</td><td>Try <code>https://</code>, or look at the log of the website. For an old device, try <a href="/docs/websites/#own-certificate-check"><code>tls: ignore</code></a>.</td></tr>
+              <tr><td>"the name ... cannot be resolved"</td><td>Check the spelling and your DNS.</td></tr>
+              <tr><td>"the server refuses the secure connection" or "does not know the name"</td><td>Use the name that the web server is set up for.</td></tr>
+              <tr><td>"old, weak encryption" or "its key or signature is too weak"</td><td>Add <code>tls: ignore</code>, if you trust the network to the device.</td></tr>
+          </table></div>
+
           <h3 id="own-certificate">"the certificate is not signed by an authority that this computer trusts"</h3>
           <p>A website, mail server or AI server uses a certificate of your own. Your browser may know its authority, but the computer with monaitoring does not. Copy the certificate <b>of the authority</b>, not of the website, to this computer as <code>home-ca.crt</code>. Install it and restart monaitoring.</p>
           <div class="table-wrap"><table>

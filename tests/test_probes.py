@@ -5,8 +5,12 @@ patience."""
 from __future__ import annotations
 
 import asyncio
+import http.server
 import socket
+import ssl
 import struct
+import threading
+import warnings
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,10 +21,11 @@ import pytest
 
 from monaitoring import clients
 from monaitoring.app import Monitor
-from monaitoring.config import Config, ConfigError, ProbeConfig, parse_config
+from monaitoring.config import Config, ConfigError, NotifyRules, ProbeConfig, parse_config
 from monaitoring.detectors import TLS_IGNORED, netcheck
 from monaitoring.detectors.http_probe import NO_HEADERS, HttpProbeDetector
 from monaitoring.discovery import Discovery
+from monaitoring.engine import Engine
 from monaitoring.fetch import _same_place
 from monaitoring.models import IncidentState, SignalStatus
 from monaitoring.redact import RedactorCache
@@ -29,7 +34,7 @@ from monaitoring.setup_guide import _typed_url
 from monaitoring.store import Store
 
 from .conftest import live_server
-from .helpers import free_port, toolbox
+from .helpers import OPENSSL, free_port, openssl, toolbox
 from .test_evidence_websites import collect
 from .test_trust import UNKNOWN, home, install, web  # noqa: F401  (the last three: fixtures)
 
@@ -565,3 +570,169 @@ async def test_an_added_probe_of_a_discovered_website_is_not_watched_twice() -> 
         {"name": "r", "url": "http://127.0.0.1:8080/", "tls": "ignore"}
     )
     assert await discovery.refresh([own]) == []
+
+
+@asynccontextmanager
+async def rude(send: bytes = b"", reset: bool = False) -> AsyncIterator[int]:
+    """A port that reads the first bytes, maybe sends something, and hangs up."""
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(5000)
+        writer.write(send)
+        if reset:
+            now = struct.pack("ii", 1, 0)
+            writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, now)
+        writer.close()
+
+    listening = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        yield listening.sockets[0].getsockname()[1]
+    finally:
+        listening.close()
+
+
+def alert(number: int) -> bytes:
+    """A TLS alert: what a server says when it gives up."""
+    return bytes([21, 3, 3, 0, 2, 2, number])
+
+
+async def said_of(url: str, **keys: str) -> Any:
+    both = clients.app_clients()
+    detector = HttpProbeDetector(
+        [ProbeConfig.model_validate({"name": "nas", "url": url, **keys})],
+        both.checks,
+        Store(":memory:"),
+        unverified=both.unverified,
+        failures_to_open=1,
+    )
+    try:
+        return (await detector.check())[0]
+    finally:
+        await both.aclose()
+
+
+PLAIN = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+NO_NAME = "the server refuses the secure connection: often it has no certificate for this address"
+CLOSED = "port {port} closed the connection without an answer"
+
+
+@pytest.mark.parametrize(
+    ("scheme", "serves", "said"),
+    [
+        ("https", {"send": PLAIN}, "port {port} does not speak HTTPS: try http:// in the address"),
+        ("http", {"reset": True}, CLOSED + "; does it want https://?"),
+        ("http", {}, CLOSED + "; does it want https://?"),
+        ("https", {"reset": True}, CLOSED + "; look at the log of the service"),
+        ("https", {}, CLOSED + "; look at the log of the service"),
+        # Some answer a plain request on their TLS port like this.
+        (
+            "http",
+            {"send": alert(70)},
+            "port {port} does not answer like a web server; does it want https://?",
+        ),
+        ("https", {"send": alert(80)}, NO_NAME),
+        ("https", {"send": alert(112)}, "the server does not know this address: check the address"),
+        (
+            "https",
+            {"send": alert(70)},
+            'the device only speaks an old, weak encryption: "tls: ignore" accepts it',
+        ),
+        (
+            "https",
+            {"send": alert(40)},
+            "the server refuses the secure connection: it has no certificate for this address, "
+            'or only old encryption, which "tls: ignore" accepts',
+        ),
+        # A reason that has no words of its own.
+        (
+            "https",
+            {"send": alert(116)},
+            "the secure connection failed: tlsv13 alert certificate required",
+        ),
+    ],
+)
+async def test_why_there_is_no_connection_in_plain_words(
+    scheme: str, serves: dict[str, Any], said: str
+) -> None:
+    async with rude(**serves) as port:
+        signal = await said_of(f"{scheme}://127.0.0.1:{port}/")
+    assert signal.message == said.format(port=port)
+    assert signal.details["error"]  # the text of the program, for the AI
+
+
+async def test_websites_with_a_name_that_is_not_there_are_one_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def nowhere(*args: Any, **kwargs: Any) -> Any:
+        raise socket.gaierror(-2, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", nowhere)
+    async with httpx.AsyncClient(trust_env=False) as client:
+        probes = [ProbeConfig(name=n, url=f"http://{n}.test/") for n in ("a", "b")]  # type: ignore[arg-type]
+        detector = HttpProbeDetector(probes, client, Store(":memory:"), failures_to_open=1)
+        signals = await detector.check()
+    assert [s.message for s in signals] == [
+        "the name a.test cannot be resolved",
+        "the name b.test cannot be resolved",
+    ]
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    for signal in signals:
+        engine.process(signal)
+    assert len(store.list_incidents()) == 1
+
+
+@pytest.fixture
+def printer(tmp_path: Path) -> ssl.SSLContext:
+    """An old device: TLS 1.0, a short key and a signature with SHA-1."""
+    if OPENSSL is None:
+        pytest.skip("needs the openssl program")
+    openssl(
+        tmp_path,
+        *("req", "-x509", "-newkey", "rsa:1024", "-nodes", "-sha1", "-days", "9"),
+        *("-keyout", "k", "-out", "c", "-subj", "/CN=printer"),
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        ctx.set_ciphers("ALL:@SECLEVEL=0")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1
+        ctx.load_cert_chain(tmp_path / "c", tmp_path / "k")
+    except (ssl.SSLError, ValueError):
+        pytest.skip("this OpenSSL cannot serve TLS 1.0")
+    return ctx
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+class Quiet(http.server.ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        pass  # the handshake that is refused
+
+
+async def test_an_old_device_is_watched_with_tls_ignore(printer: ssl.SSLContext) -> None:
+    # Not an asyncio server: that one does not send the alert which says why it refuses.
+    device = Quiet(("127.0.0.1", 0), Page)
+    device.socket = printer.wrap_socket(device.socket, server_side=True)
+    thread = threading.Thread(target=device.serve_forever, daemon=True)
+    thread.start()
+    url = f"https://127.0.0.1:{device.server_address[1]}/"
+    try:
+        strict = await said_of(url)
+        lax = await said_of(url, tls="ignore")
+    finally:
+        await asyncio.to_thread(device.shutdown)
+        device.server_close()
+    assert (
+        strict.message == 'the device only speaks an old, weak encryption: "tls: ignore" accepts it'
+    )
+    assert lax.message == "probe ok"

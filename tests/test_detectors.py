@@ -118,7 +118,8 @@ async def test_single_blip_never_opens() -> None:
 
 async def test_dns_resolution_error_gets_cause_marker() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("[Errno -2] Name or service not known")
+        cause = socket.gaierror(-2, "Name or service not known")
+        raise httpx.ConnectError(str(cause)) from cause
 
     det = probe_detector(httpx.MockTransport(handler), failures=1)
     [signal] = await det.check()

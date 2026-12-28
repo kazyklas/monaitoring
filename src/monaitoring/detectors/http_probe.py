@@ -33,13 +33,6 @@ from .network import held_interval, with_internet
 
 log = logging.getLogger(__name__)
 
-_DNS_HINTS: Final = (
-    "name or service not known",
-    "temporary failure in name resolution",
-    "nodename nor servname",
-    "no address associated",
-)
-
 TEXT_BYTES = 256 * 1024  # of a page, to look for `expect_text` and `reject_text`
 # The website names its character set. These take far longer the longer the page is, which
 # would hold up everything else.
@@ -142,16 +135,95 @@ def _causes(exc: BaseException) -> list[BaseException]:
     return out
 
 
-def _no_connection(exc: Exception, port: int, timeout_s: float) -> tuple[bool | None, str | None]:
-    """(reached, words) for a request to which no connection came about. Words as the port
-    check says them; None: the error stays as it is."""
+# `ssl.SSLError.reason`, by what is wrong. Versions of OpenSSL differ in the reason that they
+# give, so most rows name several (seen with OpenSSL 3.5.9, the others from its list of reasons).
+_NOT_HTTPS: Final = frozenset(
+    {"WRONG_VERSION_NUMBER", "UNKNOWN_PROTOCOL", "PACKET_LENGTH_TOO_LONG", "RECORD_LAYER_FAILURE"}
+)
+_TOO_OLD: Final = frozenset(
+    {
+        "TLSV1_ALERT_PROTOCOL_VERSION",
+        "TLSV1_ALERT_INSUFFICIENT_SECURITY",
+        "UNSUPPORTED_PROTOCOL",
+        "WRONG_SSL_VERSION",
+        "VERSION_TOO_LOW",
+        "UNSAFE_LEGACY_RENEGOTIATION_DISABLED",
+        "DH_KEY_TOO_SMALL",
+        "WRONG_SIGNATURE_TYPE",
+        "EE_KEY_TOO_SMALL",
+        "CA_KEY_TOO_SMALL",
+        "CA_MD_TOO_WEAK",
+    }
+)
+_REFUSES_NAME: Final = frozenset({"TLSV1_ALERT_INTERNAL_ERROR"})
+_UNKNOWN_NAME: Final = frozenset({"TLSV1_UNRECOGNIZED_NAME"})
+# No common cipher, but some servers also say this for a name that they do not serve.
+_NO_AGREEMENT: Final = frozenset(
+    {"SSLV3_ALERT_HANDSHAKE_FAILURE", "SSL_TLS_ALERT_HANDSHAKE_FAILURE"}
+)
+_OLD: Final = 'the device only speaks an old, weak encryption: "tls: ignore" accepts it'
+
+
+def _secure_words(reason: str, host: str, port: int, lax: bool) -> str:
+    """What a TLS error means. `lax`: the check has `tls: ignore`."""
+    try:
+        ipaddress.ip_address(host.partition("%")[0])
+        name = "this address"
+    except ValueError:
+        name = f"the name {host}"
+    no_certificate = (
+        f"the server refuses the secure connection: often it has no certificate for {name}"
+    )
+    if reason in _NOT_HTTPS:
+        return f"port {port} does not speak HTTPS: try http:// in the address"
+    if reason in _TOO_OLD:
+        if lax:
+            return 'the encryption of the device does not fit, also not with "tls: ignore"'
+        return _OLD
+    if reason in _REFUSES_NAME:
+        return no_certificate
+    if reason in _UNKNOWN_NAME:
+        return f"the server does not know {name}: check the address"
+    if reason in _NO_AGREEMENT:
+        if lax:
+            return no_certificate
+        return (
+            f"the server refuses the secure connection: it has no certificate for {name}, "
+            'or only old encryption, which "tls: ignore" accepts'
+        )
+    return f"the secure connection failed: {reason.lower().replace('_', ' ')}"
+
+
+def _no_connection(
+    exc: Exception, url: str, timeout_s: float, *, lax: bool = False, proxied: bool = False
+) -> tuple[bool | None, str | None]:
+    """(reached, words) for a request that got no answer. `url`: what was asked. Words as the
+    port check says them; None: the error stays as it is."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme == "https" else 80)
     causes = _causes(exc)
     if any(isinstance(e, socket.gaierror) for e in causes):
-        return None, None
+        # With a proxy, only its name is looked up here.
+        return None, f"the name {'of the proxy' if proxied else host} cannot be resolved"
     if any(isinstance(e, ConnectionRefusedError) for e in causes):
-        return True, f"nothing answers at port {port}"
-    if any(isinstance(e, ssl.SSLError | ConnectionError) for e in causes):
-        return True, None
+        return True, f"nothing answers at {'the proxy' if proxied else f'port {port}'}"
+    for e in causes:
+        if isinstance(e, ssl.SSLCertVerificationError):
+            return True, None  # `refusal()` has the words
+        if isinstance(e, ssl.SSLError) and not isinstance(e, ssl.SSLEOFError) and e.reason:
+            return True, _secure_words(e.reason, host, port, lax)
+    plain = parts.scheme == "http" and not proxied
+    if any(type(e).__module__.startswith("h11") for e in causes):  # it read no HTTP
+        hint = "; does it want https://?" if plain else ""
+        return True, f"port {port} does not answer like a web server{hint}"
+    if isinstance(exc, httpx.RemoteProtocolError) or any(
+        isinstance(e, ConnectionError | ssl.SSLError) for e in causes
+    ):
+        if proxied:
+            return True, "the connection was closed without an answer"
+        hint = "does it want https://?" if plain else "look at the log of the service"
+        return True, f"port {port} closed the connection without an answer; {hint}"
     if isinstance(exc, httpx.ConnectTimeout | DeadlineExceeded):
         return False, f"no answer within {timeout_s:g} s"
     for e in causes:
@@ -389,6 +461,8 @@ class HttpProbeDetector:
         headers: dict[str, str] | None = None
         answer: netcheck.Answer | None = None
         connections: list[bool] = []
+        raw: str | None = None  # the text of the program, for the details
+        unresolved = False
         try:
             if not is_web(probe):
                 answer = await self._check_net(probe, timeout_s)
@@ -408,19 +482,33 @@ class HttpProbeDetector:
             ok = False
             error = str(exc)
             if not connections:
-                self._reached[probe.name], words = _no_connection(exc, 0, timeout_s)
+                self._reached[probe.name], words = _no_connection(exc, url, timeout_s)
                 error = words or error
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             ok = False
             detail = str(exc)
             error = refusal(exc)
             words = None
-            if error is None and not connections and isinstance(exc, httpx.HTTPError):
-                asked = urlsplit(
-                    str(exc.request.url) if isinstance(exc, httpx.RequestError) else url
+            read = page is not None and page.answered_at is not None
+            if isinstance(exc, httpx.HTTPError) and not read:
+                asked = url
+                if isinstance(exc, httpx.RequestError):
+                    asked = str(exc.request.url)
+                reached, words = _no_connection(
+                    exc,
+                    asked,
+                    timeout_s,
+                    lax=probe.tls == "ignore",
+                    proxied=self._proxied
+                    and not urllib.request.proxy_bypass(urlsplit(asked).hostname or ""),
                 )
-                port = asked.port or (443 if asked.scheme == "https" else 80)
-                self._reached[probe.name], words = _no_connection(exc, port, timeout_s)
+                if not connections:
+                    self._reached[probe.name] = reached
+                causes = _causes(exc)
+                unresolved = any(isinstance(e, socket.gaierror) for e in causes)
+                raw = next(
+                    (f"{type(e).__name__}: {e}" for e in causes if str(e)), type(exc).__name__
+                )
             if error is not None:
                 refused = _asked(exc, url)
                 self._reached[probe.name] = True
@@ -428,7 +516,7 @@ class HttpProbeDetector:
                 error = words
             else:
                 error = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-                if page is not None and page.answered_at is not None:
+                if read:
                     # The detail can quote the page, which is text from a stranger.
                     error = f"{type(exc).__name__}: the page could not be read to its end"
         except Exception as exc:
@@ -486,9 +574,8 @@ class HttpProbeDetector:
         self._streak[probe.name] = streak
         if streak < (probe.failures_to_open or self.failures_to_open):
             return []
-        lowered = (error or "").lower()
-        unresolved = answer is not None and answer.unresolved
-        marker = "dns" if unresolved or any(h in lowered for h in _DNS_HINTS) else None
+        unresolved = unresolved or (answer is not None and answer.unresolved)
+        marker = "dns" if unresolved else None
         if outside is not None and outside.connection.memory.worked:
             if await self._needs_the_internet(outside, url):
                 verdict = await outside.judge(f"probe:{probe.name}", began)
@@ -517,6 +604,8 @@ class HttpProbeDetector:
                 severity=severity,
                 ts=now,
                 cause_marker=marker,
-                details={"url": url, "status_code": status, "latency_ms": round(latency, 1)},
+                details={"url": url, "status_code": status, "latency_ms": round(latency, 1)}
+                # Redacted, then cut: a cut secret no longer looks like one.
+                | ({"error": self.redact(raw)[:300]} if raw else {}),
             )
         ]

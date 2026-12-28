@@ -12,6 +12,7 @@ import functools
 import logging
 import os
 import ssl
+import warnings
 from collections.abc import Iterator
 
 import certifi
@@ -29,6 +30,7 @@ _EXPIRED, _NOT_YET_VALID = 10, 9  # X509_V_ERR_..., which `ssl` has no names for
 _OTHER_NAME = (62, 64)  # host name, IP address
 # Signed by itself, by an unknown authority, or by one the server did not send.
 _UNKNOWN = (18, 19, 20, 21)
+_WEAK = (66, 67, 68)  # a short key of it or of its authority, an old signature
 
 
 def trust_context() -> ssl.SSLContext:
@@ -83,6 +85,32 @@ def http_trust() -> ssl.SSLContext:
     return trust_context()
 
 
+def lax_context() -> ssl.SSLContext:
+    """For `tls: ignore`: any certificate, and also the old encryption of old devices. A newer
+    server still gets the newest that it speaks."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
+    def old_versions() -> None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # TLS 1.0, on purpose
+            ctx.minimum_version = ssl.TLSVersion.TLSv1
+
+    def old_ciphers() -> None:
+        ctx.set_ciphers("ALL:@SECLEVEL=0")  # also short keys and SHA-1
+
+    def old_renegotiation() -> None:
+        ctx.options |= ssl.OP_LEGACY_SERVER_CONNECT
+
+    for allow in (old_versions, old_ciphers, old_renegotiation):
+        try:
+            allow()
+        except (ssl.SSLError, ValueError) as exc:  # this OpenSSL does not have it
+            log.warning("`tls: ignore` cannot accept all old devices: %s", exc)
+    return ctx
+
+
 def causes(exc: BaseException) -> Iterator[BaseException]:
     """The exception and what led to it, the nearest first."""
     todo: list[BaseException] = [exc]
@@ -101,11 +129,16 @@ def clock_note() -> str:
     return f"(or the clock of this computer is wrong, it shows {today()})"
 
 
+def why_refused(exc: ssl.SSLCertVerificationError) -> str:
+    """OpenSSL's words, except where only experts know them ("EE certificate key too weak")."""
+    return "its key or signature is too weak" if exc.verify_code in _WEAK else exc.verify_message
+
+
 def refusal(exc: BaseException) -> str | None:
     """What is wrong with the certificate, if that is why there is no connection."""
     for cause in causes(exc):
         if isinstance(cause, ssl.SSLCertVerificationError):
-            code, why = cause.verify_code, cause.verify_message
+            code, why = cause.verify_code, why_refused(cause)
             if code == _EXPIRED:
                 return "the certificate has expired"
             if code == _NOT_YET_VALID:

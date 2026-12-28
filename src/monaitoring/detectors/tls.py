@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from ..config import TlsDetector as TlsSettings
 from ..models import CERT_MARKER, Severity, Signal, SignalStatus, utcnow
-from ..trust import clock_note, trust_context
+from ..trust import clock_note, trust_context, why_refused
 from . import NOT_IN_CONFIG
 
 
@@ -158,7 +158,7 @@ async def fetch_cert(host: str, port: int, timeout_s: float = 10) -> CertStatus:
             asyncio.open_connection(host, port, ssl=ctx, server_hostname=host), timeout_s
         )
     except ssl.SSLCertVerificationError as exc:
-        error = f"certificate rejected: {exc.verify_message}"
+        error = f"certificate rejected: {why_refused(exc)}"
         if exc.verify_code == _NOT_YET_VALID:
             error = f"{error} {clock_note()}"
         facts = await _rejected(host, port, timeout_s)

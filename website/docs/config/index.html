@@ -171,7 +171,7 @@
               <tr><td><code>max_ok_status</code></td><td><code>399</code></td><td>Highest status that counts as up.</td></tr>
               <tr><td><code>expect_text</code></td><td>none</td><td>The page must hold this text, or the check fails with <code>the page does not say "…"</code>. 1 to 200 characters.</td></tr>
               <tr><td><code>reject_text</code></td><td>none</td><td>The page must not hold this text, or the check fails with <code>the page says "…"</code>. 1 to 200 characters.</td></tr>
-              <tr><td><code>tls</code></td><td><code>verify</code></td><td><code>ignore</code> accepts <a href="/docs/websites/#own-certificate-check">any certificate</a> and does not watch its end date.</td></tr>
+              <tr><td><code>tls</code></td><td><code>verify</code></td><td><code>ignore</code> accepts <a href="/docs/websites/#own-certificate-check">any certificate</a> and old encryption, and does not watch its end date.</td></tr>
               <tr><td><code>method</code></td><td><code>GET</code></td><td><code>GET</code> or <code>HEAD</code>; <code>HEAD</code> cannot go with <code>expect_text</code> or <code>reject_text</code>. There is no <code>POST</code>, and if an app answers <code>HEAD</code> with 405, leave the key out.</td></tr>
               <tr><td><code>headers</code></td><td>none</td><td>Names and values to send with each check, at most 50 (<a href="/docs/websites/#probe-headers">headers</a>).</td></tr>
               <tr><td><code>headers_file</code></td><td>none</td><td>A file with one <code>Name: value</code> in each line, for tokens (<a href="/docs/websites/#probe-headers">headers</a>).</td></tr>
