@@ -17,7 +17,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -42,6 +42,7 @@ ANSWER_S = 15.0  # a caller does not wait longer
 NAMES_S = 3.0
 NVIDIA_S = 5.0
 GPU_PROGRAMS = 10
+MOST_STATS = 25  # groups of which `read_memory` reads more than one number
 
 USER_MANAGER = re.compile(r"user@(\d{1,10})\.service")
 _CONTAINER_SCOPE = re.compile(r"(?:libpod|docker|crio|cri-containerd)-([0-9a-f]{64})\.scope")
@@ -268,13 +269,17 @@ def _processes(folder: str, seen: list[int], deadline: float) -> int | None:
     return total
 
 
-def _measure(folder: str, limit: int | None) -> dict[str, int | None]:
-    current = _number(folder + "/memory.current")
+def _without_cache(current: int | None, folder: str) -> tuple[int | None, int | None]:
+    """(memory that cannot be given back, file cache) of a group."""
     stat = _keyed(folder + "/memory.stat")
-    memory = cache = None
-    if current is not None and "file" in stat:
-        cache = max(0, stat["file"] - stat.get("shmem", 0))
-        memory = max(0, current - cache - stat.get("slab_reclaimable", 0))
+    if current is None or "file" not in stat:
+        return None, None
+    cache = max(0, stat["file"] - stat.get("shmem", 0))
+    return max(0, current - cache - stat.get("slab_reclaimable", 0)), cache
+
+
+def _measure(folder: str, limit: int | None) -> dict[str, int | None]:
+    memory, cache = _without_cache(_number(folder + "/memory.current"), folder)
     return {
         "memory": memory,
         "cache": cache,
@@ -289,26 +294,40 @@ def _lower(a: int | None, b: int | None) -> int | None:
     return b if a is None else a if b is None else min(a, b)
 
 
-def walk(root: Path = CGROUP_ROOT, sys_block: Path = SYS_BLOCK) -> tuple[list[_Group], bool]:
-    """The groups with their memory, and whether the tree was too large to see all."""
-    deadline = time.monotonic() + WALK_S
-    disks = _Disks(sys_block)
-    found: list[_Group] = []
-    seen = [0]
+class _TooLarge(Exception):
+    """More groups than are looked at, or the time for it is over."""
+
+
+def _tree(
+    root: Path, seen: list[int], deadline: float, *, limits: bool
+) -> Iterator[tuple[str, tuple[str, ...], Owner, int | None]]:
+    """(folder, path below the root, owner, lowest `memory.max` with `limits`) of every
+    service, scope and container."""
     todo: list[tuple[str, tuple[str, ...], int | None]] = [(str(root), (), None)]
     while todo:
         folder, parts, limit = todo.pop()
         for child in _folders(folder):
             seen[0] += 1
             if seen[0] > MAX_GROUPS or time.monotonic() > deadline:
-                return found, True
+                raise _TooLarge
             name, path = child.name, child.path
             here = (*parts, name)
-            lowest = _lower(limit, _number(path + "/memory.max"))
+            lowest = _lower(limit, _number(path + "/memory.max")) if limits else None
             owner = None if USER_MANAGER.fullmatch(name) else owner_of(here)
             if owner is None:  # a slice, a user's manager, a folder of no unit
                 todo.append((path, here, lowest))
-                continue
+            else:
+                yield path, here, owner, lowest
+
+
+def walk(root: Path = CGROUP_ROOT, sys_block: Path = SYS_BLOCK) -> tuple[list[_Group], bool]:
+    """The groups with their memory, and whether the tree was too large to see all."""
+    deadline = time.monotonic() + WALK_S
+    disks = _Disks(sys_block)
+    found: list[_Group] = []
+    seen = [0]
+    try:
+        for path, here, owner, lowest in _tree(root, seen, deadline, limits=True):
             numbers = _measure(path, lowest)
             if _keyed(path + "/cgroup.events").get("populated") == 0 and not numbers["oom_kills"]:
                 continue
@@ -323,7 +342,30 @@ def walk(root: Path = CGROUP_ROOT, sys_block: Path = SYS_BLOCK) -> tuple[list[_G
             if (traffic := disks.traffic(path)) is not None:
                 group.io = time.monotonic(), *traffic
             found.append(group)
+    except _TooLarge:
+        return found, True
     return found, False
+
+
+def read_memory(root: Path = CGROUP_ROOT) -> list[tuple[Owner, int]]:
+    """(owner, memory without file cache) of the biggest services and containers, for the
+    history. Much cheaper than `walk`: one number of each group, more of the biggest only.
+    Call it in a thread."""
+    if not (root / "cgroup.controllers").exists():
+        return []
+    deadline = time.monotonic() + WALK_S
+    current: list[tuple[int, str, Owner]] = []
+    with suppress(_TooLarge):
+        for path, _, owner, _ in _tree(root, [0], deadline, limits=False):
+            if owner.kind != "other" and (n := _number(path + "/memory.current")) is not None:
+                current.append((n, path, owner))
+    current.sort(key=lambda found: -found[0])
+    out: list[tuple[Owner, int]] = []
+    for n, path, owner in current[:MOST_STATS]:
+        memory, _ = _without_cache(n, path)
+        if memory is not None:  # None: the group ended meanwhile
+            out.append((owner, memory))
+    return out
 
 
 def _rates(groups: list[_Group], sys_block: Path) -> list[Entry]:

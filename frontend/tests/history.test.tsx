@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import { AroundCard, HistoryLine, HistoryNotice, HistoryProvider, relevant } from "@/components/history";
+import { AroundCard, HistoryLine, HistoryNotice, HistoryProvider, MemoryCard, relevant } from "@/components/history";
 import type { HistorySeries, IncidentDetail } from "@/lib/types";
 import { fakeApi, incidentDetail } from "./support";
 
@@ -74,4 +74,40 @@ test("the card shows what the problem is about, and asks for more time when minu
   );
   await screen.findByText("The computer around that time");
   await waitFor(() => expect(asked.some((p) => p.includes("hours=36&"))).toBe(true));
+});
+
+const WIKI = "service:wiki.service:memory";
+
+test("the memory of a service is in MiB and GiB from 0, after the memory of the computer", async () => {
+  const data = { ...(incidentDetail() as unknown as IncidentDetail), memory_of: [WIKI] };
+  const asked = fakeApi((path) => ({
+    body: path.includes("key=")
+      ? answer([series(WIKI, [0, 512], [60, 6400])], 60)
+      : answer([series("cpu", [0, 1]), series("memory", [0, 41]), series("disk:/", [0, 2])], 60),
+  }));
+  render(
+    <MemoryRouter>
+      <AroundCard data={data} />
+    </MemoryRouter>,
+  );
+  await screen.findByRole("img", { name: "Memory of wiki: 512 MiB to 6.3 GiB" });
+  expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+    "Processor", "Memory", "Memory of wiki", "Disk /",
+  ]);
+  expect(screen.getByText("0 MiB")).toBeTruthy();
+  expect(asked.some((p) => p.includes(`key=${encodeURIComponent(WIKI)}`) && p.includes("until="))).toBe(true);
+});
+
+test("the page of a service shows its memory", async () => {
+  const asked = fakeApi((path) => ({
+    body: path.startsWith("/api/incidents") ? [] : answer([series(WIKI, [0, 100], [60, 200])], 60),
+  }));
+  render(
+    <MemoryRouter>
+      <MemoryCard k={WIKI} />
+    </MemoryRouter>,
+  );
+  await screen.findByRole("tab", { name: "30 days" });
+  await screen.findByRole("img", { name: /Memory of wiki: 100 MiB to/ });
+  expect(asked).toContain(`/api/host/history?key=${encodeURIComponent(WIKI)}&hours=24&points=300`);
 });

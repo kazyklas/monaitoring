@@ -37,14 +37,23 @@ function usePolled<T>(path: string | null): T | null {
   return found && found.path === path ? found.data : null;
 }
 
-const isShare = (key: string) => !(key === "load" || key.startsWith("temp:") || key.endsWith(":temp"));
+/** The memory of a service or container, in MiB. */
+const isMemory = (key: string) => /^(service|container):.*:memory$/s.test(key);
+const isShare = (key: string) =>
+  !(isMemory(key) || key === "load" || key.startsWith("temp:") || key.endsWith(":temp"));
 const unit = (key: string) => (key === "load" ? "" : isShare(key) ? " %" : " °C");
-const amount = (key: string, value: number) =>
-  `${key === "load" ? value.toFixed(2) : Math.round(value)}${unit(key)}`;
+function amount(key: string, value: number): string {
+  if (isMemory(key)) return value >= 1024 ? `${(value / 1024).toFixed(1)} GiB` : `${Math.round(value)} MiB`;
+  return `${key === "load" ? value.toFixed(2) : Math.round(value)}${unit(key)}`;
+}
 
 export function keyLabel(key: string): string {
   const [kind, ...rest] = key.split(":");
   const name = rest.join(":");
+  if (isMemory(key)) {
+    const of = rest.slice(0, -1).join(":").replace(/\.service(?=$| \(user )/, "");
+    return kind === "container" ? `Memory of container ${of}` : `Memory of ${of}`;
+  }
   if (kind === "cpu") return "Processor";
   if (kind === "memory") return "Memory";
   if (kind === "swap") return "Swap";
@@ -59,6 +68,7 @@ export function keyLabel(key: string): string {
 /** The bottom and the top of the scale: fixed for shares, fitted to the values else. */
 function scale(key: string, points: Point[]): [number, number] {
   if (isShare(key)) return [0, 100];
+  if (isMemory(key)) return [0, Math.max(...points.map((p) => p[2])) * 1.1 || 1];
   const low = Math.min(...points.map((p) => p[1]));
   const high = Math.max(...points.map((p) => p[2]));
   const room = Math.max((high - low) * 0.1, 1);
@@ -87,7 +97,9 @@ function paths(
 function range(key: string, points: Point[]): string {
   const low = Math.min(...points.map((p) => p[1]));
   const high = Math.max(...points.map((p) => p[2]));
-  return `${amount(key, low).replace(unit(key), "")} to ${amount(key, high)}`;
+  // MiB and GiB can both be there: then each number says its own.
+  const first = isMemory(key) ? amount(key, low) : amount(key, low).replace(unit(key), "");
+  return `${first} to ${amount(key, high)}`;
 }
 
 function Line({ d, width = 1.5, dashed }: { d: string; width?: number; dashed?: boolean }) {
@@ -295,14 +307,15 @@ export function HistoryLine({
   );
 }
 
-function LargeChart({ k, name, days }: { k: string; name: string; days: number }) {
-  const most = days * 24;
-  const choices = [24, 7 * 24, 30 * 24].filter((h) => h <= most);
-  if (most < 30 * 24 && !choices.includes(most)) choices.push(most);
+function LargeChart({ k, name, days }: { k: string; name: string; days?: number }) {
   const [hours, setHours] = useState("24");
   const answer = usePolled<HostHistory>(
     `/api/host/history?key=${encodeURIComponent(k)}&hours=${hours}&points=300`,
   );
+  // On the page of a service the answer says how long values are kept.
+  const most = (days ?? answer?.days ?? 1) * 24;
+  const choices = [24, 7 * 24, 30 * 24].filter((h) => h <= most);
+  if (most < 30 * 24 && !choices.includes(most)) choices.push(most);
   const since = answer ? new Date(answer.start * 1000).toISOString() : null;
   const incidents = usePolled<Incident[]>(since && `/api/incidents?since=${encodeURIComponent(since)}`);
   // Known errors in a log (`info`) are no problem of this kind.
@@ -331,6 +344,21 @@ function LargeChart({ k, name, days }: { k: string; name: string; days: number }
   );
 }
 
+/** The memory of one service or container, on its page. */
+export function MemoryCard({ k }: { k: string }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Memory</CardTitle>
+        <span className="text-xs text-fg-2">without file cache</span>
+      </CardHeader>
+      <CardContent>
+        <LargeChart k={k} name={keyLabel(k)} />
+      </CardContent>
+    </Card>
+  );
+}
+
 // -- the card on the page of a problem ---------------------------------------------------
 
 // Before and after the start, in hours. The wider ones when the minutes (or the 10 minutes)
@@ -346,6 +374,13 @@ function around(began: number, window: number, days: number): string {
   const hours = Math.min(before + after, 24 * days);
   const until = new Date((began + after * 3600) * 1000).toISOString();
   return `/api/host/history?hours=${hours}&until=${encodeURIComponent(until)}&points=300`;
+}
+
+/** The memory of the services, which the answer without keys leaves out, after the memory of
+    the computer. */
+function withMemory(series: HistorySeries[], services: HistorySeries[]): HistorySeries[] {
+  const after = series.findIndex((s) => s.key === "memory") + 1 || series.length;
+  return [...series.slice(0, after), ...services.filter((s) => s.points.length), ...series.slice(after)];
 }
 
 /** The values that this problem is about, then those that say how the computer was. */
@@ -383,6 +418,8 @@ export function AroundCard({ data }: { data: IncidentDetail }) {
   const [wide, setWide] = useState({ id: data.incident.id, at: 0, days: 2 });
   const at = wide.id === data.incident.id ? wide.at : 0;
   const answer = usePolled<HostHistory>(around(began, at, wide.days));
+  const keys = (data.memory_of ?? []).map((k) => `&key=${encodeURIComponent(k)}`).join("");
+  const services = usePolled<HostHistory>(keys ? around(began, at, wide.days) + keys : null);
   useEffect(() => {
     if (!answer || !answer.days) return;
     // The server picks the finest rows that go back far enough: coarse ones ask for more time.
@@ -392,7 +429,7 @@ export function AroundCard({ data }: { data: IncidentDetail }) {
     if (next !== at || days !== wide.days) setWide({ id: data.incident.id, at: next, days });
   }, [answer, at, wide.days, data.incident.id]);
   if (!answer || !answer.days) return null;
-  const series = relevant(answer.series, data.signals);
+  const series = withMemory(relevant(answer.series, data.signals), services?.series ?? []);
   if (!series.length) return null;
   const marks = [{ at: began, label: `The problem began ${full(data.incident.down_since)}` }];
   const hoursFrom = (from: number, to: number) => {

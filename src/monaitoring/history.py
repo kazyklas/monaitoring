@@ -6,25 +6,36 @@ minutes up to 10 minutes and those to hours, from the rows in the database (so a
 loses nothing but the running minute), and deletes what is too old. It works in small steps,
 so that a database that was not opened for weeks does not stop the program.
 
-This is not a store for metrics: at most 60 values, a year at the most, no queries of its
-own. It is here to explain problems.
+Beside them the memory of the biggest services and containers (`ServiceMemory`), in MiB,
+read once a minute, and the rule that says which one grew (`History.who_grew`).
+
+This is not a store for metrics: at most 60 values of the computer and 40 of services, a year
+at the most, no queries of its own. It is here to explain problems.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
+import re
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from datetime import datetime
+from pathlib import Path
 from typing import NamedTuple
 
 from pydantic import BaseModel
 
 from .config import HistoryConfig
+from .containers import Engines
+from .detectors import container_memory
 from .host import Vitals
+from .models import USER_CONTAINER_SOURCE, SignalRecord
 from .store import SampleJob, Store, is_storage_error
+from .usage import CGROUP_ROOT, Owner, container_names, in_thread, label, read_memory
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +68,149 @@ FULL_WITHIN_DAYS = 90
 GREW_LEAST = 1.0  # points, for "the disk that grew most"
 
 Point = tuple[int, float, float]  # time, average, highest
+
+# The memory of services and containers. All sizes in MiB.
+MIB = 2**20
+KEEP_BIGGEST = 10  # of each minute
+STAY_BIGGEST = 15  # one that was kept a minute ago stays while it is among these
+KEEP_LEAST = 32.0
+MOST_MEMORY_KEYS = 40  # in the table
+KEPT_AFTER_RESTART_S = 300
+ASK_NAMES_S = 300  # the container engines are asked for names at most this often
+MEMORY_READ_S = 2.0  # waited for the control groups, and for the names
+GREW_FACTOR = 1.5
+GREW_MIB = 200.0
+AGO = (HOUR, DAY, 7 * DAY)
+MOST_GROWN = 3
+# Each start of one of these has a new name (`systemd-run`).
+_ONE_TIME = re.compile(r"run-(u\d+|r[0-9a-f]+|p\d+-i\d+)\.service")
+_TEMPORARY = re.compile(r"[0-9a-f]{12}_(.+)")  # Compose, while it makes a container again
+
+
+class Grown(NamedTuple):
+    key: str
+    now: float
+    before: float | None = None  # None: it did not grow
+    ago: int = 0  # seconds
+
+
+def memory_key(kind: str, name: str) -> str | None:
+    """The key of a service or container, with the name that incidents use. None: not kept."""
+    if kind == "container":
+        if found := _TEMPORARY.fullmatch(name):
+            name = found[1]
+    elif kind != "service" or _ONE_TIME.fullmatch(name.partition(" (user ")[0]):
+        return None
+    key = f"{kind}:{name}:memory"
+    # A name that is cut off would lose ":memory", one that is not text cannot be stored.
+    return key if len(key) <= MOST_NAME and name.isprintable() else None
+
+
+def is_memory_key(key: str) -> bool:
+    return key.startswith(("service:", "container:")) and key.endswith(":memory")
+
+
+def amount(mib: float) -> str:
+    return f"{mib / 1024:.1f} GiB" if mib >= 1024 else f"{mib:.0f} MiB"
+
+
+def choose(found: Mapping[str, float], kept: set[str]) -> dict[str, float]:
+    """Which of a minute are written: the biggest, and those of the minute before that are
+    still near them. Else the tenth and the eleventh take turns and both lines have holes."""
+    ranked = sorted((k for k in found if found[k] >= KEEP_LEAST), key=lambda k: (-found[k], k))
+    return {
+        k: found[k]
+        for n, k in enumerate(ranked)
+        if n < KEEP_BIGGEST or (n < STAY_BIGGEST and k in kept)
+    }
+
+
+def memory_about(signals: Sequence[SignalRecord]) -> list[str] | None:
+    """Whether a problem is about memory. None: it is not. An empty list: the memory of the
+    computer, so the ones that grew matter. Else the keys of the services and containers that
+    ran out of their own."""
+    own: dict[str, None] = {}
+    about = False
+    for s in signals:
+        if s.source == "memory" or (s.source == "pressure" and s.subject in ("memory", "swap")):
+            return []
+        if s.source == "oom":
+            about = True
+            of, kind = s.details.get("of"), s.details.get("of_kind")
+            # Without memory left in the computer, the one that was killed need not be the
+            # one that took it.
+            if not of or "the computer had no memory left" in s.message:
+                return []
+            if key := memory_key(str(kind), str(of)):
+                own[key] = None
+        elif s.source in ("container", USER_CONTAINER_SOURCE) and (
+            s.message.startswith(container_memory.SAID) or "(out of memory)" in s.message
+        ):
+            about = True
+            if key := memory_key("container", s.subject):
+                own[key] = None
+    return list(own)[:MOST_GROWN] if about else None
+
+
+class ServiceMemory:
+    """Reads the memory of the services and containers, once a minute."""
+
+    def __init__(
+        self,
+        history: History,
+        containers: Engines | None = None,
+        root: Path = CGROUP_ROOT,
+        *,
+        read: Callable[[], list[tuple[Owner, int]]] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.history = history
+        self.containers = containers
+        self.clock = clock
+        self._read = read or (lambda: read_memory(root))
+        self._reading: asyncio.Future[list[tuple[Owner, int]]] | None = None
+        self._names: dict[str, str] = {}
+        self._asked = -math.inf
+        self._kept_read = False
+
+    async def rows(self, minute: int) -> list[tuple[str, int, int]]:
+        """The rows of the minute that just ended. Empty when nothing can be read in time;
+        there is never a second reading while one hangs."""
+        if self._reading is not None and not self._reading.done():
+            return []
+        self._reading = in_thread(self._read, "service memory")
+        try:
+            found = await asyncio.wait_for(asyncio.shield(self._reading), MEMORY_READ_S)
+        except TimeoutError:
+            return []
+        await self._ask_names(found)
+        values: dict[str, float] = {}
+        for owner, size in found:
+            if owner.kind == "container":
+                name = self._names.get(owner.unit)
+            else:
+                name = label(owner, {})[1]
+            if name and (key := memory_key(owner.kind, name)):
+                values[key] = max(size / MIB, values.get(key, 0))  # two engines, one name
+        if not self._kept_read:
+            self.history.memory_kept |= await asyncio.to_thread(self.history.recent_memory, minute)
+            self._kept_read = True
+        chosen = choose(values, self.history.memory_kept)
+        self.history.memory_kept = set(chosen)
+        return [(k, round(10 * v), round(10 * v)) for k, v in chosen.items()]
+
+    async def _ask_names(self, found: list[tuple[Owner, int]]) -> None:
+        unknown = any(
+            o.kind == "container" and o.unit not in self._names and size >= KEEP_LEAST * MIB
+            for o, size in found[:STAY_BIGGEST]
+        )
+        if not unknown or self.clock() - self._asked < ASK_NAMES_S:
+            return
+        self._asked = self.clock()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(MEMORY_READ_S):
+                if names := await container_names(self.containers):
+                    self._names = names
 
 
 class Minute(NamedTuple):
@@ -129,6 +283,7 @@ class History:
         self._sums: dict[str, tuple[float, int, float]] = {}  # sum, count, highest
         self.disk_sizes: dict[str, int] = {}  # key -> bytes that can be used
         self.processor: set[str] = set()  # keys of the sensors of the processor
+        self.memory_kept: set[str] = set()  # services and containers of the last minute
 
     # -- writing ---------------------------------------------------------------------------
 
@@ -198,6 +353,8 @@ class History:
         if not self.config.enabled:
             jobs += [SampleJob(k, step, -(2**62), 2**62) for k in keys for step in STEPS]
         else:
+            keys, gone = self._too_many(keys)
+            jobs += [SampleJob(k, step, -(2**62), 2**62) for k in gone for step in STEPS]
             # Coarser rows first of all, so that nothing is deleted before it was added up.
             for fine, coarse in ((MINUTE, TEN), (TEN, HOUR)):
                 since = -((t - self._keep(coarse)) // -coarse) * coarse
@@ -211,6 +368,94 @@ class History:
         while jobs:
             self.store.tidy_samples(jobs, TIDY_STEP_S)
             yield
+
+    def _too_many(self, keys: list[str]) -> tuple[list[str], list[str]]:
+        """(the keys that stay, the services that were not seen for the longest)."""
+        services = [k for k in keys if is_memory_key(k)]
+        if len(services) <= MOST_MEMORY_KEYS:
+            return keys, []
+        kept = self.memory_kept
+        services.sort(key=lambda k: (k in kept, max(self.store.newest_sample(k, s) for s in STEPS)))
+        gone = services[: len(services) - MOST_MEMORY_KEYS]
+        return [k for k in keys if k not in set(gone)], gone
+
+    # -- which service grew ----------------------------------------------------------------
+
+    def recent_memory(self, minute: int) -> set[str]:
+        """The services with a row from just before: kept a minute ago, before a restart."""
+        try:
+            return {
+                k
+                for k in self.store.sample_keys()
+                if is_memory_key(k)
+                and self.store.newest_sample(k, MINUTE) >= minute - KEPT_AFTER_RESTART_S
+            }
+        except Exception as exc:
+            if not is_storage_error(exc):
+                raise
+            return set()
+
+    def _value_at(self, key: str, at: int) -> float | None:
+        """The value of the newest rows that were complete at `at`, the finest that are left."""
+        for step in STEPS:
+            last = at - step
+            found = self.store.sample_before(key, step, last - max(300, step), last)
+            if found is not None:
+                return found / 10
+        return None
+
+    def who_grew(
+        self,
+        at: int,
+        current: Mapping[str, float] | None = None,
+        keys: Sequence[str] | None = None,
+    ) -> list[Grown]:
+        """Services and containers at `at` (or with the values of `current`): first those that
+        grew, the most first, then the biggest. It grew when it is at least half bigger than 1
+        hour, 1 day or 7 days before, and by 200 MiB; the shortest of the times counts."""
+        if not self.config.enabled:
+            return []
+        if current is None:
+            current = {}
+            for key in keys if keys is not None else self.store.sample_keys():
+                if is_memory_key(key) and (value := self._value_at(key, at)) is not None:
+                    current[key] = value
+        out: list[Grown] = []
+        for key, value in current.items():
+            grown = Grown(key, value)
+            for ago in AGO if value >= GREW_MIB else ():
+                before = self._value_at(key, at - ago)
+                if before is None:
+                    continue
+                if value >= GREW_FACTOR * before and value - before >= GREW_MIB:
+                    grown = Grown(key, value, before, ago)
+                    break
+            out.append(grown)
+        out.sort(
+            key=lambda g: (
+                g.before is None,
+                -(g.now - g.before if g.before is not None else g.now),
+                g.key,
+            )
+        )
+        return out
+
+    def memory_of(self, began: datetime, signals: Sequence[SignalRecord]) -> list[str]:
+        """The keys that the page and the AI show for a problem, at most three."""
+        own = memory_about(signals)
+        if own is None:
+            return []
+        found = self.who_grew(int(began.timestamp()), keys=own or None)
+        return [g.key for g in found[:MOST_GROWN]]
+
+    def has_memory(self, keys: Sequence[str | None]) -> str | None:
+        """The first of the keys that has rows."""
+        if not self.config.enabled:
+            return None
+        for key in keys:
+            if key and any(self.store.newest_sample(key, s) for s in STEPS):
+                return key
+        return None
 
     # -- reading ---------------------------------------------------------------------------
 
@@ -244,7 +489,9 @@ class History:
         if not self.config.enabled:
             return answer
         levels = [s for s in reversed(STEPS) if s <= step]
-        for key in keys if keys else sorted(self.store.sample_keys(), key=_order):
+        # Without keys no services: the overview asks for all every 5 minutes.
+        every = (k for k in self.store.sample_keys() if not is_memory_key(k))
+        for key in keys if keys else sorted(every, key=_order):
             found = [
                 (start + n * width, round(avg / 10, 1), high / 10)
                 for n, avg, high in self.store.sample_series(key, levels, start, end, width)
@@ -263,10 +510,12 @@ class History:
         now: datetime,
         about: Sequence[str],
         words: Sequence[str] = (),
+        memory: Sequence[str] = (),
     ) -> str:
         """How the values went until the problem began, below 1,000 characters. `about`:
         keys of the disks and sensors the incident is about; `words`: its messages, in which
-        sensors are looked for. Empty with less than an hour of values."""
+        sensors are looked for; `memory`: the services and containers to tell of (`memory_of`).
+        Empty with less than an hour of values."""
         if not self.config.enabled:
             return ""
         at = int(began.timestamp())
@@ -287,7 +536,7 @@ class History:
             step, recent = rows("cpu", 2 * HOUR)
             if len(recent) * step < HOUR:
                 return ""
-        kept = sorted(self.store.sample_keys(), key=_order)
+        kept = sorted((k for k in self.store.sample_keys() if not is_memory_key(k)), key=_order)
         text = "\n".join(words)
         cards = "gpu:" in about
         mine = [
@@ -299,11 +548,25 @@ class History:
             or (k.startswith("temp:") and k[5:] in text)
         ]
 
+        grew = {g.key: g for g in self.who_grew(at, keys=memory)}
+
         def line(key: str, unit: str, *, note: str = "") -> str:
+            of_service = is_memory_key(key)
+
+            def said_as(value: float) -> str:
+                return amount(value) if of_service else f"{value:.0f}{unit}"
+
             near_step, near = rows(key, 2 * HOUR)
             day_step, day = rows(key, DAY + HOUR)
+            if of_service:
+                # A minute is read at its end: the one in which it began can hold what came
+                # after, such as the small service that was started again.
+                near = [p for p in near if p[0] + near_step <= at]
+                day = [p for p in day if p[0] + day_step <= at]
             said = []
-            for label, ago, found, step_s in (
+            if (g := grew.get(key)) and g.before is not None and g.ago > DAY:
+                said.append(f"{said_as(g.before)} 7 d ago")
+            for when, ago, found, step_s in (
                 ("24 h ago", DAY, day, day_step),
                 ("1 h ago", HOUR, near, near_step),
                 ("now", 0, near, near_step),
@@ -314,12 +577,16 @@ class History:
                     close = close[-1:]
                 if close:
                     best = min(close, key=lambda p: abs(p[0] - (at - ago)))
-                    said.append(f"{best[1]:.0f}{unit} {label}")
+                    said.append(f"{said_as(best[1])} {when}")
             if not said or not said[-1].endswith("now"):
                 return ""
             high = max(p[2] for p in (*day, *near))
-            out = f"{_name(key)}: {', '.join(said)} (highest {high:.0f}{unit})"
-            if key == "memory":
+            out = f"{_name(key)}: {', '.join(said)} (highest {said_as(high)})"
+            if of_service:
+                window = [p for p in rows(key, MEMORY_WINDOW_S)[1] if p[0] < at - MINUTE]
+                if slope := _growth(window, MEMORY_WINDOW_S, GREW_MIB):
+                    out += f"; grows by about {amount(slope * HOUR)} per hour"
+            elif key == "memory":
                 _, window = rows(key, MEMORY_WINDOW_S)
                 if slope := _growth(window, MEMORY_WINDOW_S, MEMORY_LEAST):
                     out += f"; grows by about {slope * HOUR:.1f} points per hour"
@@ -327,7 +594,9 @@ class History:
                 out += self._disk_growth(key, rows(key, DISK_WINDOW_S)[1])
             return out + note
 
-        lines = [line("memory", " %"), line("cpu", " %")]
+        lines = [line("memory", " %")]
+        lines += [line(k, "") for k in memory[:MOST_GROWN]]
+        lines.append(line("cpu", " %"))
         lines += [line(k, _unit(k)) for k in mine[:MOST_ABOUT]]
         if "swap" in kept:
             lines.append(line("swap", " %"))
@@ -392,11 +661,15 @@ def _growth(points: list[Point], window: int, least: float) -> float | None:
 
 
 def _order(key: str) -> tuple[int, str]:
+    if is_memory_key(key):
+        return (len(_FIXED) + 1, key)
     return (_FIXED.index(key), "") if key in _FIXED else (len(_FIXED), key)
 
 
 def _name(key: str) -> str:
     kind, _, rest = key.partition(":")
+    if is_memory_key(key):
+        return f"{kind} {rest.removesuffix(':memory').removesuffix('.service')[:60]}"
     if kind == "cpu":
         return "processor"
     if kind == "pressure":

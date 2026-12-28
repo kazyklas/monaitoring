@@ -453,6 +453,8 @@ export interface AiState {
 }
 
 export interface IncidentDetail {
+  /** Keys of the history: the services that grew, at most 3. */
+  memory_of?: string[];
   incident: Incident;
   signals: SignalRecord[];
   notifications: NotificationRecord[];
@@ -521,6 +523,8 @@ export interface ProbeRow {
 }
 
 export interface ServiceDetail {
+  /** In the history; null: its memory is not kept. */
+  memory_key?: string | null;
   service: Service;
   daily: UptimeBucket[];
   probes: ProbeRow[];

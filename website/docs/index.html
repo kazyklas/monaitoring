@@ -80,7 +80,7 @@
           <ul>
             <li>Linux with <b>systemd</b>, the program that starts services on most systems. Without it, monaitoring cannot see failed services.</li>
             <li>A phone app, chat or mail address for the messages. You can also add it later.</li>
-            <li>About 170 MB of disk space for the package. The <a href="/docs/dashboard/#history">history of values</a> takes about 6 MB for 40 values and 30 days.</li>
+            <li>About 170 MB of disk space for the package. The <a href="/docs/dashboard/#history">history of values</a> takes about 8 MB for 40 values, 15 services and 30 days.</li>
             <li>You do not install Python. The package brings it, and so does <code>uv</code>, a tool that installs Python programs.</li>
             <li>To learn why the computer crashed, the system log must survive a restart. Raspberry Pi OS keeps it in memory only: set <code>Storage=persistent</code> in <code>/etc/systemd/journald.conf</code> and restart <code>systemd-journald</code>.</li>
             <li>Optional: an AI model that explains problems (<a href="/docs/ai-models/">models</a>).</li>

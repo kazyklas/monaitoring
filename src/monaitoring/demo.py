@@ -572,6 +572,22 @@ def _past(key: str, value: float, hours_ago: float) -> float:
     return value
 
 
+def _memory(hours_ago: float) -> dict[str, float]:
+    """The memory of services and containers in MiB: jellyfin grows over the day, and ollama
+    held a large model before the older memory problem."""
+    model = next(s for s in OLD if s.source == "memory").ago / 60  # hours since it began
+    ollama = 320.0
+    if model - 0.6 <= hours_ago < model + 5:
+        ollama += 19_500 * min(1.0, 1 - (hours_ago - model) / 5)
+    return {
+        "container:jellyfin:memory": 3990 - 2900 * min(1.0, hours_ago / 20),
+        "container:paperless:memory": 1640,
+        "container:paperless-db:memory": 920,
+        "container:nextcloud:memory": 820,
+        "service:ollama.service:memory": ollama,
+    }
+
+
 class DemoStore(Store):
     """The real store in memory. Visitors can press the buttons for ever, so what a button
     adds is limited."""
@@ -1254,8 +1270,8 @@ class DemoMonitor(Monitor):
         return [(when, n, step) for n, (when, step) in enumerate(steps) if when <= self.started]
 
     def _seed_history(self) -> None:
-        """A month of values: disks that fill up, and memory that grew until the newest
-        problem began."""
+        """A month of values: disks that fill up, memory that grew until the newest problem
+        began, and a service that grows."""
         assert self.vitals is not None
         self.history.add(self.vitals)  # the sizes of the disks
         now = int(self.started.timestamp())
@@ -1268,6 +1284,8 @@ class DemoMonitor(Monitor):
                     avg = max(0.0, past + (0 if key.startswith("disk:") else wave))
                     high = avg if key.startswith("disk:") else avg + 2
                     rows.append((key, step, ts, round(10 * avg), round(10 * high)))
+                for key, mib in _memory((now - ts) / HOUR).items():
+                    rows.append((key, step, ts, round(10 * mib), round(10 * mib)))
         self.store.add_samples(rows)
 
     def _seed(self) -> None:
