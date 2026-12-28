@@ -455,7 +455,7 @@ export interface AiState {
 }
 
 export interface IncidentDetail {
-  /** Keys of the history: the services that grew, at most 3. */
+  /** Keys of the history: the services and containers whose memory is shown, at most 3. */
   memory_of?: string[];
   incident: Incident;
   signals: SignalRecord[];

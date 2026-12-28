@@ -157,6 +157,9 @@ def describe_table(table: Table, page_size: int, limit: int = TABLE_PROGRAMS) ->
     return lines
 
 
+NO_MEMORY_LEFT = "the computer had no memory left"
+
+
 def why(context: Context, of: str, full: str, own: bool) -> str:
     """What follows "the kernel killed NAME". `of` names the service or container of the
     program, `full` the group that was full, `own` says that they are the same."""
@@ -166,5 +169,5 @@ def why(context: Context, of: str, full: str, own: bool) -> str:
             return f"{text}, which had reached its own limit"
         return f"{text}, because {full or 'a group above it'} had reached its limit"
     if context.constraint == "CONSTRAINT_NONE":
-        return f"{text}, the computer had no memory left"
+        return f"{text}, {NO_MEMORY_LEFT}"
     return f"{text}, the memory it was allowed to use was full"

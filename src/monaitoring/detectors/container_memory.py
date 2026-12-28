@@ -24,6 +24,7 @@ BELOW = 5  # over when this many points below the limit of the config
 LOW_LOOKS = 2  # so that a kill, which frees memory, is read before the all-clear
 MAX_REPORTED = 100
 SAID = "uses "  # how the message begins
+OUT_OF_MEMORY = "(out of memory)"  # in the message of a container that was killed for it
 
 
 @dataclass

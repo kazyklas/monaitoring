@@ -33,7 +33,13 @@ from .config import HistoryConfig
 from .containers import Engines
 from .detectors import container_memory
 from .host import Vitals
-from .models import PUBLIC_NAME_SOURCE, USER_CONTAINER_SOURCE, SignalRecord
+from .models import (
+    PUBLIC_NAME_SOURCE,
+    USER_CONTAINER_SOURCE,
+    USER_UNIT_SOURCE,
+    SignalRecord,
+)
+from .oomkills import NO_MEMORY_LEFT
 from .store import SampleJob, Store, is_storage_error
 from .usage import CGROUP_ROOT, Owner, container_names, in_thread, label, read_memory
 
@@ -86,19 +92,24 @@ AGO = (HOUR, DAY, 7 * DAY)
 MOST_GROWN = 3
 # Each start of one of these has a new name (`systemd-run`).
 _ONE_TIME = re.compile(r"run-(u\d+|r[0-9a-f]+|p\d+-i\d+)\.service")
+_UNIT_SOURCES = ("systemd", "systemd-restart", USER_UNIT_SOURCE)
+_CONTAINER_SOURCES = ("container", USER_CONTAINER_SOURCE)
+_UNNAMED = re.compile(r"[0-9a-f]{12}")  # a container of which only the id is known
 _TEMPORARY = re.compile(r"[0-9a-f]{12}_(.+)")  # Compose, while it makes a container again
 
 
 class Grown(NamedTuple):
     key: str
     now: float
-    before: float | None = None  # None: it did not grow
-    ago: int = 0  # seconds
+    ago: int = 0  # seconds; 0: it did not grow
+    before: float | None = None  # None with `ago`: it was not among the biggest then
 
 
 def memory_key(kind: str, name: str) -> str | None:
     """The key of a service or container, with the name that incidents use. None: not kept."""
     if kind == "container":
+        if _UNNAMED.fullmatch(name):
+            return None
         if found := _TEMPORARY.fullmatch(name):
             name = found[1]
     elif kind != "service" or _ONE_TIME.fullmatch(name.partition(" (user ")[0]):
@@ -128,10 +139,13 @@ def choose(found: Mapping[str, float], kept: set[str]) -> dict[str, float]:
 
 
 def memory_about(signals: Sequence[SignalRecord]) -> list[str] | None:
-    """Whether a problem is about memory. None: it is not. An empty list: the memory of the
-    computer, so the ones that grew matter. Else the keys of the services and containers that
-    ran out of their own."""
-    own: dict[str, None] = {}
+    """Whose memory to show for a problem. None: nobody's. An empty list: the problem is
+    about the memory of the computer, so the ones that grew matter. Else the keys of these
+    services and containers only: those that ran out of their own, or in a problem that is
+    not about memory those that it is about (a crash again and again can be a leak). Websites
+    are not guessed from."""
+    ran_out: dict[str, None] = {}
+    others: dict[str, None] = {}
     about = False
     for s in signals:
         if s.source == "memory" or (s.source == "pressure" and s.subject in ("memory", "swap")):
@@ -141,17 +155,21 @@ def memory_about(signals: Sequence[SignalRecord]) -> list[str] | None:
             of, kind = s.details.get("of"), s.details.get("of_kind")
             # Without memory left in the computer, the one that was killed need not be the
             # one that took it.
-            if not of or "the computer had no memory left" in s.message:
+            if not of or NO_MEMORY_LEFT in s.message:
                 return []
             if key := memory_key(str(kind), str(of)):
-                own[key] = None
-        elif s.source in ("container", USER_CONTAINER_SOURCE) and (
-            s.message.startswith(container_memory.SAID) or "(out of memory)" in s.message
-        ):
-            about = True
+                ran_out[key] = None
+        elif s.source in _CONTAINER_SOURCES:
+            full = s.message.startswith(container_memory.SAID)
+            full = full or container_memory.OUT_OF_MEMORY in s.message
+            about = about or full
             if key := memory_key("container", s.subject):
-                own[key] = None
-    return list(own)[:MOST_GROWN] if about else None
+                (ran_out if full else others)[key] = None
+        elif s.source in _UNIT_SOURCES and (key := memory_key("service", s.subject)):
+            others[key] = None
+    if about:
+        return list(ran_out)[:MOST_GROWN]
+    return list(others)[:MOST_GROWN] or None
 
 
 class ServiceMemory:
@@ -417,12 +435,22 @@ class History:
     ) -> list[Grown]:
         """Services and containers at `at` (or with the values of `current`): first those that
         grew, the most first, then the biggest. It grew when it is at least half bigger than 1
-        hour, 1 day or 7 days before, and by 200 MiB; the shortest of the times counts."""
+        hour, 1 day or 7 days before, and by 200 MiB; the shortest of the times counts. One
+        without a row 1 hour or 1 day before, while others have one, was not among the biggest
+        then: it grew from nothing."""
         if not self.config.enabled:
             return []
+        every = [k for k in self.store.sample_keys() if is_memory_key(k)]
+        recorded: dict[int, bool] = {}  # whether anything was written that long ago
+
+        def anything(ago: int) -> bool:
+            if ago not in recorded:
+                recorded[ago] = any(self._value_at(k, at - ago) is not None for k in every)
+            return recorded[ago]
+
         if current is None:
             current = {}
-            for key in keys if keys is not None else self.store.sample_keys():
+            for key in keys if keys is not None else every:
                 if is_memory_key(key) and (value := self._value_at(key, at)) is not None:
                     current[key] = value
         out: list[Grown] = []
@@ -431,15 +459,18 @@ class History:
             for ago in AGO if value >= GREW_MIB else ():
                 before = self._value_at(key, at - ago)
                 if before is None:
-                    continue
-                if value >= GREW_FACTOR * before and value - before >= GREW_MIB:
-                    grown = Grown(key, value, before, ago)
+                    # Not for a week: what was installed this week would be told for days.
+                    if ago <= DAY and anything(ago):
+                        grown = Grown(key, value, ago)
+                        break
+                elif value >= GREW_FACTOR * before and value - before >= GREW_MIB:
+                    grown = Grown(key, value, ago, before)
                     break
             out.append(grown)
         out.sort(
             key=lambda g: (
-                g.before is None,
-                -(g.now - g.before if g.before is not None else g.now),
+                not g.ago,
+                -(g.now - (g.before or 0)),
                 g.key,
             )
         )
@@ -572,13 +603,18 @@ class History:
                 near = [p for p in near if p[0] + near_step <= at]
                 day = [p for p in day if p[0] + day_step <= at]
             said = []
-            if (g := grew.get(key)) and g.before is not None and g.ago > DAY:
+            g = grew.get(key)
+            if g and g.before is not None and g.ago > DAY:
                 said.append(f"{said_as(g.before)} 7 d ago")
             for when, ago, found, step_s in (
                 ("24 h ago", DAY, day, day_step),
                 ("1 h ago", HOUR, near, near_step),
                 ("now", 0, near, near_step),
             ):
+                if g and g.ago == ago > 0 and g.before is None:
+                    # Also with a row a few minutes later: that is not the value of then.
+                    said.append(f"not among the {KEEP_BIGGEST} biggest {when}")
+                    continue
                 slack = max(900, step_s)
                 close = [p for p in found if abs(p[0] - (at - ago)) <= slack]
                 if ago == 0:

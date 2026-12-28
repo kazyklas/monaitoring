@@ -39,6 +39,7 @@ from monaitoring.models import (
     SignalRecord,
     SignalStatus,
 )
+from monaitoring.oomkills import NO_MEMORY_LEFT
 from monaitoring.store import Store
 
 from .conftest import live_server
@@ -476,11 +477,13 @@ def test_which_one_grew() -> None:
     # hour: more than half and 200 MiB since an hour ago. day and week: since then only.
     mib(h, "service:hour.service:memory", (1.02, 1000), (0.02, 1600))
     mib(h, "service:day.service:memory", (24.02, 1000), (1.02, 2900), (0.02, 3000))
-    mib(h, "service:week.service:memory", (0.02, 900))
+    mib(h, "service:week.service:memory", (24.02, 900), (1.02, 900), (0.02, 900))
     mib(h, "service:week.service:memory", (168 + 1, 100), step=HOUR)
     mib(h, "service:big.service:memory", (1.02, 8000), (0.02, 8100))
     mib(h, "service:small.service:memory", (1.02, 50), (0.02, 240))  # less than 200 MiB more
     mib(h, "service:little.service:memory", (1.02, 1000), (0.02, 1400))  # less than half
+    for name, then in (("hour", 1000), ("big", 8000), ("small", 50), ("little", 1000)):
+        mib(h, f"service:{name}.service:memory", (24.02, then))  # recorded a day ago too
     found = h.who_grew(T0)
     assert [(g.key.split(":")[1].split(".")[0], g.ago) for g in found] == [
         ("day", DAY),
@@ -492,6 +495,26 @@ def test_which_one_grew() -> None:
     ]
 
 
+async def test_one_that_was_not_among_the_biggest_has_grown(tmp_path: Path) -> None:
+    tree = Tree(tmp_path)
+    tree.unit("system.slice/leak.service", 6 * GIB)
+    h = history()
+    mib(h, "service:leak.service:memory", (0.02, 6144))
+
+    def grew(current):  # type: ignore[no-untyped-def]
+        return h.who_grew(T0, current)
+
+    # Nothing was recorded an hour ago, of nobody: nothing to say.
+    assert await describe_memory_users(tree.root, grew=grew) == "leak 6.0 GiB"
+    mib(h, "service:other.service:memory", (1.02, 100), (0.02, 100))
+    said = await describe_memory_users(tree.root, grew=grew)
+    assert said == "leak 6.0 GiB (not among the 10 biggest an hour ago)"
+    curve(h, "memory", lambda ago: 40)
+    began = datetime.fromtimestamp(T0, UTC)
+    lines = h.trend(began, began, [], (), ["service:leak.service:memory"]).splitlines()
+    assert lines[2].startswith("service leak: not among the 10 biggest 1 h ago, 6.0 GiB now")
+
+
 async def test_the_message_names_the_one_that_grew(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -501,7 +524,8 @@ async def test_the_message_names_the_one_that_grew(
     h = history()
     now = T0
     mib(h, "service:immich.service:memory", (24.02, 1229))
-    mib(h, "service:postgres.service:memory", (24.02, 8192))
+    for name, size in (("postgres", 8192), ("jellyfin", 7168), ("other", 6144)):
+        mib(h, f"service:{name}.service:memory", (24.02, size))
 
     def grew(current):  # type: ignore[no-untyped-def]
         return h.who_grew(now, current)
@@ -537,17 +561,17 @@ def test_which_problems_are_about_memory() -> None:
     )
     wiki = signal_of("oom", "java", killed, of="wiki.service", of_kind="service")
     assert memory_about([wiki]) == ["service:wiki.service:memory"]
-    everywhere = killed.replace(
-        "which had reached its own limit", "the computer had no memory left"
-    )
+    everywhere = killed.replace("which had reached its own limit", NO_MEMORY_LEFT)
     assert memory_about([wiki.model_copy(update={"message": everywhere})]) == []
     near = signal_of("container", "web", "uses 96 % of its memory limit (1 of 2 MiB)")
     assert memory_about([near]) == ["container:web:memory"]
     assert memory_about([wiki, signal_of("memory", "ram")]) == []
     assert memory_about([signal_of("pressure", "swap")]) == []
-    assert (
-        memory_about([signal_of("pressure", "io"), signal_of("container", "web", "down")]) is None
-    )
+    # Not about memory: the unit or container itself, never one behind a website.
+    crashed = signal_of("systemd", "wiki.service", "failed")
+    assert memory_about([crashed, signal_of("probe", "web")]) == ["service:wiki.service:memory"]
+    assert memory_about([signal_of("container", "web", "down")]) == ["container:web:memory"]
+    assert memory_about([signal_of("probe", "web"), signal_of("pressure", "io")]) is None
 
 
 def test_the_words_tell_which_service_grew() -> None:

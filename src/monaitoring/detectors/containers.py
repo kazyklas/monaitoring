@@ -824,7 +824,7 @@ class _EngineWatch:
         if error := self._error(state):
             return error
         if state.get("OOMKilled"):
-            return "it was killed (out of memory)"
+            return f"it was killed {container_memory.OUT_OF_MEMORY}"
         if c.exit_code is not None and c.exit_code not in SHUTDOWN_EXIT:
             return f"exited with code {c.exit_code}"
         policy = as_dict(as_dict(info.get("HostConfig")).get("RestartPolicy")).get("Name")
@@ -860,7 +860,7 @@ class _EngineWatch:
             if not (c.name in self.running or self._is_failing(c.name)):
                 return None, Severity.MAJOR, {}
             if end.oom:
-                problem = "container was killed (out of memory)"
+                problem = f"container was killed {container_memory.OUT_OF_MEMORY}"
             elif end.error:
                 problem = f"container could not be started: {end.error}"
             else:

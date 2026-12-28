@@ -38,6 +38,7 @@ from .config import Config, ServerConfig, SettleConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
+from .detectors.container_memory import OUT_OF_MEMORY
 from .detectors.drives import DriveView
 from .detectors.power import UpsView
 from .detectors.tls import CertStatus
@@ -446,7 +447,7 @@ UNPLUGGED = [
 LIVE = Story(
     "container",
     "jellyfin",
-    "container exited with code 137 (out of memory)",
+    f"container exited with code 137 {OUT_OF_MEMORY}",
     ago=0,
     lasted=None,
     summary="Jellyfin was stopped because it reached its memory limit.",

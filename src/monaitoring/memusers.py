@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from .containers import Engines
-from .history import DAY, HOUR, MIB, Grown, amount, memory_key
+from .history import DAY, HOUR, KEEP_BIGGEST, MIB, Grown, amount, memory_key
 from .usage import CGROUP_ROOT, Entry, UsageReader, read_usage, size
 
 log = logging.getLogger(__name__)
@@ -43,9 +43,7 @@ async def describe_memory_users(
                 current.setdefault(key, (e.memory or 0) / MIB)
         try:
             async with asyncio.timeout(HISTORY_S):
-                before = {
-                    g.key: g for g in await asyncio.to_thread(grew, current) if g.before is not None
-                }
+                before = {g.key: g for g in await asyncio.to_thread(grew, current) if g.ago}
         except TimeoutError:
             log.warning("memory: the history did not answer, so the message says no growth")
         except Exception:  # costs only the brackets, not the alarm
@@ -59,9 +57,10 @@ async def describe_memory_users(
     for e in shown:
         out.append(_said(e))
         key = keys[e]
-        if key and key not in said and (g := before.get(key)) and g.before is not None:
+        if key and key not in said and (g := before.get(key)):
             said.add(key)
-            out[-1] += f" ({amount(g.before)} {_AGO[g.ago]})"
+            then = f"not among the {KEEP_BIGGEST} biggest" if g.before is None else amount(g.before)
+            out[-1] += f" ({then} {_AGO[g.ago]})"
     return ", ".join(out)
 
 

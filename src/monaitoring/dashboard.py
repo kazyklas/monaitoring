@@ -300,7 +300,7 @@ class IncidentDetail(BaseModel):
     now: datetime  # the clock of the server, so that the page counts without its own
     ai: AiState
     job_outputs: list[JobOutput] = []  # of the failed runs
-    memory_of: list[str] = []  # keys of the history: the services that grew, at most 3
+    memory_of: list[str] = []  # keys of the history: whose memory the page shows, at most 3
     link_presses: list[LinkPress] = []  # what was done with links in messages
     # Private, so only here: what the owner wrote, and about the last time (owner.py).
     owner_note: str = ""
