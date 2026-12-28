@@ -105,6 +105,15 @@ class Grown(NamedTuple):
     before: float | None = None  # None with `ago`: it was not among the biggest then
     most: float = 0  # then: the most that it can have had
 
+    @property
+    def then(self) -> str:
+        """What is known of the time `ago`, as words in front of "an hour ago"."""
+        if self.before is not None:
+            return amount(self.before)
+        if self.most <= KEEP_LEAST:  # not even ten were kept: it was too small
+            return f"less than {amount(KEEP_LEAST)}"
+        return f"not among the {KEEP_BIGGEST} biggest"
+
 
 def memory_key(kind: str, name: str) -> str | None:
     """The key of a service or container, with the name that incidents use. None: not kept."""
@@ -616,7 +625,7 @@ class History:
             ):
                 if g and g.ago == ago > 0 and g.before is None:
                     # Also with a row a few minutes later: that is not the value of then.
-                    said.append(f"not among the {KEEP_BIGGEST} biggest {when}")
+                    said.append(f"{g.then} {when}")
                     continue
                 slack = max(900, step_s)
                 close = [p for p in found if abs(p[0] - (at - ago)) <= slack]

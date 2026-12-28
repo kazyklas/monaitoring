@@ -508,11 +508,15 @@ async def test_one_that_was_not_among_the_biggest_has_grown(tmp_path: Path) -> N
     assert await describe_memory_users(tree.root, grew=grew) == "leak 6.0 GiB"
     mib(h, "service:other.service:memory", (1.02, 100), (0.02, 100))
     said = await describe_memory_users(tree.root, grew=grew)
-    assert said == "leak 6.0 GiB (not among the 10 biggest an hour ago)"
+    assert said == "leak 6.0 GiB (less than 32 MiB an hour ago)"
     curve(h, "memory", lambda ago: 40)
     began = datetime.fromtimestamp(T0, UTC)
     lines = h.trend(began, began, [], (), ["service:leak.service:memory"]).splitlines()
-    assert lines[2].startswith("service leak: not among the 10 biggest 1 h ago, 6.0 GiB now")
+    assert lines[2].startswith("service leak: less than 32 MiB 1 h ago, 6.0 GiB now")
+    for n in range(9):  # with `other` ten were kept: it can have had more than 32 MiB
+        mib(h, f"service:s{n}.service:memory", (1.02, 200))
+    said = await describe_memory_users(tree.root, grew=grew)
+    assert said == "leak 6.0 GiB (not among the 10 biggest an hour ago)"
 
 
 def test_places_ten_and_eleven_are_not_growth() -> None:

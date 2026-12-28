@@ -27,8 +27,8 @@ and shows the log lines that prove it.
 - **Reaches you** through ntfy, Telegram, Slack, Discord, Teams, Matrix, Pushover, Gotify,
   email, a webhook, Apprise, or an on-call tool: PagerDuty, incident.io, Jira Service
   Management, Splunk On-Call.
-- **Shows everything on one page**: what runs, what is broken, what uses the memory, and what
-  is not watched.
+- **Shows everything on one page**: what runs, what is broken, what uses the memory, which
+  service needs more of it than yesterday, and what is not watched.
 - **Does more when you switch it on**: newer versions of your container images, logins over
   SSH from a new network, a pull request with a fix for your NixOS configuration, Prometheus
   metrics.

@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from .containers import Engines
-from .history import DAY, HOUR, KEEP_BIGGEST, MIB, Grown, amount, memory_key
+from .history import DAY, HOUR, MIB, Grown, memory_key
 from .usage import CGROUP_ROOT, Entry, UsageReader, read_usage, size
 
 log = logging.getLogger(__name__)
@@ -59,8 +59,7 @@ async def describe_memory_users(
         key = keys[e]
         if key and key not in said and (g := before.get(key)):
             said.add(key)
-            then = f"not among the {KEEP_BIGGEST} biggest" if g.before is None else amount(g.before)
-            out[-1] += f" ({then} {_AGO[g.ago]})"
+            out[-1] += f" ({g.then} {_AGO[g.ago]})"
     return ", ".join(out)
 
 
