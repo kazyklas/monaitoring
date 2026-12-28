@@ -135,8 +135,8 @@ def _causes(exc: BaseException) -> list[BaseException]:
     return out
 
 
-# `ssl.SSLError.reason`, by what is wrong. The names differ between versions of OpenSSL, so each
-# row has several (seen with OpenSSL 3.5.9; the others are in its public list of reasons).
+# `ssl.SSLError.reason`, by what is wrong. Versions of OpenSSL differ in the reason that they
+# give, so most rows name several (seen with OpenSSL 3.5.9, the others from its list of reasons).
 _NOT_HTTPS: Final = frozenset(
     {"WRONG_VERSION_NUMBER", "UNKNOWN_PROTOCOL", "PACKET_LENGTH_TOO_LONG", "RECORD_LAYER_FAILURE"}
 )
@@ -155,8 +155,8 @@ _TOO_OLD: Final = frozenset(
         "CA_MD_TOO_WEAK",
     }
 )
-_REFUSES_NAME: Final = frozenset({"TLSV1_ALERT_INTERNAL_ERROR", "TLSV1_ALERT_INTERNAL_ERR"})
-_UNKNOWN_NAME: Final = frozenset({"TLSV1_UNRECOGNIZED_NAME", "TLSV1_ALERT_UNRECOGNIZED_NAME"})
+_REFUSES_NAME: Final = frozenset({"TLSV1_ALERT_INTERNAL_ERROR"})
+_UNKNOWN_NAME: Final = frozenset({"TLSV1_UNRECOGNIZED_NAME"})
 # No common cipher, but some servers also say this for a name that they do not serve.
 _NO_AGREEMENT: Final = frozenset(
     {"SSLV3_ALERT_HANDSHAKE_FAILURE", "SSL_TLS_ALERT_HANDSHAKE_FAILURE"}
@@ -511,8 +511,8 @@ class HttpProbeDetector:
                 raw = next(
                     (f"{type(e).__name__}: {e}" for e in causes if str(e)), type(exc).__name__
                 )
-                if words == _OLD:
-                    error = None  # says more than "the certificate is refused"
+                if words == _OLD and error is not None:
+                    error = words  # says more than "the certificate is refused"
             if error is not None:
                 refused = _asked(exc, url)
                 self._reached[probe.name] = True
