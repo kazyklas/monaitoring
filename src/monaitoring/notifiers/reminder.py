@@ -84,7 +84,13 @@ def render_reminder(
     payload = {
         "severity": worst.value,
         "incidents": [
-            {"id": c.incident.id, "title": t, "severity": c.incident.severity.value}
+            {
+                "id": c.incident.id,
+                "title": t,
+                "severity": c.incident.severity.value,
+                # With the number it names the thread of the problem in a mail.
+                "opened_at": c.incident.opened_at.isoformat(),
+            }
             for c, t in zip(due, titles, strict=True)
         ],
     }

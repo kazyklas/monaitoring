@@ -12,6 +12,7 @@ import smtplib
 import socket
 import threading
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ import pytest
 
 from monaitoring.config import PAGING_TYPES, NotifierConfig, NotifyRules
 from monaitoring.engine import Engine, Event, EventKind
-from monaitoring.models import Severity, Signal, SignalStatus, UserState
+from monaitoring.models import Incident, Severity, Signal, SignalStatus, UserState
 from monaitoring.notifiers import (
     AppriseNotifier,
     GotifyNotifier,
@@ -31,8 +32,9 @@ from monaitoring.notifiers import (
     is_refusal,
     render,
 )
+from monaitoring.notifiers.reminder import render_reminder
 from monaitoring.notifiers.smtp import EmailNotifier
-from monaitoring.store import Store
+from monaitoring.store import Reminding, Store
 
 T0 = datetime(2026, 12, 22, 11, 42, tzinfo=UTC)
 PD_KEY = "R0UT1NGKEYabcdefghijklmnopqrstuv"  # 32 characters, like a real integration key
@@ -563,6 +565,26 @@ def test_email_follow_ups_thread_under_the_opening_message() -> None:
     first = notifier.build(Message("opened", "t", "b", "urgent", 4, payload))
     later = notifier.build(Message("recovered", "t", "b", "low", 4, payload))
     assert later["In-Reply-To"] == first["Message-ID"] == later["References"]
+
+
+def test_a_reminder_about_one_problem_answers_in_its_thread() -> None:
+    notifier = EmailNotifier(
+        "email", ncfg("email", smtp_host="h", from_address="a@b.c", to=["d@e.f"])
+    )
+    store = Store(":memory:")
+    one, two = opened(store, "one").incident, opened(store, "two").incident
+    first = notifier.build(
+        Message("opened", "t", "b", "urgent", one.id, one.model_dump(mode="json"))
+    )
+
+    def reminder(*incidents: Incident) -> EmailMessage:
+        due = [Reminding(i, None, None, None) for i in incidents]
+        title, body, priority, payload = render_reminder(due, T0 + timedelta(hours=1), str, "")
+        return notifier.build(Message("reminder", title, body, priority, 0, payload))
+
+    assert reminder(one)["In-Reply-To"] == first["Message-ID"] == reminder(one)["References"]
+    assert reminder(one)["Message-ID"] != first["Message-ID"]
+    assert reminder(one, two)["In-Reply-To"] is None
 
 
 async def test_email_smtp_errors_are_classified_and_never_carry_the_password(

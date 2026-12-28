@@ -2,7 +2,7 @@
 session per message; alerts are rare, so a connection pool or aiosmtplib buys nothing).
 
 Messages about one incident share a thread: the first carries a Message-ID derived from the
-incident, later ones reply to it.
+incident, later ones reply to it, also a reminder that names only that incident.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import smtplib
 import socket
 import ssl
 from contextlib import suppress
+from dataclasses import replace
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
@@ -40,8 +41,9 @@ class EmailNotifier:
         mail["To"] = ", ".join(self.cfg.to)
         mail["Date"] = formatdate(localtime=True)
         domain = (self.cfg.from_address or "monaitoring@localhost").rpartition("@")[2]
-        if message.incident_id:
-            key = incident_key(message, self.host).replace(":", ".")
+        problem = _the_problem(message)
+        if problem:
+            key = incident_key(problem, self.host).replace(":", ".")
             root = f"<{key}@{domain}>"
             if message.kind == "opened":
                 mail["Message-ID"] = root
@@ -114,6 +116,19 @@ class EmailNotifier:
             # Connection refused, timeouts, a dropped session: worth retrying. The text of
             # these can name the host, so only the type is reported.
             raise NotifierError(f"SMTP {type(exc).__name__}", channel=True) from None
+
+
+def _the_problem(message: Message) -> Message | None:
+    """The message as one about its problem; None when it is not about exactly one."""
+    if message.incident_id:
+        return message
+    if message.kind == "reminder":
+        listed = message.payload.get("incidents") or []
+        # Without the start of the problem the thread cannot be named (a short form, or a
+        # reminder that an older version queued).
+        if len(listed) == 1 and "opened_at" in listed[0]:
+            return replace(message, incident_id=listed[0]["id"], payload=listed[0])
+    return None
 
 
 def _hang_up(sessions: list[smtplib.SMTP]) -> None:
