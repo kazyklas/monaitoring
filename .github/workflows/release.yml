@@ -401,9 +401,10 @@ jobs:
           DIGEST: ${{ needs.ghcr.outputs.digest }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          (cd dist && sha256sum -- *.whl *.tar.gz *.deb *.rpm > SHA256SUMS)
+          cp packaging/linux/install.sh dist/
+          (cd dist && sha256sum -- *.whl *.tar.gz *.deb *.rpm install.sh > SHA256SUMS)
           options=$(git tag --list | python3 -I .github/scripts/release.py page "$VERSION")
           # shellcheck disable=SC2086
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
             --generate-notes --notes "Container image: \`ghcr.io/$GITHUB_REPOSITORY@$DIGEST\`" \
-            $options dist/*.whl dist/*.tar.gz dist/*.deb dist/*.rpm dist/SHA256SUMS
+            $options dist/*.whl dist/*.tar.gz dist/*.deb dist/*.rpm dist/install.sh dist/SHA256SUMS

@@ -4,7 +4,8 @@
 # the mistakes of #111 would stay hidden. Only the package name is replaced by the wheel.
 # Usage: systemd-install.sh IMAGE WHEEL, or systemd-install.sh IMAGE FOLDER for the .deb and
 # .rpm: FOLDER holds both for this machine's architecture, FOLDER/older both of a lower version.
-# There only the download is replaced. Needs rootful podman and python3.
+# There only the download is replaced; packaging/linux/install.sh takes its files from the
+# folder. Needs rootful podman and python3.
 set -Eeuo pipefail
 
 image=$1
@@ -59,6 +60,7 @@ for block in ("uv", "monaitoring", "service", "test", "hook", "update", "remove"
     header = "set -euo pipefail\ncd /home/tester\nfrom=${1:-.}\nset -v\n"
     (work / f"{block}.sh").write_text(header + text + "\n")
 PY
+cp "$root/packaging/linux/install.sh" "$work/"
 chmod -R a+rX "$work"
 
 inside() { timeout 60 "${podman[@]}" exec "$name" "$@"; }
@@ -129,6 +131,10 @@ if [ $mode = uv ]; then
   inside chmod a+r "/tmp/$(basename "$wheel")"
 else
   "${podman[@]}" cp "$wheel/." "$name:/tmp/packages"
+  # What a release has: the list install.sh compares the package with.
+  # shellcheck disable=SC2016
+  inside sh -c 'for f in /tmp/packages /tmp/packages/older; do
+    (cd $f && sha256sum monaitoring[._]* >SHA256SUMS) || exit; done'
   inside chmod -R a+rX /tmp/packages
 fi
 "${podman[@]}" cp "$work/." "$name:/tmp/steps"
@@ -438,6 +444,40 @@ package_test() {
   service_is_gone
   inside sh -c '! id monaitoring >/dev/null 2>&1' || die "the user is still there"
   inside test ! -e /etc/monaitoring -a ! -e /var/lib/monaitoring || die "data is left"
+
+  # The one command of the docs, with a folder in place of GitHub: install, update, again.
+  installer() {
+    step="install.sh --from $1"
+    echo "=== $image: $step"
+    local code=0
+    output=$(timeout 600 "${podman[@]}" exec "$name" su - tester -c \
+      "cat /tmp/steps/install.sh | sudo sh -s -- --from $1" 2>&1) || code=$?
+    echo "$output"
+    [ "$code" = "$2" ] || die "install.sh ended with $code, not $2"
+    if grep -q unsandboxed <<<"$output"; then die "apt warns about the folder of the file"; fi
+    inside sh -c '! ls -d /tmp/monaitoring-install.* 2>/dev/null' || die "its folder was left"
+  }
+  installer /tmp/packages/older 0
+  grep -qx 'To set it up, run: sudo monaitoring init' <<<"$output" || die "no next step"
+  inside $program install-service --yes
+  healthy
+  older=$(inside $program --version)
+  before=$(main_pid)
+  installer /tmp/packages 0
+  grep -qx 'monaitoring is updated.' <<<"$output" || die "it did not say that it updated"
+  healthy
+  [ "$(inside $program --version)" != "$older" ] || die "the version is the old one"
+  [ "$(main_pid)" != "$before" ] || die "the service was not restarted"
+  inside curl -fs --max-time 5 http://127.0.0.1:9130/api/health |
+    grep -qF "\"$(inside $program --version | cut -d' ' -f2)\"" || die "the service is the old one"
+  before=$(main_pid)
+  installer /tmp/packages 0
+  grep -q 'is installed already. Nothing was changed.' <<<"$output" || die "it was not left alone"
+  [ "$(main_pid)" = "$before" ] || die "the service was restarted"
+  inside sh -c 'cp -r /tmp/packages /tmp/wrong && sed -i "s/^......../00000000/" /tmp/wrong/SHA256SUMS'
+  installer /tmp/wrong 1
+  grep -q 'does not match the list' <<<"$output" || die "a wrong checksum was not refused"
+  [ "$(main_pid)" = "$before" ] || die "the service was restarted"
 }
 if [ $mode = package ]; then
   package_test
