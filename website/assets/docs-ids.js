@@ -121,6 +121,7 @@ window.DOCS_IDS = {
   "drive-failing": "/docs/trouble-disks/",
   "drives": "/docs/disks/",
   "end-of-support": "/docs/checks/",
+  "engine-down": "/docs/containers/",
   "engines": "/docs/containers/",
   "error-counts": "/docs/trouble-messages/",
   "eval": "/docs/ai-models/",

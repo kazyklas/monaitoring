@@ -721,35 +721,34 @@ class _EngineWatch:
             and (c.name in self.running or c.name in self.remembered)
         )
 
-    def _started_after(self, moment: datetime, everything: list[ContainerInfo]) -> bool | None:
-        """Whether every container that runs was started after `moment`; None: not known."""
-        known = True
-        for c in everything:
-            if c.state not in RUNNING_STATES:
-                continue
-            state = as_dict((self.details.get(c.name) or {}).get("State"))
-            if (started := _moment(state.get("StartedAt"))) is None:
-                known = False
-            elif started <= moment:
-                return False  # it ran through: no restart
-        return True if known else None
+    def _starts(self, everything: list[ContainerInfo]) -> tuple[datetime | None, bool]:
+        """The oldest start among the containers that run, and whether all are known."""
+        starts = [
+            _moment(as_dict((self.details.get(c.name) or {}).get("State")).get("StartedAt"))
+            for c in everything
+            if c.state in RUNNING_STATES
+        ]
+        return min((s for s in starts if s), default=None), None not in starts
 
     def _judge_restart(self, found: list[ContainerInfo], everything: list[ContainerInfo]) -> None:
         """Those that stay off since a restart of Docker become lost, at the earliest at the
         check after the one that saw them off: something else may still start them."""
         self.waiting = set()
+        oldest, all_known = self._starts(everything)
         for c in found:
             if not self._maybe_restart(c):
                 continue
             end = self.ends[c.name]
             finished = _moment(end.finished)
-            after = False if finished is None else self._started_after(finished, everything)
-            if after is None:
+            # One that ran through this end shows that there was no restart.
+            restart = finished is not None and (oldest is None or oldest > finished)
+            if restart and not all_known:
                 end.looks += 1
                 if end.looks < ASK_TRIES:
                     self.waiting.add(c.name)
                     continue
-            if not after:
+                restart = False
+            if not restart:
                 end.answer = UNKNOWN  # judged once: a later restart of another changes nothing
             elif end.since >= self.checks:
                 self.waiting.add(c.name)

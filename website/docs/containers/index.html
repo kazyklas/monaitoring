@@ -101,10 +101,11 @@
           <h3 id="container-updates">Automatic updates</h3>
           <p>Compose and Watchtower remove a container and make a new one. If that goes wrong, you hear it. You removed a container on purpose? Press <b>Resolve</b>.</p>
           <p>A Compose container that is gone without a newer image shows only on the dashboard, for a day. If an engine lists none of your containers after a restart, you get one message.</p>
-          <h3>When the engine stops</h3>
+          <h3 id="engine-down">When the engine stops</h3>
           <ul>
-            <li>After 3 failed checks in a row you get one message, such as "Docker does not answer". That is 2 to 3 minutes, so a short restart for an update stays silent.</li>
+            <li>After 3 failed checks in a row you get one message, such as "Docker does not answer". That is 2 to 3 minutes, so a short restart for an update sends no message about Docker itself.</li>
             <li><b>While the engine is down, nothing is said about its containers.</b> Containers that ran before and do not run afterwards are reported together.</li>
+            <li>This also holds for a short restart of Docker, which usually stops all containers. One message names those that stay off, about 2 minutes later, and says why, such as "it has no restart policy".</li>
             <li>You removed the engine on purpose? Press <b>Resolve</b>.</li>
           </ul>
           <h3>After the computer was started again</h3>
@@ -120,7 +121,7 @@
         <section>
           <h2 id="stopped-containers">A container that you stop yourself</h2>
           <p>When you, Compose, Portainer or Watchtower stop a container through the engine, you get no message. A crash is still reported. If the container was unhealthy or restarted all the time before, that problem closes without "Recovered".</p>
-          <p>To know who stopped it, monaitoring asks the engine. Sometimes the engine cannot say: a Podman before 4.7, a proxy that refuses the question, or Docker after a restart. Then:</p>
+          <p>To know who stopped it, monaitoring asks the engine. Sometimes the engine cannot say: a Podman before 4.7, a proxy that refuses the question, or <a href="#engine-down">Docker after a restart</a>. Then:</p>
           <ul>
             <li>With the restart policy <code>always</code> or <code>unless-stopped</code>: if it is still stopped at the next check, you stopped it.</li>
             <li>Exit code 137 (killed) sends nothing by itself. Running out of memory is still reported.</li>
@@ -142,7 +143,7 @@
           <p>For a container that a systemd service runs, the service is reported. The container only says when it is unhealthy.</p>
           <p><b>You hear nothing?</b> As that user, run <code>podman info --format '{{.Host.EventLogger}}'</code>. It must say <code>journald</code>.</p>
           <h3 id="rootless-socket">More than the log tells</h3>
-          <p>The log does not say which images there are, and the AI gets only the log lines and the exit code of a container. For the <a href="#images">Images</a> page and all tools of the AI, monaitoring needs the socket of that user. Docker without root always needs this, but it was tried with Podman only.</p>
+          <p>The log does not say which images there are, and the AI gets only log lines and the exit code. For the <a href="#images">Images</a> page and all tools of the AI, monaitoring needs the socket of that user. Docker without root always needs this. monaitoring was tried with Docker 29 without root, these steps with Podman only.</p>
           <p>Put a read-only proxy in front of the socket. As that user:</p>
           <ol>
             <li>Copy <a href="https://github.com/kazyklas/monaitoring/blob/main/packaging/container/socket-proxy.cfg"><code>socket-proxy.cfg</code></a> to <code>~/podman-proxy.cfg</code>. Change its <code>bind</code> line to <code>bind 127.0.0.1:2374</code>.</li>
