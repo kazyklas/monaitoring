@@ -289,6 +289,16 @@ def test_an_extra_that_is_not_installed(
     assert found.level == "error" and f"monaitoring[{extra}]" in found.text
 
 
+def test_an_apprise_entry_with_two_addresses_is_one_entry_of_the_file() -> None:
+    text = (
+        "notify:\n  - type: apprise\n    urls: [json://a.test, json://b.test]\n    chat_id: 1\n"
+        "  - type: ntfy\n    url: https://ntfy.test\n"
+    )
+    found = check_references(parse_config(yaml.safe_load(text)))
+    keys = sorted(p.key for p in found if p.level != "hint" and not p.key.endswith("type"))
+    assert keys == ["notify[0].chat_id", "notify[1].url"]
+
+
 def test_a_command_on_no_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The service can have another PATH than a shell: an error only when it is the service."""
     monkeypatch.setenv("PATH", str(tmp_path))

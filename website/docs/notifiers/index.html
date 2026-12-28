@@ -305,7 +305,7 @@ function fromMonaitoring(headers, body, keyText) {
             <li><b>No answer, or a server error:</b> it tries after 20, 40, 80 and 160 seconds, then every 5 minutes. A new alert is tried at once if the last try is over 30 seconds old.</li>
             <li><b>A "no"</b> (wrong key, deleted webhook, unknown chat): it tries after 30 seconds, 2, 5 and then every 15 minutes. After a restart it tries at once.</li>
             <li>A service that asks to wait (<code>Retry-After</code>) is obeyed, up to 15 minutes.</li>
-            <li>One send may take 30 seconds, or <code>timeout_s</code> if you set it higher. The URLs of one Apprise notifier share that time, so give a slow one its own entry.</li>
+            <li>One send may take 30 seconds, or <code>timeout_s</code> if you set it higher.</li>
             <li>A message cut off on its way can arrive twice. On-call tools do not page twice.</li>
           </ul>
           <p>Sometimes a service refuses the words of one message. Then you get its title with "The details are in monaitoring." (webhooks never: such an event is given up, so later ones go through).</p>
