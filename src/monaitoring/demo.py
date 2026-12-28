@@ -49,7 +49,7 @@ from .engine import Engine, Event
 from .events import EventBus
 from .history import DAY as DAY_S
 from .history import HOUR, MINUTE, TEN, History, values_of
-from .host import Vitals
+from .host import NetTraffic, Vitals
 from .images import DiskUse, Images, UnusedVolume, Writer, build_rows, parse_version
 from .jobs import Jobs
 from .limits import WrongGuesses
@@ -1481,6 +1481,7 @@ class DemoMonitor(Monitor):
             swap_in_per_s=0,
             swap_out_per_s=0,
             swap_devices=["zram"],
+            net=NetTraffic(interface="enp3s0", rx_mbit=12.3, tx_mbit=1.4),
             pressure=Pressure(memory=stall(0.0), io=stall(1.3), cpu=stall(0.8)),
         )
 

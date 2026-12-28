@@ -46,7 +46,7 @@ from .disks import STATE_NOTE
 from .diskusage import DiskWalker
 from .fetch import fetch
 from .files import MAX_SITE_NOTES_BYTES, read_start
-from .history import PROCESSOR_SENSORS, History
+from .history import NETWORK_SOURCES, PROCESSOR_SENSORS, History
 from .host import (
     NIX_PROFILES,
     Journal,
@@ -1212,6 +1212,8 @@ class Collector:
                 said.append(f"drive/{signal.subject}")
             if signal.source == "gpu":
                 about.append("gpu:")  # the values of every card
+            if signal.source in NETWORK_SOURCES:
+                about.append("net:")
         history = self.history
 
         def words_of() -> str:

@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { clock, full } from "@/lib/format";
-import type { HistorySeries, HostHistory, Incident, IncidentDetail } from "@/lib/types";
+import type { HistorySeries, HostHistory, Incident, IncidentDetail, Vitals } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const REFRESH_MS = 5 * 60_000;
@@ -39,12 +39,14 @@ function usePolled<T>(path: string | null): T | null {
 
 /** The memory of a service or container, in MiB. */
 const isMemory = (key: string) => /^(service|container):.*:memory$/s.test(key);
+const isNet = (key: string) => key.startsWith("net:");
 const isShare = (key: string) =>
-  !(isMemory(key) || key === "load" || key.startsWith("temp:") || key.endsWith(":temp"));
-const unit = (key: string) => (key === "load" ? "" : isShare(key) ? " %" : " °C");
+  !(isMemory(key) || isNet(key) || key === "load" || key.startsWith("temp:") || key.endsWith(":temp"));
+const unit = (key: string) => (key === "load" ? "" : isNet(key) ? " Mbit/s" : isShare(key) ? " %" : " °C");
 function amount(key: string, value: number): string {
   if (isMemory(key)) return value >= 1024 ? `${(value / 1024).toFixed(1)} GiB` : `${Math.round(value)} MiB`;
-  return `${key === "load" ? value.toFixed(2) : Math.round(value)}${unit(key)}`;
+  const digits = key === "load" ? 2 : isNet(key) ? 1 : 0;
+  return `${value.toFixed(digits)}${unit(key)}`;
 }
 
 export function keyLabel(key: string): string {
@@ -60,6 +62,10 @@ export function keyLabel(key: string): string {
   if (kind === "load") return "Load";
   if (kind === "disk") return `Disk ${name}`;
   if (kind === "temp") return `Temperature ${name}`;
+  if (kind === "net") {
+    const way = rest.pop() === "rx" ? "received" : "sent";
+    return `Network ${rest.join(":")} ${way}`;
+  }
   if (kind === "pressure") return name === "io" ? "Drive pressure" : "Memory pressure";
   const what = rest.pop();
   return `Graphics card ${rest.join(":")} ${what === "temp" ? "temperature" : what}`;
@@ -68,7 +74,7 @@ export function keyLabel(key: string): string {
 /** The bottom and the top of the scale: fixed for shares, fitted to the values else. */
 function scale(key: string, points: Point[]): [number, number] {
   if (isShare(key)) return [0, 100];
-  if (isMemory(key)) return [0, Math.max(...points.map((p) => p[2])) * 1.1 || 1];
+  if (isMemory(key) || isNet(key)) return [0, Math.max(...points.map((p) => p[2])) * 1.1 || 1];
   const low = Math.min(...points.map((p) => p[1]));
   const high = Math.max(...points.map((p) => p[2]));
   const room = Math.max((high - low) * 0.1, 1);
@@ -344,6 +350,21 @@ function LargeChart({ k, name, days }: { k: string; name: string; days?: number 
   );
 }
 
+/** The traffic of the interface with the default route, with the line for what is received. */
+export function NetworkRow({ net }: { net?: Vitals["net"] }) {
+  if (!net) return null;
+  const said = (way: "rx" | "tx") => amount(`net:${net.interface}:${way}`, net[`${way}_mbit`]);
+  return (
+    <div className="min-w-0">
+      <div className="text-xs text-fg-2">Network</div>
+      <div className="num mt-0.5 text-sm break-words">
+        {net.interface}: {said("rx")} received, {said("tx")} sent
+      </div>
+      <HistoryLine k={`net:${net.interface}:rx`} now={net.rx_mbit} />
+    </div>
+  );
+}
+
 /** The memory of one service or container, on its page. */
 export function MemoryCard({ k }: { k: string }) {
   return (
@@ -402,12 +423,16 @@ export function relevant(series: HistorySeries[], signals: IncidentDetail["signa
         .slice(0, 3),
     );
   }
+  // A website, a port, a ping, DNS or the network.
+  const network = signals.some((s) => ["probe", "dns", "network", "address"].includes(s.source));
+  const traffic = network ? series.filter((s) => s.key.startsWith("net:")) : [];
   const cards = of("gpu").length ? series.filter((s) => s.key.startsWith("gpu:")) : [];
   const always = ["cpu", "memory", ...(disks.length ? [] : ["disk:/"])];
   return [
     ...series.filter((s) => disks.includes(s.key)),
     ...temps,
     ...cards,
+    ...traffic,
     ...series.filter((s) => always.includes(s.key)),
     ...series.filter((s) => s.key.startsWith("pressure:") && s.points.some((p) => p[2] >= HIGH_PRESSURE)),
   ].filter((s) => s.points.length);

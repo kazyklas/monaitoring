@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { MemoryRouter } from "react-router";
-import { AroundCard, HistoryLine, HistoryNotice, HistoryProvider, MemoryCard, relevant } from "@/components/history";
+import { AroundCard, HistoryLine, HistoryNotice, HistoryProvider, MemoryCard, NetworkRow, keyLabel, relevant } from "@/components/history";
 import type { HistorySeries, IncidentDetail } from "@/lib/types";
 import { fakeApi, incidentDetail } from "./support";
 
@@ -110,4 +110,15 @@ test("the page of a service shows its memory", async () => {
   await screen.findByRole("tab", { name: "30 days" });
   await screen.findByRole("img", { name: /Memory of wiki: 100 MiB to/ });
   expect(asked).toContain(`/api/host/history?key=${encodeURIComponent(WIKI)}&hours=24&points=300`);
+});
+
+test("the network: one row on the overview, and on the page of a website that is down", async () => {
+  fakeApi(() => ({ body: answer([], 60) }));
+  render(<NetworkRow net={{ interface: "enp3s0", rx_mbit: 12.34, tx_mbit: 1.4 }} />);
+  expect(screen.getByText("enp3s0: 12.3 Mbit/s received, 1.4 Mbit/s sent")).toBeTruthy();
+  const all = ["cpu", "net:enp3s0:rx"].map((k) => series(k, [0, 1]));
+  const of = (source: string) =>
+    relevant(all, [{ source, subject: "web", message: "", details: {} }] as unknown as IncidentDetail["signals"]);
+  expect(of("probe").map((s) => keyLabel(s.key))).toEqual(["Network enp3s0 received", "Processor"]);
+  expect(of("systemd").map((s) => s.key)).toEqual(["cpu"]);
 });

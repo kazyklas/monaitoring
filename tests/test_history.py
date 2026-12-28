@@ -28,7 +28,7 @@ from monaitoring.history import (
     memory_key,
     values_of,
 )
-from monaitoring.host import Vitals
+from monaitoring.host import NetRate, Vitals
 from monaitoring.memstat import Pressure, PressureStat, PressureValues
 from monaitoring.memusers import describe_memory_users
 from monaitoring.models import (
@@ -606,3 +606,30 @@ async def test_services_are_written_with_the_minute_and_read_by_name(tmp_path: P
             )
             page = (await c.get("/api/services/systemd:wiki.service")).json()
             assert page["memory_key"] == key
+
+
+def test_the_traffic_of_the_network(tmp_path: Path) -> None:
+    proc, sys_net = tmp_path / "proc", tmp_path / "net"
+    (proc / "net").mkdir(parents=True)
+    route = "header\nenp3s0 00000000 0101A8C0 0003 0 0 100 00000000\n"
+    (proc / "net" / "route").write_text(route)
+    (sys_net / "enp3s0" / "statistics").mkdir(parents=True)
+
+    def counters(rx: int, tx: int) -> None:
+        for way, value in (("rx", rx), ("tx", tx)):
+            (sys_net / "enp3s0" / "statistics" / f"{way}_bytes").write_text(f"{value}\n")
+
+    now = [0.0]
+    rate = NetRate(sys_net, clock=lambda: now[0])
+    counters(1_000_000, 0)
+    assert rate.read(proc) is None
+    now[0], _ = 10.0, counters(16_000_000, 2_000_000)
+    found = rate.read(proc)
+    assert found is not None and (found.rx_mbit, found.tx_mbit) == (12.0, 1.6)
+    assert values_of(vitals(START, net=found))["net:enp3s0:rx"] == 12.0
+    now[0], _ = 20.0, counters(5, 5)  # the counter began again
+    assert rate.read(proc) is None
+    now[0], _ = 30.0, counters(10, 10)
+    assert rate.read(proc) is not None
+    now[0], _ = 200.0, counters(20, 20)  # the computer slept: not the traffic of now
+    assert rate.read(proc) is None

@@ -325,7 +325,7 @@
 #  probe_hourly_days: 90         # the hourly values
 #  incident_days: 365            # resolved incidents, daily summaries, sent messages
 
-## A short history of processor, memory (also of services), disks and temperatures, for the lines on the dashboard
+## A short history of processor, memory (also of services), network, disks and temperatures, for the lines on the dashboard
 ## and so that the AI sees what grew before a problem. It is on by default.
 #history:
 #  enabled: true

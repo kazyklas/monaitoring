@@ -8,7 +8,7 @@ import { Part } from "@/components/errors";
 import { BrokenChecks, FailingChannels, SetupHints } from "@/components/failing";
 import { WatchingLine } from "@/components/coverage";
 import { GraphicsCard } from "@/components/graphics";
-import { HistoryLine, HistoryNotice, HistoryProvider } from "@/components/history";
+import { HistoryLine, HistoryNotice, HistoryProvider, NetworkRow } from "@/components/history";
 import { Temperatures } from "@/components/temperatures";
 import { PressureValuesRow, SwapMeter } from "@/components/pressure";
 import { IncidentItem } from "@/components/incident-list";
@@ -497,6 +497,7 @@ function HostPanel({
             <Part>
               <SwapMeter vitals={vitals} />
               <PressureValuesRow pressure={vitals.pressure} />
+              <NetworkRow net={vitals.net} />
             </Part>
             <Part>
               <Temperatures sensors={vitals.sensors ?? []} fans={vitals.fans ?? []} />

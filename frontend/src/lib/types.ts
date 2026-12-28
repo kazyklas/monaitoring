@@ -210,6 +210,8 @@ export interface FanSpeed {
 }
 
 export interface Vitals {
+  /** Traffic of the interface with the default route. */
+  net?: { interface: string; rx_mbit: number; tx_mbit: number } | null;
   ts: string;
   cpu_percent: number | null;
   load: [number, number, number] | null;

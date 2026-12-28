@@ -33,7 +33,7 @@ from .config import HistoryConfig
 from .containers import Engines
 from .detectors import container_memory
 from .host import Vitals
-from .models import USER_CONTAINER_SOURCE, SignalRecord
+from .models import PUBLIC_NAME_SOURCE, USER_CONTAINER_SOURCE, SignalRecord
 from .store import SampleJob, Store, is_storage_error
 from .usage import CGROUP_ROOT, Owner, container_names, in_thread, label, read_memory
 
@@ -56,6 +56,8 @@ _FIXED = ("cpu", "memory", "swap", "load", "pressure:memory", "pressure:io")
 TREND_CHARS = 999
 MOST_ABOUT = 6  # disks and sensors of an incident in the text for the AI
 PROCESSOR_SENSORS = "temp of the processor"  # in `about`: all of its sensors
+# A problem of one of these is about the network: in `about`, "net:" stands for its traffic.
+NETWORK_SOURCES = ("probe", "dns", "network", PUBLIC_NAME_SOURCE)
 # Growth is told only when a straight line fits this well ...
 FIT_R2 = 0.9
 FIT_POINTS = 20  # ... through at least this many rows ...
@@ -247,6 +249,9 @@ def values_of(v: Vitals) -> dict[str, float]:
         for name, stat in (("memory", v.pressure.memory), ("io", v.pressure.io)):
             if stat is not None and stat.some is not None:
                 found.append((f"pressure:{name}", stat.some.avg60))
+    if v.net is not None:
+        found.append((f"net:{v.net.interface}:rx", v.net.rx_mbit))
+        found.append((f"net:{v.net.interface}:tx", v.net.tx_mbit))
     found += [(f"disk:{d.path}", d.percent) for d in v.disks]
     for card in v.gpus:
         which = card.index if card.index is not None else card.bus or card.name
@@ -538,12 +543,13 @@ class History:
                 return ""
         kept = sorted((k for k in self.store.sample_keys() if not is_memory_key(k)), key=_order)
         text = "\n".join(words)
-        cards = "gpu:" in about
+        cards, network = "gpu:" in about, "net:" in about
         mine = [
             k
             for k in kept
             if k in about
             or (cards and k.startswith("gpu:"))
+            or (network and k.startswith("net:"))
             or (PROCESSOR_SENSORS in about and k in self.processor)
             or (k.startswith("temp:") and k[5:] in text)
         ]
@@ -554,7 +560,9 @@ class History:
             of_service = is_memory_key(key)
 
             def said_as(value: float) -> str:
-                return amount(value) if of_service else f"{value:.0f}{unit}"
+                if of_service:
+                    return amount(value)
+                return f"{value:.1f}{unit}" if key.startswith("net:") else f"{value:.0f}{unit}"
 
             near_step, near = rows(key, 2 * HOUR)
             day_step, day = rows(key, DAY + HOUR)
@@ -672,6 +680,9 @@ def _name(key: str) -> str:
         return f"{kind} {rest.removesuffix(':memory').removesuffix('.service')[:60]}"
     if kind == "cpu":
         return "processor"
+    if kind == "net":
+        name, _, way = rest.rpartition(":")
+        return f"network {name[:40]} {'received' if way == 'rx' else 'sent'}"
     if kind == "pressure":
         return f"{rest} pressure (share of time waiting)"
     if kind == "temp":
@@ -683,4 +694,6 @@ def _name(key: str) -> str:
 
 
 def _unit(key: str) -> str:
+    if key.startswith("net:"):
+        return " Mbit/s"
     return " C" if key.startswith("temp:") or key.endswith(":temp") else " %"
