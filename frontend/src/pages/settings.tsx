@@ -22,7 +22,7 @@ function notifierLabel(name: string, type: string): string {
 
 function testLine(r: ModelTest): string {
   const label = `Tier ${r.tier}${r.fallback ? ` fallback ${r.fallback}` : ""} · ${r.provider} · ${r.model}`;
-  return `${label}: ${r.ok ? `ok (${r.seconds} s)` : r.error}`;
+  return `${label}: ${r.ok ? `ok (${r.seconds.toFixed(1)} s)` : r.error}`;
 }
 
 /** Where the size of a model's context comes from. */
@@ -43,7 +43,7 @@ export function SettingsPage() {
   const { info } = useSession();
   const [test, setTest] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
-  const [answers, setAnswers] = useState("");
+  const [answers, setAnswers] = useState<{ text: string; bad: boolean }[]>([]);
   const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? "system");
 
   if (error && !data) return <p className="text-bad">{error}</p>;
@@ -61,13 +61,13 @@ export function SettingsPage() {
 
   async function testModels() {
     setAsking(true);
-    setAnswers("");
+    setAnswers([]);
     try {
       const out = await api.post<ModelTest[]>("/api/models/test");
-      setAnswers(out.map(testLine).join("\n"));
+      setAnswers(out.map((r) => ({ text: testLine(r), bad: !r.ok })));
       reload(); // the state of Claude Code may have changed
     } catch (e) {
-      setAnswers(e instanceof Error ? e.message : String(e));
+      setAnswers([{ text: e instanceof Error ? e.message : String(e), bad: true }]);
     } finally {
       setAsking(false);
     }
@@ -224,8 +224,12 @@ export function SettingsPage() {
         </CardHeader>
         <CardContent>
           {/* Always there, so that a screen reader hears what appears in it. */}
-          <div role="status" className="text-xs break-words whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">
-            {answers}
+          <div role="status" className="flex flex-col gap-1.5 text-xs [overflow-wrap:anywhere] not-empty:pb-2">
+            {answers.map((a) => (
+              <p key={a.text} className={a.bad ? "text-bad" : "text-fg-2"}>
+                {a.text}
+              </p>
+            ))}
           </div>
           {Object.entries(data.models).map(([tier, m]) => (
             <div key={tier} className={row}>

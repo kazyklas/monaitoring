@@ -38,9 +38,10 @@ test("the button Test says for every model whether it answers", async () => {
   fireEvent.click(button);
   expect(screen.getByRole("button", { name: "Asking…" })).toHaveProperty("disabled", true);
   await waitFor(() => expect(button.textContent).toBe("Test"));
-  expect(screen.getByRole("status").textContent).toBe(
-    "Tier 1 · openai · qwen3: ok (2.1 s)\nTier 1 fallback 1 · anthropic · big: HTTP 401: the key is wrong",
-  );
+  expect(Array.from(screen.getByRole("status").children, (line) => line.textContent)).toEqual([
+    "Tier 1 · openai · qwen3: ok (2.1 s)",
+    "Tier 1 fallback 1 · anthropic · big: HTTP 401: the key is wrong",
+  ]);
 });
 
 test("without a model there is no button", async () => {
