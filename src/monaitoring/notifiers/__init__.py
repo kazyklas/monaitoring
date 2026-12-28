@@ -40,6 +40,7 @@ from ..models import (
     is_outage,
     is_power_failure,
     one_line,
+    same_cause,
     utcnow,
 )
 from ..notifier_ids import REMOVED, Known, notifier_names
@@ -841,9 +842,8 @@ class Outbox:
         them. `rewrite_held()` can send them earlier. News about a known problem does not
         wait, only the whole message in its place (`_said_to`).
 
-        A first explanation (`explained`) goes only to chat channels and webhooks, and only
-        to those that got a message about this problem itself (a common one for several
-        problems goes as any news does). It starts no reminder clock and replaces nothing.
+        An answer of a model (IMPROVED) goes to each notifier as what is news to it
+        (`_news_for`). A first explanation starts no reminder clock and replaces nothing.
 
         A chat channel or webhook that has not heard of an incident (`unheard`) gets only
         news that it is down; an on-call tool gets everything, so that no page stays open.
@@ -856,7 +856,7 @@ class Outbox:
         inc = event.incident
         down = event.kind in DOWN_EVENTS
         told = event.incident_ids if event.kind is EventKind.BASELINE else (inc.id,)
-        if event.notify and (down or event.kind is EventKind.IMPROVED and not event.explained):
+        if event.notify and down:
             self.store.set_told(told, not_before or now)
         queued = 0
         for notifier in self.notifiers.values():
@@ -868,15 +868,16 @@ class Outbox:
                 continue
             if not notifier.pages and not down and self.store.is_unheard(notifier.name, inc.id):
                 continue
-            if event.explained and (
-                notifier.pages
-                or not event.headline
-                and not self.store.had_own_message(inc.id, notifier.name)
-            ):
-                continue
             said, due = event, not_before
+            if event.kind is EventKind.IMPROVED:
+                news = self._news_for(notifier, event)
+                if news is None:
+                    continue
+                said = news
+                if not news.explained:
+                    self.store.set_told(told, now)
             if event.kind in LATER_EVENTS:
-                said, due = self._said_to(notifier, event, now, not_before)
+                said, due = self._said_to(notifier, said, now, not_before)
             title, body, priority = render(said, self.redact)
             payload = _payload(said)
             if event.kind is EventKind.BASELINE:
@@ -900,6 +901,21 @@ class Outbox:
             )
             queued += 1
         return queued
+
+    def _news_for(self, notifier: Notifier, event: Event) -> Event | None:
+        """An answer of a model as news for this notifier; None when it is none. "New
+        diagnosis" for another cause than it was told. To one that was told no cause, the
+        first explanation: not to an on-call tool, whose page has rung, and only about a
+        problem it had a message of its own about, not after a summary (one answer about
+        several problems is one message, and goes as any news)."""
+        told = self.store.told_explanation(event.incident.id, notifier.name)
+        if told is not None:
+            return None if same_cause(told, event.diagnosis or {}) else event
+        if notifier.pages or not event.may_explain:
+            return None
+        if not event.headline and not self.store.had_own_message(event.incident.id, notifier.name):
+            return None
+        return replace(event, explained=True)
 
     def _said_to(
         self, notifier: Notifier, event: Event, now: datetime, not_before: datetime | None

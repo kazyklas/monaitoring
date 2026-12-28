@@ -216,3 +216,44 @@ async def test_after_a_start_only_what_a_model_would_be_asked_about(
         await settle(m)
         assert len(model.calls) == 1
         assert m.store.latest_diagnosis(by_name["plain"].id) is not None
+
+
+async def test_each_channel_is_told_what_is_news_to_it(tmp_path: Path, hits: Hits) -> None:
+    async with running(config(tmp_path, wait=0.05), hits) as app:
+        m = mon(app)
+        slow(m)
+        await m.emit(failing())
+        await told_without(m, hits)
+        (incident,) = m.store.list_incidents()
+        # Another channel has the cause already: that is no news about this one.
+        m.store.enqueue_notification(
+            incident_id=incident.id,
+            ts=m.now(),
+            kind="opened",
+            priority="default",
+            notifier="another",
+            title="t",
+            body="b",
+            payload={"diagnosis": GOOD},
+        )
+        await settle(m)
+        assert [b["title"].split(":")[0] for b in hits.bodies[1:]] == ["Explained"]
+
+
+async def test_after_a_summary_a_worse_message_is_followed_by_the_explanation(
+    tmp_path: Path, hits: Hits
+) -> None:
+    async with running(config(tmp_path), hits) as app:
+        m = mon(app)
+        m.diagnoser.tiers.clear()
+        await m.emit(failing())
+        (incident,) = m.store.list_incidents()
+        with m.store._tx() as c:  # as if only a summary had named it
+            c.execute("UPDATE notifications SET kind='baseline', state='sent'")
+        assert not m.store.had_own_message(incident.id, "webhook")
+        await m.emit(failing().model_copy(update={"severity": Severity.CRITICAL}))
+        await m.outbox.deliver_pending()
+        slow(m, delay=0)
+        m.ask_unanswered(m.now())
+        await settle(m)
+        assert [b["title"].split(":")[0] for b in hits.bodies] == ["Worse", "Explained"]

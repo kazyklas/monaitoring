@@ -179,6 +179,7 @@ from .models import (
     is_outage,
     is_power_failure,
     one_line,
+    same_cause,
     utcnow,
 )
 from .nixos_repo import NixosRepo
@@ -297,11 +298,6 @@ ROUTE_KEPT_S = 24 * 3600  # a website that a proxy no longer lists is kept this 
 # And the route must have been missing this long while monaitoring ran: right after a sleep
 # or a boot the last report is old although the containers are only not there yet.
 ROUTE_MISSING_S = 600
-
-
-def _same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    norm = " ".join(str(a.get("probable_cause", "")).lower().split())
-    return norm == " ".join(str(b.get("probable_cause", "")).lower().split())
 
 
 @contextmanager
@@ -1941,15 +1937,16 @@ class Monitor:
                 self._enqueue_again(event)
         await self.storage.update()
 
-    def _enqueue(self, event: Event, not_before: datetime | None = None) -> None:
+    def _enqueue(self, event: Event, not_before: datetime | None = None) -> int:
         try:
-            self.outbox.enqueue(event, not_before=not_before)
+            return self.outbox.enqueue(event, not_before=not_before)
         except sqlite3.DatabaseError as exc:
             if not is_storage_error(exc):
                 raise
             # The engine already counts the user as told, so nothing else would push this.
             log.error("could not queue the push for #%d; kept in memory", event.incident.id)
             self._unqueued.append(event)
+            return 0
 
     def _enqueue_again(self, event: Event) -> None:
         try:
@@ -1957,14 +1954,13 @@ class Monitor:
         except KeyError:
             log.info("#%d is gone; its unsent push is dropped", event.incident.id)
             return
-        down: tuple[EventKind, ...] = (
+        down = (
             EventKind.OPENED,
             EventKind.REOPENED,
             EventKind.ESCALATED,
             EventKind.FLAPPING,
+            EventKind.IMPROVED,
         )
-        if event.explained:
-            down += (EventKind.IMPROVED,)
         # "Down" after the user heard "recovered", or the other way round, would be wrong.
         stale = (event.kind in down and incident.user_state is not UserState.DOWN) or (
             event.kind is EventKind.RECOVERED and incident.user_state is not UserState.RECOVERED
@@ -2190,6 +2186,7 @@ class Monitor:
         for incident in sorted(found, key=lambda i: (-i.severity.rank, i.opened_at)):
             if (
                 incident.id in before
+                or incident.id in self._running
                 or incident.muted
                 or asks_no_model(incident)
                 or now - incident.opened_at > ASK_AGAIN_FOR
@@ -2267,10 +2264,10 @@ class Monitor:
             incident = self.store.get_incident(incident_id)  # it may have got worse meanwhile
             reason = self.diagnoser.should_escalate(incident, result, utcnow())
             if reason is not None:
-                await self._escalate(incident, parts, result, reason)
+                await self._escalate(incident, parts, reason)
         elif payload and previous and previous.result:
             # Asked for by hand: tell the user only if the cause actually changed.
-            if not _same_cause(previous.result, payload):
+            if not same_cause(previous.result, payload):
                 self._announce_improved_from(incident_id, payload, asked=True)
 
     async def _first_answer(
@@ -2314,13 +2311,12 @@ class Monitor:
             reason = "critical severity"
         if reason is not None:
             link = latest.result.get("group")
-            await self._escalate(incident, parts, result, reason, group=link)
+            await self._escalate(incident, parts, reason, group=link)
 
     async def _escalate(
         self,
         incident: Incident,
         parts: dict[str, str],
-        result: DiagnosisResult | None,
         reason: str,
         *,
         group: dict[str, int] | None = None,
@@ -2492,15 +2488,10 @@ class Monitor:
         asked: bool = False,
         now: datetime | None = None,
     ) -> None:
-        """Send an answer as a message of its own: "Explained" when no message has told a
-        cause yet, "New diagnosis" when it names another one than was told. `asked`: a
-        person pressed the button and looks at it, so only a changed cause is news."""
-        told = self.store.told_explanation(incident_id)
-        if told is None:
-            if asked or after.get("confidence", 0) <= UNSURE_AT_MOST:
-                return
-        elif _same_cause(told, after):
-            return
+        """Send an answer as a message of its own. Each notifier gets what is news to it
+        (`Outbox.enqueue`): "Explained" where no cause was told yet, "New diagnosis" for
+        another cause than was told. `asked`: a person pressed the button and looks at it,
+        so only a changed cause is news."""
         incident = self.store.get_incident(incident_id)
         # `state`: it can work again before the user is told so.
         notify = incident.user_state is UserState.DOWN and not incident.muted
@@ -2515,10 +2506,10 @@ class Monitor:
             notify=notify,
             diagnosis=after,
             headline=headline,
-            explained=told is None,
+            may_explain=not asked and after.get("confidence", 0) > UNSURE_AT_MOST,
         )
-        self._count_event(event)
-        self._enqueue(event)
+        if self._enqueue(event):
+            self._count_event(event)
         self.bus.publish("incident", {"id": incident_id, "kind": "improved"})
 
     async def ask(self, incident_id: int, question: str) -> None:

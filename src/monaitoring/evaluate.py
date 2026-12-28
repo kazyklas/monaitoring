@@ -50,7 +50,6 @@ from .redact import Redactor
 
 log = logging.getLogger(__name__)
 
-# An answer whose own confidence is at most this counts as "I do not know".
 KEPT_REPLY = 100_000  # characters of an answer that --json prints
 
 

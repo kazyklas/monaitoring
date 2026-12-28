@@ -2309,9 +2309,9 @@ class Store:
         return HeldRow(r["id"], incident_id, r["kind"], notifier, more, due)
 
     def had_own_message(self, incident_id: int, notifier: str) -> bool:
-        """Did this notifier get, or will it get, a message about this problem itself (not
-        a summary or a list) since it was last over?"""
-        kinds = ("opened", "reopened", *_TELLS_OVER)
+        """Did this notifier get, or will it get, a message about this problem itself (also
+        "Worse" or "Flapping", not a summary or a list) since it was last over?"""
+        kinds = ("opened", "reopened", "escalated", "flapping", *_TELLS_OVER)
         r = self._one(
             "SELECT kind FROM notifications WHERE incident_id=? AND notifier=?"
             f" AND state IN ('sent','pending') AND kind IN ({','.join('?' * len(kinds))})"
@@ -2320,15 +2320,15 @@ class Store:
         )
         return r is not None and r["kind"] not in _TELLS_OVER
 
-    def told_explanation(self, incident_id: int) -> dict[str, Any] | None:
-        """The explanation that the newest message about the problem carries, sent or
-        waiting. None: no message has told a cause."""
+    def told_explanation(self, incident_id: int, notifier: str) -> dict[str, Any] | None:
+        """The explanation that the newest message about the problem to this notifier
+        carries, sent or waiting. None: it was told no cause."""
         r = self._one(
             "SELECT json_extract(payload, '$.diagnosis') AS told FROM notifications"
-            " WHERE incident_id=? AND state IN ('sent','pending')"
+            " WHERE incident_id=? AND notifier=? AND state IN ('sent','pending')"
             " AND json_type(payload, '$.diagnosis')='object'"
             " ORDER BY id DESC LIMIT 1",
-            (incident_id,),
+            (incident_id, notifier),
         )
         return _json_object(r["told"]) if r else None
 
