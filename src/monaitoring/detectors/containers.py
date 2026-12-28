@@ -16,6 +16,11 @@ down nothing is said about its containers. After such an outage, a container tha
 running before and is not running now is reported. An engine that does not start again after
 a boot is reported too, when containers ran in it before.
 
+A restart of Docker can be over before the next check. It is recognised by two signs together:
+Docker has nothing in its events about the end (`NO_TRACE`), and every container that runs now
+was started after that end. One that is still off at the check after is reported like one that
+did not come back after an outage.
+
 A failing container counts as removed only when the engine it belongs to answers and does
 not list it. So an engine that is away never makes its problems look solved.
 
@@ -50,6 +55,7 @@ import httpx
 from .. import settle
 from ..config import ContainersDetector as ContainerSettings
 from ..containers import (
+    NO_TRACE,
     PURPOSE,
     SELF,
     UNKNOWN,
@@ -90,6 +96,7 @@ EMPTY_AT_LEAST = 2
 # Containers lost in one engine outage share one incident (and one push), not one each.
 LOST_MARKER = "container-engine:lost"
 LOST_MESSAGE = "container did not come back after the container engine was away"
+RESTART_MESSAGE = "container did not come back after Docker was restarted"
 BOOT_MARKER = "container-boot:lost"
 BOOT_MESSAGE = "container did not come back after the computer was started again"
 BOOT_WAIT_S = 300  # containers start one after the other
@@ -139,10 +146,19 @@ def _with_others(s: Signal, others: list[str]) -> Signal:
     also = f"(also {_listed(others)})"
     message = f"{s.message} {also}"
     if len(f"{s.subject}: {message}") > TITLE_CHARS:
-        bases = (BOOT_MESSAGE, LOST_MESSAGE, container_names.NOT_STARTED)
+        bases = (BOOT_MESSAGE, LOST_MESSAGE, RESTART_MESSAGE, container_names.NOT_STARTED)
         base = next((b for b in bases if s.message.startswith(b)), s.message)
         message = f"{base} {also}{s.message[len(base) :]}"
     return s.model_copy(update={"message": message})
+
+
+def _moment(value: object) -> datetime | None:
+    """A time of the engine; None when it gives none. Docker writes year 1 for "never"."""
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo and moment.year > 1 else None
 
 
 def _names(value: object) -> list[str]:
@@ -161,6 +177,7 @@ class _End:
     oom: bool = False
     error: str = ""  # why it could not be started
     policy: str = ""
+    looks: int = 0  # checks without the start of a running one (a restart of Docker)
 
 
 class _EngineWatch:
@@ -173,7 +190,8 @@ class _EngineWatch:
         self.running: set[str] = set()  # names seen running at the last check
         self.remembered: set[str] = set()  # ran, and not yet missed twice
         self.misses: dict[str, int] = {}
-        self.lost: dict[str, str] = {}  # should run and does not: "away" or "boot"
+        # Should run and does not: "away", "boot" or "restart" (of Docker).
+        self.lost: dict[str, str] = {}
         self.told: set[str] = set()  # of those, reported
         self.listed: set[str] = set()  # of those, seen in the list since (stopped)
         self.why: dict[str, str] = {}
@@ -195,6 +213,7 @@ class _EngineWatch:
         self.details: dict[str, dict[str, Any] | None] = {}  # None: it has none to give
         self.tried: set[str] = set()  # names whose details were asked for in this check
         self.ends: dict[str, _End] = {}  # of the stopped containers that were asked about
+        self.waiting: set[str] = set()  # maybe off since a restart of Docker: not judged yet
         # The question who ended a container: the first of a check goes alone, so that an
         # engine that never answers costs one time limit, not one per container.
         self.first_question = asyncio.Lock()
@@ -219,7 +238,9 @@ class _EngineWatch:
             "id": self.boot,
             "kind": self.kind,
             "running": sorted(self.remembered - set(self.lost)),
-            "away": sorted(n for n, why in self.lost.items() if why == "away"),
+            # An older version knows nothing of "restarted": for it, these were lost too.
+            "away": sorted(n for n, why in self.lost.items() if why != "boot"),
+            "restarted": sorted(n for n, why in self.lost.items() if why == "restart"),
             "boot": sorted(n for n, why in self.lost.items() if why == "boot"),
             "told": sorted(self.told),
             "listed": sorted(self.listed),
@@ -244,6 +265,7 @@ class _EngineWatch:
             self.running = set(running)
             self.remembered = set(running)
             self.lost = dict.fromkeys(away, "away") | dict.fromkeys(boot, "boot")
+            self.lost |= {n: "restart" for n in _names(data.get("restarted")) if n in self.lost}
             self.told = set(_names(data.get("told"))) & set(self.lost)
             self.listed = set(_names(data.get("listed"))) & set(self.lost)
             also = data.get("also")
@@ -429,9 +451,11 @@ class _EngineWatch:
             if (
                 (name in here or self.parent.engines.may_be_of(self.key, name))
                 and not self.parent.ignored(self.key, name)
-                and self.parent.store.last_message(incident_id, key).startswith(LOST_MESSAGE)
+                and (said := self.parent.store.last_message(incident_id, key)).startswith(
+                    (LOST_MESSAGE, RESTART_MESSAGE)
+                )
             ):
-                self.lost.setdefault(name, "away")
+                self.lost.setdefault(name, "away" if said.startswith(LOST_MESSAGE) else "restart")
                 self.told.add(name)
         for name, why in list(self.lost.items()):
             if (
@@ -490,7 +514,8 @@ class _EngineWatch:
                 parent.engines.drop_end(c.id)
         for gone in set(self.ends) - stopped:
             del self.ends[gone]
-        await self._ask(containers, failing_keys, booted and not settling)
+        await self._ask(containers, published, failing_keys, booted and not settling)
+        self._judge_restart(containers, published)
         signals += await self.by_name.check(
             containers,
             now,
@@ -511,20 +536,18 @@ class _EngineWatch:
             if why and c.state != "restarting":
                 if settling or (why == "boot" and c.name not in self.told and not booted):
                     continue
-                if why == "boot" and c.name not in self.why and c.name not in self.tried:
+                if self._gives_reason(why) and not (c.name in self.why or c.name in self.tried):
                     continue  # its details come with a later check, and with them the reason
                 severity = Severity.MAJOR
                 details = {"exit_code": c.exit_code}
-                if why == "boot":
-                    problem, marker = self._not_back(c), BOOT_MARKER
-                else:
-                    problem, marker = LOST_MESSAGE, LOST_MARKER
+                problem = self._not_back(c, why)
+                marker = BOOT_MARKER if why == "boot" else LOST_MARKER
                 if c.name not in self.told:
                     self.fresh.add(c.name)
                 self.told.add(c.name)
                 self.listed.add(c.name)
             else:
-                if not self._known_enough(c, failing_keys):
+                if c.name in self.waiting or not self._known_enough(c, failing_keys):
                     unknown.add(c.name)
                     if c.state == "running" or c.name in self.running:
                         running_now.add(c.name)
@@ -587,7 +610,7 @@ class _EngineWatch:
             del self.asked[gone]
         # Gone from the list since the outage: it did not come back either.
         for name, why in sorted(self.lost.items()) if not (settling or hollow) else []:
-            if why != "away" or name in seen:
+            if why == "boot" or name in seen:
                 continue
             if name not in self.told:
                 self.fresh.add(name)
@@ -597,7 +620,7 @@ class _EngineWatch:
                     source=SOURCE,
                     subject=name,
                     status=SignalStatus.FAILING,
-                    message=LOST_MESSAGE,
+                    message=LOST_MESSAGE if why == "away" else RESTART_MESSAGE,
                     ts=now,
                     cause_marker=LOST_MARKER,
                 )
@@ -632,12 +655,19 @@ class _EngineWatch:
     def _needs_details(self, c: ContainerInfo, failing: set[str], report: bool) -> bool:
         if why := self.lost.get(c.name):
             if c.state != "restarting":
-                return report and why == "boot" and c.name not in self.why
+                ready = report or why != "boot"
+                return ready and self._gives_reason(why) and c.name not in self.why
         if c.state in STOPPED_STATES:
             return self._concerns(c.name, failing)
         return c.state in ("running", "restarting") and not c.unhealthy
 
-    async def _ask(self, found: list[ContainerInfo], failing: set[str], report: bool) -> None:
+    async def _ask(
+        self,
+        found: list[ContainerInfo],
+        everything: list[ContainerInfo],
+        failing: set[str],
+        report: bool,
+    ) -> None:
         """The details of the containers that need them, for about `INSPECT_BUDGET_S`:
         first those that fail or have stopped, then the others in turn."""
         self.checks += 1
@@ -654,20 +684,77 @@ class _EngineWatch:
                 self.asked.get(c.name, 0),
             )
         )
-        queue = iter(due)
         deadline = time.monotonic() + INSPECT_BUDGET_S
 
-        async def worker() -> None:
-            for c in queue:  # shared: each container is taken by one worker
-                await self._inspect(c.name)
-                if c.name in self.lost:  # its own rules: it should run
-                    pass
-                elif c.state in STOPPED_STATES and self._concerns(c.name, failing):
-                    await self._who_ended(c)
-                if time.monotonic() >= deadline:
-                    break
+        async def ask_all(wanted: list[ContainerInfo]) -> None:
+            queue = iter(wanted)
 
-        await asyncio.gather(*(worker() for _ in range(INSPECTS_AT_ONCE)))
+            async def worker() -> None:
+                for c in queue:  # shared: each container is taken by one worker
+                    await self._inspect(c.name)
+                    if c.name in self.lost:  # its own rules: it should run
+                        pass
+                    elif c.state in STOPPED_STATES and self._concerns(c.name, failing):
+                        await self._who_ended(c)
+                    if time.monotonic() >= deadline:
+                        break
+
+            await asyncio.gather(*(worker() for _ in range(INSPECTS_AT_ONCE)))
+
+        await ask_all(due)
+        # Whether Docker was restarted shows in the start of everything that runs, also of
+        # those that are not watched or are not asked about otherwise.
+        if any(self._maybe_restart(c) for c in found) and time.monotonic() < deadline:
+            running = [c for c in everything if c.state in RUNNING_STATES]
+            await ask_all([c for c in running if c.name not in self.tried])
+
+    def _maybe_restart(self, c: ContainerInfo) -> bool:
+        """A stopped one that ran, that Docker has nothing about, and that Docker would not
+        start again. A memory kill or a failed start is not among them: `SELF`."""
+        end = self.ends.get(c.name)
+        return (
+            end is not None
+            and end.answer == NO_TRACE
+            and end.policy not in RESTARTING_POLICIES
+            and c.state in STOPPED_STATES
+            and c.name not in self.lost
+            and (c.name in self.running or c.name in self.remembered)
+        )
+
+    def _started_after(self, moment: datetime, everything: list[ContainerInfo]) -> bool | None:
+        """Whether every container that runs was started after `moment`; None: not known."""
+        known = True
+        for c in everything:
+            if c.state not in RUNNING_STATES:
+                continue
+            state = as_dict((self.details.get(c.name) or {}).get("State"))
+            if (started := _moment(state.get("StartedAt"))) is None:
+                known = False
+            elif started <= moment:
+                return False  # it ran through: no restart
+        return True if known else None
+
+    def _judge_restart(self, found: list[ContainerInfo], everything: list[ContainerInfo]) -> None:
+        """Those that stay off since a restart of Docker become lost, at the earliest at the
+        check after the one that saw them off: something else may still start them."""
+        self.waiting = set()
+        for c in found:
+            if not self._maybe_restart(c):
+                continue
+            end = self.ends[c.name]
+            finished = _moment(end.finished)
+            after = False if finished is None else self._started_after(finished, everything)
+            if after is None:
+                end.looks += 1
+                if end.looks < ASK_TRIES:
+                    self.waiting.add(c.name)
+                    continue
+            if not after:
+                end.answer = UNKNOWN  # judged once: a later restart of another changes nothing
+            elif end.since >= self.checks:
+                self.waiting.add(c.name)
+            else:
+                self.lost[c.name] = "restart"
 
     async def _inspect(self, name: str) -> None:
         if self.client is None:
@@ -720,7 +807,7 @@ class _EngineWatch:
                 return
             answer = UNKNOWN
         end.answer, end.since = answer, end.since or self.checks
-        if answer != UNKNOWN:
+        if answer not in (UNKNOWN, NO_TRACE):
             self.parent.engines.keep_end(c.id, end.finished, answer)
 
     async def _ask_engine(
@@ -783,7 +870,9 @@ class _EngineWatch:
                 if k == key
             )
         )
-        answer = SELF if told and end.answer == UNKNOWN else end.answer
+        answer = UNKNOWN if end.answer == NO_TRACE else end.answer
+        if told and answer == UNKNOWN:
+            answer = SELF
         if answer == PURPOSE:
             return "purpose"
         if not told and end.policy in RESTARTING_POLICIES:
@@ -804,30 +893,50 @@ class _EngineWatch:
             return end is not None and bool(end.answer)
         return c.name in self.details
 
-    def _not_back(self, c: ContainerInfo) -> str:
-        """The message for a container that did not come back after a boot, with the reason
-        when the engine knows one. The same text at every check."""
+    def _gives_reason(self, lost: str) -> bool:
+        """Podman has no daemon whose restart or outage stops containers."""
+        return lost == "boot" or self.kind == "Docker"
+
+    def _not_back(self, c: ContainerInfo, lost: str) -> str:
+        """The message for a container that did not come back, with the reason when the
+        engine knows one. The same text at every check."""
+        said = {"boot": BOOT_MESSAGE, "away": LOST_MESSAGE, "restart": RESTART_MESSAGE}[lost]
+        if not self._gives_reason(lost):
+            return said
         if (why := self.why.get(c.name)) is None:
             info = self.details.get(c.name)
             if info is None:
-                return BOOT_MESSAGE  # asked again at the next check
-            why = self.why[c.name] = self._reason(c, info)
-        return f"{BOOT_MESSAGE}: {why}" if why else BOOT_MESSAGE
+                return said  # asked again at the next check
+            why = self.why[c.name] = self._reason(c, info, lost == "boot")
+        return f"{said}: {why}" if why else said
 
     def _error(self, state: dict[str, Any]) -> str:
         """Why the engine could not start it, as it may be shown."""
         error = str(state.get("Error") or "").strip()
         return one_line(self.parent.redact(error), WHY_CHARS) if error else ""
 
-    def _reason(self, c: ContainerInfo, info: dict[str, Any]) -> str:
+    def _reason(self, c: ContainerInfo, info: dict[str, Any], boot: bool) -> str:
         state = as_dict(info.get("State"))
         if error := self._error(state):
             return error
         if state.get("OOMKilled"):
             return f"it was killed {container_memory.OUT_OF_MEMORY}"
+        policy = as_dict(as_dict(info.get("HostConfig")).get("RestartPolicy")).get("Name")
+        if not boot:
+            # Docker stopped it, so the exit code says nothing about why it is off.
+            if policy in ("", "no"):
+                return (
+                    "it has no restart policy, so Docker does not start it again "
+                    "(set one, such as unless-stopped)"
+                )
+            if policy == "on-failure" and c.exit_code == 0:
+                return (
+                    "its restart policy on-failure does not start it again after a clean end "
+                    "(set unless-stopped instead)"
+                )
+            return ""
         if c.exit_code is not None and c.exit_code not in SHUTDOWN_EXIT:
             return f"exited with code {c.exit_code}"
-        policy = as_dict(as_dict(info.get("HostConfig")).get("RestartPolicy")).get("Name")
         if self.kind == "Podman":
             # podman-restart.service starts only these, and nothing else does.
             if policy not in ("always", "unless-stopped"):

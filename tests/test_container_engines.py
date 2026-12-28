@@ -57,6 +57,7 @@ class Box:
     image: str = "img:1"  # what the list calls it: an id once the tag has moved
     labels: dict[str, str] | None = None
     removed_after: bool = False  # `--rm`
+    started: int = 0  # `StartedAt`, counted like `end`: by default before every end
 
 
 EPOCH = 1_700_000_000
@@ -127,6 +128,7 @@ class Fake:
                 "ExitCode": box.code,
                 "OOMKilled": box.oom,
                 "FinishedAt": finished(box),
+                "StartedAt": datetime.fromtimestamp(EPOCH + box.started * 100, UTC).isoformat(),
             },
             "RestartCount": 0,
             "Config": {
@@ -474,7 +476,8 @@ async def test_one_engine_down_and_back(tmp_path: Path, folder: Path) -> None:
         await watch.check(3)
         assert watch.open() == {
             "container:mail": "container exited with code 2",
-            "container:web": LOST_MESSAGE,
+            "container:web": f"{LOST_MESSAGE}: it has no restart policy, so Docker does not "
+            "start it again (set one, such as unless-stopped)",
         }
         # Docker stops again: it alerts again at once.
         await docker.stop()
@@ -1244,7 +1247,7 @@ def dataclass_status(fake: Fake, name: str) -> Callable[[], None]:
 async def test_events_that_say_nothing(
     tmp_path: Path, folder: Path, answer: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    boxes = {n: Box() for n in ("kept", "killed", "failed")}
+    boxes = {n: Box() for n in ("kept", "killed", "failed", "busy")}  # `busy` runs through
     fake = docker(folder, **boxes)
     fake.events = answer
     async with running(fake):
@@ -1254,6 +1257,7 @@ async def test_events_that_say_nothing(
             "kept": Box("exited", 1, policy="unless-stopped"),
             "killed": Box("exited", 137),
             "failed": Box("exited", 1),
+            "busy": Box(),
         }
         await watch.check()
         assert watch.open() == {"container:failed": "container exited with code 1"}
@@ -1482,3 +1486,126 @@ async def test_events_that_never_answer_hold_up_one_question_per_check(
             await watch.check()
             assert len(fake.questions) == check  # not one for each container
         assert watch.open() == {"container:web": "container exited with code 3"}
+
+
+# -- Docker was restarted between two checks (issue #321) ----------------------------------
+
+RESTART_MESSAGE = "container did not come back after Docker was restarted"
+
+
+def off(code: int = 0, policy: str = "no") -> Box:
+    """Stopped by a restart of Docker: it keeps no events of the end."""
+    return Box("exited", code, policy, events=[])
+
+
+def again_running(policy: str = "no") -> Box:
+    return Box(policy=policy, started=2)
+
+
+def restarted() -> dict[str, Box]:
+    """The seven containers of the issue, after the restart."""
+    return {
+        "web": off(0),
+        "mail": off(143),
+        "db": off(137),
+        "onfail": off(0, "on-failure"),
+        "three": off(3),
+        "fails": again_running("on-failure"),
+        "keeps": again_running("unless-stopped"),
+    }
+
+
+async def test_containers_that_stay_off_after_a_restart_of_docker(
+    tmp_path: Path, folder: Path
+) -> None:
+    fake = docker(folder, **{name: Box(policy=box.policy) for name, box in restarted().items()})
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes = restarted()
+        await watch.check()
+        assert watch.open() == {}  # something else may still start them
+        await watch.check()
+        said = watch.open()
+        assert sorted(said) == [f"container:{n}" for n in ("db", "mail", "onfail", "three", "web")]
+        assert all(message.startswith(RESTART_MESSAGE) for message in said.values())
+        no_policy = (
+            ": it has no restart policy, so Docker does not start it again "
+            "(set one, such as unless-stopped)"
+        )
+        assert said["container:three"] == RESTART_MESSAGE + no_policy
+        assert "on-failure does not start it again after a clean end" in said["container:onfail"]
+        assert "(also mail, db, onfail, three)" in said["container:web"]
+        assert watch.incidents() == 1 and [kind for kind, _ in watch.events] == ["opened"]
+        fake.boxes = {name: again_running() for name in fake.boxes}
+        await watch.check()
+        assert watch.open() == {}
+
+
+async def test_one_that_ran_through_shows_that_docker_was_not_restarted(
+    tmp_path: Path, folder: Path
+) -> None:
+    """A busy computer: the events of a stop are gone within a minute. The one that ran
+    through may also be one that is not watched."""
+    fake = docker(folder, web=Box(), busy=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        watch.monitor.config.detectors.containers.ignore = ["busy"]
+        await watch.check()
+        fake.boxes["web"] = off(0)
+        await watch.check(4)
+        assert watch.open() == {} and watch.events == []
+
+
+async def test_one_that_is_started_after_a_restart_of_docker(tmp_path: Path, folder: Path) -> None:
+    fake = docker(folder, web=Box())
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes["web"] = off(0)
+        await watch.check()
+        fake.boxes["web"] = again_running()  # by a unit of systemd, say
+        await watch.check(3)
+        assert watch.open() == {} and watch.events == []
+
+
+async def test_docker_restarted_while_monaitoring_was_off(tmp_path: Path, folder: Path) -> None:
+    fake = docker(folder, web=Box(), db=Box())
+    async with running(fake):
+        first = Watch(tmp_path, fake)
+        await first.check()
+        fake.boxes = {"web": off(0), "db": off(143)}
+        watch = Watch(tmp_path, fake, store=first.store)
+        await watch.check(2, handed_over=False)  # killed before it saved what it told
+        assert len(watch.open()) == 2 and len(watch.events) == 1
+        for _ in range(2):
+            watch = Watch(tmp_path, fake, store=first.store)
+            await watch.check(3)
+            assert watch.events == [] and len(watch.open()) == 2
+            assert all(said.startswith(RESTART_MESSAGE) for said in watch.open().values())
+        # An older version reads the same row: for it these did not come back after an outage.
+        [saved] = json.loads(watch.store.meta("containers") or "")["engines"].values()
+        assert saved["away"] == saved["restarted"] == ["db", "web"]
+
+
+async def test_without_the_start_of_a_running_one_it_is_judged_as_before(
+    tmp_path: Path, folder: Path
+) -> None:
+    fake = docker(folder, web=Box(), mute=Box())
+    plain = fake._answer
+    fake._answer = lambda p: (500, {}) if p == "/containers/mute/json" else plain(p)  # type: ignore[method-assign]
+    async with running(fake):
+        watch = Watch(tmp_path, fake)
+        await watch.check()
+        fake.boxes["web"] = off(3)
+        await watch.check(detector_module.ASK_TRIES - 1)
+        assert watch.open() == {}
+        await watch.check()
+        assert watch.open() == {"container:web": "container exited with code 3"}
+
+
+def test_a_signal_that_ended_it_is_a_trace() -> None:
+    kill = {"Action": "kill", "timeNano": 1, "Actor": {"Attributes": {"signal": "15"}}}
+    assert containers._from_events([kill], {}, "Docker") == containers.UNKNOWN
+    assert containers._from_events([], {}, "Docker") == containers.NO_TRACE
+    assert containers._from_events([], {}, "Podman") == containers.UNKNOWN
