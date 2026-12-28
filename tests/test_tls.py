@@ -15,12 +15,14 @@ import pytest
 
 from monaitoring import digest, trust
 from monaitoring.app import Monitor
-from monaitoring.config import Config, ProbeConfig
+from monaitoring.config import Config, NotifyRules, ProbeConfig
 from monaitoring.config import TlsDetector as TlsSettings
 from monaitoring.detectors import run_periodic, tls
 from monaitoring.detectors.http_probe import HttpProbeDetector
 from monaitoring.detectors.tls import CertStatus, TlsDetector
+from monaitoring.engine import Engine, EventKind
 from monaitoring.models import IncidentState, Severity, Signal, SignalStatus, utcnow
+from monaitoring.notifiers import render
 from monaitoring.store import Store
 from monaitoring.websites import certificate_lines, renewal_unit
 
@@ -335,6 +337,29 @@ async def test_the_last_two_days_are_told_in_hours() -> None:
         "certificate expires in 20 hours",
         "certificate expires in 1 hour",
     ]
+
+
+async def test_recovered_does_not_read_as_if_the_certificate_still_had_a_problem() -> None:
+    refused = replace(cert("a", 40), error="certificate rejected: self-signed certificate")
+    for sites, told in (
+        ({"a.test": cert("a", 2.4)}, "a.test:443: certificate no longer expires soon"),
+        ({"a.test": cert("a", -1)}, "a.test:443: certificate is valid again"),
+        ({"a.test": refused}, "a.test:443: certificate is valid again"),
+        (
+            {"a.test": cert("a", 2.4), "b.test": cert("a", 2.4)},
+            "certificate for *.example.org no longer expires soon",
+        ),
+    ):
+        store, watched = Store(":memory:"), Sites(sites)
+        engine = Engine(store, NotifyRules(recovery_holddown_s=0))
+        for signal in await watched.detector.check():
+            engine.process(signal)
+        watched.certs = dict.fromkeys(sites, cert("b", 80))
+        events = [e for s in await watched.detector.check() for e in engine.process(s)]
+        events += engine.sweep(utcnow())
+        [title] = [render(e)[0] for e in events if e.kind is EventKind.RECOVERED and e.notify]
+        assert title == f"Recovered: {told}"
+        store.close()
 
 
 def test_the_daily_summary_has_one_line_for_each_certificate() -> None:

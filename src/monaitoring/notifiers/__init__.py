@@ -13,6 +13,7 @@ import asyncio
 import importlib
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import time
@@ -73,6 +74,7 @@ from .base import (
     cut_body,
     parse_retry_after,
     pull_request_of,
+    truncate,
     truncate_bytes,
 )
 from .channel import MAX_BACKOFF_S, ChannelState, send_within
@@ -139,6 +141,11 @@ CHANNEL_WARNING = "channel_failing"  # the message kind: "alerts via X are not a
 WARN_AGAIN = timedelta(hours=24)
 LIST_AGAIN = timedelta(hours=24)  # after a list of open problems was given up
 LIST_TITLE_CHARS = 80  # of one incident in that list
+EXPLANATION_CHARS = 1500  # of what a model said, in a message
+# "Recovered: certificate for nas expires in 2 days" would read as if it still did.
+_CERTIFICATE = re.compile(
+    r"(.*?\bcertificate(?: for \S+)?) (expires in|has expired|is rejected|rejected:)"
+)
 # Messages that say something is down. Only these reach a chat channel or webhook that had
 # not heard of an incident.
 DOWN_EVENTS = frozenset(
@@ -277,6 +284,9 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                 title = f"{affected}: on line again"
             elif inc.affected == [LOGIN_ENDS]:  # "ends in 2 days" reads as if it still did
                 title = f"{LOGIN_ENDS}: renewed"
+            elif cert := _CERTIFICATE.match(title):
+                soon = cert[2] == "expires in"  # or `warn_days` was lowered: not always "renewed"
+                title = f"{cert[1]} {'no longer expires soon' if soon else 'is valid again'}"
             if event.meanwhile:
                 text = f"{text}. {event.meanwhile}"
             return f"Recovered: {title}", text, "low"
@@ -342,24 +352,24 @@ def _plain_body(incident: Incident, affected: str) -> str:
 
 
 def _diagnosis_body(event: Event, affected: str) -> str:
+    """What the model said. A model that says too much loses the end of its cause, never the
+    fix or how bad it is and what is affected."""
     d = event.diagnosis or {}
-    lines = [event.headline + str(d.get("summary") or event.incident.title)]
-    if d.get("probable_cause"):
-        lines.append(f"Cause: {d['probable_cause']}")
+    lines = [truncate(event.headline + str(d.get("summary") or event.incident.title), 500)]
     fixes = d.get("suggested_fix") or []
     if fixes:
-        lines.append(f"Fix: {fixes[0]}")
+        lines.append(f"Fix: {truncate(str(fixes[0]), 400)}")
     conf = d.get("confidence")
-    tail = f"{event.incident.severity} · affected: {affected}"
+    tail = f"{event.incident.severity} · affected: {truncate(affected, 300)}"
     if isinstance(conf, int | float):
         tail += f" · confidence {conf:.2f}"
     lines.append(tail)
-    text = "\n".join(lines)
-    url = pull_request_of(d)
-    if url is None:
-        return text[:1500]
-    fix = f"\n{FIX_PREFIX}{url}"
-    return text[: 1500 - len(fix)] + fix
+    if url := pull_request_of(d):
+        lines.append(f"{FIX_PREFIX}{url}")
+    if d.get("probable_cause"):
+        room = EXPLANATION_CHARS - len("\n".join(lines)) - 1
+        lines.insert(1, truncate(f"Cause: {d['probable_cause']}", max(100, room)))
+    return "\n".join(lines)
 
 
 def _payload(event: Event) -> dict[str, Any]:

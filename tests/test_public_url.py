@@ -19,7 +19,7 @@ from monaitoring.discovery import Discovery
 from monaitoring.engine import Event, EventKind
 from monaitoring.hosts import HostNames
 from monaitoring.models import Signal, SignalStatus
-from monaitoring.notifiers import Message, Outbox, build_notifiers
+from monaitoring.notifiers import Message, Outbox, build_notifiers, render
 from monaitoring.notifiers.smtp import EmailNotifier
 from monaitoring.references import check_references
 from monaitoring.store import Store
@@ -186,6 +186,17 @@ async def test_the_proposed_fix_survives_every_cut(channel: str) -> None:
         data = json.loads(text)
         assert data["url"] == f"{BASE}/incidents/1" and data["pull_request_url"] == FIX
         assert data["body"].endswith(f"\nProposed fix: {FIX}") and len(data["body"]) <= 1500
+
+
+def test_a_long_explanation_loses_the_end_of_the_cause_not_the_fix() -> None:
+    event = opened(Store(":memory:"))
+    fix = "Restart the disk check with systemctl start smartd"
+    said = {"summary": "s" * 700, "probable_cause": "c" * 2000, "suggested_fix": [fix, "x"]}
+    body = render(Event(EventKind.OPENED, event.incident, True, diagnosis=said))[1]
+    summary, cause, steps, tail = body.split("\n")
+    assert summary.endswith("s…") and cause.startswith("Cause: ccc") and cause.endswith("c…")
+    assert steps == f"Fix: {fix}" and tail.startswith("major · affected: ")
+    assert len(body) == 1500
 
 
 async def test_a_pull_request_that_is_no_plain_link_is_left_out() -> None:

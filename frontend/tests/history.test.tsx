@@ -98,9 +98,11 @@ test("the memory of a service is in MiB and GiB from 0, after the memory of the 
   expect(asked.some((p) => p.includes(`key=${encodeURIComponent(WIKI)}`) && p.includes("until="))).toBe(true);
 });
 
-test("the page of a service shows its memory", async () => {
+test("the page of a service shows its memory, and says what the mark of a problem is", async () => {
+  const opened_at = new Date((START + 1800) * 1000).toISOString();
+  const problem = { id: 7, severity: "major", title: "wiki is down", opened_at };
   const asked = fakeApi((path) => ({
-    body: path.startsWith("/api/incidents") ? [] : answer([series(WIKI, [0, 100], [60, 200])], 60),
+    body: path.startsWith("/api/incidents") ? [problem] : answer([series(WIKI, [0, 100], [60, 200])], 60),
   }));
   render(
     <MemoryRouter>
@@ -109,6 +111,8 @@ test("the page of a service shows its memory", async () => {
   );
   await screen.findByRole("tab", { name: "30 days" });
   await screen.findByRole("img", { name: /Memory of wiki: 100 MiB to/ });
+  await screen.findByRole("link", { name: /^Problem 7 began .*wiki is down$/ });
+  expect(screen.getByText(/Dashed line: highest. Upright line: a problem began.$/)).toBeTruthy();
   expect(asked).toContain(`/api/host/history?key=${encodeURIComponent(WIKI)}&hours=24&points=300`);
 });
 

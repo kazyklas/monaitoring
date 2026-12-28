@@ -2,7 +2,7 @@ import { TriangleAlert } from "lucide-react";
 import { getToken } from "@/lib/api";
 import type { SessionInfo } from "@/lib/types";
 
-const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#cfg-auth";
+const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/access/#home-network";
 
 /** The network can read the dashboard and nobody decided that. Said to who can change it. */
 export function ExposedBar({ session }: { session: SessionInfo | null }) {

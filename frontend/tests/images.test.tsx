@@ -49,6 +49,9 @@ test("the version column never leaves an unknown looking up to date", async () =
   expect(column[2]).toMatch(/^cannot tell\. monaitoring finds no version in this tag\./);
   expect(column[3]).toBe("Version list: rate-limited by the registry");
   expect(column[4]).toBe("-");
+  // On a phone this stands in front of the cell.
+  const labels = screen.getAllByRole("row").slice(1, 4).map((r) => r.querySelectorAll("td")[4]!.dataset.label);
+  expect(labels).toEqual(["Newer version: ", "Version: ", "Newer version: "]);
 });
 
 const nothingElse = {

@@ -137,6 +137,7 @@ test("the bar, with a token in this browser", async () => {
   setToken(TOKEN);
   open("/");
   await screen.findByText(BAR);
+  expect(screen.getByText("How to set it").getAttribute("href")).toMatch(/\/docs\/access\/#home-network$/);
 });
 
 test("no bar once the key is set", async () => {
