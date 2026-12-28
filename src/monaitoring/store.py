@@ -2320,16 +2320,15 @@ class Store:
         )
         return r is not None and r["kind"] not in _TELLS_OVER
 
-    def told_explanation(self, incident_id: int, notifiers: Sequence[str]) -> dict[str, Any] | None:
-        """The explanation that the newest message to one of `notifiers` carries, sent or
-        waiting. None: none of them was told a cause."""
+    def told_explanation(self, incident_id: int) -> dict[str, Any] | None:
+        """The explanation that the newest message about the problem carries, sent or
+        waiting. None: no message has told a cause."""
         r = self._one(
             "SELECT json_extract(payload, '$.diagnosis') AS told FROM notifications"
             " WHERE incident_id=? AND state IN ('sent','pending')"
             " AND json_type(payload, '$.diagnosis')='object'"
-            f" AND notifier IN ({','.join('?' * len(notifiers))})"
             " ORDER BY id DESC LIMIT 1",
-            (incident_id, *notifiers),
+            (incident_id,),
         )
         return _json_object(r["told"]) if r else None
 

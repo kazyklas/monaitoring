@@ -2158,12 +2158,12 @@ class Monitor:
         at a time; the claim is synchronous, so two callers can never both start one."""
         if incident_id in self._running:
             return False
-        self._running.add(incident_id)
-        # In line from now on, so that others see it while it still collects its evidence.
-        entry = self.diagnoser.line.join(incident_id) if tier is None else None
         # What monaitoring asks by itself is told in the message, if a model is left to ask.
         if tier is None and self.diagnoser.left_out_now(utcnow()) is None:
             self._looking.add(incident_id)
+        self._running.add(incident_id)
+        # In line from now on, so that others see it while it still collects its evidence.
+        entry = self.diagnoser.line.join(incident_id) if tier is None else None
         self._spawn(self._investigation(incident_id, tier, entry))
         return True
 
@@ -2495,8 +2495,7 @@ class Monitor:
         """Send an answer as a message of its own: "Explained" when no message has told a
         cause yet, "New diagnosis" when it names another one than was told. `asked`: a
         person pressed the button and looks at it, so only a changed cause is news."""
-        chats = [n.name for n in self.outbox.notifiers.values() if not n.pages]
-        told = self.store.told_explanation(incident_id, chats)
+        told = self.store.told_explanation(incident_id)
         if told is None:
             if asked or after.get("confidence", 0) <= UNSURE_AT_MOST:
                 return
