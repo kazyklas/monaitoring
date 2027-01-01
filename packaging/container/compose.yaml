@@ -113,7 +113,7 @@ services:
   # it without any setting. What it lets through is in socket-proxy.cfg.
   # With Podman: CONTAINER_SOCKET=/run/podman/podman.sock in the file .env
   socket-proxy:
-    image: docker.io/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
+    image: docker.io/library/haproxy:3.4.11-alpine@sha256:3b41d541392187c5cacf411a92e79e91201c250c1b89a501459a13ea0c042f25
     restart: always
     network_mode: none
     user: "0:0"            # the container socket belongs to root
