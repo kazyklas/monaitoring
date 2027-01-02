@@ -1,15 +1,22 @@
 """A backup that is watched by its newest file: the config, the looks and the judging."""
 
+import asyncio
 import os
-from datetime import UTC, datetime
+import threading
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from monaitoring import jobfiles
+from monaitoring import jobfiles, joblooks
 from monaitoring.config import Config
+from monaitoring.jobfiles import Newest
+from monaitoring.jobs import Jobs, Verdict
+from monaitoring.models import SignalStatus
 from monaitoring.short_forms import written_bytes
+from monaitoring.store import Store
 
 
 def test_sizes_are_read_with_1024() -> None:
@@ -109,3 +116,152 @@ def test_too_many_entries_stop_the_walk(tmp_path: Path, monkeypatch: pytest.Monk
         _file(tmp_path / f"f{index}.jpg", 1, 60)
     monkeypatch.setattr(jobfiles, "MAX_ENTRIES", 5)
     assert jobfiles.newest(str(tmp_path), T).kind == "too_many"
+
+
+FOLDER = "/srv/backup/phone"
+NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+MINUTE = timedelta(minutes=1)
+
+
+def _jobs(store: Store | None = None, **extra: object) -> Jobs:
+    cfg = {"name": "phone", "files": FOLDER, "every": "1d", **extra}
+    jobs = Jobs(store or Store(":memory:"), Config.model_validate({"jobs": [cfg]}), lambda: None)
+    jobs.look(NOW)
+    return jobs
+
+
+def _look(jobs: Jobs, answer: Newest, now: datetime) -> None:
+    jobs.file_started("phone", now)
+    jobs.file_answer("phone", answer, now)
+
+
+def _found(when: datetime, size: int) -> Newest:
+    return Newest("found", mtime_ns=int(when.timestamp()) * 10**9, size=size)
+
+
+def _verdict(jobs: Jobs, now: datetime) -> Verdict:
+    return jobs.verdict(jobs.store.job("phone"), now)  # type: ignore[arg-type]
+
+
+def test_a_new_file_is_a_good_run_and_counts_once() -> None:
+    jobs = _jobs()
+    when = NOW - 10 * MINUTE
+    _look(jobs, _found(when, 2048), NOW)
+    _look(jobs, _found(when, 2048), NOW + 5 * MINUTE)  # the same file again
+    row = jobs.store.job("phone")
+    assert row is not None and (row.last_result, row.last_success) == ("ok", when)
+    assert len(jobs.store.job_runs("phone")) == 1
+    assert _verdict(jobs, NOW + 5 * MINUTE).state == "ok"
+
+
+def test_an_empty_newest_file_fails_only_when_the_next_look_finds_it_unchanged() -> None:
+    jobs = _jobs()
+    when = NOW - 10 * MINUTE
+    _look(jobs, _found(when, 0), NOW)
+    assert _verdict(jobs, NOW).state == "waiting"
+    _look(jobs, _found(when, 0), NOW + 5 * MINUTE)
+    verdict = _verdict(jobs, NOW + 5 * MINUTE)
+    assert verdict.state == "failed"
+    assert verdict.problem is not None
+    assert verdict.problem.startswith("the newest file, from ")
+    assert verdict.problem.endswith(", is empty. Look at the program that makes this backup.")
+
+
+def test_a_file_smaller_than_min_size_says_both_sizes() -> None:
+    jobs = _jobs(min_size="10M")
+    when = NOW - 10 * MINUTE
+    _look(jobs, _found(when, 1024**2), NOW)
+    _look(jobs, _found(when, 1024**2), NOW + 5 * MINUTE)
+    assert "has only 1 MiB, at least 10 MiB are expected" in str(
+        _verdict(jobs, NOW + 5 * MINUTE).problem
+    )
+
+
+def test_a_file_still_being_written_counts_at_a_later_look() -> None:
+    jobs = _jobs()
+    when = NOW - timedelta(seconds=30)
+    _look(jobs, _found(when, 2048), NOW)
+    assert jobs.store.job_runs("phone") == []
+    _look(jobs, _found(when, 2048), NOW + 5 * MINUTE)
+    assert len(jobs.store.job_runs("phone")) == 1
+
+
+def test_a_folder_that_is_missing_is_told_after_two_looks() -> None:
+    jobs = _jobs()
+    _look(jobs, Newest("missing", where=FOLDER), NOW)
+    assert _verdict(jobs, NOW).state != "unreadable"
+    _look(jobs, Newest("missing", where=FOLDER), NOW + 5 * MINUTE)
+    verdict = _verdict(jobs, NOW + 5 * MINUTE)
+    assert verdict.problem == f"cannot be checked: {FOLDER} does not exist. Is its disk mounted?"
+
+
+def test_after_a_restart_nothing_is_said_until_the_first_look() -> None:
+    store = Store(":memory:")
+    jobs = _jobs(store)
+    _look(jobs, _found(NOW - timedelta(days=3), 2048), NOW)  # the newest file is 3 days old
+    later = NOW + timedelta(days=3)
+    restarted = _jobs(store)
+    row = store.job("phone")
+    assert row is not None and restarted.signal(row, later) is None
+    _look(restarted, Newest("none"), later)
+    verdict = _verdict(restarted, later)
+    assert verdict.state == "late" and verdict.problem is not None
+    assert verdict.problem.startswith(f"no new file in {FOLDER} since")
+
+
+def test_a_clock_that_was_set_back_looks_at_once() -> None:
+    jobs = _jobs()
+    _look(jobs, Newest("none"), NOW)
+    state = jobs.looks["phone"]
+    state.next_look = NOW + timedelta(days=10)  # the clock was far ahead and is back now
+    assert jobs.file_due("phone", NOW)
+
+
+async def test_a_hanging_folder_does_not_hold_up_the_other_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release, calls = threading.Event(), []
+
+    def hang(pattern: str, now: datetime) -> Newest:
+        calls.append(pattern)
+        release.wait()
+        return Newest("none")
+
+    monkeypatch.setattr(joblooks, "newest", hang)
+    monkeypatch.setattr(joblooks, "WAIT_S", 0.1)
+    monkeypatch.setattr(joblooks, "LOOK_HANG_S", 0.5)
+    config = Config.model_validate(
+        {
+            "jobs": [
+                {"name": "disk", "files": FOLDER, "every": "1d"},
+                {"name": "report", "every": "1h"},
+            ]
+        }
+    )
+    jobs = Jobs(Store(":memory:"), config, lambda: None)
+    jobs.look(NOW)
+    looks = joblooks.FileLooks(jobs)
+    try:
+        started = time.monotonic()
+        await looks.run_due(NOW)
+        assert time.monotonic() - started < 1.0  # the check does not wait for the disk
+        signals = jobs.signals(NOW + timedelta(hours=3))
+        assert [(s.subject, s.status) for s in signals] == [("report", SignalStatus.FAILING)]
+        # Two looks that hang: "does not answer", and still one thread only.
+        await asyncio.sleep(0.6)
+        await looks.run_due(NOW + 5 * MINUTE)
+        await looks.run_due(NOW + 10 * MINUTE)
+        await asyncio.sleep(0.6)
+        await looks.run_due(NOW + 15 * MINUTE)
+        assert len(calls) == 1
+        disk = jobs.store.job("disk")
+        assert disk is not None
+        verdict = jobs.verdict(disk, NOW + 15 * MINUTE)
+        assert verdict.state == "unreadable"
+        assert (
+            verdict.problem
+            == f"cannot be checked: {FOLDER} does not answer. Is its server or its disk on?"
+        )
+    finally:
+        release.set()
+        await looks.close()

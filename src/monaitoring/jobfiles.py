@@ -22,7 +22,8 @@ UNFINISHED = (".part", ".partial", ".filepart", ".tmp", ".crdownload")
 # A time this far ahead is a clock that jumped, not a file: it is left out.
 FUTURE_SLACK_S = 60
 
-Kind = Literal["found", "none", "missing", "unreadable", "too_many"]
+# "hang" is not said here: joblooks.py gives it when a look does not end in time.
+Kind = Literal["found", "none", "missing", "unreadable", "too_many", "hang"]
 
 
 @dataclass(frozen=True)
@@ -128,3 +129,13 @@ def _answer(infos: list[os.stat_result], now_s: float) -> Newest:
     newest_info = max(usable, key=lambda info: info.st_mtime_ns)
     size = None if stat.S_ISDIR(newest_info.st_mode) else newest_info.st_size
     return Newest("found", mtime_ns=newest_info.st_mtime_ns, size=size)
+
+
+def root(pattern: str) -> str:
+    """The part of `pattern` before its first wildcard: the folder the messages name."""
+    kept = []
+    for part in pattern.split("/")[1:]:
+        if glob.has_magic(part):
+            break
+        kept.append(part)
+    return "/" + "/".join(kept)

@@ -21,7 +21,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from .config import MAX_JOBS, PING_TOKEN, Config, JobConfig
 from .files import read_secret_file
+from .jobfiles import Newest, root
 from .models import Severity, Signal, SignalStatus
 from .store import JobRow, Store
 
@@ -43,7 +44,16 @@ CLOCK_SLACK = timedelta(seconds=60)
 MIN_GRACE_S, MAX_DEFAULT_GRACE_S = 300, 12 * 3600
 _SEEN, _GAP = "jobs_seen", "jobs_gap"  # in `meta`
 
-State = Literal["ok", "waiting", "running", "late", "overrun", "failed"]
+# Jobs with `files:` (jobfiles.py). Looked at every tenth of `every`, but not more often than
+# FILE_MIN_S (a look can wake a sleeping disk) nor less often than FILE_MAX_S.
+FILE_MIN_S, FILE_MAX_S = 300, 6 * 3600
+FILE_FAST_S = 300  # the next look after a look that failed, or while there is trouble
+FILE_WRITING_S = 120  # a newer file may still be written: it counts at a later look
+# Looks that could not look at all: two in a row are a problem to tell (`unreadable`).
+_CANNOT = ("missing", "unreadable", "too_many", "hang")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+State = Literal["ok", "waiting", "running", "late", "overrun", "failed", "unreadable"]
 
 
 class TooManyJobs(Exception):
@@ -74,6 +84,21 @@ class Verdict:
     next_due: datetime | None = None  # when the next good run is late
 
 
+@dataclass
+class FileState:
+    """What the looks at the files of one job found, in memory: a restart starts again."""
+
+    next_look: datetime | None = None  # None: look at once
+    current: datetime | None = None  # when the look that is going on began
+    answered: datetime | None = None  # when the last look that ended began
+    looked: bool = False  # a look ended since the start: until then nothing is said
+    kind: str = ""  # the kind of the last answer of jobfiles.newest
+    where: str = ""  # the folder that could not be looked at
+    failed: int = 0  # looks in a row that could not look
+    writing: bool = False  # the newest file is younger than FILE_WRITING_S
+    small: tuple[int, int | None] | None = None  # (mtime ns, size) of an empty or small newest file
+
+
 class RunView(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
@@ -98,6 +123,7 @@ class JobView(BaseModel):
     running_since: datetime | None
     next_due: datetime | None
     runs: list[RunView]  # oldest first
+    by: Literal["report", "files"] = "report"  # files: judged by the newest file
 
 
 class JobOutput(BaseModel):
@@ -127,6 +153,59 @@ def _when(t: datetime, now: datetime) -> str:
     then = t.astimezone()
     year = "" if then.year == now.astimezone().year else f" {then.year}"
     return f"{then.day} {then:%b}{year}, {then:%H:%M}"
+
+
+def _bytes_text(size: int) -> str:
+    """ "512 KiB", "1.2 MiB": the sizes of a message, with 1024."""
+    for unit, name in ((1024**3, "GiB"), (1024**2, "MiB"), (1024, "KiB")):
+        if size >= unit:
+            return f"{f'{size / unit:.1f}'.removesuffix('.0')} {name}"
+    return f"{size} bytes"
+
+
+def _cannot(state: FileState, pattern: str) -> str:
+    where = state.where or root(pattern)
+    if state.kind == "missing":
+        return f"cannot be checked: {where} does not exist. Is its disk mounted?"
+    if state.kind == "unreadable":
+        return (
+            f"cannot be checked: monaitoring may not read {where}. Give it the right with: "
+            f"sudo setfacl -m u:monaitoring:rx {where}"
+        )
+    if state.kind == "hang":
+        return f"cannot be checked: {where} does not answer. Is its server or its disk on?"
+    return f"cannot be checked: over 50,000 files to look at in {where}. Write a narrower pattern."
+
+
+def judge_files(
+    row: JobRow, numbers: Numbers, pattern: str, state: FileState, now: datetime
+) -> Verdict:
+    """The verdict of a job with `files:`: by its newest file, not by a report."""
+    due = deadline(row, numbers)
+    if not state.looked:  # a restart says nothing until it has looked
+        return Verdict("waiting", hold=True, next_due=due)
+    if state.failed >= 2:
+        return Verdict("unreadable", _cannot(state, pattern), next_due=due)
+    if row.last_result == "failed" and row.last_failure:
+        text = (
+            f"the newest file, from {_when(row.last_failure, now)}, {row.failure_output}. "
+            "Look at the program that makes this backup."
+        )
+        return Verdict("failed", text, next_due=due)
+    if due is None or now <= due:
+        return Verdict("ok" if row.last_result == "ok" else "waiting", next_due=due)
+    # The deadline has passed: only a look that began after it may say "late".
+    if state.answered is None or state.answered < due:
+        return Verdict("waiting", hold=True, next_due=due)
+    if row.last_success is None and state.kind == "none":
+        text = f"no file found: {pattern} matches nothing. Check the path, and whether it runs."
+    else:
+        since = row.last_success or row.known_at
+        text = (
+            f"no new file in {pattern} since {_when(since, now)}. "
+            "Look at the device or the program that makes this backup."
+        )
+    return Verdict("late", text, next_due=due)
 
 
 def _span(seconds: int) -> str:
@@ -231,6 +310,7 @@ class Jobs:
         # token file -> (what stat said, the digest of the token in it)
         self._files: dict[Path, tuple[tuple[int, int, int], bytes | None, str]] = {}
         self._unusable: set[Path] = set()  # said once
+        self.looks: dict[str, FileState] = {}  # the jobs with `files:`
 
     # -- which jobs there are ------------------------------------------------------------
 
@@ -251,6 +331,112 @@ class Jobs:
     def forget(self, name: str) -> None:
         self.store.delete_job(name)
         self.units.pop(name, None)
+        self.looks.pop(name, None)
+
+    # -- the looks at the files of a job (joblooks.py starts them) ------------------------
+
+    def file_jobs(self) -> list[str]:
+        return [name for name, cfg in self.configured.items() if cfg.files is not None]
+
+    def file_due(self, name: str, now: datetime) -> bool:
+        state = self.looks.get(name)
+        if state is None or state.next_look is None:
+            return True
+        # A time far ahead is a clock that was set back: look now.
+        if state.next_look - now > timedelta(seconds=FILE_MAX_S):
+            return True
+        return now >= state.next_look
+
+    def file_started(self, name: str, now: datetime) -> None:
+        self.looks.setdefault(name, FileState()).current = now
+
+    def file_answer(self, name: str, answer: Newest | None, now: datetime) -> None:
+        """What a look found. None: the look itself failed (a bug, logged): try again later."""
+        cfg, row = self.configured.get(name), self.store.job(name)
+        state = self.looks.setdefault(name, FileState())
+        if cfg is None or cfg.files is None or row is None:
+            return
+        state.answered, state.looked = state.current, True
+        if answer is None:
+            state.next_look = now + timedelta(seconds=FILE_FAST_S)
+            return
+        state.failed = state.failed + 1 if answer.kind in _CANNOT else 0
+        state.kind, state.where = answer.kind, answer.where
+        if answer.kind == "found":
+            self._counted(cfg, row, state, answer, now)
+        else:
+            state.writing, state.small = False, None
+        row = self.store.job(name)
+        if row is None:
+            return
+        trouble = state.failed or state.writing or state.small is not None
+        if trouble or self._judge(row, now).problem is not None:
+            state.next_look = now + timedelta(seconds=FILE_FAST_S)
+        else:
+            every = self.numbers(row).every_s or FILE_MAX_S
+            state.next_look = now + timedelta(seconds=min(max(every // 10, FILE_MIN_S), FILE_MAX_S))
+
+    def _counted(
+        self, cfg: JobConfig, row: JobRow, state: FileState, found: Newest, now: datetime
+    ) -> None:
+        """A newest file is a run: good, or failed when it is empty or too small. It counts
+        once per result; an older file than the last counted run changes nothing."""
+        mtime = _EPOCH + timedelta(microseconds=found.mtime_ns // 1000)
+        state.writing = (now - mtime).total_seconds() < FILE_WRITING_S
+        last = max((t for t in (row.last_success, row.last_failure) if t), default=None)
+        if state.writing or (last is not None and mtime < last):
+            state.small = None
+            return
+        size = found.size
+        text = ""
+        if size is not None and size == 0:
+            text = "is empty"
+        elif size is not None and cfg.min_size and size < cfg.min_size:
+            text = (
+                f"has only {_bytes_text(size)}, at least {_bytes_text(cfg.min_size)} are expected"
+            )
+        ident = found.mtime_ns
+        if not text:
+            state.small = None
+            if row.last_result != "ok" or row.last_success != mtime:
+                self.store.end_job_run(
+                    cfg.name,
+                    f"{ident}:ok",
+                    mtime,
+                    exit_code=None,
+                    failed=False,
+                    duration_s=None,
+                    output="",
+                )
+            return
+        if state.small != (ident, size):  # seen once: a slow writer may pause, so look again
+            state.small = (ident, size)
+            return
+        state.small = None
+        if row.last_result != "failed" or row.last_failure != mtime:
+            self.store.end_job_run(
+                cfg.name,
+                f"{ident}:failed",
+                mtime,
+                exit_code=None,
+                failed=True,
+                duration_s=None,
+                output=text,
+            )
+
+    def _judge(self, row: JobRow, now: datetime) -> Verdict:
+        cfg = self.configured.get(row.name)
+        if cfg is not None and cfg.files is not None:
+            state = self.looks.get(row.name) or FileState()
+            return judge_files(row, self.numbers(row), cfg.files, state, now)
+        return judge(
+            row,
+            self.numbers(row),
+            self.store.running_since(row.name),
+            now,
+            booted=self._boot_time(),
+            gap=self.gap(),
+        )
 
     def numbers(self, row: JobRow) -> Numbers:
         cfg = self.configured.get(row.name)
@@ -356,14 +542,7 @@ class Jobs:
     # -- judging -------------------------------------------------------------------------
 
     def verdict(self, row: JobRow, now: datetime) -> Verdict:
-        return judge(
-            row,
-            self.numbers(row),
-            self.store.running_since(row.name),
-            now,
-            booted=self._boot_time(),
-            gap=self.gap(),
-        )
+        return self._judge(row, now)
 
     def signal(self, row: JobRow, now: datetime) -> Signal | None:
         verdict = self.verdict(row, now)
@@ -389,11 +568,12 @@ class Jobs:
 
     def view(self, now: datetime) -> list[JobView]:
         out = []
-        gap = self.gap()
         for row in self.store.jobs():
             numbers = self.numbers(row)
             since = self.store.running_since(row.name)
-            verdict = judge(row, numbers, since, now, booted=self._boot_time(), gap=gap)
+            verdict = self._judge(row, now)
+            cfg = self.configured.get(row.name)
+            by = "files" if cfg is not None and cfg.files is not None else "report"
             runs = self.store.job_runs(row.name)
             finished = next((r for r in runs if r.duration_s is not None), None)
             out.append(
@@ -416,6 +596,7 @@ class Jobs:
                     last_duration_s=finished.duration_s if finished else None,
                     running_since=since,
                     next_due=verdict.next_due,
+                    by=by,
                     runs=[
                         RunView(
                             started_at=r.started_at,
@@ -444,6 +625,7 @@ class Jobs:
             ("failed", "failed", "failed"),
             ("late", "is late", "are late"),
             ("overrun", "runs too long", "run too long"),
+            ("unreadable", "cannot be checked", "cannot be checked"),
         ):
             if number := sum(1 for v in views if v.state == state):
                 parts.append(f"{number} {one if number == 1 else many}")
