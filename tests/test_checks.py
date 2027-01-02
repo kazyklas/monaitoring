@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from monaitoring.config import ChecksConfig, parse_config
 from monaitoring.detectors.checks import ChecksDetector
 from monaitoring.models import Severity, Signal, SignalStatus
+from monaitoring.references import check_references
 from monaitoring.promtext import FormatError, parse_selector, read_samples, select
 
 WATCH = {
@@ -382,3 +383,9 @@ async def test_gone_file_is_closed_without_recovered_also_after_a_start(tmp_path
     )
     assert await detector.check() == []  # the first look after a start closes what is gone
     assert [c[1] for c in closed] == ["check:tape drive"] and "gone" in closed[0][3]
+
+
+def test_a_folder_of_results_that_is_not_there_yet_is_a_hint(tmp_path: Path) -> None:
+    config = parse_config({"checks": {"dir": str(tmp_path / "not-yet")}})
+    levels = [p.level for p in check_references(config) if p.key == "checks.dir"]
+    assert levels == ["hint"]

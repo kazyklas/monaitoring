@@ -39,6 +39,7 @@ ERROR_CHARS = 200
 CANNOT = {
     "http-probe": "check the addresses in probes",
     "tls": "check the TLS certificates",
+    "checks": "check the folder of result files and the exporters",
     "dns": "check name resolution",
     "resources": "check disks and memory",
     "gpu": "watch the graphics card",

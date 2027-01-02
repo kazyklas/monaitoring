@@ -2002,10 +2002,11 @@ class WatchedValue(_Section):
     name: str = Field(min_length=1, max_length=80)
     prometheus: HttpUrl  # the address of the `/metrics` page
     metric: str = Field(min_length=1, max_length=300)  # `name` or `name{label="value"}`
-    above: float | None = None  # a problem when the value is above this
-    below: float | None = None  # a problem when the value is below this
-    equals: float | None = None  # a problem when the value is exactly this
-    hold_s: int = Field(default=300, alias="for")  # the value must stay bad this long
+    above: float | None = Field(default=None, ge=-1e12, le=1e12)  # a problem above this
+    below: float | None = Field(default=None, ge=-1e12, le=1e12)  # a problem below this
+    equals: float | None = Field(default=None, ge=-1e12, le=1e12)  # a problem when equal
+    # The value must stay out of range this long before it is told.
+    hold_s: int = Field(default=300, alias="for", ge=CHECK_FOR_S[0], le=CHECK_FOR_S[1])
     severity: Severity = Severity.MAJOR
 
     @field_validator("name")

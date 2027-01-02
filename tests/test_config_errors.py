@@ -51,6 +51,7 @@ MINIMAL: dict[str, dict[str, Any]] = {
     "NotifierConfig": {"type": "ntfy", "url": "https://ntfy.test/" + "t" * 20},
     "AppConfig": {"name": "a", "token": "t" * 20},
     "JobConfig": {"name": "a"},
+    "WatchedValue": {"name": "a", "prometheus": "http://a.test/m", "metric": "t", "below": 1},
     "PriceConfig": {"input": 1, "output": 2},
     "PlannedPause": {"time": "03:00-04:30"},
 }

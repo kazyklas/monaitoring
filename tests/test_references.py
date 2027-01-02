@@ -189,7 +189,7 @@ def test_every_path_of_the_config_is_looked_at() -> None:
 
     looked_at = {re.sub(r"\[\d+\]|\.fallbacks\[0\]", "", key) for key in FILE_KEYS}
     looked_at |= {"models.escalation.api_key_file", "models.default.config_dir"}
-    looked_at |= {"server.state_dir", "server.themes_dir", "redact.files"}
+    looked_at |= {"server.state_dir", "server.themes_dir", "redact.files", "checks.dir"}
     looked_at |= {"auth.admin_token_file", "auth.hook_token_file", "auth.proxy_secret_file"}
     found = paths(Config, "")
     # The fallbacks of a tier and the second tier go through the same code.
