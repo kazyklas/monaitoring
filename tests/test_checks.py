@@ -6,17 +6,19 @@ import json
 import logging
 import math
 import os
+import shutil
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
 from monaitoring.config import ChecksConfig, NotifyRules, parse_config
-from monaitoring.detectors import checkfiles
+from monaitoring.detectors import checkfiles, programs
 from monaitoring.detectors.checks import ChecksDetector
 from monaitoring.engine import Engine
 from monaitoring.models import Severity, Signal, SignalStatus
@@ -698,3 +700,109 @@ async def test_the_token_of_an_exporter_address_is_in_no_log_incident_or_evidenc
     parts = await collector.collect(event.incident, utcnow())
     texts = [caplog.text, str(seen), str(store.list_incidents()), " ".join(parts.values())]
     assert not any(token in text for text in texts)
+
+
+# -- programs (detectors/programs.py): real small scripts, no shell in monaitoring -----------
+
+
+def _script(path: Path, body: str) -> str:
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"  # a zombie has ended
+
+
+async def test_a_program_gets_an_empty_environment(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("MONITOR_TEST_SECRET", "s3cret-value")
+    script = _script(tmp_path / "env.sh", "env | tr '\\n' ' '")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert run.code == 0
+    assert "MONITOR_TEST_SECRET" not in run.line and "s3cret" not in run.line
+    assert f"HOME={tmp_path / 'home'} " in run.line + " " and "PATH=/usr/bin:/bin" in run.line
+
+
+async def test_a_program_that_ignores_sigterm_is_killed_with_its_children(
+    tmp_path: Path,
+) -> None:
+    pids = tmp_path / "pids"
+    body = f"trap '' TERM\nsleep 60 &\necho $$ $! > {pids}\nwait"
+    script = _script(tmp_path / "stuck.sh", body)
+    run = await programs.run_program([script], timeout_s=0.5, home=tmp_path / "home")
+    assert (run.code, run.reason) == (None, "timed out after 0.5 s")
+    leader, child = (int(x) for x in pids.read_text().split())
+    assert not _alive(leader) and not _alive(child)
+
+
+async def test_output_is_cut_to_4_kb_and_the_rest_is_read_away(tmp_path: Path) -> None:
+    script = _script(tmp_path / "long.sh", "head -c 1000000 /dev/zero | tr '\\0' a; echo")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert (run.code, len(run.line)) == (0, programs.OUT_BYTES)
+
+
+async def test_endless_output_does_not_block_the_monitor(tmp_path: Path) -> None:
+    script = _script(tmp_path / "yes.sh", "yes endless")
+    run = await programs.run_program([script], timeout_s=0.5, home=tmp_path / "home")
+    assert (run.code, run.reason) == (None, "timed out after 0.5 s")
+
+
+async def test_closed_stdout_is_an_empty_answer_with_the_exit_code(tmp_path: Path) -> None:
+    script = _script(tmp_path / "closed.sh", "exec 1>&-\nexit 2")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert (run.code, run.line, run.reason) == (2, "", "")
+
+
+async def test_arguments_and_shell_characters_arrive_as_they_are(tmp_path: Path) -> None:
+    script = _script(tmp_path / "args.sh", "printf '%s|' \"$@\"")
+    argv = [script, "a;b", "$HOME", "`id`", "x y"]
+    run = await programs.run_program(argv, timeout_s=10, home=tmp_path / "home")
+    assert run.line == "a;b|$HOME|`id`|x y|"
+
+
+async def test_exit_codes_signals_and_a_program_that_cannot_start(tmp_path: Path) -> None:
+    script = _script(tmp_path / "three.sh", "echo fine\nexit 3")
+    assert (await programs.run_program([script], timeout_s=10, home=tmp_path)).code == 3
+    killed = _script(tmp_path / "kill.sh", "kill -9 $$")
+    run = await programs.run_program([killed], timeout_s=10, home=tmp_path)
+    assert (run.code, run.reason) == (None, "stopped by signal 9")
+    gone = await programs.run_program([str(tmp_path / "missing")], timeout_s=10, home=tmp_path)
+    assert (gone.code, gone.reason.startswith("cannot start")) == (None, True)
+
+
+def test_a_program_in_a_folder_anyone_can_write_is_not_started(tmp_path: Path) -> None:
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o777)
+    script = _script(folder / "check.sh", "exit 0")
+    # The owners of the folders above are taken as trusted: only the mode is tested here.
+    owners = frozenset(os.stat(p).st_uid for p in [Path("/"), Path("/tmp"), tmp_path, folder])
+    reason = programs.why_not_trusted(script, owners)
+    assert reason is not None and "writable by a group or by others" in reason
+    assert "check.sh" in reason and str(tmp_path) not in reason  # the name only, not the folder
+
+
+def test_a_program_of_another_owner_is_not_started(tmp_path: Path) -> None:
+    script = _script(tmp_path / "check.sh", "exit 0")
+    reason = programs.why_not_trusted(script, frozenset({4242}))  # not us, not root
+    assert reason is not None and "not owned by root or by monaitoring" in reason
+
+
+def test_a_system_program_is_started() -> None:
+    # A folder under /tmp is writable for others, so the trust test uses a system program.
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("no sh on this computer")
+    if os.stat(os.path.realpath(sh)).st_uid not in (0, os.geteuid()):
+        pytest.skip("the files of this computer are not owned by root (a user namespace)")
+    assert programs.why_not_trusted(sh) is None
+
+
+def test_a_folder_is_not_a_program(tmp_path: Path) -> None:
+    reason = programs.why_not_trusted(str(tmp_path))
+    assert reason is not None and "not a regular file" in reason
