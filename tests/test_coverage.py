@@ -356,3 +356,13 @@ async def test_the_api(tmp_path: Path) -> None:
         problems = (await c.get("/api/settings")).json()["problems"]
         assert not [p for p in problems if p["key"] in ("models.default", "heartbeat")]
         assert not [p for p in problems if "no `notify`" in p["text"]]
+
+
+async def test_a_domain_name_that_cannot_be_watched_says_why(tmp_path: Path) -> None:
+    config = make_config(tmp_path, detectors={"domains": {"names": ["example.de"]}})
+    async with watching(config, Units()) as monitor:
+        found = next(d for d in monitor.detectors if d.name == "domains")
+        found.checked = True  # no question is asked in a test: the reason is set by hand
+        found.why = {"example.de": "the registry of .de tells nobody when a name runs out"}
+        assert states(monitor)["domains"] == "failing"
+        assert "tells nobody" in AREAS["domains"][3](monitor)["reason"]

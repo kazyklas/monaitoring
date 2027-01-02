@@ -325,6 +325,11 @@ def is_public_name(incident: Incident) -> bool:
     return incident.fingerprint.startswith(f"{PUBLIC_NAME_SOURCE}|")
 
 
+def is_domain_name(incident: Incident) -> bool:
+    """Whether an incident is about a domain name that runs out (detectors/domains.py)."""
+    return incident.fingerprint.startswith(f"{DOMAIN_SOURCE}|")
+
+
 def is_power_failure(incident: Incident) -> bool:
     """Whether an incident began with a computer that runs on battery or is almost empty."""
     return (incident.cause_marker or "").startswith(POWER_MARKER)
@@ -346,6 +351,7 @@ def asks_no_model(incident: Incident) -> bool:
         or is_power_failure(incident)
         or has_happened(incident)
         or is_public_name(incident)  # its addresses are private
+        or is_domain_name(incident)  # the message says what to do; a model adds nothing
     )
 
 

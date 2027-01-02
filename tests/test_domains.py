@@ -17,9 +17,11 @@ import httpx
 import pytest
 
 from monaitoring.config import DomainsDetector as DomainsSettings
+from monaitoring.config import NotifyRules
 from monaitoring.detectors import domains
 from monaitoring.detectors.domains import DomainsDetector, get_json, judge, parse_date, read_answer
-from monaitoring.models import Severity, SignalStatus
+from monaitoring.engine import Engine, EventKind
+from monaitoring.models import Severity, SignalStatus, asks_no_model
 from monaitoring.store import Store
 
 NOW = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
@@ -198,3 +200,16 @@ async def test_redirects_end_after_three(registries: Any) -> None:
     with pytest.raises(domains.Refused, match="too many redirects"):
         await get_json(url)
     assert registries.hits.count("/loop") == domains.MAX_REDIRECTS + 1
+
+
+async def test_a_name_that_runs_out_is_one_incident_that_recovers(registries: Any) -> None:
+    store = Store(":memory:")
+    _answer(registries, "example.org", "2027-01-11T04:00:00Z")
+    engine = Engine(store, NotifyRules())
+    [warning] = await _detector(["example.org"], store).check()
+    (event,) = engine.process(warning)
+    assert event.kind is EventKind.OPENED and asks_no_model(event.incident)
+    assert event.incident.title.startswith("example.org: runs out in 10 days (11 Jan).")
+    _answer(registries, "example.org", "2028-01-01T00:00:00Z")
+    [renewed] = await _detector(["example.org"], store, NOW + timedelta(days=1)).check()
+    assert [e.kind for e in engine.process(renewed)] == [EventKind.RECOVERED]
