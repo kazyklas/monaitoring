@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
 import os
 import shutil
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -806,3 +808,164 @@ def test_a_system_program_is_started() -> None:
 def test_a_folder_is_not_a_program(tmp_path: Path) -> None:
     reason = programs.why_not_trusted(str(tmp_path))
     assert reason is not None and "not a regular file" in reason
+
+
+# -- results of programs as signals (checks.py) ----------------------------------------------
+
+
+@pytest.fixture
+def trusted(monkeypatch: Any) -> None:
+    """Under /tmp every folder is writable for others, so the trust test would refuse every
+    script here. The test of the trust test is in test_a_program_in_a_folder_anyone_can_write."""
+    monkeypatch.setattr("monaitoring.detectors.checks.why_not_trusted", lambda program: None)
+
+
+def _detector(
+    tmp_path: Path, *commands: dict[str, Any], allow: bool = True, redact: Any = str
+) -> tuple[ChecksDetector, list[float]]:
+    """A detector whose clock the test moves: `box[0]` is the monotonic time."""
+    box = [1000.0]
+    config = ChecksConfig.model_validate(
+        {"dir": str(tmp_path / "checks.d"), "allow_commands": allow, "commands": list(commands)}
+    )
+    detector = ChecksDetector(
+        config, tmp_path / "state", now=lambda: NOW, clock=lambda: box[0], redact=redact
+    )
+    return detector, box
+
+
+async def _cycle(detector: ChecksDetector, box: list[float]) -> list[Signal]:
+    """One run of every due program: started, waited for, and told by the next look."""
+    box[0] += 61  # every program is due; a run takes less than a minute
+    await detector.check()
+    tasks = [p.task for p in detector._program.values() if p.task is not None]
+    if tasks:
+        await asyncio.wait(tasks, timeout=20)
+    return await detector.check()
+
+
+def _command(name: str, script: str, **extra: Any) -> dict[str, Any]:
+    return {"name": name, "command": [script], "every": "1m", "timeout": "10s", **extra}
+
+
+async def test_a_program_is_told_after_two_failing_runs_and_ends_with_exit_0(
+    tmp_path: Path, trusted: None
+) -> None:
+    mode = tmp_path / "mode"
+    mode.write_text("1")
+    script = _script(tmp_path / "tank.sh", f'echo "tank low | level=3"\nexit "$(cat {mode})"')
+    detector, box = _detector(tmp_path, _command("tank", script))
+    assert await _cycle(detector, box) == []  # the first failing run is not told
+    [failing] = await _cycle(detector, box)
+    assert (failing.subject, failing.status, failing.severity, failing.message) == (
+        "tank",
+        SignalStatus.FAILING,
+        Severity.MINOR,
+        "tank low",
+    )
+    assert "exit code 1" in detector.evidence_for("tank")  # the exit code, never the arguments
+    mode.write_text("0")
+    assert ("tank", SignalStatus.OK) in [(s.subject, s.status) for s in await _cycle(detector, box)]
+
+
+async def test_exit_2_is_critical_unless_the_severity_says_otherwise(
+    tmp_path: Path, trusted: None
+) -> None:
+    script = _script(tmp_path / "ink.sh", "echo 'ink empty'\nexit 2")
+    detector, box = _detector(
+        tmp_path, _command("ink", script), _command("toner", script, severity="minor")
+    )
+    await _cycle(detector, box)
+    told = {s.subject: s.severity for s in await _cycle(detector, box)}
+    assert told == {"ink": Severity.CRITICAL, "toner": Severity.MINOR}
+
+
+async def test_a_run_without_an_answer_is_an_incident_after_three_and_ends_with_0(
+    tmp_path: Path, trusted: None
+) -> None:
+    mode = tmp_path / "mode"
+    mode.write_text("3")
+    script = _script(tmp_path / "odd.sh", f'exit "$(cat {mode})"')
+    detector, box = _detector(tmp_path, _command("odd", script))
+    for _ in range(2):
+        assert await _cycle(detector, box) == []  # neither ok nor failing, not "Recovered"
+    [told] = await _cycle(detector, box)
+    assert (told.subject, told.severity) == ("program odd", Severity.MINOR)
+    assert told.message == "gives no answer: exit code 3. Run the program by hand to see why."
+    mode.write_text("0")
+    assert [s.subject for s in await _cycle(detector, box)] == ["program odd", "odd"]
+
+
+async def test_a_program_that_times_out_gives_no_answer_and_its_group_is_gone(
+    tmp_path: Path, trusted: None
+) -> None:
+    pids = tmp_path / "pids"
+    script = _script(tmp_path / "hang.sh", f"trap '' TERM\nsleep 60 &\necho $! > {pids}\nwait")
+    detector, box = _detector(tmp_path, _command("hang", script, timeout="1s", every="1m"))
+    await _cycle(detector, box)
+    child = int(pids.read_text())
+    assert not _alive(child)
+    assert detector._value_notes["program hang"].startswith("no answer (timed out after 1 s)")
+
+
+async def test_the_message_is_the_first_line_without_the_numbers_and_is_redacted(
+    tmp_path: Path, trusted: None
+) -> None:
+    script = _script(
+        tmp_path / "msg.sh", "echo 'pump: token=TOKEN-1234567 fault | ops=9'\necho more\nexit 1"
+    )
+    redact = lambda text: text.replace("TOKEN-1234567", "[hidden]")  # noqa: E731
+    detector, box = _detector(tmp_path, _command("pump", script), redact=redact)
+    await _cycle(detector, box)
+    [told] = await _cycle(detector, box)
+    assert told.message == "pump: token=[hidden] fault"
+
+
+async def test_a_untrusted_program_is_an_incident_and_is_never_run(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o777)
+    script = _script(folder / "bad.sh", f"touch {marker}")
+    detector, box = _detector(tmp_path, _command("bad", script))
+    box[0] += 61
+    [told] = await detector.check()  # the rights are looked at at the start, not later
+    assert (told.subject, told.severity) == ("bad", Severity.MINOR)
+    assert told.message.startswith("is not started: bad.sh:")  # the reason is the rights test
+    assert not marker.exists()
+
+
+async def test_nothing_starts_while_allow_commands_is_off(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, trusted: None
+) -> None:
+    marker = tmp_path / "ran"
+    script = _script(tmp_path / "off.sh", f"touch {marker}")
+    detector, box = _detector(tmp_path, _command("off", script), allow=False)
+    caplog.set_level(logging.WARNING)
+    assert await _cycle(detector, box) == []
+    assert await _cycle(detector, box) == []
+    assert not marker.exists()
+    assert caplog.text.count("allow_commands is false") == 1
+    assert detector.not_watched("check:off") is None  # listed, so not gone
+
+
+async def test_a_stop_ends_a_program_that_hangs_and_starts_at_most_three(
+    tmp_path: Path, trusted: None
+) -> None:
+    pids = tmp_path / "pids"
+    body = f"trap '' TERM\nsleep 60 &\necho $! >> {pids}\nwait"
+    script = _script(tmp_path / "hang.sh", body)
+    commands = [_command(f"hang{i}", script, timeout="30s") for i in range(4)]
+    detector, box = _detector(tmp_path, *commands)
+    box[0] += 61
+    await detector.check()
+    assert sum(p.task is not None for p in detector._program.values()) == 3
+    for _ in range(400):  # the three scripts have started when each has written its pid
+        if pids.exists() and len(pids.read_text().split()) == 3:
+            break
+        await asyncio.sleep(0.05)
+    started = time.monotonic()
+    await detector.stop_programs()
+    assert time.monotonic() - started < 10
+    for pid in (int(x) for x in pids.read_text().split()):
+        assert not _alive(pid)

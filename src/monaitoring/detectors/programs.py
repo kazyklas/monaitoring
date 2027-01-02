@@ -16,6 +16,7 @@ import logging
 import os
 import signal
 import stat
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,8 +26,9 @@ log = logging.getLogger(__name__)
 PROGRAM_PATH = "/usr/bin:/bin:/run/current-system/sw/bin"
 OUT_BYTES = 4096  # the output kept; the rest of a long output is read and dropped
 STOP_S = 2.0  # from SIGTERM to SIGKILL of a program that does not end at its timeout
-KILL_WAIT_S = 5.0  # a program that does not end even after SIGKILL (a dead disk) is left
+KILL_WAIT_S = 1.0  # a program that does not end even after SIGKILL (a dead disk) is left
 CHUNK = 65536
+MESSAGE_MAX = 200  # characters of the message that a failing program gives
 NIX_STORE = Path("/nix/store")  # the one folder that may be writable for its group
 
 
@@ -156,3 +158,12 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(proc.wait(), KILL_WAIT_S)
     except TimeoutError:
         log.warning("a check's program (pid %s) did not end", proc.pid)
+
+
+def message_of(line: str, redact: Callable[[str], str]) -> str:
+    """The message of a program: its first line without the performance data after `|`,
+    redacted, without control characters, then cut. Redaction comes before the cut, so a
+    secret that stands at the end of the cut part is not shown in part."""
+    text = redact(line.split("|", 1)[0])
+    text = "".join(char if char.isprintable() else " " for char in text).strip()
+    return text[:MESSAGE_MAX]

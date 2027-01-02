@@ -3239,6 +3239,8 @@ def create_app(
                     detector.stop()
                 elif isinstance(detector, JobsDetector):
                     await detector.close()  # the looks at job files, cancelled and awaited
+                elif isinstance(detector, ChecksDetector):
+                    await detector.stop_programs()  # the programs of checks, ended as a group
             if watchdog is not None:
                 watchdog.disarm()
             tasks += list(monitor._tasks)

@@ -36,13 +36,14 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ..config import ChecksConfig, WatchedValue
+from ..config import ChecksConfig, CommandCheck, WatchedValue
 from ..fetch import fetch
 from ..models import Severity, Signal, SignalStatus
 from ..onethread import OneThread
 from ..promtext import FormatError, Sample, parse_selector, read_samples, select
 from ..store import Store, is_storage_error
 from .checkfiles import Answer, Broken, Look, advice_for, look
+from .programs import ProgramRun, message_of, run_program, why_not_trusted
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +66,12 @@ WORDS = {"above": "above", "below": "below", "equals": "equal to"}
 
 
 TIMED_OUT = "the folder did not answer within 5 s"
+COMMANDS_AT_ONCE = 3  # programs that run at the same time
+COMMAND_STAGGER_S = 10.0  # the first runs of the programs are spread over this step
+FAILS_TOLD = 2  # failing runs in a row before a program is told as failing
+SILENT_TOLD = 3  # runs in a row without an answer before "gives no answer" is told
+NO_TEXT_COMMAND = "exits with a problem and prints no text: run the program by hand to see why"
+NOT_STARTED_ADVICE = "only root or monaitoring may be able to write to its folder"
 
 
 def _result_note(answer: Answer) -> str:
@@ -103,6 +110,17 @@ class _Value:
     message: str = ""  # what the failing signal says while it lasts
 
 
+@dataclass
+class _Program:
+    """What is known about one program of `checks.commands`, between two runs."""
+
+    next_at: float = 0.0  # on the monotonic clock: the next start
+    began: float = 0.0  # when the run in progress started
+    task: asyncio.Task[ProgramRun] | None = None  # the run in progress
+    fails: int = 0  # failing runs (exit 1 or 2) in a row
+    silent: int = 0  # runs in a row without an answer
+
+
 class ChecksDetector:
     name = "checks"
     sources = (f"{SOURCE}:",)
@@ -134,8 +152,20 @@ class ChecksDetector:
             per_host[addr] = per_host.get(addr, 0) + 1
             number = "" if per_host[addr] == 1 else f" ({per_host[addr]})"
             self.subject_of[url] = f"exporter {addr}{number}"
+        # Programs run only when allowed; the names are known either way, so that a program
+        # that is switched off is not taken for one that is gone.
+        self.commands: list[CommandCheck] = list(cfg.commands) if cfg.allow_commands else []
+        self._commands_off = bool(cfg.commands) and not cfg.allow_commands
+        self.home = state_dir / "checks-home"  # the HOME of every program: empty, not shared
+        self._program: dict[str, _Program] = {
+            entry.name: _Program(next_at=clock() + i * COMMAND_STAGGER_S)
+            for i, entry in enumerate(self.commands)
+        }
         self.configured = frozenset(
-            [entry.name for entry in self.watch] + list(self.subject_of.values())
+            [entry.name for entry in self.watch]
+            + list(self.subject_of.values())
+            + [entry.name for entry in cfg.commands]
+            + [f"program {entry.name}" for entry in cfg.commands]
         )
         self.client = client
         self.redact = redact
@@ -167,6 +197,13 @@ class ChecksDetector:
         signals = await self._look_files()
         if self.watch:
             signals += await self._exporters()
+        if self._commands_off:
+            self._once(
+                "checks.commands lists programs, but checks.allow_commands is false: "
+                "nothing is started"
+            )
+        if self.commands:
+            signals += await self._programs()
         self._looked = True
         return signals
 
@@ -238,6 +275,8 @@ class ChecksDetector:
             return f"cannot be read: {reason}; {advice_for([reason])}" if reason else None
         if subject.startswith("exporter "):
             return "the address does not give its values"
+        if subject.startswith("program "):
+            return self._value_notes.get(subject)
         return self._file_notes.get(subject) or self._value_notes.get(subject)
 
     def _reap(self, vanished: set[str], first: bool) -> None:
@@ -418,6 +457,111 @@ class ChecksDetector:
         if subject in self.configured or subject in self._names or self._unread:
             return None
         return GONE_CHECK
+
+    async def _programs(self) -> list[Signal]:
+        """Starts the programs that are due, and tells the results of those that ended. A run
+        is a task of its own: a program that hangs holds back nothing else."""
+        signals: list[Signal] = []
+        for entry in self.commands:
+            state = self._program[entry.name]
+            if state.task is not None and state.task.done():
+                task, state.task = state.task, None
+                signals += self._told(entry, state, task)
+        now = self.clock()
+        for entry in self.commands:
+            state = self._program[entry.name]
+            running = sum(p.task is not None for p in self._program.values())
+            if state.task is not None or now < state.next_at:
+                continue
+            if running >= COMMANDS_AT_ONCE:
+                break
+            state.next_at = now + entry.every_s
+            # The rights are looked at before every start: a folder can change after one.
+            why = await asyncio.to_thread(why_not_trusted, entry.command[0])
+            if why is not None:
+                self._once(f"{entry.name}: not started: {why}")
+                signals.append(
+                    Signal(
+                        source=SOURCE,
+                        subject=entry.name,
+                        status=SignalStatus.FAILING,
+                        severity=Severity.MINOR,
+                        message=f"is not started: {why}; {NOT_STARTED_ADVICE}",
+                    )
+                )
+                continue
+            state.began = now
+            state.task = asyncio.create_task(
+                run_program(entry.command, timeout_s=entry.timeout_s, home=self.home)
+            )
+        return signals
+
+    def _told(
+        self, entry: CommandCheck, state: _Program, task: asyncio.Task[ProgramRun]
+    ) -> list[Signal]:
+        """The signals of one finished run. Exit 0 is ok, 1 and 2 are failing after two runs
+        in a row, and every other result is "no answer": not ok and not failing, except that
+        three in a row are an incident of their own, which a result ends."""
+        try:
+            run = task.result()
+        except Exception:  # a bug of ours: said in the log, and it counts as no answer
+            log.exception("checks: a program of checks.commands failed inside monaitoring")
+            run = ProgramRun(None, "", "failed inside monaitoring")
+        subject = f"program {entry.name}"
+        if run.code not in (0, 1, 2):
+            state.silent += 1
+            what = run.reason or f"exit code {run.code}"
+            self._value_notes[subject] = f"no answer ({what}) in {state.silent} runs in a row"
+            if state.silent < SILENT_TOLD:
+                return []
+            return [
+                Signal(
+                    source=SOURCE,
+                    subject=subject,
+                    status=SignalStatus.FAILING,
+                    severity=Severity.MINOR,
+                    message=f"gives no answer: {what}. Run the program by hand to see why.",
+                )
+            ]
+        # An answer ends the incident of "no answer", and only that one.
+        signals = []
+        if state.silent >= SILENT_TOLD:
+            signals.append(Signal(source=SOURCE, subject=subject, status=SignalStatus.OK))
+        state.silent = 0
+        text = message_of(run.line, self.redact) or NO_TEXT_COMMAND
+        took = self.clock() - state.began
+        when = time.strftime("%H:%M:%S", time.localtime(self.now()))
+        # For the evidence: the exit code, the time and the length of the run, never the
+        # arguments of the program.
+        self._value_notes[entry.name] = (
+            f"exit code {run.code}; last run at {when}, took {took:.1f} s; message: {text}"
+        )
+        if run.code == 0:
+            state.fails = 0
+            signals.append(Signal(source=SOURCE, subject=entry.name, status=SignalStatus.OK))
+            return signals
+        state.fails += 1
+        if state.fails < FAILS_TOLD:
+            return signals
+        severity = Severity.MINOR if run.code == 1 else (entry.severity or Severity.CRITICAL)
+        signals.append(
+            Signal(
+                source=SOURCE,
+                subject=entry.name,
+                status=SignalStatus.FAILING,
+                severity=severity,
+                message=text,
+            )
+        )
+        return signals
+
+    async def stop_programs(self) -> None:
+        """At a stop: the programs that run are cancelled and awaited; each one ends its
+        group, so nothing is left behind."""
+        tasks = [p.task for p in self._program.values() if p.task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def _once(self, text: str) -> None:
         if text in self._logged or len(self._logged) >= MAX_LOGGED:
