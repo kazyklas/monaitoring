@@ -301,6 +301,8 @@ LOGIN_SOURCE = "logins"
 ACCOUNT_SOURCE = "accounts"  # new users and new administrator rights
 # "Does my name still point to my home?" (detectors/publicname.py)
 PUBLIC_NAME_SOURCE = "address"
+# "When does a domain name I own run out?" (detectors/domains.py)
+DOMAIN_SOURCE = "domain"
 # Services of normal users (detectors/user_units.py). A source of its own: the system's
 # systemd must never be asked about them.
 USER_UNIT_SOURCE = "systemd-user"
