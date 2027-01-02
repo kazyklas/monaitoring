@@ -15,9 +15,13 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 
+from monaitoring import app as app_module
 from monaitoring import appchanges, host
+from monaitoring.app import Monitor
+from monaitoring.config import Config, ServerConfig
 from monaitoring.detectors.network import has_default_route
 from monaitoring.evidence import default_route
 from monaitoring.host import (
@@ -343,6 +347,25 @@ async def test_a_restart_into_a_new_image_is_named_with_the_boot_time(tmp_path: 
     assert text.splitlines()[0] == f"{when} system image: 43.20261213.0 -> 43.20261227.0"
     assert "43.20261203.0" not in text
     assert SYSTEM_IMAGE in found.looked
+
+
+async def test_the_monitor_records_the_image_of_each_new_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = {"boot": "boot-a", "version": "43.20261203.0", "when": SINCE}
+    monkeypatch.setattr(app_module, "boot_id", lambda: state["boot"])
+    monkeypatch.setattr(app_module, "system_image_version", lambda: state["version"])
+    monkeypatch.setattr(app_module, "boot_time", lambda: state["when"])
+    store = Store(tmp_path / "m.db")
+    config = Config(server=ServerConfig(state_dir=tmp_path))
+    async with httpx.AsyncClient() as client:
+        Monitor(config, store, client)  # the first start: only remembers
+        later = SINCE + timedelta(days=3)
+        state.update(boot="boot-b", version="43.20261227.0", when=later)
+        Monitor(config, store, client)  # a start in a new boot: the change, at its boot time
+        Monitor(config, store, client)  # another start in the same boot: nothing new
+    assert store.system_image_changes() == [(later, "43.20261203.0", "43.20261227.0")]
+    store.close()
 
 
 def test_nothing_is_read_without_the_ostree_marker(tmp_path: Path) -> None:
