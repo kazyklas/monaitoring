@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -941,7 +941,7 @@ async def test_a_major_built_before_the_image_in_use_is_left_out() -> None:
     # In use twice with different dates: the older one counts.
     twice = _dated(DatedRegistry(QBIT, {"20.04.1": "2025-06-01T00:00:00Z"}))
     await twice.refresh()
-    older = utcnow() - timedelta(days=730)
+    older = datetime(2025, 1, 1, tzinfo=UTC)
     twice.rows.append(LocalImage(IN_USE, parse_reference(IN_USE), OLD_ID, created=older))
     await twice.check_due(utcnow(), pause_s=0)
     assert twice.report().images[0].newer_major == "20.04.1"

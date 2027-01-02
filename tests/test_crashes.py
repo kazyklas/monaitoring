@@ -192,7 +192,7 @@ def shutdown_log() -> list[dict[str, str]]:
 def crash_log() -> list[dict[str, str]]:
     return [
         line(MESSAGE_ID=rules.JOURNAL_STOPPED, _TRANSPORT="driver"),  # the start of the boot
-        line(datetime(2026, 12, 24, 20, 26, tzinfo=UTC), _PID="900"),
+        line(utcnow() - timedelta(days=1), _PID="900"),
     ]
 
 
@@ -240,7 +240,7 @@ async def test_a_crash_of_the_computer_is_one_message(tmp_path: Path) -> None:
     host = await ran(tmp_path)
     host.store.add_host_event(
         "boot",
-        datetime(2026, 12, 23, 19, 26, tzinfo=UTC),
+        utcnow() - timedelta(days=2, hours=1),
         "host boot",
         f"boot:{OLD_DASHED}",
     )
