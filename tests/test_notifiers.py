@@ -185,6 +185,22 @@ def test_render_distinguishes_open_reopen_flapping_and_recovery() -> None:
     assert titles[EventKind.REOPENED].startswith("Down again")
 
 
+def test_a_recovered_own_check_does_not_repeat_its_value() -> None:
+    """The title of an own check names the value it had; "Recovered:" must not repeat it."""
+    store = Store(":memory:")
+    event = opened(store, subject="water tank")
+    incident = event.incident.model_copy(
+        update={
+            "fingerprint": "check|water tank|is , below for min",
+            "title": "water tank: is 10, below 20 for 1 min; check the value at its source",
+            "recovered_at": event.incident.down_since + timedelta(minutes=3),
+        }
+    )
+    title, text, _ = render(Event(EventKind.RECOVERED, incident, True))
+    assert title == "Recovered: water tank: back to normal"
+    assert text == "Recovered after 3 min"
+
+
 async def test_ntfy_access_token_is_sent_as_a_bearer_header() -> None:
     """Self-hosted ntfy with deny-all access is normally used with access tokens."""
     seen: list[httpx.Request] = []

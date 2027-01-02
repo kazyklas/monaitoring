@@ -289,6 +289,10 @@ def _render(event: Event, redact: Callable[[str], str]) -> tuple[str, str, str]:
                 title = f"{affected}: on line again"
             elif inc.affected == [LOGIN_ENDS]:  # "ends in 2 days" reads as if it still did
                 title = f"{LOGIN_ENDS}: renewed"
+            elif inc.fingerprint.startswith("check|") and inc.affected:
+                # A own check's title tells the value of its time ("is 10, below 20"): with
+                # "Recovered:" in front it reads as if the value still was that.
+                title = f"{inc.affected[0]}: back to normal"
             elif cert := _CERTIFICATE.match(title):
                 soon = cert[2] == "expires in"  # or `warn_days` was lowered: not always "renewed"
                 title = f"{cert[1]} {'no longer expires soon' if soon else 'is valid again'}"
