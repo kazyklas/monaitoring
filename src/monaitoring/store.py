@@ -1439,7 +1439,8 @@ class Store:
     def set_mute(
         self, key: str, until: datetime, by: str | None = None, severity: Severity | None = None
     ) -> None:
-        """`severity` is how bad the thing was when it was muted (see `severity_of_key`)."""
+        """`severity` is how bad the thing was when it was muted (see `severity_of_key`); None for
+        a healthy thing, whose mute then never ends."""
         with self._tx() as c:
             c.execute(
                 "INSERT INTO mutes(key, until, by, severity) VALUES (?,?,?,?)"
@@ -1465,10 +1466,10 @@ class Store:
                 (incident_id,),
             )
 
-    def severity_of_key(self, key: str) -> Severity:
-        """How bad a watched thing is now: its newest failing signal in an open incident, and
-        `info` when nothing of it fails. A mute records this, so that a mute of a thing that is
-        critical already stays quiet."""
+    def severity_of_key(self, key: str) -> Severity | None:
+        """How bad a watched thing is now: its newest failing signal in an open incident. None
+        when nothing of it fails: a mute of a healthy thing is kept quiet, also when the thing
+        becomes critical later (people mute before they work on it)."""
         row = self._one(
             "SELECT s.severity FROM signals s JOIN incident_subjects sub"
             " ON sub.incident_id=s.incident_id AND sub.key=s.source || ':' || s.subject"
@@ -1477,7 +1478,7 @@ class Store:
             " ORDER BY s.id DESC LIMIT 1",
             (key, SignalStatus.FAILING.value),
         )
-        return Severity(row["severity"]) if row else Severity.INFO
+        return Severity(row["severity"]) if row else None
 
     def mute_severity(self, key: str) -> Severity | None:
         """The severity that a mute of this watched thing was made at (None: not known)."""

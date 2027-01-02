@@ -61,7 +61,7 @@ export function ServicePage() {
         <Button
           size="sm"
           className="ml-auto"
-          title="No messages for 24 hours, unless it becomes critical. Not for a problem that is critical already."
+          title="No messages for 24 hours. If it is down but not critical, the mute ends when it becomes critical."
           onClick={() => void mute()}
           disabled={s.status === "muted"}
         >

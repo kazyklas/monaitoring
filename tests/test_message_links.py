@@ -266,6 +266,22 @@ async def test_a_watched_thing_muted_while_critical_stays_quiet(tmp_path: Path) 
         assert monitor.store.key_muted("probe:shop", utcnow())
 
 
+async def test_a_healthy_thing_muted_stays_quiet_when_it_becomes_critical(tmp_path: Path) -> None:
+    """Muting a healthy service before working on it: no severity is kept, so a later
+    critical problem does not end the mute."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        severity = monitor.store.severity_of_key("probe:shop")
+        assert severity is None  # nothing of it fails
+        monitor.store.set_mute("probe:shop", utcnow() + timedelta(hours=24), "me", severity)
+        await monitor.outbox.deliver_pending()
+        service.sent.clear()
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert service.sent == []
+        assert monitor.store.key_muted("probe:shop", utcnow())
+
+
 async def test_a_critical_thing_that_joins_a_muted_incident_is_told(tmp_path: Path) -> None:
     """The incident was muted at major. Another thing of the same cause joins it at critical:
     the mute ends, although that thing was not in the incident when the mute was made."""
