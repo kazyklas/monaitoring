@@ -221,7 +221,7 @@ mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
             <li><b>"cannot be read: it is not valid JSON"</b>: the writer was still writing, or the file is damaged. Write it to a new name, then move it into the folder.</li>
             <li><b>"the top level is not an object", "status is not ok or failing", "severity is not ...", "valid_for is not a time ..."</b>: the text after the message says which value is allowed. Write that value.</li>
             <li><b>"name is missing or longer than 80 characters"</b>, <b>"name has spaces at the ends or control characters"</b>: give the check a name of 1 to 80 characters, without spaces at the ends.</li>
-            <li><b>"name starts with &quot;file &quot; or &quot;exporter &quot;"</b>, <b>"its name is the name of another check"</b>: monaitoring uses those words, or another file has the name. Give the check another name.</li>
+            <li><b>"name starts with &quot;file &quot;, &quot;exporter &quot; or &quot;program &quot;"</b>, <b>"its name is the name of another check"</b>: monaitoring uses those words, or another file has the name. Give the check another name.</li>
             <li><b>"is not started: ... writable"</b>: the program, the file it links to, or a folder above it can be written by others. Remove that write permission with <code>chmod o-w</code> and <code>chmod g-w</code>, or move the program.</li>
             <li><b>"gives no answer"</b>: run the program by hand as the monaitoring user. It must end with 0, 1 or 2 within its timeout.</li>
             <li><b>An exporter does not answer:</b> open the address with <code>curl</code> on the same computer. If it gives no numbers, the exporter is not running there.</li>

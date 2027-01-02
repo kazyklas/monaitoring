@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import threading
 import time
@@ -1000,3 +1001,18 @@ async def test_four_programs_due_at_once_take_turns_and_none_waits_for_ever(
         await asyncio.wait([p.task for p in detector._program.values() if p.task], timeout=20)
     await detector.check()
     assert all((tmp_path / f"p{i}").exists() for i in range(4))
+
+
+def test_only_the_config_file_can_start_a_program() -> None:
+    """No route, tool or stored value reaches the code that starts a program: only the
+    detector that reads `checks.commands` from the config file imports the runner."""
+    import monaitoring
+
+    root = Path(monaitoring.__file__).parent
+    imports_runner = re.compile(r"from \.+(detectors\.)?programs import|detectors\.programs")
+    users = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.py")
+        if imports_runner.search(path.read_text())
+    }
+    assert users == {"detectors/checks.py"}
