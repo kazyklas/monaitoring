@@ -455,11 +455,12 @@ MIGRATIONS: list[str] = [
     CREATE TABLE dashboard_checks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         kind TEXT NOT NULL,
-        name TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
         entry TEXT NOT NULL,
         created TEXT NOT NULL,
         changed TEXT NOT NULL,
-        by_whom TEXT NOT NULL
+        by_whom TEXT NOT NULL,
+        UNIQUE (kind, name)
     );
     CREATE TABLE dashboard_check_changes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2057,7 +2058,8 @@ class Store:
             if row["undone_at"] is not None:
                 raise ValueError("The last change was undone already. Only one can be undone.")
             current = c.execute(
-                "SELECT * FROM dashboard_checks WHERE name=?", (row["name"],)
+                "SELECT * FROM dashboard_checks WHERE kind=? AND name=?",
+                (row["kind"], row["name"]),
             ).fetchone()
             now_entry = json.loads(current["entry"]) if current is not None else None
             new = json.loads(row["new"]) if row["new"] is not None else None
@@ -2068,13 +2070,12 @@ class Store:
                 )
             old = json.loads(row["old"]) if row["old"] is not None else {}
             if row["what"] == "added":
-                c.execute("DELETE FROM dashboard_checks WHERE name=?", (row["name"],))
+                c.execute("DELETE FROM dashboard_checks WHERE id=?", (current["id"],))
             elif row["what"] == "changed":
                 # The entry holds its name, so a renamed check gets its old name back.
                 c.execute(
-                    "UPDATE dashboard_checks SET name=?, entry=?, changed=?, by_whom=?"
-                    " WHERE name=?",
-                    (str(old["name"]), json.dumps(old), _ts(now), by, row["name"]),
+                    "UPDATE dashboard_checks SET name=?, entry=?, changed=?, by_whom=? WHERE id=?",
+                    (str(old["name"]), json.dumps(old), _ts(now), by, current["id"]),
                 )
             else:  # removed: it comes back as it was
                 try:

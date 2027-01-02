@@ -904,3 +904,9 @@ def test_machines_are_off_and_the_uri_is_checked() -> None:
     assert test.detectors.machines.uri == "test:///x.xml"
     with pytest.raises(ConfigError):
         parse_config({"detectors": {"machines": {"uri": "qemu:/// system"}}})
+
+
+def test_dashboard_editing_is_on_by_default_and_can_be_switched_off() -> None:
+    assert Config().server.edit_in_dashboard is True
+    cfg = Config.model_validate({"server": {"edit_in_dashboard": False}})
+    assert cfg.server.edit_in_dashboard is False

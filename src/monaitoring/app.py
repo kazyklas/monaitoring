@@ -69,6 +69,7 @@ from .config import (
 from .connection import Connection, Memory, Outside
 from .containers import Engines, check_container_api, own_addresses
 from .dashboard import ACTIVE, IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
+from .dashboard_checks import DashboardChecks
 from .detectors import (
     APP_GONE,
     CHECK_OFF,
@@ -538,6 +539,10 @@ class Monitor:
         self.machines: MachineDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
+        # Checks that a person added in the dashboard join the config before the detectors
+        # are built, so that the first one needs no restart.
+        self.checks = DashboardChecks(config, store)
+        self.checks.load()
         self._certificate_look = asyncio.Lock()
         self._certificate_looked = -math.inf  # monotonic: the last look for a website check
         self._build_detectors()
@@ -633,9 +638,7 @@ class Monitor:
         self._route_missing: dict[str, float] = {}
         # Websites and certificates from the config. Their reports say so (`CONFIGURED`): one
         # that you remove closes at the next start, one that a proxy listed waits for its route.
-        self._configured = {f"probe:{p.name}" for p in config.probes} | {
-            f"tls:{host}:{port}" for host, port in https_targets(str(p.url) for p in config.probes)
-        }
+        self._configured = self._configured_keys()
         self._clock = time.monotonic
         self._running: set[int] = set()  # incidents with an investigation in progress
         self._looking: set[int] = set()  # of those: their explanation is still to come
@@ -767,6 +770,23 @@ class Monitor:
         """Probes from the config, then those discovered from a reverse proxy."""
         return [*self.config.probes, *self.discovery.probes]
 
+    def _configured_keys(self) -> set[str]:
+        probes = self.config.probes
+        return {f"probe:{p.name}" for p in probes} | {
+            f"tls:{host}:{port}" for host, port in https_targets(str(p.url) for p in probes)
+        }
+
+    def checks_changed(self) -> None:
+        """After a check was added, changed, removed or undone in the dashboard: the monitor
+        uses the new list at once and closes the problems of what is not watched any more."""
+        gone = self.checks.refresh()
+        if self.probe_detector is not None:
+            self.probe_detector.probes = self.all_probes()
+        self._configured = self._configured_keys()
+        self.metrics.forget_probes(gone)
+        self.close_unwatched()
+        self.bus.publish("services", {})
+
     async def refresh_discovery(self) -> None:
         if not self.discovery.enabled:
             return
@@ -894,7 +914,8 @@ class Monitor:
     def _build_detectors(self) -> None:
         det = self.config.detectors
         outside = self._connection()
-        if det.probes.enabled and (self.config.probes or self.discovery.enabled):
+        editable = self.checks.editable  # the detectors wait for the first check
+        if det.probes.enabled and (self.config.probes or self.discovery.enabled or editable):
             self.probe_detector = HttpProbeDetector(
                 self.all_probes(),
                 self.client,
@@ -910,14 +931,14 @@ class Monitor:
                 devices=Devices(self.store, det.vpn if det.vpn.enabled else None, outside),
             )
             self.detectors.append(self.probe_detector)
-        if det.tls.enabled and (self.config.probes or self.discovery.enabled):
+        if det.tls.enabled and (self.config.probes or self.discovery.enabled or editable):
             self.tls = TlsDetector(
                 det.tls,
                 lambda: [url for url, _ in self._website_severities()],
                 severities=self._website_severities,
             )
             self.detectors.append(self.tls)
-        if det.dns.enabled and det.dns.names:
+        if det.dns.enabled and (det.dns.names or editable):
             self.detectors.append(DnsDetector(det.dns, outside=outside))
         if det.resources.enabled:
             self.detectors.append(
