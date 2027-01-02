@@ -33,6 +33,7 @@ from .diagnosis import (
     PAID_EVIDENCE_TOKENS,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
+    UNSURE_AT_MOST,
     DiagnosisResult,
     ask_fitted,
     diagnosis_messages,
@@ -49,8 +50,6 @@ from .redact import Redactor
 
 log = logging.getLogger(__name__)
 
-# An answer whose own confidence is at most this counts as "I do not know".
-UNSURE_AT_MOST = 0.5
 KEPT_REPLY = 100_000  # characters of an answer that --json prints
 
 

@@ -248,7 +248,7 @@
 #  identity_header: Remote-User
 
 #diagnosis:
-#  notify_wait_s: 90   # hold the "opened" push this long (at most a day) for the diagnosis
+#  notify_wait_s: 90   # hold the "opened" push this long (at most a day); a later diagnosis follows quietly
 #  http_check: probes  # what the AI may open with its web check; loopback or off
 #  language: Czech     # the AI writes its explanations in this language (default: English)
 #  level: simple       # for people who do not know Linux well (default: expert)

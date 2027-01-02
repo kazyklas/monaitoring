@@ -193,6 +193,10 @@ def reader_lines(cfg: DiagnosisConfig, *, chat: bool = False, pull_request: bool
     return "\n\n" + "\n".join(lines) if lines else ""
 
 
+# A model that is at most this sure does not know the cause.
+UNSURE_AT_MOST = 0.5
+
+
 class EvidenceItem(BaseModel):
     source: str = ""
     quote: str = ""

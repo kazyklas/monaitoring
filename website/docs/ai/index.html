@@ -84,9 +84,11 @@ Cause: The router returns malformed EDNS0 replies
 Fix: Use a public resolver instead of the router</pre></div>
           <ul>
             <li>The page of the problem has more: how sure the AI is (confidence), the log lines that support the answer, steps to fix it and commands to check it.</li>
-            <li>If the model fails, the message goes out at once without the answer. If it is slow, the message goes out after the wait.</li>
+            <li>If the model fails, the message goes out at once without the answer.</li>
+            <li id="ai-later">If it is slow, the message goes out after the wait and says that the AI is still looking. The answer follows as a second, quiet message, <b>Explained</b>. It comes only if the problem is still there, the AI is sure enough and you got a message about this problem alone, not only a summary.</li>
+            <li>For one message only, set a longer <code>diagnosis.notify_wait_s</code>. On-call tools get no second message.</li>
             <li>It also goes out at once when the problem recovers or comes back. If the problem gets worse, you still get this one message, with the new severity. If you resolve or mute it while it waits, it is not sent.</li>
-            <li>If monaitoring stops while a message waits, it is sent after the next start, without the answer.</li>
+            <li>If monaitoring stops while a message waits, it is sent after the next start, without the answer. About a minute after the start, monaitoring asks again about problems of the last 24 hours that have no answer, once for each.</li>
             <li>Under <b>Ask a follow-up</b> you can ask questions about the problem.</li>
           </ul>
           <p>monaitoring does not ask the AI by itself about an <code>info</code> problem, a lost internet connection, a power failure of the <a href="/docs/hardware/#ups">UPS</a> or <a href="/docs/hardware/#laptop">laptop</a> or a login. You can still ask on its page.</p>
@@ -131,7 +133,7 @@ Fix: Use a public resolver instead of the router</pre></div>
         <section>
           <h2 id="ai-second">A second, stronger model</h2>
           <p><code>models.escalation</code> names a second model, and is off by default. It is asked when the first one is unsure or gave no answer, when the problem is critical, or when it came back within 24 hours. You can also press <b>Investigate deeper</b>.</p>
-          <p>It may use the tools, and has its own limit of 20 runs a day. If it finds another cause while the problem is still there, you get one "New diagnosis" message.</p>
+          <p>It may use the tools, and has its own limit of 20 runs a day. If it finds another cause than you were told, and the problem is still there, you get one "New diagnosis" message.</p>
 <div class="code"><pre data-lang="yaml">models:
   default: {}                         # Ollama with qwen4
   escalation:

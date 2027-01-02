@@ -331,6 +331,12 @@ def is_power_failure(incident: Incident) -> bool:
 LOGIN_ENDS = "Tailscale login"  # subject: the key of this computer ends (detectors/vpn.py)
 
 
+def same_cause(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Do two answers of a model name the same cause?"""
+    norm = " ".join(str(a.get("probable_cause", "")).lower().split())
+    return norm == " ".join(str(b.get("probable_cause", "")).lower().split())
+
+
 def asks_no_model(incident: Incident) -> bool:
     """No model is asked by itself: the message says all there is and must not wait."""
     return (

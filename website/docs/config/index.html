@@ -452,7 +452,7 @@ links:
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>diagnosis.notify_wait_s</code></td><td><code>90</code></td><td>The first message waits at most this long for the diagnosis, then goes without it; 0 to <code>1d</code>.</td></tr>
+              <tr><td><code>diagnosis.notify_wait_s</code></td><td><code>90</code></td><td>The first message waits at most this long for the diagnosis, then goes without it; the diagnosis <a href="/docs/ai/#ai-later">follows</a>. 0 to <code>1d</code>.</td></tr>
               <tr><td><code>diagnosis.language</code></td><td><code>English</code></td><td>The <a href="/docs/ai/#ai-language">language</a> of the AI's sentences, such as <code>Czech</code>: letters, spaces, hyphens and brackets, at most 40 characters.</td></tr>
               <tr><td><code>diagnosis.level</code></td><td><code>expert</code></td><td>Whom the AI writes for: <code>expert</code> knows Linux, <code>simple</code> does not.</td></tr>
               <tr><td><code>diagnosis.http_check</code></td><td><code>probes</code></td><td>What the AI may <a href="/docs/ai/#ai-reach">open</a>: <code>probes</code> (watched websites and the problem's ports), <code>loopback</code> (also every local address) or <code>off</code>.</td></tr>

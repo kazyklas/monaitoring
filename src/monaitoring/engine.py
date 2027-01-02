@@ -244,6 +244,11 @@ class Event:
     before: str = ""
     # What the diagnosis of this message starts with, when it is about other problems too.
     headline: str = ""
+    # IMPROVED: may it be told to whom no cause was told yet? Not an unsure answer, and not
+    # one that a person asked for.
+    may_explain: bool = False
+    # IMPROVED, set by the outbox for each notifier: the first explanation it hears. Quiet.
+    explained: bool = False
 
     def with_diagnosis(self, diagnosis: dict[str, Any] | None, incident: Incident) -> Event:
         return replace(self, diagnosis=diagnosis, incident=incident)
