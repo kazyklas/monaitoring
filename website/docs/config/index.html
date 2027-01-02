@@ -500,7 +500,7 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
 
         <section>
           <h2 id="cfg-jobs">jobs</h2>
-          <p>Jobs that are expected to report, with an <a href="/docs/jobs/#jobs-ping">address of their own</a>. Jobs of <code>monaitoring job</code> need nothing here. At most 200.</p>
+          <p>Jobs that are expected to report, with an <a href="/docs/jobs/#jobs-ping">address of their own</a>, or that leave files in a folder (<code>files</code>). Jobs of <code>monaitoring job</code> need nothing here. At most 200.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
@@ -508,6 +508,8 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>every</code></td><td>none</td><td>How often a good run is expected, <code>1m</code> to <code>366d</code>. Without it only failures are noticed.</td></tr>
               <tr><td><code>grace</code></td><td>a quarter of <code>every</code></td><td>How late it may be, <code>5m</code> to <code>366d</code>. The default is at least 5 minutes and at most 12 hours.</td></tr>
               <tr><td><code>max_runtime</code></td><td>none</td><td>Report a run that takes longer, <code>1m</code> to <code>366d</code>.</td></tr>
+              <tr><td><code>files</code></td><td>none</td><td>An absolute folder, or a pattern with <code>*</code>, <code>?</code> or <code>[…]</code>. The newest file shows when the job ran; needs <code>every</code>, and no token. See <a href="/docs/jobs/#jobs-files">a backup that cannot report</a>.</td></tr>
+              <tr><td><code>min_size</code></td><td>none</td><td>An empty or smaller newest file is a failed run, e.g. <code>10M</code> (1024 based). Needs <code>files</code>.</td></tr>
               <tr><td><code>severity</code></td><td><code>major</code></td><td><code>info</code>, <code>minor</code>, <code>major</code> or <code>critical</code>.</td></tr>
               <tr><td><code>token</code> / <code>token_file</code></td><td>none</td><td>The token of the address <code>/ping/TOKEN</code>, 16 to 256 characters of letters, digits and <code>. _ ~ -</code> (<code>monaitoring gen-token</code>). Without one, only <code>monaitoring job</code> can report.</td></tr>
             </tbody>

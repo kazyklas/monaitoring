@@ -149,3 +149,31 @@ def written_seconds(value: Any) -> Any:
     if before is None:
         return value
     return int(total) if total == total.to_integral_value() else float(total)
+
+
+_BYTES = re.compile(r"\s*([0-9]{1,15}(?:\.[0-9]{1,6})?)\s*([A-Za-z]{0,3})\s*", re.ASCII)
+# Every unit is 1024 times the one before: "MB" is read as "MiB", as `ls -lh` writes it.
+_BYTE_UNITS = {
+    "": 1,
+    "b": 1,
+    "k": 1024,
+    "kb": 1024,
+    "kib": 1024,
+    "m": 1024**2,
+    "mb": 1024**2,
+    "mib": 1024**2,
+    "g": 1024**3,
+    "gb": 1024**3,
+    "gib": 1024**3,
+}
+
+
+def written_bytes(value: Any) -> Any:
+    """`500K`, `10M`, `1.5G` or a number of bytes as a number of bytes; anything else
+    unchanged (the caller then says what it expects)."""
+    if not isinstance(value, str) or len(value) > _LONGEST:
+        return value
+    found = _BYTES.fullmatch(value)
+    if found is None or found[2].lower() not in _BYTE_UNITS:
+        return value
+    return int(Decimal(found[1]) * _BYTE_UNITS[found[2].lower()])

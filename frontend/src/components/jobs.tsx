@@ -1,4 +1,12 @@
-import { CheckCircle2, CircleDashed, Clock, Loader2, XCircle, type LucideIcon } from "lucide-react";
+import {
+  CheckCircle2,
+  CircleDashed,
+  Clock,
+  Loader2,
+  TriangleAlert,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,12 +17,17 @@ import type { Job, JobRun } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SHOWN = 6;
-const PROBLEMS: Job["state"][] = ["failed", "overrun", "late"];
+const PROBLEMS: Job["state"][] = ["failed", "overrun", "late", "unreadable"];
 const RUN_WORDS: Record<JobRun["result"], string> = {
   ok: "ran well",
   failed: "failed",
   running: "still running",
   lost: "never reported an end",
+};
+// A job with files: each run is a file, so the words say so.
+const FILE_WORDS: Partial<Record<JobRun["result"], string>> = {
+  ok: "new file",
+  failed: "bad file",
 };
 
 /** "12 s", "4 min", "2 h 5 min" */
@@ -25,6 +38,7 @@ function span(seconds: number): string {
 }
 
 function words(job: Job): string {
+  if (job.by === "files") return fileWords(job);
   if (job.state === "waiting") return "waiting for the first run";
   if (job.state === "running") return `running for ${duration(job.running_since!)}`;
   if (job.state === "overrun") return `running for ${duration(job.running_since!)}, longer than allowed`;
@@ -34,7 +48,17 @@ function words(job: Job): string {
   return `ran ${ago(job.last_success)}${took}`;
 }
 
+/** For a job with files: "newest file", never "last good run". */
+function fileWords(job: Job): string {
+  if (job.state === "unreadable") return "cannot be checked";
+  if (job.state === "late") return job.next_due ? `no new file, late by ${duration(job.next_due)}` : "no new file";
+  if (job.state === "failed") return `newest file is bad, ${ago(job.last_failure)}`;
+  if (job.state === "waiting") return "waiting for the newest file";
+  return `newest file came ${ago(job.last_success)}`;
+}
+
 const ICONS: Record<Job["state"], [LucideIcon, string]> = {
+  unreadable: [TriangleAlert, "text-bad"],
   ok: [CheckCircle2, "text-ok"],
   waiting: [CircleDashed, "text-fg-2"],
   running: [Loader2, "text-fg-2"],
@@ -44,11 +68,12 @@ const ICONS: Record<Job["state"], [LucideIcon, string]> = {
 };
 
 /** The last runs as bars. A failed one is hollow, so that colour is not the only sign. */
-function Runs({ runs }: { runs: JobRun[] }) {
+function Runs({ runs, files }: { runs: JobRun[]; files: boolean }) {
   if (runs.length === 0) return null;
+  const word = (r: JobRun) => (files && FILE_WORDS[r.result]) || RUN_WORDS[r.result];
   const said = runs
     .slice(-5)
-    .map((r) => `${RUN_WORDS[r.result]}${r.ended_at ? ` ${ago(r.ended_at)}` : ""}`)
+    .map((r) => `${word(r)}${r.ended_at ? ` ${ago(r.ended_at)}` : ""}`)
     .join(", ");
   return (
     <div>
@@ -56,7 +81,7 @@ function Runs({ runs }: { runs: JobRun[] }) {
         {runs.map((r, i) => (
           <span
             key={i}
-            title={`${RUN_WORDS[r.result]}${r.ended_at ? `, ${clock(r.ended_at)}` : ""}`}
+            title={`${word(r)}${r.ended_at ? `, ${clock(r.ended_at)}` : ""}`}
             className={cn(
               "w-1 rounded-sm",
               r.result === "ok" && "h-3 bg-ok-fill",
@@ -84,10 +109,10 @@ function Row({ job, onForget }: { job: Job; onForget: (job: Job) => void }) {
         </span>
       </div>
       <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-3 gap-y-1">
-        <Runs runs={job.runs} />
+        <Runs runs={job.runs} files={job.by === "files"} />
         <span className="text-xs text-fg-2">
           {job.next_due && job.state !== "late"
-            ? `next good run expected by ${clock(job.next_due)}`
+            ? `${job.by === "files" ? "next new file" : "next good run"} expected by ${clock(job.next_due)}`
             : !job.every_s && "only failures are noticed"}
         </span>
       </div>

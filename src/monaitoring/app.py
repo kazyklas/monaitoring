@@ -3139,6 +3139,8 @@ def create_app(
             for detector in monitor.detectors:
                 if isinstance(detector, CrashesDetector):
                     detector.stop()
+                elif isinstance(detector, JobsDetector):
+                    await detector.close()  # the looks at job files, cancelled and awaited
             if watchdog is not None:
                 watchdog.disarm()
             tasks += list(monitor._tasks)
@@ -3999,6 +4001,13 @@ def build_app(
 
     @app.post("/internal/job", include_in_schema=False, dependencies=[Depends(_with_hook_token)])
     async def job_report(report: JobReport, monitor: MonitorDep) -> JobAnswer:
+        cfg = monitor.jobs.configured.get(report.name)
+        if cfg is not None and cfg.files is not None:
+            raise HTTPException(
+                409,
+                f"job {report.name!r} watches its files, so a report is refused: it would "
+                "hide that no new file came.",
+            )
         try:
             return await monitor.job_report(report)
         except TooManyJobs:

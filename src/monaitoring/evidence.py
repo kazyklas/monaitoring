@@ -1428,6 +1428,9 @@ class Collector:
             row = self.store.job(view.name)
             lines = [
                 f"## {view.name}: {view.state}",
+                "judged by the newest file in a watched folder, not by reports"
+                if view.by == "files"
+                else "",
                 f"expected every {view.every_s} s, grace {view.grace_s} s"
                 if view.every_s
                 else "no expected interval: only failures are noticed",
