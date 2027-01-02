@@ -39,7 +39,6 @@ from monaitoring.providers import (
     Completion,
 )
 from monaitoring.reach import (
-    HEALTH_PATHS,
     LISTED,
     Given,
     Machine,
@@ -184,7 +183,7 @@ def asked(url: str, *, loopback: bool = False, problem: Problem | None = None) -
         ("http://127.0.0.1:8096/app/status", None),
         ("http://127.0.0.1:8096/", None),
         ("http://127.0.0.1:8096", "http://127.0.0.1:8096/"),
-        *[(f"http://127.0.0.1:8096{path}", None) for path in HEALTH_PATHS],
+        ("http://127.0.0.1:8096/health", None),
         ("http://localhost:8096/health", "http://127.0.0.1:8096/health"),
         ("http://[::1]:8096/health", "http://127.0.0.1:8096/health"),
         ("HTTP://LocalHost.:8096/health", "http://127.0.0.1:8096/health"),

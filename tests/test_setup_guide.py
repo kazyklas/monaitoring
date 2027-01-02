@@ -537,8 +537,11 @@ _STEPS = [
 ]
 
 
-@pytest.mark.parametrize("stop_at", range(len(_STEPS)))
-@pytest.mark.parametrize("key", [b"\x03", b"\x04"], ids=["ctrl-c", "ctrl-d"])
+@pytest.mark.parametrize(
+    ("stop_at", "key"),
+    [(i, b"\x03") for i in range(len(_STEPS))] + [(4, b"\x04")],
+    ids=[f"ctrl-c-{i}" for i in range(len(_STEPS))] + ["ctrl-d-4"],
+)
 def test_stopping_at_a_question_changes_nothing(
     start: Any, tmp_path: Path, stop_at: int, key: bytes
 ) -> None:

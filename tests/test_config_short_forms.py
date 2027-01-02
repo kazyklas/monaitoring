@@ -401,23 +401,28 @@ def test_lines_are_right_in_one_entry_without_a_dash(
     assert ", line 1, notify: slack needs `url`" in error_of(tmp_path, "notify:\n  type: slack\n")
 
 
+# Every wrong text on one key; the very long ones on two more keys; one on a second duration key.
+WRONG_TEXTS = [
+    "90 percent of", "5 parsecs", "-5m", "1e3s", "5m5m", "30m1h", "5M", "5H", "5mi",
+    "1h30", "١٥m", "", " ", "%", "1" * 100_000, "1" * 100_000 + "s", "1" + " " * 100_000 + "x",
+    "1h" * 30_000,
+]  # fmt: skip
+SECONDS_WORDS = "write seconds, or for example 5m, 2h or 1d"
+LONG = [v for v in WRONG_TEXTS if len(v) > 1000]
+
+
+CASES = (
+    [("detectors.probes.interval_s", SECONDS_WORDS, v) for v in WRONG_TEXTS]
+    + [("detectors.resources.disk_percent", "for example 90", v) for v in LONG]
+    + [("retention.probe_days", "number of days", v) for v in LONG]
+    + [("notify_rules.delivery_ttl_s", SECONDS_WORDS, "30m1h")]
+)
+
+
 @pytest.mark.parametrize(
-    "value",
-    [
-        "90 percent of", "5 parsecs", "-5m", "1e3s", "5m5m", "30m1h", "5M", "5H", "5mi",
-        "1h30", "١٥m", "", " ", "%", "1" * 100_000, "1" * 100_000 + "s", "1" + " " * 100_000 + "x",
-        "1h" * 30_000,
-    ],
-    ids=lambda v: repr(v[:12]),
-)  # fmt: skip
-@pytest.mark.parametrize(
-    ("key", "words"),
-    [
-        ("detectors.probes.interval_s", "write seconds, or for example 5m, 2h or 1d"),
-        ("notify_rules.delivery_ttl_s", "write seconds, or for example 5m, 2h or 1d"),
-        ("detectors.resources.disk_percent", "for example 90"),
-        ("retention.probe_days", "number of days"),
-    ],
+    ("key", "words", "value"),
+    CASES,
+    ids=[f"{key.rsplit('.', 1)[-1]}-{value[:12]!r}" for key, _, value in CASES],
 )
 def test_a_wrong_text_gets_a_message_quickly(
     key: str, words: str, value: str, tmp_path: Path

@@ -167,50 +167,6 @@ async def test_one_broken_notifier_does_not_block_the_others() -> None:
     assert await box.deliver_pending(T0) == 1
 
 
-async def test_webhook_delivery_keeps_order_across_passes() -> None:
-    """A recovery must never overtake the failure that is still being retried."""
-    calls: list[str] = []
-    state = {"up": False}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if state["up"]:
-            calls.append(json.loads(request.content)["event"])
-        return httpx.Response(200 if state["up"] else 500)
-
-    store = Store(":memory:")
-    box = outbox(store, [cfg("webhook", "https://hook.example/x")], handler)
-    event = opened(store)
-    box.enqueue(event, T0)
-    await box.deliver_pending(T0)
-    box.enqueue(Event(EventKind.RECOVERED, event.incident, True), T0)
-    state["up"] = True
-    await box.deliver_pending(T0 + timedelta(seconds=1))  # the retry is not due yet
-    assert calls == []
-    await box.deliver_pending(T0 + timedelta(minutes=5))
-    assert calls == ["opened", "recovered"]
-
-
-async def test_ntfy_only_delivers_the_latest_state_of_an_incident() -> None:
-    sent: list[str] = []
-    state = {"up": False}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if state["up"]:
-            sent.append(json.loads(request.content)["title"])
-        return httpx.Response(200 if state["up"] else 500)
-
-    store = Store(":memory:")
-    box = outbox(store, [cfg()], handler)
-    event = opened(store)
-    box.enqueue(event, T0)
-    await box.deliver_pending(T0)
-    box.enqueue(Event(EventKind.RECOVERED, event.incident, True), T0)
-    state["up"] = True
-    await box.deliver_pending(T0 + timedelta(minutes=5))
-    assert len(sent) == 1 and sent[0].startswith("Recovered")
-    assert [r.state for r in store.notifications_for(1)] == ["superseded", "sent"]
-
-
 async def test_events_that_should_not_notify_are_not_queued() -> None:
     store = Store(":memory:")
     box = outbox(store, [cfg()], lambda r: httpx.Response(200))
@@ -723,6 +679,7 @@ async def test_what_was_given_up_is_named(tmp_path: Path, caplog: pytest.LogCapt
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
             health = (await http.get("/api/health")).json()
+        assert health["status"] == "degraded"
         assert health["notifications_failed"] == 3
         assert health["reason"] == "3 notifications via ntfy, phone were given up on"
         assert not await monitor.heartbeat_once()
@@ -892,6 +849,7 @@ async def test_recovered_retrying_then_down_again_ends_on_down() -> None:
     for t in (5, 60, 600):
         await box.deliver_pending(T0 + timedelta(seconds=t))
     assert len(delivered) == 1 and "Down again" in delivered[0]
+    assert [r.state for r in store.notifications_for(1)] == ["superseded", "sent"]
 
 
 async def test_webhooks_keep_every_event_in_order_across_passes() -> None:
@@ -910,6 +868,8 @@ async def test_webhooks_keep_every_event_in_order_across_passes() -> None:
     await box.deliver_pending(T0)
     up["v"] = True
     box.enqueue(_event(store, EventKind.RECOVERED), T0 + timedelta(seconds=5))
+    await box.deliver_pending(T0 + timedelta(seconds=1))  # the retry is not due yet
+    assert delivered == []
     for t in (5, 60, 600):
         await box.deliver_pending(T0 + timedelta(seconds=t))
     assert delivered == ["reopened", "recovered"]

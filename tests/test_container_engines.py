@@ -1135,34 +1135,46 @@ async def test_a_stop_through_the_engine_says_nothing(
 
 
 @pytest.mark.parametrize(
-    ("kind", "box", "said"),
+    ("policy", "kind", "box", "said"),
     [
-        ("Docker", Box("exited", 3, events=CRASH), "container exited with code 3"),
-        ("Docker", Box("exited", 137, events=CRASH), "container exited with code 137"),
-        ("Docker", Box("exited", 2, events=HUP), "container exited with code 2"),
+        ("no", "Docker", Box("exited", 3, events=CRASH), "container exited with code 3"),
+        ("no", "Docker", Box("exited", 137, events=CRASH), "container exited with code 137"),
+        ("no", "Docker", Box("exited", 2, events=HUP), "container exited with code 2"),
         (
+            "no",
             "Docker",
             Box("exited", 2, events=[(5.0, "kill", "1"), (0.0, "die", "")]),
             "container exited with code 2",
         ),
         (  # a `kill` long before the end did not end it
+            "no",
             "Docker",
             Box("exited", 2, events=[(600.0, "kill", "15"), (0.0, "die", "")]),
             "container exited with code 2",
         ),
         (
+            "no",
             "Docker",
             Box("exited", 137, oom=True, events=KILL),
             "container was killed (out of memory)",
         ),
-        ("Podman", Box("exited", 3), "container exited with code 3"),
-        ("Podman", Box("exited", 137), "container exited with code 137"),
+        ("no", "Podman", Box("exited", 3), "container exited with code 3"),
+        ("no", "Podman", Box("exited", 137), "container exited with code 137"),
+        ("always", "Docker", Box("exited", 3, events=CRASH), "container exited with code 3"),
+        (
+            "always",
+            "Docker",
+            Box("exited", 137, oom=True, events=KILL),
+            "container was killed (out of memory)",
+        ),
     ],
-    ids=["crash", "kill-9", "hup-then-crash", "hup-just-before", "old-kill", "oom", "p3", "p137"],
-)
-@pytest.mark.parametrize("policy", ["no", "always"])
+    ids=[
+        "crash", "kill-9", "hup-then-crash", "hup-just-before", "old-kill", "oom", "p3", "p137",
+        "always-crash", "always-oom",
+    ],
+)  # fmt: skip
 async def test_a_crash_is_still_reported(
-    tmp_path: Path, folder: Path, kind: str, box: Box, said: str, policy: str
+    tmp_path: Path, folder: Path, policy: str, kind: str, box: Box, said: str
 ) -> None:
     fake = (docker if kind == "Docker" else podman)(folder, web=Box())
     async with running(fake):

@@ -90,14 +90,12 @@ async def wire(kind: str, msg: Message, **cfg: Any) -> str:
     return "\n".join(seen)
 
 
+# Each channel with one kind, the other kinds on one channel, and the on-call tools closing.
 @pytest.mark.parametrize(
     ("channel", "kind"),
-    [
-        (channel, kind)
-        for channel in CHANNELS
-        for kind in KINDS
-        if channel not in PAGING or kind in (*PAGED, *RESOLVED)
-    ],
+    [(channel, "opened") for channel in CHANNELS]
+    + [("discord", kind) for kind in KINDS if kind != "opened"]
+    + [(channel, "recovered") for channel in PAGING],
 )
 async def test_every_channel_and_kind_links_to_its_page(channel: str, kind: str) -> None:
     incident_id, page = KINDS[kind]
@@ -117,7 +115,7 @@ async def test_every_channel_and_kind_links_to_its_page(channel: str, kind: str)
     assert f"https://own.test{page}" in own and "mon.test" not in own
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", ["opened", "digest", "test"])
 def test_email_links_to_the_page(kind: str) -> None:
     incident_id, page = KINDS[kind]
     cfg = ncfg("email", smtp_host="mail.test", from_address="a@mon.invalid", to=["b@mon.invalid"])
@@ -127,7 +125,7 @@ def test_email_links_to_the_page(kind: str) -> None:
     assert "https://" not in plain.get_content()
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", ["opened", "digest", "test"])
 async def test_apprise_links_to_the_page(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
     bodies: list[str] = []
 

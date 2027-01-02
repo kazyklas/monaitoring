@@ -549,7 +549,7 @@ async def test_claude_code_gets_the_key_and_the_system_prompt_in_private_files(
 async def test_claude_code_removes_the_files_after_a_failed_run(
     tmp_path: Path, prompt: str
 ) -> None:
-    p = _spy(tmp_path, tmp_path, timeout_s=10)  # "hang" runs into it
+    p = _spy(tmp_path, tmp_path, timeout_s=3)  # "hang" runs into it
     task = _run_with_tools(p, prompt)
     seen = await _seen(tmp_path, prompt)
     async with asyncio.timeout(30):  # not for as long as the child holds the pipes
