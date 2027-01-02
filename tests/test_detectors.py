@@ -2639,3 +2639,14 @@ async def test_machines_are_not_asked_while_the_check_is_off(tmp_path: Path) -> 
     assert await detector.check() == []
     assert not (tmp_path / "calls.txt").exists()
     assert detector.not_watched("machines:web one") == CHECK_OFF
+
+
+async def test_the_ai_is_told_about_the_machines_that_are_not_running(tmp_path: Path) -> None:
+    virsh = _fake_virsh(tmp_path, _machine_answers("shut off (shutdown)"))
+    detector = machines.MachineDetector(
+        MachinesSettings(libvirt=True), Store(":memory:"), virsh=lambda: virsh, boot=lambda: "b1"
+    )
+    await detector.check()
+    lines = detector.lines()
+    assert lines[0] == "Virtual machines (libvirt): 1 seen, 1 answered."
+    assert lines[1] == "web one: shut off (shutdown), not autostarted."

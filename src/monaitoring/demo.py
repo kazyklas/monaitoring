@@ -1065,6 +1065,7 @@ class DemoMonitor(Monitor):
             "upkeep": "the clock, a needed restart, security updates",
             "power": "rack",
             "vpn": "Tailscale, wg0",
+            "machines": "3 virtual machines",
             "jobs": "3 jobs",
         }
         # What is not set up says the same words as on a real computer.

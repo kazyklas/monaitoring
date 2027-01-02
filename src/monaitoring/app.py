@@ -99,6 +99,7 @@ from .detectors.journal import JournalDetector
 from .detectors.journalwatch import JournalWatchDetector, LogPosition, LogRead
 from .detectors.logins import TTL_S as LOGINS_TTL_S
 from .detectors.logins import LoginsDetector, switched_off
+from .detectors.machines import MachineDetector
 from .detectors.network import META_NAME as CONNECTION_META
 from .detectors.network import NetworkDetector
 from .detectors.power import PowerDetector, UpsView
@@ -289,6 +290,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     TimersDetector,
     PowerDetector,
     VpnDetector,
+    MachineDetector,
     UpkeepDetector,
     UpdatesDetector,
     LoginsDetector,
@@ -520,6 +522,7 @@ class Monitor:
         self.updates: UpdatesDetector | None = None
         self.logins: LoginsDetector | None = None
         self.power: PowerDetector | None = None
+        self.machines: MachineDetector | None = None
         self.probe_detector: HttpProbeDetector | None = None
         self.tls: TlsDetector | None = None
         self._certificate_look = asyncio.Lock()
@@ -561,6 +564,7 @@ class Monitor:
             history=self.history,
             upkeep=self.upkeep_lines,
             power=self.power_lines,
+            machines=self.machine_lines,
         )
         self.mcp = McpSessions()
         self.toolbox = ToolBox(
@@ -1098,6 +1102,9 @@ class Monitor:
         if power.enabled and (power.nut or power.apcupsd or power.battery is not False):
             self.power = PowerDetector(det.power, self.store, boot=boot_id(), redact=self.redact)
             self.detectors.append(self.power)
+        if det.machines.libvirt:
+            self.machines = MachineDetector(det.machines, self.store, redact=self.redact)
+            self.detectors.append(self.machines)
         if det.vpn.enabled:
             network = det.network
             self.detectors.append(
@@ -1186,6 +1193,10 @@ class Monitor:
     def power_lines(self) -> list[str]:
         """For the AI: how the UPS and the battery are."""
         return [] if self.power is None else self.power.lines()
+
+    def machine_lines(self) -> list[str]:
+        """For the AI: the virtual machines that are not running, from libvirt."""
+        return [] if self.machines is None else self.machines.lines()
 
     def upkeep_lines(self) -> list[str]:
         """For the AI: a wrong clock and a needed restart."""

@@ -51,6 +51,9 @@ PARALLEL = 3
 # virsh is told the language, so that its words are the ones read here.
 ENV = {"LC_ALL": "C", "LANG": "C", "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
 LOG_DIR = "/var/log/libvirt/qemu/"
+# libvirt's read-only sockets, as its own daemon names them (monolithic, or virtqemud).
+READ_ONLY_SOCKETS = ("/run/libvirt/libvirt-sock-ro", "/run/libvirt/virtqemud-sock-ro")
+MAX_SAID = 8  # machines in the lines for the AI
 
 # Kinds of problem (the `open` ones are kept in meta).
 CRASHED = "crashed"  # the machine stopped after a crash of its system, or of its program
@@ -184,6 +187,11 @@ def _uuids(value: object) -> list[str]:
     return [u for u in value if isinstance(u, str) and UUID.fullmatch(u)][:MAX_MACHINES]
 
 
+def socket_exists() -> bool:
+    """Whether libvirt runs here: its read-only socket is there (for the coverage page)."""
+    return any(os.path.exists(path) for path in READ_ONLY_SOCKETS)
+
+
 def since_boot() -> float:
     """Seconds since the start of the computer, with the time it slept."""
     return time.clock_gettime(time.CLOCK_BOOTTIME)
@@ -250,10 +258,11 @@ class MachineDetector:
         self.clock = clock
         self.now = now
         self.checked = False  # one look is done
-        self.state = ""  # "", "no virsh", "answers" or "down"
+        self.state = ""  # "", "no virsh", "answers", "late" or "down"
         self.machines = 0  # machines of the last look that answered
         self._fails = 0  # looks in a row without an answer of libvirt
         self._libvirt_open: bool | None = None  # None: not known yet, since the start
+        self._lines: list[str] = []
         try:
             text = store.meta(META)
         except sqlite3.DatabaseError as exc:
@@ -277,6 +286,7 @@ class MachineDetector:
         binary = self.virsh()
         if binary is None:
             self.state = "no virsh"
+            self.checked = True
             return []
         listed = await self._virsh(binary, "list", "--all", "--uuid")
         if listed is None:
@@ -293,11 +303,27 @@ class MachineDetector:
         await self._ask_all(binary, uuids, infos)
         out += self._judge(uuids, infos)
         self._save()
+        self._lines = self._summary(infos)
         return out
+
+    def lines(self) -> list[str]:
+        """For the evidence of an incident: the machines not running at the last look."""
+        return list(self._lines)
+
+    def _summary(self, infos: dict[str, Info]) -> list[str]:
+        if not infos:
+            return []
+        said = [f"Virtual machines (libvirt): {self.machines} seen, {len(infos)} answered."]
+        off = sorted((i for i in infos.values() if i.state not in UP_STATES), key=lambda i: i.name)
+        for info in off[:MAX_SAID]:
+            reason = f" ({info.reason})" if info.reason else ""
+            autostart = "starts with the computer" if info.autostart else "not autostarted"
+            said.append(f"{self.redact(info.name)}: {info.state}{reason}, {autostart}.")
+        return said
 
     def _no_answer(self) -> list[Signal]:
         self._fails += 1
-        self.state = "down"
+        self.state = "down" if self._fails >= LOOKS_TO_DOWN else "late"
         self.checked = True
         if self._fails < LOOKS_TO_DOWN:
             return []
