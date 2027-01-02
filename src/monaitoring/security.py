@@ -82,8 +82,11 @@ class HeadLikeGet:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # Not the live stream: it never ends.
-        if scope["type"] == "http" and scope["method"] == "HEAD" and scope["path"] != STREAM:
+        if scope["type"] == "http" and scope["method"] == "HEAD":
+            if scope["path"] == STREAM:  # it never ends, and nobody would read it
+                refused = JSONResponse({"detail": "Method Not Allowed"}, 405, {"Allow": "GET"})
+                await refused(scope, receive, send)
+                return
             # A copy: the server leaves out the body because it still sees HEAD.
             scope = {**scope, "method": "GET"}
         await self.app(scope, receive, send)

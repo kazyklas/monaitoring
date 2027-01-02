@@ -174,7 +174,7 @@ def case_text(
 class _NoReferences(yaml.SafeLoader):
     """A file from a stranger: a few references can stand for gigabytes."""
 
-    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+    def compose_node(self, parent: yaml.Node | None, index: yaml.Node | int | None) -> yaml.Node:
         if self.check_event(yaml.AliasEvent):
             raise yaml.YAMLError("references (*name) are not allowed")
         return super().compose_node(parent, index)
