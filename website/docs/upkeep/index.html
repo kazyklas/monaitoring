@@ -78,6 +78,9 @@
             <b>Back up first, then update.</b> A new version may change the database, the file with the history.
             An older version cannot open a newer one.
           </p>
+          <h3 id="new-version">A newer version</h3>
+          <p>Off by default: set <code>detectors.upkeep.new_version: true</code>. Once a day monaitoring asks GitHub for the latest release. If there is a newer one, the Settings page says <code>Version 0.3.1 is available</code> with a link, and the daily summary has one line. No incident opens and no message is sent.</p>
+          <p>The first question comes 5 to 15 minutes after the start. If GitHub cannot be reached or gives a wrong answer, <a href="/docs/dashboard/#watching">What is watched</a> says since when. As long as there is no release at all, nothing is shown. The question is asked again the next day.</p>
           <h3 id="update-nixos">NixOS</h3>
           <ol>
             <li>

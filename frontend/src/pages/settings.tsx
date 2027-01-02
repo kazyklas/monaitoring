@@ -420,6 +420,14 @@ export function SettingsPage() {
         <CardHeader>
           <CardTitle>Detectors and rules</CardTitle>
           <span className="text-xs text-fg-2">read-only, from the config file · v{data.version}</span>
+          {data.newer && (
+            <p className="w-full break-words text-sm text-fg-2">
+              Version {data.newer.version} is available. {data.newer.how}{" "}
+              <a className="underline" href={data.newer.url} target="_blank" rel="noopener noreferrer">
+                Release page
+              </a>
+            </p>
+          )}
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {data.checks?.length === 0 && <p className="text-sm text-fg-2 md:col-span-3">All checks are running.</p>}

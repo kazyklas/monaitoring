@@ -29,7 +29,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, Request
 
-from . import message_links
+from . import __version__, message_links
 from .aiuse import DailyLimit, daily_limit, day_of
 from .app import ModelTest, Monitor, build_app
 from .auth import bearer
@@ -69,6 +69,7 @@ from .models import (
     SignalStatus,
     utcnow,
 )
+from .newversion import NewVersion, Release, plain
 from .notifier_ids import notifier_names
 from .notifiers import Message, render
 from .providers import AnthropicProvider, McpSessions, OpenAIProvider
@@ -941,6 +942,7 @@ class DemoMonitor(Monitor):
         self.sensors = None
         self.upkeep = self._upkeep()
         self.updates = self._updates()
+        self.newversion = self._newversion()
         self.logins = _Logins()  # type: ignore[assignment]
         self.power = None
         self.probe_detector = None
@@ -1041,6 +1043,13 @@ class DemoMonitor(Monitor):
         found.found = Found([reason], known=True)
         found.offset = 0.2
         found.running = "6.12.8-amd64"  # made up too, not the kernel of this computer
+        return found
+
+    def _newversion(self) -> NewVersion:
+        """The next patch release is out. Nothing is asked: the answer is made up."""
+        major, minor, patch = plain(__version__) or (0, 0, 0)
+        found = NewVersion(self.store, running=__version__, nixos=False)
+        found.found = Release((major, minor, patch + 1), f"v{major}.{minor}.{patch + 1}")
         return found
 
     def _updates(self) -> UpdatesDetector:

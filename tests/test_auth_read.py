@@ -24,6 +24,7 @@ from monaitoring import app as app_module
 from monaitoring import auth as auth_module
 from monaitoring import cli, limits
 from monaitoring.config import Config
+from monaitoring.newversion import NewVersion, Release
 from monaitoring.security import OPEN
 
 from .conftest import Live, live_server, raw_client
@@ -541,13 +542,17 @@ async def test_settings_hide_addresses_and_paths(tmp_path: Path) -> None:
         },
     )
     async with live_server(config) as live, raw_client(base_url=live.url) as c:
+        newer = NewVersion(live.monitor.store, running="0.3.0")
+        newer.found = Release((0, 3, 1), "v0.3.1")
+        live.monitor.newversion = newer
         text = (await c.get("/api/settings")).text
         for hidden in ("private", "192.0.2.9", "mon.test", str(tmp_path)):
             assert hidden not in text, hidden
         anonymous = (await c.get("/api/settings")).json()
         assert anonymous["limited"] is True and anonymous["ai"] is None
+        assert anonymous["newer"] is None
         full = (await c.get("/api/settings", headers=bearer(live.token("admin-token")))).json()
-        assert full["limited"] is False
+        assert full["limited"] is False and full["newer"]["version"] == "0.3.1"
         assert full["ai"]["models"][0]["model"] == "/models/private.gguf"
         assert full["detectors"]["resources"]["disks"] == ["/srv/private"]
         assert full["links"]["url"] == "https://mon.test"

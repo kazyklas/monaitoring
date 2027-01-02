@@ -393,3 +393,9 @@ async def test_the_demo_says_how_much_the_model_saw() -> None:
             detail = (await client.get(f"/api/incidents/{row['id']}")).json()
             seen += [d["result"].get("seen") for d in detail["diagnoses"] if d["result"]]
     assert {"percent": 62, "window": 8192, "source": "config"} in seen
+
+
+async def test_the_demo_shows_a_newer_release() -> None:
+    async with demo_server(at=AT) as (base, _), raw_client(base_url=base) as client:
+        newer = (await client.get("/api/settings")).json()["newer"]
+    assert newer["version"] and newer["url"].endswith(f"/tag/v{newer['version']}")

@@ -82,6 +82,7 @@ Read the relevant section before changing behaviour.
 | `src/monaitoring/nixos_repo.py`, `forges.py` | The linked NixOS configuration repository (`nixos:`): checkout, the `nixos_*` tools, and the opt-in pull requests (any tier in `nixos.pr_tiers`) through the GitHub, GitLab and Gitea/Forgejo APIs. Tests in `tests/test_nixos_repo.py`. |
 | `src/monaitoring/jobfiles.py`, `joblooks.py` | The newest file of a job with `files:` (`jobs:`): the walk of the pattern (no thread, no clock), and the looks in one thread per job, started by the detector `jobs`. |
 | `src/monaitoring/images.py` | The Images page (`images:`): image list and recreate-needed from the container API, the opt-in registry check (manifest digest by HEAD, tag lists for newer versions; anonymous tokens; build dates of newer majors), cached in the `image_checks` and `image_dates` tables. Tests in `tests/test_images.py`. |
+| `src/monaitoring/newversion.py` | The notice of a newer release (`detectors.upkeep.new_version`, off by default): one question a day to the GitHub API, shown on Settings, in the daily summary and in What is watched. Tests in `tests/test_newversion.py`. |
 | `src/monaitoring/selfwatch.py` | monaitoring watches its own checks and loops: time limits, when one counts as broken, restarting a loop. A new detector or loop needs a name in `CANNOT`. Tests in `tests/test_selfwatch.py`. |
 | `src/monaitoring/coverage.py` | What is watched and what is not (`GET /api/coverage`, the card in Settings and the line on the overview). Only reads what the checks know: no request, process or file. Tests in `tests/test_coverage.py`. |
 | `src/monaitoring/watchdog.py` | The systemd watchdog thread (`WatchdogSec=` in the unit and the Nix module). Tests in `tests/test_watchdog.py`. |
@@ -374,6 +375,10 @@ Once, by the owner, **before the first tag**:
 There is no CHANGELOG file. The release page lists the merged pull requests, sorted by label
 (`.github/release.yml`). Describe user-visible changes in the pull request; do not create a
 changelog unless asked.
+
+The `v*` tag also makes a GitHub release (the `github-release` job of `release.yml`). The
+notice of `detectors.upkeep.new_version` reads the latest GitHub release, so it shows a newer
+version only once the tag and that release both exist.
 
 ## Secrets
 

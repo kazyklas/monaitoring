@@ -850,6 +850,9 @@ class UpkeepDetector(_Section):
     updates: bool = True
     # A waiting security update becomes a problem after this many days; 0: never.
     updates_after_days: int = Field(default=14, ge=0, le=3650)
+    # Once a day, ask GitHub whether a newer release of monaitoring exists (newversion.py).
+    # The only request that leaves the computer for this; off by default.
+    new_version: bool = False
 
 
 class AccountsDetector(_Section):

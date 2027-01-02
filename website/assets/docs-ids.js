@@ -208,6 +208,7 @@ window.DOCS_IDS = {
   "mounts-timers": "/docs/disks/",
   "move": "/docs/upkeep/",
   "new-notifier": "/docs/notifiers/",
+  "new-version": "/docs/upkeep/",
   "nixos-backup": "/docs/upkeep/",
   "nixos-remove-data": "/docs/upkeep/",
   "nixos-repo": "/docs/nixos-repo/",

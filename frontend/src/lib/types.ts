@@ -631,6 +631,8 @@ export interface Settings {
   limited?: boolean;
   problems: ConfigProblem[];
   version: string;
+  /** A newer release of monaitoring, when one is known (never to the limited). */
+  newer?: { version: string; url: string; how: string } | null;
   detectors: Record<string, Record<string, unknown>>;
   notify_rules: Record<string, boolean | number | number[] | string | string[] | null>;
   retention: Record<string, number | "forever">;

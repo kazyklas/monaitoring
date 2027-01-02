@@ -66,6 +66,7 @@ def build(
     restart_line: str = "",  # UpkeepDetector.restart_line
     support_line: str = "",  # UpkeepDetector.support_line
     updates_line: str = "",  # UpdatesDetector.line
+    version_line: str = "",  # NewVersion.line
     logins_line: str = "",  # LoginsDetector.failed_line
     pause: HostEvent | None = None,  # the pause by hand that runs now
 ) -> tuple[str, str, dict[str, Any]]:
@@ -118,7 +119,9 @@ def build(
         lines.append(_restarted(restarts))
     # Usual for weeks: ordinary lines, not warnings. They count once they are a problem.
     lines += [
-        redact(line) for line in (restart_line, updates_line, support_line, logins_line) if line
+        redact(line)
+        for line in (restart_line, updates_line, support_line, logins_line, version_line)
+        if line
     ]
     if jobs_line:
         lines.append(jobs_line)

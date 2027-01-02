@@ -148,9 +148,10 @@
 ##       A UPS on a NAS: nut: nas.lan (or a list of addresses). false: not asked.
 ##       battery: a laptop. auto: messages after 7 days plugged in. true: at once.
 #  #upkeep:    { clock: true, restart_after_days: 30, support_end: true,
-#  #             updates: true, updates_after_days: 14 }
+#  #             updates: true, updates_after_days: 14, new_version: false }
 ##       A wrong clock is a problem. A needed restart, waiting security updates and the end of
 ##       support are shown, and become a problem after 30 or 14 days, or when support is over.
+##       new_version: true asks GitHub once a day for a newer release (one request, no name).
 ##       0 days: never.
 
 ## 3. Which AI should explain problems?

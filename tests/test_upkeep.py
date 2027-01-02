@@ -232,7 +232,13 @@ async def test_a_clock_that_was_never_synchronized_is_only_named(tmp_path: Path)
 
 
 def _monitor(upkeep: UpkeepDetector) -> object:
-    said = {"config": Config(), "upkeep": upkeep, "updates": None, "selfwatch": NoFailures()}
+    said = {
+        "config": Config(),
+        "upkeep": upkeep,
+        "updates": None,
+        "newversion": None,
+        "selfwatch": NoFailures(),
+    }
     return type("M", (), said)()
 
 
