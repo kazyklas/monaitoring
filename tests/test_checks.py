@@ -16,8 +16,8 @@ from pydantic import ValidationError
 from monaitoring.config import ChecksConfig, parse_config
 from monaitoring.detectors.checks import ChecksDetector
 from monaitoring.models import Severity, Signal, SignalStatus
-from monaitoring.references import check_references
 from monaitoring.promtext import FormatError, parse_selector, read_samples, select
+from monaitoring.references import check_references
 
 WATCH = {
     "name": "water tank",
