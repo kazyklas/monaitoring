@@ -637,6 +637,8 @@ def test_an_older_database_gets_the_table(tmp_path: Path) -> None:
         c.execute("DROP TABLE owner_notes")
         c.execute("DROP INDEX diagnoses_verdict")
         c.execute("ALTER TABLE diagnoses DROP COLUMN verdict")
+        c.execute("ALTER TABLE incidents DROP COLUMN muted_severity")  # v24
+        c.execute("ALTER TABLE mutes DROP COLUMN severity")  # v24
         c.execute("PRAGMA user_version=14")
     store.close()
     store = Store(path)
