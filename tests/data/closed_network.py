@@ -18,7 +18,7 @@ def run(*args: str) -> None:
 
 
 def main() -> None:
-    connection.CONNECT_LIMIT_S = 4.0
+    connection.CONNECT_LIMIT_S = 2.0
     run("mount", "-t", "sysfs", "sysfs", "/sys")  # the interfaces of this network only
     run("ip", "link", "set", "lo", "up")
     router = subprocess.Popen(["unshare", "-n", "sleep", "120"])
