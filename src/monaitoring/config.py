@@ -2052,12 +2052,74 @@ class WatchedValue(_Section):
         return self
 
 
+CHECK_COMMAND_MAX = 50
+CHECK_EVERY_S = (60, _DAY)  # `every`: how often a program runs
+CHECK_TIMEOUT_S = (1, 300)  # `timeout`: when a program that does not end is stopped
+
+
+class CommandCheck(_Section):
+    """One program that prints a result, in the Nagios style (checks.py). It runs only when
+    `checks.allow_commands` is true, and its arguments are never shown anywhere."""
+
+    name: str = Field(min_length=1, max_length=80)
+    command: list[str] = Field(min_length=1, max_length=CHECK_COMMAND_MAX)  # program, args
+    every_s: int = Field(default=300, alias="every", ge=CHECK_EVERY_S[0], le=CHECK_EVERY_S[1])
+    timeout_s: int = Field(
+        default=30, alias="timeout", ge=CHECK_TIMEOUT_S[0], le=CHECK_TIMEOUT_S[1]
+    )
+    # Exit code 2 is critical unless this says otherwise; exit codes 0 and 1 are fixed.
+    severity: Severity | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return one_line_name(value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _short_forms(cls, data: Any) -> Any:
+        # Replaces the short forms of _Section: a text must not become a list of words, a
+        # shell line would then run as if it were split up.
+        if isinstance(data, dict) and isinstance(data.get("command"), str):
+            raise ValueError(
+                "write a list: no shell is used, so pipes and $NAMES do not work, such as "
+                "[/usr/lib/nagios/plugins/check_ink, -H, printer.example.org]"
+            )
+        return written_out(cls, data) if isinstance(data, dict) else data
+
+    @field_validator("command", mode="before")
+    @classmethod
+    def _command(cls, value: Any) -> Any:
+        if not isinstance(value, list) or not value or not isinstance(value[0], str):
+            return value  # the type check of pydantic says what is wrong
+        if not value[0].startswith("/"):
+            raise ValueError("write the program with its absolute path, such as /usr/bin/true")
+        if any(isinstance(arg, str) and "\x00" in arg for arg in value):
+            raise ValueError("write each part of the command without NUL characters")
+        return value
+
+    @field_validator("every_s", "timeout_s", mode="before")
+    @classmethod
+    def _seconds(cls, value: Any, info: ValidationInfo) -> int:
+        lowest, highest = CHECK_EVERY_S if info.field_name == "every_s" else CHECK_TIMEOUT_S
+        return check_seconds(value, lowest, highest)
+
+    @model_validator(mode="after")
+    def _timeout_is_shorter(self) -> CommandCheck:
+        if self.timeout_s >= self.every_s:
+            raise ValueError("write a timeout that is shorter than every")
+        return self
+
+
 class ChecksConfig(_Section):
-    """Your own checks (checks.py): result files that any script writes into `dir`, and
-    values of Prometheus exporters from `watch`. Nothing here runs a program."""
+    """Your own checks (checks.py): result files that any script writes into `dir`, values of
+    Prometheus exporters from `watch`, and programs from `commands`. Programs run only when
+    `allow_commands` is true; the file is the only place where they can be set."""
 
     dir: Path | None = None  # None: <server.state_dir>/checks.d
     watch: list[WatchedValue] = Field(default_factory=list, max_length=CHECK_WATCH_MAX)
+    allow_commands: bool = False  # off: the commands are listed, and nothing is started
+    commands: list[CommandCheck] = Field(default_factory=list, max_length=CHECK_COMMAND_MAX)
 
     @field_validator("dir")
     @classmethod
@@ -2066,13 +2128,12 @@ class ChecksConfig(_Section):
             raise ValueError("write an absolute path, such as /var/lib/monaitoring/checks.d")
         return value
 
-    @field_validator("watch")
-    @classmethod
-    def _unique_names(cls, watch: list[WatchedValue]) -> list[WatchedValue]:
-        names = [entry.name for entry in watch]
+    @model_validator(mode="after")
+    def _unique_names(self) -> ChecksConfig:
+        names = [entry.name for entry in self.watch] + [entry.name for entry in self.commands]
         if len(set(names)) != len(names):
             raise ValueError("duplicate check name, give each check its own name")
-        return watch
+        return self
 
 
 class Config(_Section):

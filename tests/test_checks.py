@@ -69,6 +69,46 @@ def test_dir_must_be_absolute() -> None:
         ChecksConfig.model_validate({"dir": "checks.d"})
 
 
+PRINTER = {"name": "printer ink", "command": ["/usr/bin/true"], "every": "15m", "timeout": "30s"}
+
+
+def test_commands_are_off_by_default_and_read_their_times() -> None:
+    config = parse_config({"checks": {"commands": [PRINTER]}})
+    entry = config.checks.commands[0]
+    assert config.checks.allow_commands is False
+    assert (entry.every_s, entry.timeout_s, entry.severity) == (900, 30, None)
+    assert parse_config({}).checks == ChecksConfig()
+
+
+def test_command_is_a_list_with_an_absolute_program() -> None:
+    with pytest.raises(ValidationError, match="write a list: no shell is used"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "command": "true | cat"}]})
+    with pytest.raises(ValidationError, match="absolute path"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "command": ["true"]}]})
+
+
+def test_timeout_is_shorter_than_every_and_times_are_in_range() -> None:
+    with pytest.raises(ValidationError, match="shorter than every"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "every": "2m", "timeout": "4m"}]})
+    with pytest.raises(ValidationError, match="at least 60 seconds"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "every": "30s"}]})
+
+
+def test_names_of_watch_and_commands_are_unique_together() -> None:
+    with pytest.raises(ValidationError, match="duplicate check name"):
+        ChecksConfig.model_validate(
+            {"watch": [_watch(below=1)], "commands": [PRINTER | {"name": WATCH["name"]}]}
+        )
+
+
+def test_commands_without_allow_commands_are_a_warning() -> None:
+    config = parse_config({"checks": {"commands": [PRINTER]}})
+    found = check_references(config, files=False)
+    assert [(p.level, p.key) for p in found if "allow_commands" in p.key] == [
+        ("warning", "checks.allow_commands")
+    ]
+
+
 def test_selector_reads_name_and_labels() -> None:
     selector = parse_selector('tank_level_percent{tank="roof", zone="a\\"b"}')
     assert selector.name == "tank_level_percent"

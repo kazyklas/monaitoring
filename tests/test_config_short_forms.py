@@ -88,6 +88,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "AppConfig": {"name": "a", "token": TOKEN},
     "JobConfig": {"name": "a"},
     "WatchedValue": {"name": "a", "prometheus": "http://a.test/m", "metric": "t", "below": 1},
+    "CommandCheck": {"name": "a", "command": ["/usr/bin/true"]},
     "ProviderConfig": {"model": "a"},
     "PlannedPause": {"time": "03:00-04:30"},
 }
@@ -151,7 +152,8 @@ def is_list(annotation: Any) -> bool:
     return get_origin(annotation) is list
 
 
-LISTS = [(at, key, a) for at, key, a in fields(Config) if is_list(a)]
+# A program's `command` is a list that never takes a text: no shell, no split into words.
+LISTS = [(at, key, a) for at, key, a in fields(Config) if is_list(a) and key != "command"]
 SECONDS = [(at, key) for at, key, _ in fields(Config) if key.endswith("_s")]
 DAYS = [(at, key) for at, key, _ in fields(Config) if key.endswith("_days")]
 PERCENTS = [(at, key) for at, key, _ in fields(Config) if key.endswith("_percent")]
@@ -188,8 +190,11 @@ def test_one_value_is_a_list_with_one_entry(
 BELOW_A_KEY = [
     (at, key, a)
     for at, key, a in fields(Config)
-    if get_origin(a) in (list, dict)
-    or any(isinstance(k, type) and issubclass(k, BaseModel) for k in (a, *get_args(a)))
+    if key != "command"
+    and (
+        get_origin(a) in (list, dict)
+        or any(isinstance(k, type) and issubclass(k, BaseModel) for k in (a, *get_args(a)))
+    )
 ]
 
 

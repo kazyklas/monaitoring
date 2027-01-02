@@ -413,6 +413,18 @@ class _Check:
         if folder is not None:
             self.folder(("checks", "dir"), folder, missing="hint")
 
+    def own_commands(self) -> None:
+        """Programs in the config do nothing while `allow_commands` is off: say so here, where
+        `check-config` and the terminal read it."""
+        checks = self.config.checks
+        if checks.commands and not checks.allow_commands:
+            self.add(
+                "warning",
+                ("checks", "allow_commands"),
+                "the checks.commands programs do not run: set checks.allow_commands: true to let "
+                "monaitoring start them. Only this file can do it.",
+            )
+
     def auth(self) -> None:
         auth = self.config.auth
         for field in type(auth).model_fields:
@@ -1065,6 +1077,7 @@ def check_references(
         check.crash_rules,
         check.login_networks,
         check.windows,
+        check.own_commands,
     ]  # these need no file
     if files:
         parts += [
