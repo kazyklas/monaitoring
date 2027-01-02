@@ -16,7 +16,7 @@ and shows the log lines that prove it.
   websites and other devices that you want to watch.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Watches your own checks.** A script writes a small file, or a number is read from an
-  exporter that already runs. [Details](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/own-checks/).
+  exporter that already runs. [Details](https://monaitoring.tkops.cloud/docs/own-checks/).
 - **Sends one message per problem.** A broken service, its container and its website are one
   problem, not three. After a boot it waits until the computer has settled. In quiet hours
   that you choose, only critical problems reach you.

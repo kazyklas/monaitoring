@@ -17,6 +17,10 @@ state=$(curl -fsS -m 10 -H "Authorization: Bearer $(cat "$HA_TOKEN_FILE")" \
 if [ -z "$state" ]; then
     status=failing
     message="Home Assistant gives no state for $HA_ENTITY; check HA_URL and the entity name"
+elif ! printf '%s\n' "$state" | grep -Eq '^-?[0-9]+(\.[0-9]+)?$'; then
+    # "unavailable" and "unknown" count as 0 in a comparison, which would look fine.
+    status=failing
+    message="Home Assistant has no number for $HA_ENTITY; check the sensor and its battery"
 elif awk -v s="$state" -v l="$limit" 'BEGIN { exit !(s + 0 > l + 0) }'; then
     status=failing
     message="cellar humidity is $state %, above $limit %"

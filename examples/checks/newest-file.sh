@@ -7,7 +7,9 @@ set -eu
 folder=${1:?usage: newest-file.sh FOLDER CHECKS_FOLDER [MAX_MINUTES]}
 checks=${2:?usage: newest-file.sh FOLDER CHECKS_FOLDER [MAX_MINUTES]}
 max=${3:-1440}
-name="newest file in $(basename "$folder")"
+# A quote or a backslash in the name of the folder would break the JSON.
+place=$(basename "$folder" | tr '"\\' '__')
+name="newest file in $place"
 
 newest=$(find "$folder" -maxdepth 1 -type f -printf '%T@\n' | sort -n | tail -n 1 | cut -d. -f1)
 if [ -z "$newest" ]; then
@@ -25,7 +27,8 @@ else
 fi
 
 # Two steps: a reader never sees half a file. The name does not end in .json until it is whole.
-tmp="$checks/.newest-file.tmp"
+# One result for each folder, so that several folders can be watched.
+tmp="$checks/.newest-file-$place.tmp"
 printf '{"name": "%s", "status": "%s", "message": "%s", "valid_for": "2h"}\n' \
     "$name" "$status" "$message" > "$tmp"
-mv "$tmp" "$checks/newest-file.json"
+mv "$tmp" "$checks/newest-file-$place.json"
