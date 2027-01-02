@@ -42,7 +42,7 @@ from ..models import Severity, Signal, SignalStatus
 from ..onethread import OneThread
 from ..promtext import FormatError, Sample, parse_selector, read_samples, select
 from ..store import Store, is_storage_error
-from .checkfiles import Answer, Look, look
+from .checkfiles import Answer, Broken, Look, look
 
 log = logging.getLogger(__name__)
 
@@ -160,7 +160,7 @@ class ChecksDetector:
             self._blind = True
             return []
         if found.state == "unreadable":
-            self._once(f"the folder {self.folder} cannot be read")
+            self._once(f"the folder {self.folder} cannot be read: {found.reason}")
             self._blind = True
             return []
         self._blind = False
@@ -176,15 +176,19 @@ class ChecksDetector:
             return []
         signals: list[Signal] = []
         names: set[str] = set()
+        broken = list(found.broken)
         for answer in sorted(found.answers, key=lambda item: item.file):
-            if answer.name in self.configured or answer.name in names:
+            if answer.name in self.configured:
                 self._once(f"{answer.file}: its name is another check's name; it is not used")
+                continue
+            if answer.name in names:  # a second file with the name: broken, like any other
+                broken.append(Broken(answer.file, "its name is the name of another check"))
                 continue
             names.add(answer.name)
             signals.append(self._result(answer))
             signals.append(self._file_ok(answer.file))
         counts: dict[str, int] = {}
-        for item in found.broken:
+        for item in broken:
             counts[item.file] = self._broken_looks.get(item.file, 0) + 1
             if counts[item.file] >= 2:
                 signals.append(

@@ -23,6 +23,8 @@ from ..config import CHECK_VALID_FOR_S, check_seconds, one_line_name
 from ..models import Severity
 
 MAX_FILES = 200
+# The names that the detector gives its own problems (checks.py): no check may use them.
+OWN_PREFIXES = ("file ", "exporter ")
 MAX_BYTES = 64 * 1024
 MESSAGE_MAX = 1000  # characters, after redaction
 DEFAULT_VALID_FOR_S = 25 * 3600
@@ -56,6 +58,14 @@ class Look:
     answers: list[Answer] = field(default_factory=list)
     broken: list[Broken] = field(default_factory=list)
     unread: bool = False  # a listed file could not be opened: its name is not known
+    reason: str = ""  # for "unreadable": why, in words
+
+
+# Why a folder cannot be looked at: a sentence for people (the area of "What is watched").
+NOT_A_FOLDER = "it is not a folder"
+FOLDER_LINK = "it is a link, and links are not followed"
+OTHERS_WRITE = "others can write it, so nothing in it can be trusted"
+DENIED = "this service is not allowed to read it"
 
 
 def look(folder: Path, now: float, redact: Callable[[str], str]) -> Look:
@@ -64,13 +74,17 @@ def look(folder: Path, now: float, redact: Callable[[str], str]) -> Look:
     except FileNotFoundError:
         return Look("missing")
     except OSError:
-        return Look("unreadable")
-    if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o002:
-        return Look("unreadable")
+        return Look("unreadable", reason=DENIED)
+    if stat.S_ISLNK(info.st_mode):
+        return Look("unreadable", reason=FOLDER_LINK)
+    if not stat.S_ISDIR(info.st_mode):
+        return Look("unreadable", reason=NOT_A_FOLDER)
+    if info.st_mode & 0o002:
+        return Look("unreadable", reason=OTHERS_WRITE)
     try:
         dirfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return Look("unreadable")
+    except OSError as exc:
+        return Look("unreadable", reason=FOLDER_LINK if exc.errno == errno.ELOOP else DENIED)
     result = Look("ok")
     try:
         listed = sorted(
@@ -88,7 +102,7 @@ def look(folder: Path, now: float, redact: Callable[[str], str]) -> Look:
             else:
                 result.broken.append(one)
     except OSError:
-        return Look("unreadable")
+        return Look("unreadable", reason=DENIED)
     finally:
         os.close(dirfd)
     return result
@@ -148,6 +162,8 @@ def _parse(file: str, data: bytes, age_s: float, redact: Callable[[str], str]) -
     name = doc.get("name")
     if not isinstance(name, str) or not 1 <= len(name) <= 80:
         return Broken(file, "name is missing or longer than 80 characters")
+    if name.startswith(OWN_PREFIXES):
+        return Broken(file, 'name starts with "file " or "exporter ", which are taken')
     try:
         one_line_name(name)
     except ValueError:

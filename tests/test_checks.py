@@ -15,6 +15,7 @@ import pytest
 from pydantic import ValidationError
 
 from monaitoring.config import ChecksConfig, parse_config
+from monaitoring.detectors import checkfiles
 from monaitoring.detectors.checks import ChecksDetector
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.promtext import FormatError, parse_selector, read_samples, select
@@ -478,3 +479,34 @@ async def test_each_address_is_its_own_problem_and_the_path_stays_out(
     healthy = [s.status for s in seen if s.subject == f"exporter 127.0.0.1:{port}"]
     assert healthy == [SignalStatus.OK]  # the other path of the same host still answers
     assert "broken" not in down.subject + down.message
+
+
+def test_a_name_of_the_detectors_own_problems_is_refused_in_config() -> None:
+    with pytest.raises(ValidationError, match="cannot start with"):
+        ChecksConfig.model_validate({"watch": [_watch(name="exporter 10.0.0.1:9", below=1)]})
+
+
+async def test_a_result_file_with_such_a_name_is_broken(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "x.json", {"name": "file x.json", "status": "ok"})
+    await detector.check()
+    [signal] = [s for s in await detector.check() if s.subject == "file x.json"]
+    assert (signal.status, signal.severity) == (SignalStatus.FAILING, Severity.MINOR)
+    assert "starts with" in signal.message
+
+
+async def test_a_second_file_with_the_same_name_is_broken_after_two_looks(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "a.json", {"name": "tape drive", "status": "ok"})
+    _write(folder, "b.json", {"name": "tape drive", "status": "failing", "message": "x"})
+    assert not any(s.subject == "file b.json" for s in await detector.check())
+    [signal] = [s for s in await detector.check() if s.subject == "file b.json"]
+    assert "name of another check" in signal.message
+
+
+def test_an_unreadable_folder_says_why(tmp_path: Path) -> None:
+    folder = tmp_path / "open"
+    folder.mkdir()
+    os.chmod(folder, 0o777)
+    assert checkfiles.look(folder, NOW, str).reason == checkfiles.OTHERS_WRITE
+    os.chmod(folder, 0o755)

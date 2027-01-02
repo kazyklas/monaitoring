@@ -1991,6 +1991,8 @@ def one_line_name(value: str) -> str:
     """A name on one line, without spaces at the ends (its length is in the field)."""
     if value != value.strip():
         raise ValueError("write a name without spaces at the start or the end")
+    if value.startswith(("file ", "exporter ")):
+        raise ValueError('a name cannot start with "file " or "exporter ": monaitoring uses them')
     if any(unicodedata.category(char)[0] == "C" for char in value):
         raise ValueError("write a name on one line, without control characters")
     return value
