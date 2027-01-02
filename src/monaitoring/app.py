@@ -141,7 +141,15 @@ from .fetch import fetch
 from .files import read_secret_file
 from .gpu import GpuReader
 from .history import Grown, History, HostHistory, ServiceMemory, memory_key
-from .host import Journal, JournalError, Vitals, VitalsReader, in_image, system_image_version
+from .host import (
+    IMAGE_CHARS,
+    Journal,
+    JournalError,
+    Vitals,
+    VitalsReader,
+    in_image,
+    system_image_version,
+)
 from .hosts import HostMiddleware
 from .hostzone import HostZone
 from .images import Images, ImagesReport, disabled_report
@@ -686,7 +694,7 @@ class Monitor:
         boot = boot_id()
         if version is None or boot is None:
             return  # unreadable: nothing is forgotten, and nothing is said
-        version = self.redaction()(version)
+        version = self.redaction()(version)[:IMAGE_CHARS]  # cut after the redaction
         if store.note_system_image(version, boot, boot_time(), utcnow()):
             log.info("the system image changed at this boot: now %s", version)
 

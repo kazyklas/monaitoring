@@ -717,7 +717,7 @@ OSTREE_BOOTED = Path("/run/ostree-booted")
 OS_RELEASE = (Path("/usr/lib/os-release"), Path("/etc/os-release"))
 SYSTEM_IMAGE = "system image"  # the name in the evidence and in `Changes.looked`
 _IMAGE_KEY = "OSTREE_VERSION"  # the build date is in it, so every build has its own
-_IMAGE_CHARS = 100  # of the version from the file: text from outside
+IMAGE_CHARS = 100  # of the version, cut after it is redacted: text from outside
 _SOURCE_NAMES = {"dnf": "dnf 4", "dnf5": "dnf 5"}
 _RPM_LOGS = ("dnf", "dnf5", "zypp")
 _RPM_DATABASE = "RPM database"
@@ -866,7 +866,7 @@ def system_image_version(
         for line in text.splitlines():
             key, sep, value = line.partition("=")
             if sep and key == _IMAGE_KEY:
-                value = value.strip().strip("\"'").strip()[:_IMAGE_CHARS]
+                value = value.strip().strip("\"'").strip()
                 return value or None
         return None  # the first file that can be read is the one that counts
     return None

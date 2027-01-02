@@ -352,7 +352,7 @@ async def test_a_restart_into_a_new_image_is_named_with_the_boot_time(tmp_path: 
 async def test_the_monitor_records_the_image_of_each_new_boot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state = {"boot": "boot-a", "version": "43.20261203.0", "when": SINCE}
+    state = {"boot": "boot-a", "version": "4" * 300, "when": SINCE}  # a long text from outside
     monkeypatch.setattr(app_module, "boot_id", lambda: state["boot"])
     monkeypatch.setattr(app_module, "system_image_version", lambda: state["version"])
     monkeypatch.setattr(app_module, "boot_time", lambda: state["when"])
@@ -364,7 +364,7 @@ async def test_the_monitor_records_the_image_of_each_new_boot(
         state.update(boot="boot-b", version="43.20261227.0", when=later)
         Monitor(config, store, client)  # a start in a new boot: the change, at its boot time
         Monitor(config, store, client)  # another start in the same boot: nothing new
-    assert store.system_image_changes() == [(later, "43.20261203.0", "43.20261227.0")]
+    assert store.system_image_changes() == [(later, "4" * 100, "43.20261227.0")]
     store.close()
 
 
