@@ -659,7 +659,7 @@ M0 alone already ends the “found out by accident” problem, so it ships first
 | --- | --- |
 | Too many notifications, so they get ignored | One incident per watched thing, correlation by cause, the "last word to the user" rule and adaptive recovery hold-down (see N4), flapping folded after the second reopen, mutes; defaults tuned on a real host before release |
 | AI states a wrong cause with confidence | Quote check against the evidence, confidence shown, evidence one tap away; tier 2 for a second opinion |
-| Small local models give weak diagnoses | A published list of tested models with scores on the replay test set; single-pass mode for models without tool calling |
+| Small local models give weak diagnoses | A published list of tested models with scores on the test set of made-up problems (`/docs/ai-models/#eval-models`); single-pass mode for models without tool calling |
 | Model spend on noise | A daily limit of 50 runs for a paid tier 1 model, tier 2 off by default with its own budget, escalation only on low confidence or critical severity, the use shown in Settings |
 | Secrets reach a prompt | Value-based and pattern redaction, cloud opt-in, dashboard shows exactly what was sent |
 | The state disk is full (or the database read-only, moved or damaged), so no incident or alert can be saved | One message sent straight to every notifier without the database, repeated every 6 h while it lasts; health `degraded`, heartbeat stopped; a test write every 15 s, and “can save again” after 5 minutes without a failure. At start, monaitoring does not exit: it sends “monaitoring cannot start” with what to do and waits until the database opens (also for a newer or damaged database, or a folder it cannot use) |

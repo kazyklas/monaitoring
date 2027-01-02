@@ -126,6 +126,7 @@ window.DOCS_IDS = {
   "engines": "/docs/containers/",
   "error-counts": "/docs/trouble-messages/",
   "eval": "/docs/ai-models/",
+  "eval-models": "/docs/ai-models/",
   "eval-own": "/docs/ai-models/",
   "example-address": "/docs/trouble-messages/",
   "exec-203": "/docs/trouble-start/",
