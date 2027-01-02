@@ -231,6 +231,36 @@ def test_migration_v2_adds_the_incident_mute_column(tmp_path: Path) -> None:
     assert "muted_until" in cols
 
 
+def test_migration_v24_keeps_old_mutes_without_a_severity(tmp_path: Path) -> None:
+    """A format-23 database keeps its mutes. They have no severity, so they stay quiet."""
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in range(23):
+        for statement in _split(MIGRATIONS[step]):
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version=23")
+    ts = "2026-12-22T11:42:00.000000+00:00"
+    later = "2027-12-22T11:42:00.000000+00:00"
+    conn.execute(
+        "INSERT INTO incidents(fingerprint, title, severity, state, opened_at, down_since,"
+        " last_signal_at, muted_until) VALUES ('f', 'old', 'minor', 'open', ?, ?, ?, ?)",
+        (ts, ts, ts, later),
+    )
+    conn.execute("INSERT INTO mutes(key, until, by) VALUES ('probe:x', ?, 'me')", (later,))
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 24
+    assert store.get_incident(1).muted
+    assert store.key_muted("probe:x", T0)
+    check = sqlite3.connect(path)
+    assert check.execute("SELECT muted_severity FROM incidents").fetchall() == [(None,)]
+    assert check.execute("SELECT severity FROM mutes").fetchall() == [(None,)]
+
+
 def test_migration_v8_adds_host_events_to_an_older_database(tmp_path: Path) -> None:
     """A v7 database (before settle periods) keeps its incidents and gains host_events."""
     from monaitoring.store import _split
@@ -581,6 +611,8 @@ def test_a_database_without_the_drive_column_gets_it(tmp_path: Path) -> None:
         c.execute("ALTER TABLE diagnoses DROP COLUMN verdict")
         c.execute("DROP TABLE image_dates")
         c.execute("ALTER TABLE host_events DROP COLUMN until")
+        c.execute("ALTER TABLE incidents DROP COLUMN muted_severity")  # v24
+        c.execute("ALTER TABLE mutes DROP COLUMN severity")  # v24
         c.execute("PRAGMA user_version=18")
     store.close()
     assert Store(path).drive_marks_of(1) == set()

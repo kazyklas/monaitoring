@@ -634,8 +634,10 @@ class DemoStore(Store):
         self._keep("digests", 10)
         return row
 
-    def set_mute(self, key: str, until: datetime, by: str | None = None) -> None:
-        super().set_mute(key, until, by)
+    def set_mute(
+        self, key: str, until: datetime, by: str | None = None, severity: Severity | None = None
+    ) -> None:
+        super().set_mute(key, until, by, severity)
         self._keep("mutes", 100)
 
 

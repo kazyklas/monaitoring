@@ -441,6 +441,12 @@ MIGRATIONS: list[str] = [
         text TEXT NOT NULL
     );
     """,
+    # v24: how bad a problem was when it was muted. A mute with an end ends when the problem
+    # becomes critical and was less than that then. NULL (mutes from before) stays quiet.
+    """
+    ALTER TABLE incidents ADD COLUMN muted_severity TEXT;
+    ALTER TABLE mutes ADD COLUMN severity TEXT;
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -538,6 +544,18 @@ def _ts(value: datetime) -> str:
 
 def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+def _critical_end(until: str | None, severity: str | None, now: datetime) -> datetime | None:
+    """The end of a mute that a critical problem ends: one that still runs, has an end (not
+    forever) and was made below critical. A mute without a severity (made before it was
+    kept) is never ended, so it stays quiet."""
+    if not until or not severity:
+        return None
+    ends = datetime.fromisoformat(until)
+    if ends <= now or ends >= FOREVER or Severity(severity).rank >= Severity.CRITICAL.rank:
+        return None
+    return ends
 
 
 def _full_hour(when: datetime) -> datetime:
@@ -1250,12 +1268,6 @@ class Store:
         rows = [p.model_dump(mode="json") | {"end": p.end} for p in kept]
         self.set_meta(f"{LINK_PRESSES}{incident_id}", json.dumps(rows))
 
-    def end_link_mute(self, incident_id: int) -> None:
-        """Unmute what a link muted. A mute from the dashboard stays."""
-        until = self.get_incident(incident_id).muted_until
-        if until and any(p.until == until for p in self.link_presses(incident_id)):
-            self.unmute_incident(incident_id)
-
     # -- reminders -----------------------------------------------------------------------
 
     def set_told(self, incident_ids: Sequence[int], when: datetime) -> None:
@@ -1424,23 +1436,75 @@ class Store:
 
     # -- mutes ---------------------------------------------------------------------------
 
-    def set_mute(self, key: str, until: datetime, by: str | None = None) -> None:
+    def set_mute(
+        self, key: str, until: datetime, by: str | None = None, severity: Severity | None = None
+    ) -> None:
+        """`severity` is how bad the thing was when it was muted (see `severity_of_key`)."""
         with self._tx() as c:
             c.execute(
-                "INSERT INTO mutes(key, until, by) VALUES (?,?,?)"
-                " ON CONFLICT(key) DO UPDATE SET until=excluded.until, by=excluded.by",
-                (key, _ts(until), by),
+                "INSERT INTO mutes(key, until, by, severity) VALUES (?,?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET until=excluded.until, by=excluded.by,"
+                " severity=excluded.severity",
+                (key, _ts(until), by, severity.value if severity else None),
             )
 
     def mute_incident(self, incident_id: int, until: datetime, by: str | None = None) -> None:
         """Mute one incident. It ends with the incident: a later, unrelated failure of the same
-        thing opens a new incident that is not muted."""
+        thing opens a new incident that is not muted. It records the incident's severity now."""
         with self._tx() as c:
-            c.execute("UPDATE incidents SET muted_until=? WHERE id=?", (_ts(until), incident_id))
+            c.execute(
+                "UPDATE incidents SET muted_until=?,"
+                " muted_severity=(SELECT severity FROM incidents WHERE id=?) WHERE id=?",
+                (_ts(until), incident_id, incident_id),
+            )
 
     def unmute_incident(self, incident_id: int) -> None:
         with self._tx() as c:
-            c.execute("UPDATE incidents SET muted_until=NULL WHERE id=?", (incident_id,))
+            c.execute(
+                "UPDATE incidents SET muted_until=NULL, muted_severity=NULL WHERE id=?",
+                (incident_id,),
+            )
+
+    def severity_of_key(self, key: str) -> Severity:
+        """How bad a watched thing is now: its newest failing signal in an open incident, and
+        `info` when nothing of it fails. A mute records this, so that a mute of a thing that is
+        critical already stays quiet."""
+        row = self._one(
+            "SELECT s.severity FROM signals s JOIN incident_subjects sub"
+            " ON sub.incident_id=s.incident_id AND sub.key=s.source || ':' || s.subject"
+            " JOIN incidents i ON i.id=s.incident_id"
+            " WHERE sub.key=? AND sub.failing=1 AND s.status=? AND i.state IN ('open','diagnosed')"
+            " ORDER BY s.id DESC LIMIT 1",
+            (key, SignalStatus.FAILING.value),
+        )
+        return Severity(row["severity"]) if row else Severity.INFO
+
+    def mute_severity(self, key: str) -> Severity | None:
+        """The severity that a mute of this watched thing was made at (None: not known)."""
+        row = self._one("SELECT severity FROM mutes WHERE key=?", (key,))
+        return Severity(row["severity"]) if row and row["severity"] else None
+
+    def end_worse_mutes(self, incident_id: int | None, key: str, now: datetime) -> list[datetime]:
+        """A problem became critical. The mutes with an end that were made below critical end:
+        the mute of the incident (if it has one) and the mute of the watched thing that got
+        worse. Returns the times until which they were muted."""
+        ended: list[datetime] = []
+        with self._tx() as c:
+            if incident_id is not None:
+                row = c.execute(
+                    "SELECT muted_until, muted_severity FROM incidents WHERE id=?", (incident_id,)
+                ).fetchone()
+                if row and (ends := _critical_end(row[0], row[1], now)):
+                    c.execute(
+                        "UPDATE incidents SET muted_until=NULL, muted_severity=NULL WHERE id=?",
+                        (incident_id,),
+                    )
+                    ended.append(ends)
+            row = c.execute("SELECT until, severity FROM mutes WHERE key=?", (key,)).fetchone()
+            if row and (ends := _critical_end(row[0], row[1], now)):
+                c.execute("DELETE FROM mutes WHERE key=?", (key,))
+                ended.append(ends)
+        return ended
 
     def clear_mute(self, key: str) -> bool:
         with self._tx() as c:

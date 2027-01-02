@@ -548,7 +548,8 @@ def test_incident_mute_silences_that_incident_and_ends_with_it(
     [opened] = engine.process(sig())
     store.mute_incident(opened.incident.id, at(10_000))
     [escalated] = engine.process(sig(t=10, severity=Severity.CRITICAL))
-    assert not escalated.notify
+    assert escalated.notify  # muted at major: the mute ends when it becomes critical
+    assert not store.get_incident(opened.incident.id, at(20)).muted
     store.unmute_incident(opened.incident.id)
     assert not store.get_incident(opened.incident.id, at(20)).muted
 

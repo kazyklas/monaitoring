@@ -3952,7 +3952,7 @@ def build_app(
         body: ServiceMuteRequest, monitor: MonitorDep, actor: ActorDep
     ) -> MuteRecord:
         until = FOREVER if body.forever else monitor.now() + timedelta(hours=body.hours)
-        monitor.store.set_mute(body.key, until, actor)
+        monitor.store.set_mute(body.key, until, actor, monitor.store.severity_of_key(body.key))
         monitor.outbox.mute_held()
         monitor.bus.publish("incident", {})
         return MuteRecord(key=body.key, until=until, by=actor, forever=body.forever)

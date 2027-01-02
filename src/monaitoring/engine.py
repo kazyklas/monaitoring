@@ -166,6 +166,15 @@ def power_line(store: Store, incident: Incident, now: datetime) -> str:
     return meanwhile_line(store.signals_for(incident.id), incident.recovered_at, now)
 
 
+def _muted_until_sentence(until: datetime, now: datetime) -> str:
+    """The sentence that tells a mute which ended: the time, with the day when it is not
+    today (as the other times in messages)."""
+    local = until.astimezone()
+    if local.date() == now.astimezone().date():
+        return f"You had muted this until {local:%H:%M}."
+    return f"You had muted this until {local.day} {local:%b} {local:%H:%M}."
+
+
 def _source(key: str, subject: str) -> str:
     return key[: len(key) - len(subject) - 1]
 
@@ -344,7 +353,27 @@ class Engine:
     def process(self, signal: Signal) -> list[Event]:
         if signal.status is not SignalStatus.FAILING:
             return self._ok(signal)
-        return self._while_paused(self._with_more(signal), signal.ts)
+        ended = self._end_mutes_worse(signal)
+        if not ended:
+            return self._while_paused(self._with_more(signal), signal.ts)
+        # "Worse" for the user: the mute that hid it is over, so its message is the news.
+        line = _muted_until_sentence(max(ended), signal.ts)
+        events = self._while_paused(
+            self._with_more(signal.model_copy(update={"worse": True})), signal.ts
+        )
+        return [
+            replace(e, more="\n".join(filter(None, (e.more, line)))) if e.notify else e
+            for e in events
+        ]
+
+    def _end_mutes_worse(self, signal: Signal) -> list[datetime]:
+        """A mute with an end made below critical ends when its problem becomes critical: the
+        mute of the incident and the mute of the watched thing that got worse. Those made at
+        critical, and forever, stay (see `store.end_worse_mutes`)."""
+        if signal.severity is not Severity.CRITICAL:
+            return []
+        incident = self._active_by_key(signal.key, True)
+        return self.store.end_worse_mutes(incident.id if incident else None, signal.key, signal.ts)
 
     def _with_more(self, signal: Signal) -> list[Event]:
         events = self._failing(signal)
@@ -843,8 +872,6 @@ class Engine:
 
     def _raise(self, incident_id: int, severity: Severity) -> None:
         self.store.raise_severity(incident_id, severity)
-        if severity is Severity.CRITICAL:  # a link may never hide one of those
-            self.store.end_link_mute(incident_id)
 
     def _told_twice(self, incident: Incident, signal: Signal) -> bool:
         """Whether "worse" without a higher severity must stay quiet: a drive has two

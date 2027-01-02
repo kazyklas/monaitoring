@@ -576,7 +576,9 @@ class ResourcesDetector:
         new = f"disk:{name}"
         try:
             if new not in mutes:
-                self.store.set_mute(new, mutes[old].until, mutes[old].by)
+                self.store.set_mute(
+                    new, mutes[old].until, mutes[old].by, self.store.mute_severity(old)
+                )
             self.store.clear_mute(old)
         except sqlite3.DatabaseError as exc:  # a full disk must still be reported
             if not is_storage_error(exc):
