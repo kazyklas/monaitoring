@@ -20,7 +20,7 @@ import shutil
 import stat
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -714,6 +714,10 @@ PACKAGE_LOGS = {
     "zypp": Path("/var/log/zypp/history"),
 }
 OSTREE_BOOTED = Path("/run/ostree-booted")
+OS_RELEASE = (Path("/usr/lib/os-release"), Path("/etc/os-release"))
+SYSTEM_IMAGE = "system image"  # the name in the evidence and in `Changes.looked`
+_IMAGE_KEY = "OSTREE_VERSION"  # the build date is in it, so every build has its own
+_IMAGE_CHARS = 100  # of the version from the file: text from outside
 _SOURCE_NAMES = {"dnf": "dnf 4", "dnf5": "dnf 5"}
 _RPM_LOGS = ("dnf", "dnf5", "zypp")
 _RPM_DATABASE = "RPM database"
@@ -799,6 +803,7 @@ class Changes:
     looked: list[str] = field(default_factory=list)  # sources that were read
     unreadable: list[str] = field(default_factory=list)  # "what (why)"
     image_based: bool = False  # updated as a whole image (rpm-ostree)
+    image_unknown: bool = False  # image based, and the version of the image is not readable
 
     def text(self, hours: int, most: int) -> str:
         """For the evidence and the tool. An empty list alone would read as "nothing was
@@ -816,11 +821,6 @@ class Changes:
                 f"{part}the history of updates cannot be read: {'; '.join(self.unreadable)}. "
                 f"Look at the history on the host.{found}"
             )
-        elif not lines and self.image_based and not self.looked:
-            lines.append(
-                "this system is updated as an image (rpm-ostree), and monaitoring does not "
-                "read that history yet; an update is still possible"
-            )
         elif not lines and self.looked:
             lines.append(
                 f"no updates in the last {hours} hours (looked at: {', '.join(self.looked)})"
@@ -834,11 +834,42 @@ class Changes:
             lines.append("(the RPM database does not show removed packages or old versions)")
         if "snap" in self.looked:
             lines.append("(snap does not show removed programs or old versions)")
+        if self.image_unknown:
+            lines.append(
+                "the version of the system image could not be read, so a change of the system "
+                "image is not known. Look at /usr/lib/os-release on the host."
+            )
         if self.image_based and (self.lines or self.looked or self.unreadable):
-            lines.append("(updates of the system image, rpm-ostree, are not read)")
+            lines.append(
+                "(packages added with rpm-ostree install are not read; they do not change the "
+                "version of the system image)"
+            )
         elif not system and self.looked and not self.unreadable:
             lines.append("(the history of the system's own updates cannot be read here)")
         return "\n".join(lines)
+
+
+def system_image_version(
+    ostree: Path = OSTREE_BOOTED, files: tuple[Path, ...] = OS_RELEASE
+) -> str | None:
+    """The version of the image that this system booted, from the booted system's own
+    os-release file. Nothing is read without the ostree marker. None: not an image-based
+    system, or the version cannot be read. Blocking: run it in a thread."""
+    if not os.path.exists(ostree):
+        return None
+    for path in files:
+        try:
+            with path.open(errors="replace") as f:
+                text = f.read(64 * 1024)
+        except OSError:
+            continue
+        for line in text.splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key == _IMAGE_KEY:
+                value = value.strip().strip("\"'").strip()[:_IMAGE_CHARS]
+                return value or None
+        return None  # the first file that can be read is the one that counts
+    return None
 
 
 def _parse_ts(line: str) -> datetime | None:
@@ -1305,6 +1336,10 @@ def _rpm_groups(raw: list[bytes | LongLine], since: datetime) -> list[_Transacti
     return groups
 
 
+def _render_image(when: datetime, old: str, new: str) -> str:
+    return f"{when.astimezone().isoformat(timespec='seconds')} {SYSTEM_IMAGE}: {old} -> {new}"
+
+
 def rpm_reads_logs(read: list[str]) -> bool:
     """Whether one of the logs of the systems with rpm was read (`Changes.looked`)."""
     return bool({_SOURCE_NAMES.get(kind, kind) for kind in _RPM_LOGS} & set(read))
@@ -1316,14 +1351,26 @@ async def recent_changes(
     logs: dict[str, Path] | None = None,
     ostree: Path = OSTREE_BOOTED,
     journal: Journal | None = None,
+    images: Iterable[tuple[datetime, str, str]] = (),  # recorded: (boot time, old, new)
+    files: tuple[Path, ...] = OS_RELEASE,
 ) -> Changes:
     """NixOS switches, package manager history, Snap and Flatpak since `since`, oldest first,
     and what was looked at. Files are read in a thread."""
     from .appchanges import app_changes  # it builds on this module
 
     out = Changes(image_based=await asyncio.to_thread(os.path.exists, ostree))
+    found: list[tuple[datetime, str]] = []
+    if out.image_based:
+        if await asyncio.to_thread(system_image_version, ostree, files):
+            out.looked.append(SYSTEM_IMAGE)
+        else:
+            out.image_unknown = True
+        # Only what the boot changed: an update that waits for a restart is not in this list.
+        found += [
+            (when, _render_image(when, old, new)) for when, old, new in images if when >= since
+        ]
     logs = PACKAGE_LOGS if logs is None else logs
-    found = await asyncio.to_thread(_logged_changes, since, profiles, logs, out)
+    found += await asyncio.to_thread(_logged_changes, since, profiles, logs, out)
     # On a system made from an image the times in the database are those of the build.
     if not out.image_based and not rpm_reads_logs(out.looked) and (exe := shutil.which("rpm")):
         unread = len(out.unreadable)

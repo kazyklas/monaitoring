@@ -19,7 +19,7 @@ import socket
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -376,7 +376,9 @@ class ToolBox:
         usage: UsageReader | None = None,
         disks: DiskWalker | None = None,
         drives: Callable[[], list[str]] | None = None,
+        system_images: Callable[[], Iterable[tuple[datetime, str, str]]] = list,
     ) -> None:
+        self.system_images = system_images
         self.usage = usage
         self.disks = disks
         self.drives = drives
@@ -639,7 +641,9 @@ class ToolBox:
     async def _t_recent_changes(self, args: dict[str, Any]) -> str:
         hours = self._int(args, "hours", 24, 1, 168)
         since = utcnow() - timedelta(hours=hours)
-        found = await recent_changes(since, self.nix_profiles, journal=self.journal)
+        found = await recent_changes(
+            since, self.nix_profiles, journal=self.journal, images=self.system_images()
+        )
         return found.text(hours, 200)
 
     async def _t_resource_snapshot(self, args: dict[str, Any]) -> str:

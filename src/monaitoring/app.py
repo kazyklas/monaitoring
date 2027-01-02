@@ -141,7 +141,7 @@ from .fetch import fetch
 from .files import read_secret_file
 from .gpu import GpuReader
 from .history import Grown, History, HostHistory, ServiceMemory, memory_key
-from .host import Journal, JournalError, Vitals, VitalsReader, in_image
+from .host import Journal, JournalError, Vitals, VitalsReader, in_image, system_image_version
 from .hosts import HostMiddleware
 from .hostzone import HostZone
 from .images import Images, ImagesReport, disabled_report
@@ -427,6 +427,8 @@ class Monitor:
         self.outbox.metrics = self.metrics
         # Quiet about files it cannot read: the check of the config says that at the start.
         self.redaction = RedactorCache.from_config(config, told_at_start=True)
+        with _storage_may_fail("remember the version of the system image"):
+            self._remember_system_image(store)
         self.outbox.redact = self.redact
         self.settle.pauses = [
             p.model_copy(update={"reason": _pause_reason(self.redact, p.reason)})
@@ -584,6 +586,7 @@ class Monitor:
             usage=self.usage,
             disks=self.disk_walker,
             drives=self.drive_lines,
+            system_images=self.store.system_image_changes,
             redact=self.collector.redactor,
             public_resolvers=config.detectors.dns.public_resolvers,
             nixos=self.nixos,
@@ -675,6 +678,17 @@ class Monitor:
 
     def pressure_available(self) -> bool:
         return read_pressure(self.vitals_reader.proc) is not None
+
+    def _remember_system_image(self, store: Store) -> None:
+        """At every start: an image-based system records a new version after a new boot.
+        Other systems read nothing here (`system_image_version` checks the marker first)."""
+        version = system_image_version()
+        boot = boot_id()
+        if version is None or boot is None:
+            return  # unreadable: nothing is forgotten, and nothing is said
+        version = self.redaction()(version)
+        if store.note_system_image(version, boot, boot_time(), utcnow()):
+            log.info("the system image changed at this boot: now %s", version)
 
     def poll_settle(self, now: datetime) -> None:
         """Look for a new boot or rebuild; tell the dashboard when the banner changes, also

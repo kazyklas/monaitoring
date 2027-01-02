@@ -1375,7 +1375,9 @@ class Collector:
 
     async def _recent_changes(self, now: datetime) -> str:
         since = now - timedelta(hours=24)
-        found = await recent_changes(since, self.nix_profiles, journal=self.journal)
+        found = await recent_changes(
+            since, self.nix_profiles, journal=self.journal, images=self.store.system_image_changes()
+        )
         return found.text(24, CHANGE_LINES)
 
     async def _containers(self, names: list[str], start: datetime, now: datetime, web: _Web) -> str:

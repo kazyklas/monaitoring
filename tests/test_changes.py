@@ -20,7 +20,15 @@ import pytest
 from monaitoring import appchanges, host
 from monaitoring.detectors.network import has_default_route
 from monaitoring.evidence import default_route
-from monaitoring.host import PACKAGE_LOGS, Changes, Journal, recent_changes
+from monaitoring.host import (
+    PACKAGE_LOGS,
+    SYSTEM_IMAGE,
+    Changes,
+    Journal,
+    recent_changes,
+    system_image_version,
+)
+from monaitoring.store import Store
 
 DATA = Path(__file__).parent / "data"
 SINCE = datetime(2026, 12, 24, tzinfo=UTC)
@@ -265,10 +273,82 @@ async def test_image_based_system(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     fedora_rpm(monkeypatch, tmp_path)
     booted = tmp_path / "ostree-booted"
     booted.write_text("")
-    found = await recent_changes(SINCE, tmp_path / "no", {}, ostree=booted)
+    files = (DATA / "os-release-silverblue-43.txt",)
+    found = await recent_changes(SINCE, tmp_path / "no", {}, ostree=booted, files=files)
     assert not found.lines
-    assert "rpm-ostree" in found.text(24, 200)
-    assert "still possible" in found.text(24, 200)
+    assert found.text(24, 200) == (
+        "no updates in the last 24 hours (looked at: system image)\n"
+        "(packages added with rpm-ostree install are not read; they do not change the "
+        "version of the system image)"
+    )
+
+
+IMAGES = {  # the OSTREE_VERSION in each real file, see the results of the task
+    "silverblue-42": "42.20260527.1",
+    "silverblue-43": "43.20261203.0",
+    "kinoite-43": "43.20261203.0",
+    "bazzite-45": "45.20261228",
+    "coreos-45": "45.20261201.3.2",
+}
+
+
+@pytest.mark.parametrize("name", sorted(IMAGES))
+def test_the_version_of_a_real_image_is_read(tmp_path: Path, name: str) -> None:
+    booted = tmp_path / "ostree-booted"
+    booted.write_text("")
+    version = host.system_image_version(booted, (DATA / f"os-release-{name}.txt",))
+    assert version == IMAGES[name]
+
+
+async def test_an_image_without_a_version_is_said_in_the_evidence(tmp_path: Path) -> None:
+    booted = tmp_path / "ostree-booted"
+    booted.write_text("")
+    release = tmp_path / "os-release"
+    release.write_text('NAME="Fedora Linux"\nID=fedora\n')
+    assert host.system_image_version(booted, (release,)) is None  # and nothing is read elsewhere
+    found = await recent_changes(SINCE, tmp_path / "no", {}, ostree=booted, files=(release,))
+    assert "the version of the system image could not be read" in found.text(24, 200)
+    assert SYSTEM_IMAGE not in found.looked
+
+
+async def test_a_restart_into_a_new_image_is_named_with_the_boot_time(tmp_path: Path) -> None:
+    booted = tmp_path / "ostree-booted"
+    booted.write_text("")
+    release = tmp_path / "os-release"
+    db = tmp_path / "m.db"
+    boots = [  # each start of monaitoring in a new boot, with the image that boot runs
+        (datetime(2026, 12, 10, 7, tzinfo=UTC), "43.20261203.0"),
+        (datetime(2026, 12, 20, 7, tzinfo=UTC), "43.20261213.0"),  # before the window
+        (datetime(2026, 12, 27, 7, 5, tzinfo=UTC), "43.20261227.0"),
+    ]
+    for number, (boot_at, version) in enumerate(boots):
+        release.write_text(f"OSTREE_VERSION='{version}'\n")
+        store = Store(db)  # a new process each time
+        store.note_system_image(
+            system_image_version(booted, (release,)) or "", f"boot-{number}", boot_at, boot_at
+        )
+        store.close()
+    store = Store(db)
+    found = await recent_changes(
+        SINCE,
+        tmp_path / "no",
+        {},
+        ostree=booted,
+        files=(release,),
+        images=store.system_image_changes(),
+    )
+    store.close()
+    text = found.text(24, 200)
+    when = boots[-1][0].astimezone().isoformat(timespec="seconds")
+    assert text.splitlines()[0] == f"{when} system image: 43.20261213.0 -> 43.20261227.0"
+    assert "43.20261203.0" not in text
+    assert SYSTEM_IMAGE in found.looked
+
+
+def test_nothing_is_read_without_the_ostree_marker(tmp_path: Path) -> None:
+    release = tmp_path / "os-release"
+    release.write_text("OSTREE_VERSION='43.20261227.0'\n")
+    assert host.system_image_version(tmp_path / "no-marker", (release,)) is None
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may read everything")
@@ -522,11 +602,12 @@ async def test_a_journal_that_refuses(tmp_path: Path, monkeypatch: pytest.Monkey
     assert found.unreadable == ["flatpak (broken)"]
 
 
-def test_an_image_is_still_not_read_next_to_the_programs() -> None:
+def test_rpm_ostree_installs_are_the_limit_next_to_the_programs() -> None:
     found = Changes(looked=["flatpak"], image_based=True)
     assert found.text(24, 200) == (
         "no updates in the last 24 hours (looked at: flatpak)\n"
-        "(updates of the system image, rpm-ostree, are not read)"
+        "(packages added with rpm-ostree install are not read; they do not change the "
+        "version of the system image)"
     )
 
 
