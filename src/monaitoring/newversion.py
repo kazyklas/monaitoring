@@ -30,9 +30,10 @@ from . import __version__
 from .clients import new_client
 from .fetch import fetch
 from .models import utcnow
-from .service_install import DOCS
 from .store import Store
 
+# The docs of service_install.py, repeated here: that module stays out of `run`.
+DOCS = "https://monaitoring.tkops.cloud/docs/"
 URL = "https://api.github.com/repos/kazyklas/monaitoring/releases/latest"
 PAGE = "https://github.com/kazyklas/monaitoring/releases/tag/{tag}"
 META = "new_version"  # {"asked": ISO time, "tag": "v1.2.3" or null, "failing_since": day or null}
