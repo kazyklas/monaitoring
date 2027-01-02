@@ -84,6 +84,7 @@ from .detectors import (
 from .detectors.accounts import META as ACCOUNTS_META
 from .detectors.accounts import TTL_S as ACCOUNTS_TTL_S
 from .detectors.accounts import AccountsDetector
+from .detectors.checks import ChecksDetector
 from .detectors.containers import ContainerDetector
 from .detectors.crashes import SOURCE as CRASHES_SOURCE
 from .detectors.crashes import TTL_S as CRASHES_TTL_S
@@ -296,6 +297,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     LoginsDetector,
     AccountsDetector,
     JobsDetector,
+    ChecksDetector,
 )
 CONFIGURED = "configured"  # in the details of a report
 ROUTE_KEPT_S = 24 * 3600  # a website that a proxy no longer lists is kept this long
@@ -1141,6 +1143,10 @@ class Monitor:
                 image=in_image(),
             )
             self.detectors.append(self.updates)
+        # Your own checks: a folder that is not there is silence, so it is cheap to add.
+        self.detectors.append(
+            ChecksDetector(self.config.checks, self.config.server.state_dir, redact=self.redact)
+        )
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
 
