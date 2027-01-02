@@ -333,10 +333,8 @@ async def test_address_that_does_not_answer_is_one_incident(
         seen = await detector.check()
     assert _tank(seen) == []  # the checks of the address say nothing meanwhile
     [down] = [s for s in seen if s.subject.startswith("exporter ")]
-    assert (down.subject, down.status) == (
-        f"exporter 127.0.0.1:{url.split(':')[2].split('/')[0]}",
-        SignalStatus.FAILING,
-    )
+    port = exporter.server_address[1]
+    assert (down.subject, down.status) == (f"exporter 127.0.0.1:{port}", SignalStatus.FAILING)
 
 
 async def test_several_matches_are_a_problem_after_three_looks(
