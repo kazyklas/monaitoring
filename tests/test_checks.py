@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
 import os
+import re
+import shutil
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
 from monaitoring.config import ChecksConfig, NotifyRules, parse_config
-from monaitoring.detectors import checkfiles
+from monaitoring.detectors import checkfiles, programs
 from monaitoring.detectors.checks import ChecksDetector
 from monaitoring.engine import Engine
 from monaitoring.models import Severity, Signal, SignalStatus
@@ -67,6 +72,46 @@ def test_names_are_one_short_line_and_unique() -> None:
 def test_dir_must_be_absolute() -> None:
     with pytest.raises(ValidationError, match="absolute path"):
         ChecksConfig.model_validate({"dir": "checks.d"})
+
+
+PRINTER = {"name": "printer ink", "command": ["/usr/bin/true"], "every": "15m", "timeout": "30s"}
+
+
+def test_commands_are_off_by_default_and_read_their_times() -> None:
+    config = parse_config({"checks": {"commands": [PRINTER]}})
+    entry = config.checks.commands[0]
+    assert config.checks.allow_commands is False
+    assert (entry.every_s, entry.timeout_s, entry.severity) == (900, 30, None)
+    assert parse_config({}).checks == ChecksConfig()
+
+
+def test_command_is_a_list_with_an_absolute_program() -> None:
+    with pytest.raises(ValidationError, match="write a list: no shell is used"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "command": "true | cat"}]})
+    with pytest.raises(ValidationError, match="absolute path"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "command": ["true"]}]})
+
+
+def test_timeout_is_shorter_than_every_and_times_are_in_range() -> None:
+    with pytest.raises(ValidationError, match="shorter than every"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "every": "2m", "timeout": "4m"}]})
+    with pytest.raises(ValidationError, match="at least 60 seconds"):
+        ChecksConfig.model_validate({"commands": [{**PRINTER, "every": "30s"}]})
+
+
+def test_names_of_watch_and_commands_are_unique_together() -> None:
+    with pytest.raises(ValidationError, match="duplicate check name"):
+        ChecksConfig.model_validate(
+            {"watch": [_watch(below=1)], "commands": [PRINTER | {"name": WATCH["name"]}]}
+        )
+
+
+def test_commands_without_allow_commands_are_a_warning() -> None:
+    config = parse_config({"checks": {"commands": [PRINTER]}})
+    found = check_references(config, files=False)
+    assert [(p.level, p.key) for p in found if "allow_commands" in p.key] == [
+        ("warning", "checks.allow_commands")
+    ]
 
 
 def test_selector_reads_name_and_labels() -> None:
@@ -658,3 +703,348 @@ async def test_the_token_of_an_exporter_address_is_in_no_log_incident_or_evidenc
     parts = await collector.collect(event.incident, utcnow())
     texts = [caplog.text, str(seen), str(store.list_incidents()), " ".join(parts.values())]
     assert not any(token in text for text in texts)
+
+
+# -- programs (detectors/programs.py): real small scripts, no shell in monaitoring -----------
+
+
+def _script(path: Path, body: str) -> str:
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"  # a zombie has ended
+
+
+async def _ends(pid: int) -> bool:
+    """A killed process needs a moment until it is gone, longer on a busy computer."""
+    for _ in range(500):
+        if not _alive(pid):
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+async def test_a_program_gets_an_empty_environment(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.setenv("MONITOR_TEST_SECRET", "s3cret-value")
+    script = _script(tmp_path / "env.sh", "env | tr '\\n' ' '")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert run.code == 0
+    assert "MONITOR_TEST_SECRET" not in run.line and "s3cret" not in run.line
+    assert f"HOME={tmp_path / 'home'} " in run.line + " " and "PATH=/usr/bin:/bin" in run.line
+
+
+async def test_a_program_that_ignores_sigterm_is_killed_with_its_children(
+    tmp_path: Path,
+) -> None:
+    pids = tmp_path / "pids"
+    body = f"trap '' TERM\nsleep 60 &\necho $$ $! > {pids}\nwait"
+    script = _script(tmp_path / "stuck.sh", body)
+    run = await programs.run_program([script], timeout_s=0.5, home=tmp_path / "home")
+    assert (run.code, run.reason) == (None, "timed out after 0.5 s")
+    leader, child = (int(x) for x in pids.read_text().split())
+    assert await _ends(leader) and not _alive(child)
+
+
+async def test_output_is_cut_to_4_kb_and_the_rest_is_read_away(tmp_path: Path) -> None:
+    script = _script(tmp_path / "long.sh", "head -c 1000000 /dev/zero | tr '\\0' a; echo")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert (run.code, len(run.line)) == (0, programs.OUT_BYTES)
+
+
+async def test_endless_output_does_not_block_the_monitor(tmp_path: Path) -> None:
+    script = _script(tmp_path / "yes.sh", "yes endless")
+    run = await programs.run_program([script], timeout_s=0.5, home=tmp_path / "home")
+    assert (run.code, run.reason) == (None, "timed out after 0.5 s")
+
+
+async def test_closed_stdout_is_an_empty_answer_with_the_exit_code(tmp_path: Path) -> None:
+    script = _script(tmp_path / "closed.sh", "exec 1>&-\nexit 2")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert (run.code, run.line, run.reason) == (2, "", "")
+
+
+async def test_arguments_and_shell_characters_arrive_as_they_are(tmp_path: Path) -> None:
+    script = _script(tmp_path / "args.sh", "printf '%s|' \"$@\"")
+    argv = [script, "a;b", "$HOME", "`id`", "x y"]
+    run = await programs.run_program(argv, timeout_s=10, home=tmp_path / "home")
+    assert run.line == "a;b|$HOME|`id`|x y|"
+
+
+async def test_exit_codes_signals_and_a_program_that_cannot_start(tmp_path: Path) -> None:
+    script = _script(tmp_path / "three.sh", "echo fine\nexit 3")
+    assert (await programs.run_program([script], timeout_s=10, home=tmp_path)).code == 3
+    killed = _script(tmp_path / "kill.sh", "kill -9 $$")
+    run = await programs.run_program([killed], timeout_s=10, home=tmp_path)
+    assert (run.code, run.reason) == (None, "stopped by signal 9")
+    gone = await programs.run_program([str(tmp_path / "missing")], timeout_s=10, home=tmp_path)
+    assert (gone.code, gone.reason.startswith("cannot start")) == (None, True)
+
+
+def test_a_program_in_a_folder_anyone_can_write_is_not_started(tmp_path: Path) -> None:
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o777)
+    script = _script(folder / "check.sh", "exit 0")
+    # The owners of the folders above are taken as trusted: only the mode is tested here.
+    owners = frozenset(os.stat(p).st_uid for p in [Path("/"), Path("/tmp"), tmp_path, folder])
+    reason = programs.why_not_trusted(script, owners)
+    assert reason is not None and "writable by a group or by others" in reason
+    assert "check.sh" in reason and str(tmp_path) not in reason  # the name only, not the folder
+
+
+def test_a_link_in_a_folder_anyone_can_write_is_not_started(tmp_path: Path) -> None:
+    """Who can write to the folder of the link could make it lead to another program."""
+    system = os.path.realpath(shutil.which("sh") or "/bin/sh")
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o777)
+    (folder / "link").symlink_to(system)
+    places = [Path(system), *Path(system).parents, *(folder / "link").parents]
+    owners = frozenset(os.stat(p).st_uid for p in places)
+    reason = programs.why_not_trusted(str(folder / "link"), owners)
+    assert reason is not None and "writable by a group or by others" in reason
+
+
+async def test_a_program_runs_with_low_priority_and_keeps_its_name(tmp_path: Path) -> None:
+    script = _script(tmp_path / "nice.sh", "sleep 0.3\nexec cut -d' ' -f19 /proc/$$/stat")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert int(run.line) >= 10
+    (tmp_path / "sh-link").symlink_to(shutil.which("sh") or "/bin/sh")
+    argv = [str(tmp_path / "sh-link"), "-c", "echo $0"]  # busybox and the like look at the name
+    run = await programs.run_program(argv, timeout_s=10, home=tmp_path / "home")
+    assert run.line.endswith("sh-link")
+
+
+def test_a_program_of_another_owner_is_not_started(tmp_path: Path) -> None:
+    script = _script(tmp_path / "check.sh", "exit 0")
+    reason = programs.why_not_trusted(script, frozenset({4242}))  # not us, not root
+    assert reason is not None and "not owned by root or by monaitoring" in reason
+
+
+def test_a_system_program_is_started() -> None:
+    # A folder under /tmp is writable for others, so the trust test uses a system program.
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("no sh on this computer")
+    if os.stat(os.path.realpath(sh)).st_uid not in (0, os.geteuid()):
+        pytest.skip("the files of this computer are not owned by root (a user namespace)")
+    assert programs.why_not_trusted(sh) is None
+
+
+def test_a_folder_is_not_a_program(tmp_path: Path) -> None:
+    reason = programs.why_not_trusted(str(tmp_path))
+    assert reason is not None and "not a regular file" in reason
+
+
+# -- results of programs as signals (checks.py) ----------------------------------------------
+
+
+@pytest.fixture
+def trusted(monkeypatch: Any) -> None:
+    """Under /tmp every folder is writable for others, so the trust test would refuse every
+    script here. The test of the trust test is in test_a_program_in_a_folder_anyone_can_write."""
+    monkeypatch.setattr("monaitoring.detectors.checks.why_not_trusted", lambda program: None)
+
+
+def _detector(
+    tmp_path: Path, *commands: dict[str, Any], allow: bool = True, redact: Any = str
+) -> tuple[ChecksDetector, list[float]]:
+    """A detector whose clock the test moves: `box[0]` is the monotonic time."""
+    box = [1000.0]
+    config = ChecksConfig.model_validate(
+        {"dir": str(tmp_path / "checks.d"), "allow_commands": allow, "commands": list(commands)}
+    )
+    detector = ChecksDetector(
+        config, tmp_path / "state", now=lambda: NOW, clock=lambda: box[0], redact=redact
+    )
+    return detector, box
+
+
+async def _cycle(detector: ChecksDetector, box: list[float]) -> list[Signal]:
+    """One run of every due program: started, waited for, and told by the next look."""
+    box[0] += 61  # every program is due; a run takes less than a minute
+    await detector.check()
+    tasks = [p.task for p in detector._program.values() if p.task is not None]
+    if tasks:
+        await asyncio.wait(tasks, timeout=20)
+    return await detector.check()
+
+
+def _command(name: str, script: str, **extra: Any) -> dict[str, Any]:
+    return {"name": name, "command": [script], "every": "1m", "timeout": "10s", **extra}
+
+
+async def test_a_program_is_told_after_two_failing_runs_and_ends_with_exit_0(
+    tmp_path: Path, trusted: None
+) -> None:
+    mode = tmp_path / "mode"
+    mode.write_text("1")
+    script = _script(tmp_path / "tank.sh", f'echo "tank low | level=3"\nexit "$(cat {mode})"')
+    detector, box = _detector(tmp_path, _command("tank", script))
+    assert await _cycle(detector, box) == []  # the first failing run is not told
+    [failing] = await _cycle(detector, box)
+    assert (failing.subject, failing.status, failing.severity, failing.message) == (
+        "tank",
+        SignalStatus.FAILING,
+        Severity.MINOR,
+        "tank low",
+    )
+    assert "exit code 1" in detector.evidence_for("tank")  # the exit code, never the arguments
+    mode.write_text("0")
+    assert ("tank", SignalStatus.OK) in [(s.subject, s.status) for s in await _cycle(detector, box)]
+
+
+async def test_exit_2_is_critical_unless_the_severity_says_otherwise(
+    tmp_path: Path, trusted: None
+) -> None:
+    script = _script(tmp_path / "ink.sh", "echo 'ink empty'\nexit 2")
+    detector, box = _detector(
+        tmp_path, _command("ink", script), _command("toner", script, severity="minor")
+    )
+    await _cycle(detector, box)
+    told = {s.subject: s.severity for s in await _cycle(detector, box)}
+    assert told == {"ink": Severity.CRITICAL, "toner": Severity.MINOR}
+
+
+async def test_a_run_without_an_answer_is_an_incident_after_three_and_ends_with_0(
+    tmp_path: Path, trusted: None
+) -> None:
+    mode = tmp_path / "mode"
+    mode.write_text("3")
+    script = _script(tmp_path / "odd.sh", f'exit "$(cat {mode})"')
+    detector, box = _detector(tmp_path, _command("odd", script))
+    for _ in range(2):
+        assert await _cycle(detector, box) == []  # neither ok nor failing, not "Recovered"
+    [told] = await _cycle(detector, box)
+    assert (told.subject, told.severity) == ("program odd", Severity.MINOR)
+    assert told.message == "gives no answer: exit code 3. Run the program by hand to see why."
+    mode.write_text("0")
+    assert [s.subject for s in await _cycle(detector, box)] == ["program odd", "odd"]
+
+
+async def test_a_program_that_times_out_gives_no_answer_and_its_group_is_gone(
+    tmp_path: Path, trusted: None
+) -> None:
+    pids = tmp_path / "pids"
+    script = _script(tmp_path / "hang.sh", f"trap '' TERM\nsleep 60 &\necho $! > {pids}\nwait")
+    detector, box = _detector(tmp_path, _command("hang", script, timeout="1s", every="1m"))
+    await _cycle(detector, box)
+    child = int(pids.read_text())
+    assert await _ends(child)
+    assert detector._value_notes["program hang"].startswith("no answer (timed out after 1 s)")
+
+
+async def test_the_message_is_the_first_line_without_the_numbers_and_is_redacted(
+    tmp_path: Path, trusted: None
+) -> None:
+    script = _script(
+        tmp_path / "msg.sh", "echo 'pump: token=TOKEN-1234567 fault | ops=9'\necho more\nexit 1"
+    )
+    redact = lambda text: text.replace("TOKEN-1234567", "[hidden]")  # noqa: E731
+    detector, box = _detector(tmp_path, _command("pump", script), redact=redact)
+    await _cycle(detector, box)
+    [told] = await _cycle(detector, box)
+    assert told.message == "pump: token=[hidden] fault"
+
+
+async def test_a_untrusted_program_is_an_incident_and_is_never_run(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o777)
+    script = _script(folder / "bad.sh", f"touch {marker}")
+    detector, box = _detector(tmp_path, _command("bad", script))
+    box[0] += 61
+    [told] = await detector.check()  # the rights are looked at at the start, not later
+    assert (told.subject, told.severity) == ("bad", Severity.MINOR)
+    assert told.message.startswith("is not started: bad.sh:")  # the reason is the rights test
+    assert not marker.exists()
+
+
+async def test_nothing_starts_while_allow_commands_is_off(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, trusted: None
+) -> None:
+    marker = tmp_path / "ran"
+    script = _script(tmp_path / "off.sh", f"touch {marker}")
+    detector, box = _detector(tmp_path, _command("off", script), allow=False)
+    caplog.set_level(logging.WARNING)
+    assert await _cycle(detector, box) == []
+    assert await _cycle(detector, box) == []
+    assert not marker.exists()
+    assert caplog.text.count("allow_commands is false") == 1
+    assert detector.not_watched("check:off") is None  # listed, so not gone
+
+
+async def test_a_stop_ends_a_program_that_hangs_and_starts_at_most_three(
+    tmp_path: Path, trusted: None
+) -> None:
+    pids = tmp_path / "pids"
+    body = f"trap '' TERM\nsleep 60 &\necho $! >> {pids}\nwait"
+    script = _script(tmp_path / "hang.sh", body)
+    commands = [_command(f"hang{i}", script, timeout="30s") for i in range(4)]
+    detector, box = _detector(tmp_path, *commands)
+    box[0] += 61
+    await detector.check()
+    assert sum(p.task is not None for p in detector._program.values()) == 3
+    for _ in range(400):  # the three scripts have started when each has written its pid
+        if pids.exists() and len(pids.read_text().split()) == 3:
+            break
+        await asyncio.sleep(0.05)
+    started = time.monotonic()
+    await detector.stop_programs()
+    assert time.monotonic() - started < 10
+    for pid in (int(x) for x in pids.read_text().split()):
+        assert await _ends(pid)
+
+
+async def test_a_program_runs_on_every_look_even_when_the_look_is_a_little_early(
+    tmp_path: Path, trusted: None
+) -> None:
+    marker = tmp_path / "runs"
+    script = _script(tmp_path / "count.sh", f"echo run >> {marker}")
+    detector, box = _detector(tmp_path, _command("count", script, every="1m"))
+    for _ in range(3):
+        box[0] += 60 - 0.5  # the look comes half a second before the period ends
+        await detector.check()
+        await asyncio.wait([p.task for p in detector._program.values() if p.task], timeout=20)
+        await detector.check()
+    assert marker.read_text().count("run") == 3
+
+
+async def test_four_programs_due_at_once_take_turns_and_none_waits_for_ever(
+    tmp_path: Path, trusted: None
+) -> None:
+    commands = []
+    for i in range(4):
+        script = _script(tmp_path / f"p{i}.sh", f"echo run >> {tmp_path / f'p{i}'}")
+        commands.append(_command(f"p{i}", script, every="1m"))
+    detector, box = _detector(tmp_path, *commands)
+    for _ in range(3):  # every look, all four are due; at most three start at a time
+        box[0] += 61
+        await detector.check()
+        assert sum(p.task is not None for p in detector._program.values()) <= 3
+        await asyncio.wait([p.task for p in detector._program.values() if p.task], timeout=20)
+    await detector.check()
+    assert all((tmp_path / f"p{i}").exists() for i in range(4))
+
+
+def test_only_the_config_file_can_start_a_program() -> None:
+    """No route, tool or stored value reaches the code that starts a program: only the
+    detector that reads `checks.commands` from the config file imports the runner."""
+    import monaitoring
+
+    root = Path(monaitoring.__file__).parent
+    imports_runner = re.compile(r"from \.+(detectors\.)?programs import|detectors\.programs")
+    users = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.py")
+        if imports_runner.search(path.read_text())
+    }
+    assert users == {"detectors/checks.py"}

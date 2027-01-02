@@ -467,6 +467,9 @@ Observed in the code; follow them.
   resources from other servers.
 - Everything is read-only towards the host. The model never gets a shell; tools are fixed
   operations with every argument checked in code. Never add anything that acts on the host.
+  The one exception is the program checks (`checks.commands`, `detectors/programs.py`): they
+  run only with `checks.allow_commands: true`, only the programs that the config file lists,
+  never from the API, the dashboard or the AI. Keep them that way.
   Two commands write to the system: `monaitoring install-service` (`service_install.py`) and
   `monaitoring init` (`setup_guide.py`, which uses its steps). A person runs them by hand, as
   root (the scripts in `packaging/linux/` run `install-service` at an update and a removal). The service never imports or calls them (a test

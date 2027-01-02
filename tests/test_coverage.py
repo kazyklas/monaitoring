@@ -369,3 +369,13 @@ async def test_a_domain_name_that_cannot_be_watched_says_why(tmp_path: Path) -> 
         assert "tells nobody" in AREAS["domains"][3](monitor)["reason"]
         found.undated = set()  # a name nobody answers for is a failure
         assert states(monitor)["domains"] == "failing"
+
+
+async def test_programs_that_are_switched_off_say_how_to_switch_them_on(tmp_path: Path) -> None:
+    program = {"name": "printer ink", "command": ["/usr/bin/true"]}
+    config = make_config(tmp_path, checks={"commands": [program]})
+    async with watching(config, Units()) as monitor:
+        await next(d for d in monitor.detectors if d.name == "checks").check()  # the first look
+        assert states(monitor)["checks"] == "unset"
+        reason = AREAS["checks"][3](monitor)["reason"]
+        assert reason == "1 program listed in checks.commands, but they do not run."
