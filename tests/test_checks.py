@@ -969,3 +969,34 @@ async def test_a_stop_ends_a_program_that_hangs_and_starts_at_most_three(
     assert time.monotonic() - started < 10
     for pid in (int(x) for x in pids.read_text().split()):
         assert not _alive(pid)
+
+
+async def test_a_program_runs_on_every_look_even_when_the_look_is_a_little_early(
+    tmp_path: Path, trusted: None
+) -> None:
+    marker = tmp_path / "runs"
+    script = _script(tmp_path / "count.sh", f"echo run >> {marker}")
+    detector, box = _detector(tmp_path, _command("count", script, every="1m"))
+    for _ in range(3):
+        box[0] += 60 - 0.5  # the look comes half a second before the period ends
+        await detector.check()
+        await asyncio.wait([p.task for p in detector._program.values() if p.task], timeout=20)
+        await detector.check()
+    assert marker.read_text().count("run") == 3
+
+
+async def test_four_programs_due_at_once_take_turns_and_none_waits_for_ever(
+    tmp_path: Path, trusted: None
+) -> None:
+    commands = []
+    for i in range(4):
+        script = _script(tmp_path / f"p{i}.sh", f"echo run >> {tmp_path / f'p{i}'}")
+        commands.append(_command(f"p{i}", script, every="1m"))
+    detector, box = _detector(tmp_path, *commands)
+    for _ in range(3):  # every look, all four are due; at most three start at a time
+        box[0] += 61
+        await detector.check()
+        assert sum(p.task is not None for p in detector._program.values()) <= 3
+        await asyncio.wait([p.task for p in detector._program.values() if p.task], timeout=20)
+    await detector.check()
+    assert all((tmp_path / f"p{i}").exists() for i in range(4))

@@ -67,6 +67,9 @@ WORDS = {"above": "above", "below": "below", "equals": "equal to"}
 
 TIMED_OUT = "the folder did not answer within 5 s"
 COMMANDS_AT_ONCE = 3  # programs that run at the same time
+# A look starts a program that is due within this many seconds: the looks are 60 s apart, and
+# a look that comes a few milliseconds early must not push every run to the next look.
+DUE_SLACK_S = 2.0
 COMMAND_STAGGER_S = 10.0  # the first runs of the programs are spread over this step
 FAILS_TOLD = 2  # failing runs in a row before a program is told as failing
 SILENT_TOLD = 3  # runs in a row without an answer before "gives no answer" is told
@@ -470,13 +473,16 @@ class ChecksDetector:
                 task, state.task = state.task, None
                 signals += self._told(entry, state, task)
         now = self.clock()
-        for entry in self.commands:
+        # The one that waited longest goes first: when four are due at once, the fourth must
+        # not wait for ever behind the three of the config order.
+        by_wait = sorted(self.commands, key=lambda e: self._program[e.name].next_at)
+        for entry in by_wait:
             state = self._program[entry.name]
-            running = sum(p.task is not None for p in self._program.values())
-            if state.task is not None or now < state.next_at:
+            running = sum(p.task is not None and not p.task.done() for p in self._program.values())
+            if state.task is not None or now + DUE_SLACK_S < state.next_at:
                 continue
             if running >= COMMANDS_AT_ONCE:
-                break
+                continue
             state.next_at = now + entry.every_s
             # The rights are looked at before every start: a folder can change after one.
             why = await asyncio.to_thread(why_not_trusted, entry.command[0])
