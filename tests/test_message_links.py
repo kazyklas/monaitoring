@@ -83,6 +83,21 @@ async def fail(monitor: Monitor, name: str = "shop", severity: str = "major") ->
     return max(i.id for i in monitor.store.list_incidents())
 
 
+async def emit_joined(monitor: Monitor, *names: str) -> None:
+    """Things that fail of one cause: they are one incident with all of them in it."""
+    for name in names:
+        await monitor.emit(
+            Signal(
+                source="probe",
+                subject=name,
+                status=SignalStatus.FAILING,
+                message="HTTP 503",
+                severity=Severity.MAJOR,
+                cause_marker="test:one-cause",
+            )
+        )
+
+
 def path_of(monitor: Monitor, ident: int, action: str, ago: timedelta = timedelta()) -> str:
     incident = monitor.store.get_incident(ident)
     token = message_links.make(monitor.auth.sign_link, incident, action, utcnow() - ago)
@@ -198,7 +213,11 @@ async def test_a_problem_that_is_over_or_critical_is_not_muted(tmp_path: Path) -
             assert not found.muted and not found.ack_by
 
 
-async def test_what_a_link_muted_is_told_when_it_becomes_critical(tmp_path: Path) -> None:
+async def test_a_mute_with_an_end_is_told_when_the_problem_becomes_critical(
+    tmp_path: Path,
+) -> None:
+    """A link mute and a mute by hand (both 8 h, both made at major) end at critical: one
+    message each, and the text says until when it was muted. A second critical is silent."""
     service = Service()
     async with running(make_config(tmp_path, NTFY), service) as (client, monitor):
         by_link, by_hand = await fail(monitor), await fail(monitor, "blog")
@@ -206,13 +225,120 @@ async def test_what_a_link_muted_is_told_when_it_becomes_critical(tmp_path: Path
         monitor.store.mute_incident(by_hand, utcnow() + timedelta(hours=8))
         await monitor.outbox.deliver_pending()
         service.sent.clear()
-        for name in ("shop", "blog"):
+        for name in ("shop", "blog", "shop"):
             await fail(monitor, name, "critical")
         await monitor.outbox.deliver_pending()
-        [told] = service.sent
-        assert "shop" in told["title"]
+        assert json.dumps(service.sent).count("You had muted this until") == 2
         assert not monitor.store.get_incident(by_link).muted
-        assert monitor.store.get_incident(by_hand).muted
+        assert not monitor.store.get_incident(by_hand).muted
+
+
+async def test_a_mute_made_while_critical_stays_quiet_when_it_comes_back(tmp_path: Path) -> None:
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        ident = await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        monitor.store.mute_incident(ident, utcnow() + timedelta(hours=8))
+        service.sent.clear()
+        await fail(monitor, "shop", "major")
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert service.sent == []
+        assert monitor.store.get_incident(ident).muted
+
+
+async def test_a_watched_thing_muted_while_critical_stays_quiet(tmp_path: Path) -> None:
+    """The severity of a thing is kept with its mute (what the API does), so a mute made at
+    critical is not ended when the thing is back at major and critical again."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        now_severity = monitor.store.severity_of_key("probe:shop")
+        assert now_severity is Severity.CRITICAL
+        until = utcnow() + timedelta(hours=8)
+        monitor.store.set_mute("probe:shop", until, "me", now_severity)
+        service.sent.clear()
+        await fail(monitor, "shop", "major")
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert service.sent == []
+        assert monitor.store.key_muted("probe:shop", utcnow())
+
+
+async def test_a_healthy_thing_muted_stays_quiet_when_it_becomes_critical(tmp_path: Path) -> None:
+    """Muting a healthy service before working on it: no severity is kept, so a later
+    critical problem does not end the mute."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        severity = monitor.store.severity_of_key("probe:shop")
+        assert severity is None  # nothing of it fails
+        monitor.store.set_mute("probe:shop", utcnow() + timedelta(hours=24), "me", severity)
+        await monitor.outbox.deliver_pending()
+        service.sent.clear()
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert service.sent == []
+        assert monitor.store.key_muted("probe:shop", utcnow())
+
+
+async def test_a_critical_thing_that_joins_a_muted_incident_is_told(tmp_path: Path) -> None:
+    """The incident was muted at major. Another thing of the same cause joins it at critical:
+    the mute ends, although that thing was not in the incident when the mute was made."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        await emit_joined(monitor, "shop")
+        [ident] = [i.id for i in monitor.store.list_incidents()]
+        monitor.store.mute_incident(ident, utcnow() + timedelta(hours=8))
+        await monitor.outbox.deliver_pending()
+        service.sent.clear()
+        await monitor.emit(
+            Signal(
+                source="probe",
+                subject="blog",
+                status=SignalStatus.FAILING,
+                message="HTTP 503",
+                severity=Severity.CRITICAL,
+                cause_marker="test:one-cause",
+            )
+        )
+        await monitor.outbox.deliver_pending()
+        assert len(monitor.store.subjects_of(ident)) == 2
+        assert json.dumps(service.sent).count("You had muted this until") == 1
+        assert not monitor.store.get_incident(ident).muted
+
+
+async def test_a_mute_forever_is_never_told_when_it_becomes_critical(tmp_path: Path) -> None:
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        ident = await fail(monitor)
+        monitor.store.mute_incident(ident, FOREVER)
+        await monitor.outbox.deliver_pending()
+        service.sent.clear()
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert service.sent == []
+        assert monitor.store.get_incident(ident).muted
+
+
+async def test_a_mute_of_a_watched_thing_ends_when_that_thing_becomes_critical(
+    tmp_path: Path,
+) -> None:
+    """The thing that got worse decides: the mute of `probe:shop` ends for shop, and the
+    incident with the two things is not muted any more when shop is critical."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        await emit_joined(monitor, "shop", "blog")
+        [ident] = [i.id for i in monitor.store.list_incidents()]
+        assert len(monitor.store.subjects_of(ident)) == 2
+        monitor.store.set_mute("probe:shop", utcnow() + timedelta(hours=8), "me", Severity.MAJOR)
+        await monitor.outbox.deliver_pending()
+        service.sent.clear()
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert json.dumps(service.sent).count("You had muted this until") == 1
+        assert monitor.store.key_muted("probe:shop", utcnow()) is False
+        assert not monitor.store.get_incident(ident).muted
 
 
 async def test_wrong_links_are_slowed_down_and_right_ones_are_not(tmp_path: Path) -> None:

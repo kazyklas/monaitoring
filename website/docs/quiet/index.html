@@ -94,7 +94,8 @@
               <tr><td>Not watch it at all</td><td>In the config: <code>detectors.systemd.ignore_units</code>, <code>detectors.journal.ignore_units</code>, <code>detectors.containers.ignore</code>, or remove the website check.</td></tr>
             </tbody>
           </table></div>
-          <p>The <a href="/docs/api/">HTTP API</a> can mute for any number of hours up to 30 days, or forever. A muted incident that recovers still closes its page in an on-call tool.</p>
+          <p>The <a href="/docs/api/">HTTP API</a> can mute for any number of hours up to 30 days, or forever.</p>
+          <p>A mute with an end stops when the problem becomes critical, unless it was critical when it was muted. A mute of a healthy service lasts its full time. The message says until when it was muted. A mute forever never stops. A muted incident that recovers still closes its page in an on-call tool.</p>
           <p><b>Resolve</b> is not a mute. It says "this one is dealt with". If the thing still fails, a new incident opens. monaitoring refuses it while a unit, timer or job is still broken, and says what to do.</p>
         </section>
 

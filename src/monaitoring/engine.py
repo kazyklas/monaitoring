@@ -166,6 +166,15 @@ def power_line(store: Store, incident: Incident, now: datetime) -> str:
     return meanwhile_line(store.signals_for(incident.id), incident.recovered_at, now)
 
 
+def _muted_until_sentence(until: datetime, now: datetime) -> str:
+    """The sentence that tells a mute which ended: the time, with the day when it is not
+    today (as the other times in messages)."""
+    local = until.astimezone()
+    if local.date() == now.astimezone().date():
+        return f"You had muted this until {local:%H:%M}."
+    return f"You had muted this until {local.day} {local:%b} {local:%H:%M}."
+
+
 def _source(key: str, subject: str) -> str:
     return key[: len(key) - len(subject) - 1]
 
@@ -264,6 +273,8 @@ class Engine:
         service_of: Callable[[str, str], str | None] = _no_service,
     ) -> None:
         self.service_of = service_of
+        # The ends of the mutes that a problem of this signal ended (see `process`).
+        self._ended_mutes: list[datetime] = []
         # Old log lines already put into a history: once each, not at every check.
         self._old_lines: deque[tuple[int, str, datetime]] = deque(maxlen=256)
         # (incident, key) -> the known log errors last written into its history, and when.
@@ -344,7 +355,24 @@ class Engine:
     def process(self, signal: Signal) -> list[Event]:
         if signal.status is not SignalStatus.FAILING:
             return self._ok(signal)
-        return self._while_paused(self._with_more(signal), signal.ts)
+        self._ended_mutes = []
+        if signal.severity is Severity.CRITICAL:
+            # The mute of the watched thing that got worse ends here. Its incident's mute ends
+            # in `_raise` and `_first_word`, once the signal has found its incident.
+            ended = self.store.end_worse_mutes(None, signal.key, signal.ts)
+            if ended:
+                self._ended_mutes.extend(ended)
+                signal = signal.model_copy(update={"worse": True})  # the news, as "Worse:"
+        events = self._while_paused(self._with_more(signal), signal.ts)
+        if not self._ended_mutes:
+            return events
+        # The message says until when the mute was set, once, for the mutes that ended.
+        line = _muted_until_sentence(max(self._ended_mutes), signal.ts)
+        self._ended_mutes = []
+        return [
+            replace(e, more="\n".join(filter(None, (e.more, line)))) if e.notify else e
+            for e in events
+        ]
 
     def _with_more(self, signal: Signal) -> list[Event]:
         events = self._failing(signal)
@@ -818,7 +846,7 @@ class Engine:
             if signal.worse or self.store.subjects_of(incident.id)[0][0] == signal.key:
                 incident = self._set_title(incident, signal, numbers=True)
             if higher:
-                self._raise(incident.id, signal.severity)
+                self._raise(incident.id, signal.severity, signal.key, signal.ts)
             updated = self.store.get_incident(incident.id, signal.ts)
             quiet = self._quiet(signal, updated.severity)
             notify = not updated.muted and not quiet
@@ -841,10 +869,10 @@ class Engine:
             return [Event(kind, updated, notify=notify, more=more)]
         return [Event(EventKind.UPDATED, self.store.get_incident(incident.id, signal.ts), False)]
 
-    def _raise(self, incident_id: int, severity: Severity) -> None:
+    def _raise(self, incident_id: int, severity: Severity, key: str, now: datetime) -> None:
         self.store.raise_severity(incident_id, severity)
-        if severity is Severity.CRITICAL:  # a link may never hide one of those
-            self.store.end_link_mute(incident_id)
+        if severity is Severity.CRITICAL:
+            self._ended_mutes.extend(self.store.end_worse_mutes(incident_id, key, now))
 
     def _told_twice(self, incident: Incident, signal: Signal) -> bool:
         """Whether "worse" without a higher severity must stay quiet: a drive has two
@@ -868,6 +896,8 @@ class Engine:
         engine this is an opening, and the outage starts now."""
         now = signal.ts
         self.store.promote(incident.id, signal.severity, now)
+        if signal.severity is Severity.CRITICAL:
+            self._ended_mutes.extend(self.store.end_worse_mutes(incident.id, signal.key, now))
         self._set_title(incident, signal)  # what is wrong now, not the known noise
         muted = self.store.is_muted(incident.id, now)
         quiet = self._quiet(signal)
@@ -957,7 +987,7 @@ class Engine:
             self._retitle(incident, signal)
         self._retime(incident.id, signal)
         if higher:
-            self._raise(incident.id, severity)
+            self._raise(incident.id, severity, signal.key, now)
         flaps = self.store.record_reopen(incident.id, now, self.rules.flap_window_s)
         flapping = flaps >= self.rules.flap_threshold
         newly_flapping = flapping and not incident.flapping

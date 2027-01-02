@@ -210,6 +210,7 @@ export function IncidentPage() {
               <>
                 <Button
                   disabled={busy != null}
+                  title="No messages for 24 hours, unless it becomes critical. Not for a problem that is critical already."
                   onClick={() =>
                     act("mute", () => api.post(`/api/incidents/${inc.id}/mute`, { hours: 24 }))
                   }
