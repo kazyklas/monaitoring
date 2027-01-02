@@ -55,6 +55,7 @@ from .config_errors import checksum as checksum_of
 from .crashrules import RULE_NAMES
 from .detectors import netcheck
 from .files import MAX_SECRET_BYTES, MAX_SITE_NOTES_BYTES
+from .jobfiles import root
 from .models import Severity
 from .mounts import AUTO
 from .providers import SEED_MAX_BYTES, SYSTEMD_CREDENTIALS
@@ -170,6 +171,16 @@ class _Found:
     size: int = 0
     head: bytes = b""
     why: str = ""
+
+
+def _folder_answers(path: Path, seconds: float = 5.0) -> bool | None:
+    """Whether `path` is a folder, or None when the disk does not answer in `seconds`. The
+    look runs in a thread of its own: a dead network disk must not hold check-config up."""
+    answer: list[bool] = []
+    thread = threading.Thread(target=lambda: answer.append(path.is_dir()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return answer[0] if answer else None
 
 
 def _look(path: Path, *, read: bool = True) -> _Found:
@@ -421,6 +432,24 @@ class _Check:
 
     def jobs(self) -> None:
         for i, job in enumerate(self.config.jobs):
+            if job.files is not None:
+                folder = Path(root(job.files))
+                answer = _folder_answers(folder)
+                if answer is None:
+                    self.add(
+                        "warning",
+                        ("jobs", i, "files"),
+                        "this folder did not answer in 5 s; check that its disk is on.",
+                        folder,
+                    )
+                elif not answer:
+                    self.add(
+                        "warning",
+                        ("jobs", i, "files"),
+                        "this folder does not exist (yet); check the path and that its disk "
+                        "is mounted.",
+                        folder,
+                    )
             if job.token_file is None:
                 continue
             loc = ("jobs", i, "token_file")

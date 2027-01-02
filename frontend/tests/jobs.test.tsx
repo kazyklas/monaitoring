@@ -9,6 +9,7 @@ function job(name: string, state: Job["state"], source: Job["source"] = "config"
     name,
     source,
     state,
+    by: "report",
     every_s: 86400,
     grace_s: 21600,
     max_runtime_s: null,
@@ -37,4 +38,16 @@ test("problems first, more than six folded, only jobs of the wrapper can be forg
   expect(screen.getAllByRole("button", { name: "Forget this job" })).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Show all 8" }));
   expect(screen.getAllByRole("listitem")).toHaveLength(8);
+});
+
+test("a job with files says newest file, and a file that cannot be read is a problem", async () => {
+  const files: Job = { ...job("phone", "late"), by: "files" };
+  const unreadable: Job = { ...job("disk", "unreadable"), by: "files" };
+  fakeApi(() => ({ body: [files, unreadable] }));
+  render(<JobsCard />);
+  const rows = await screen.findAllByRole("listitem");
+  const text = rows.map((row) => row.textContent).join(" ");
+  expect(text).toContain("cannot be checked");
+  expect(text).toContain("no new file, late by 2 h");
+  expect(text).not.toContain("last good run");
 });

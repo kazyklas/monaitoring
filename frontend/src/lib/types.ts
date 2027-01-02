@@ -515,7 +515,9 @@ export interface JobRun {
 export interface Job {
   name: string;
   source: "config" | "wrapper";
-  state: "ok" | "waiting" | "running" | "late" | "overrun" | "failed";
+  state: "ok" | "waiting" | "running" | "late" | "overrun" | "failed" | "unreadable";
+  /** "files": judged by the newest file in a folder, not by reports. */
+  by: "report" | "files";
   every_s: number | null;
   grace_s: number | null;
   max_runtime_s: number | null;

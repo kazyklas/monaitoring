@@ -15,6 +15,7 @@ from monaitoring.config import Config
 from monaitoring.jobfiles import Newest
 from monaitoring.jobs import Jobs, Verdict
 from monaitoring.models import SignalStatus
+from monaitoring.references import check_references
 from monaitoring.short_forms import written_bytes
 from monaitoring.store import Store
 
@@ -265,3 +266,13 @@ async def test_a_hanging_folder_does_not_hold_up_the_other_jobs(
     finally:
         release.set()
         await looks.close()
+
+
+def test_check_config_warns_about_a_folder_that_is_not_there(tmp_path: Path) -> None:
+    config = Config.model_validate(
+        {"jobs": [{"name": "phone", "files": f"{tmp_path}/disk/*/x.tar", "every": "1d"}]}
+    )
+    problems = check_references(config)
+    found = [p for p in problems if p.key == "jobs[0].files"]
+    assert [p.level for p in found] == ["warning"]
+    assert found[0].text.startswith("this folder does not exist (yet)")
