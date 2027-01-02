@@ -45,6 +45,7 @@ from . import config_errors
 from .config_errors import ConfigError, unknown_keys
 from .files import MAX_SECRET_BYTES, read_limited, read_secret_file
 from .models import Severity
+from .promtext import FormatError, parse_selector
 from .short_forms import Words, written_bytes, written_out, written_seconds
 from .webhook_auth import HEADER_NAME, header_problem, parse_headers
 
@@ -1970,6 +1971,102 @@ class HistoryConfig(_Section):
     days: int = Field(default=30, ge=1, le=365)  # how long the hourly values are kept
 
 
+CHECK_WATCH_MAX = 100
+CHECK_FOR_S = (60, _DAY)  # `for`: how long a value must stay out of range
+CHECK_VALID_FOR_S = (60, _YEAR)  # a result file: how long its answer counts
+
+
+def check_seconds(value: Any, lowest: int, highest: int) -> int:
+    """`30m`, `2h` or a number of seconds, within the limits. Raises `ValueError` with a
+    sentence for a person."""
+    seconds = written_seconds(value)
+    if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+        raise ValueError("write a time such as 30s, 10m, 2h or 1d")
+    if not lowest <= seconds <= highest:
+        raise ValueError(f"write a time of at least {lowest} seconds and at most {highest} s")
+    return int(seconds)
+
+
+def one_line_name(value: str) -> str:
+    """A name on one line, without spaces at the ends (its length is in the field)."""
+    if value != value.strip():
+        raise ValueError("write a name without spaces at the start or the end")
+    if any(unicodedata.category(char)[0] == "C" for char in value):
+        raise ValueError("write a name on one line, without control characters")
+    return value
+
+
+class WatchedValue(_Section):
+    """One number from a Prometheus exporter that is already running (checks.py)."""
+
+    name: str = Field(min_length=1, max_length=80)
+    prometheus: HttpUrl  # the address of the `/metrics` page
+    metric: str = Field(min_length=1, max_length=300)  # `name` or `name{label="value"}`
+    above: float | None = None  # a problem when the value is above this
+    below: float | None = None  # a problem when the value is below this
+    equals: float | None = None  # a problem when the value is exactly this
+    hold_s: int = Field(default=300, alias="for")  # the value must stay bad this long
+    severity: Severity = Severity.MAJOR
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return one_line_name(value)
+
+    @field_validator("prometheus")
+    @classmethod
+    def _address(cls, value: HttpUrl) -> HttpUrl:
+        if value.username or value.password:
+            raise ValueError("write the address without a user name or password")
+        return value
+
+    @field_validator("metric")
+    @classmethod
+    def _selector(cls, value: str) -> str:
+        try:
+            parse_selector(value)
+        except FormatError:
+            raise ValueError(
+                'write one metric with its labels, such as tank_level_percent{tank="roof"}'
+            ) from None
+        return value
+
+    @field_validator("hold_s", mode="before")
+    @classmethod
+    def _hold(cls, value: Any) -> Any:
+        return check_seconds(value, *CHECK_FOR_S)
+
+    @model_validator(mode="after")
+    def _one_comparison(self) -> WatchedValue:
+        given = [x for x in (self.above, self.below, self.equals) if x is not None]
+        if len(given) != 1:
+            raise ValueError("write exactly one of above, below or equals")
+        return self
+
+
+class ChecksConfig(_Section):
+    """Your own checks (checks.py): result files that any script writes into `dir`, and
+    values of Prometheus exporters from `watch`. Nothing here runs a program."""
+
+    dir: Path | None = None  # None: <server.state_dir>/checks.d
+    watch: list[WatchedValue] = Field(default_factory=list, max_length=CHECK_WATCH_MAX)
+
+    @field_validator("dir")
+    @classmethod
+    def _absolute(cls, value: Path | None) -> Path | None:
+        if value is not None and not value.is_absolute():
+            raise ValueError("write an absolute path, such as /var/lib/monaitoring/checks.d")
+        return value
+
+    @field_validator("watch")
+    @classmethod
+    def _unique_names(cls, watch: list[WatchedValue]) -> list[WatchedValue]:
+        names = [entry.name for entry in watch]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate check name, give each check its own name")
+        return watch
+
+
 class Config(_Section):
     server: ServerConfig = Field(default_factory=ServerConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -1991,6 +2088,7 @@ class Config(_Section):
     nixos: NixosConfig = Field(default_factory=NixosConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     images: ImagesConfig = Field(default_factory=ImagesConfig)
+    checks: ChecksConfig = Field(default_factory=ChecksConfig)
     settle: SettleConfig = Field(default_factory=SettleConfig)
     # Dashboard links per service name (`jellyfin`, `nas.service`, a container name): one URL
     # or a list. Replaces the links found by discovery for that service; [] hides them.
