@@ -238,4 +238,4 @@ async def test_the_problem_that_comes_back_brings_it_along(tmp_path: Path) -> No
         await m.emit(failing())
         await settle(m)
         await until(lambda: bool(hits.bodies))
-        assert bodies(hits)[0].endswith("\nLast time (3 January): the router")
+        assert bodies(hits)[0].endswith("\nLast time (3 January 2026): the router")
