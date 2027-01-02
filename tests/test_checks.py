@@ -14,12 +14,14 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from monaitoring.config import ChecksConfig, parse_config
+from monaitoring.config import ChecksConfig, NotifyRules, parse_config
 from monaitoring.detectors import checkfiles
 from monaitoring.detectors.checks import ChecksDetector
+from monaitoring.engine import Engine
 from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.promtext import FormatError, parse_selector, read_samples, select
 from monaitoring.references import check_references
+from monaitoring.store import Store
 
 WATCH = {
     "name": "water tank",
@@ -510,3 +512,16 @@ def test_an_unreadable_folder_says_why(tmp_path: Path) -> None:
     os.chmod(folder, 0o777)
     assert checkfiles.look(folder, NOW, str).reason == checkfiles.OTHERS_WRITE
     os.chmod(folder, 0o755)
+
+
+async def test_a_changing_message_is_one_incident_and_one_notification(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    engine = Engine(Store(tmp_path / "monaitoring.db"), NotifyRules())
+    pushed: list[str] = []
+    for text in ("read error 1", "read error 2", "read error 3"):
+        _write(folder, "tape.json", {"name": "tape drive", "status": "failing", "message": text})
+        for signal in await detector.check():
+            if signal.subject == "tape drive":
+                pushed += [event.kind.value for event in engine.process(signal) if event.notify]
+    assert len(engine.store.list_incidents()) == 1
+    assert len(pushed) == 1
