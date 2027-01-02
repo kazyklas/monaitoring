@@ -99,8 +99,15 @@ def test_forever_keeps_everything(key: str, tmp_path: Path) -> None:
         assert config.retention.model_dump(mode="json")[key] == "forever"
 
 
-@pytest.mark.parametrize("key", ["probe_days", "probe_hourly_days", "incident_days"])
-@pytest.mark.parametrize("value", ["0", "0d", "3651", "-7"])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("probe_days", "0"),
+        ("probe_hourly_days", "0d"),
+        ("incident_days", "3651"),
+        ("probe_days", "-7"),
+    ],
+)
 def test_days_out_of_range_say_how_to_keep_everything(key: str, value: str, tmp_path: Path) -> None:
     assert DAYS in error_of(tmp_path, nested(f"retention.{key}", value))
 

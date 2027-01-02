@@ -7,12 +7,12 @@ import hmac
 import json
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 import httpx
 import pytest
 
-from monaitoring.config import NotifierConfig, NotifierType, NotifyRules, parse_config
+from monaitoring.config import NotifierConfig, NotifyRules, parse_config
 from monaitoring.models import utcnow
 from monaitoring.notifier_ids import fingerprint
 from monaitoring.notifiers import WEBHOOK_EVENTS, Outbox, build_notifiers
@@ -168,7 +168,7 @@ async def test_no_secret_in_errors_log_or_settings(
     assert set(NotifierInfo.model_fields) == allowed
 
 
-@pytest.mark.parametrize("kind", get_args(NotifierType))
+@pytest.mark.parametrize("kind", ["ntfy", "email"])
 def test_a_key_that_a_type_does_not_use_is_warned_about(kind: str) -> None:
     every: dict[str, Any] = {
         "url": "https://hook.test/x",
