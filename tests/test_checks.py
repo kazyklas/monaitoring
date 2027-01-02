@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from collections.abc import Iterator
@@ -84,8 +85,28 @@ def test_page_values_nan_inf_and_labels_in_any_order() -> None:
     roof = select(samples, parse_selector('tank_level_percent{tank="roof"}'))
     assert [s.value for s in roof] == [17.5]
     assert len(select(samples, parse_selector("tank_level_percent"))) == 3
-    with pytest.raises(FormatError, match="not a number"):
+    with pytest.raises(FormatError, match="no line of the page"):
         read_samples("tank_level_percent abc\n")
+
+
+def test_odd_lines_are_skipped_and_the_others_are_read() -> None:
+    page = (
+        'tank_level_percent{tank="roof"} 17 # {trace_id="abc"} 17 1700000000\n'
+        'tank_level_percent{tank="a"} 1.5 1700000000.5\n'
+        'tank_level_percent{tank="b"}\t-Inf\n'
+        'tank_level_percent{tank="c"} nan\n'
+        "this line is odd\n"
+    )
+    samples = read_samples(page)
+    assert [s.labels["tank"] for s in samples] == ["roof", "a", "b", "c"]
+    assert (samples[0].value, samples[1].value, samples[2].value) == (17.0, 1.5, -math.inf)
+    assert math.isnan(samples[3].value)
+
+
+def test_an_empty_page_is_valid_and_a_page_of_no_samples_is_not() -> None:
+    assert read_samples("# HELP x y\n\n") == []
+    with pytest.raises(FormatError):
+        read_samples("<html><body>Not found</body></html>\n")
 
 
 # Result files (checkfiles.py, checks.py). The clock of the detector is fixed, the files
@@ -251,7 +272,9 @@ def _url(server: ThreadingHTTPServer) -> str:
     return f"http://127.0.0.1:{server.server_address[1]}/metrics"
 
 
-def _exporter_check(tmp_path: Path, url: str, times: list[float]) -> ChecksDetector:
+def _exporter_check(
+    tmp_path: Path, url: str, times: list[float], hold: str = "2m"
+) -> ChecksDetector:
     """A detector that watches `water tank` (below 20 for 2 min). `times[0]` is its clock."""
     config = ChecksConfig.model_validate(
         {
@@ -262,7 +285,7 @@ def _exporter_check(tmp_path: Path, url: str, times: list[float]) -> ChecksDetec
                     "prometheus": url,
                     "metric": 'tank_level_percent{tank="roof"}',
                     "below": 20,
-                    "for": "2m",
+                    "for": hold,
                 }
             ],
         }
@@ -389,3 +412,18 @@ def test_a_folder_of_results_that_is_not_there_yet_is_a_hint(tmp_path: Path) -> 
     config = parse_config({"checks": {"dir": str(tmp_path / "not-yet")}})
     levels = [p.level for p in check_references(config) if p.key == "checks.dir"]
     assert levels == ["hint"]
+
+
+async def test_recovered_after_five_minutes_even_with_a_long_for(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times, hold="1d")
+    await detector.check()
+    times[0] = 86400  # a day later the value is still out of range: failing
+    assert _tank(await detector.check())[0].status == SignalStatus.FAILING
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times[0] = 86460
+    await detector.check()
+    times[0] = 86460 + 300  # in range for 5 minutes: recovered, not a day later
+    assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]

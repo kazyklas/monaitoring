@@ -14,8 +14,10 @@ from dataclasses import dataclass
 NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
 LABEL = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 # Plain numbers, plus the words the format allows (`NaN`, `+Inf`, `-Inf`, `Inf`).
-NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z|[+-]?Inf\Z|NaN\Z")
-TIMESTAMP = re.compile(r"-?\d+\Z")
+# Plain numbers, and the words of the format in any case (`NaN`, `+Inf`, `-inf`, `Infinity`).
+NUMBER = re.compile(
+    r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z|[+-]?(?:inf|infinity|nan)\Z", re.IGNORECASE
+)
 ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
 
 
@@ -90,23 +92,40 @@ def parse_selector(text: str) -> Selector:
 
 
 def read_samples(text: str) -> list[Sample]:
-    """Every sample of a `/metrics` answer. Comments and empty lines are skipped. Raises
-    `FormatError` at the first line that is not a sample."""
+    """Every sample of a `/metrics` answer. Comments, empty lines and lines that are not
+    understood are skipped: one odd line must not silence the others. A page with lines
+    but none that could be read is not Prometheus text: `FormatError`. An empty page is
+    valid: the metric is just not in it."""
     samples: list[Sample] = []
-    for line in text.splitlines():
-        line = line.strip()
+    lines = 0
+    for raw in text.splitlines():
+        line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        name, labels, pos = _head(line, 0)
-        parts = line[pos:].split()
-        if not parts or len(parts) > 2:
-            raise FormatError("a sample has no value, or too many parts")
-        if not NUMBER.match(parts[0]):
-            raise FormatError("a value is not a number")
-        if len(parts) == 2 and not TIMESTAMP.match(parts[1]):
-            raise FormatError("a timestamp is not a whole number")
-        samples.append(Sample(name, labels, float(parts[0])))
+        lines += 1
+        try:
+            samples.append(_sample(line))
+        except FormatError:
+            continue
+    if lines and not samples:
+        raise FormatError("no line of the page is a sample")
     return samples
+
+
+def _sample(line: str) -> Sample:
+    name, labels, pos = _head(line, 0)
+    parts: list[str] = []
+    for part in line[pos:].split():  # tabs and spaces alike
+        if part.startswith("#"):  # an OpenMetrics exemplar follows: not read
+            break
+        parts.append(part)
+    if not parts or len(parts) > 2:
+        raise FormatError("a sample has no value, or too many parts")
+    if not NUMBER.match(parts[0]):
+        raise FormatError("a value is not a number")
+    if len(parts) == 2 and not NUMBER.match(parts[1]):
+        raise FormatError("a timestamp is not a number")
+    return Sample(name, labels, float(parts[0]))
 
 
 def select(samples: list[Sample], selector: Selector) -> list[Sample]:
