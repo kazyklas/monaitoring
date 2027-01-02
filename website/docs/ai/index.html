@@ -199,7 +199,7 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
 
         <section>
           <h2 id="changes">What was changed</h2>
-          <p>The AI is told which packages were installed, updated or removed, and when NixOS was switched, in the last 24 hours.</p>
+          <p>The AI is told which packages were installed, updated or removed, when NixOS was switched, and when the system image changed, in the last 24 hours.</p>
           <div class="table-wrap"><table>
             <thead><tr><th>System</th><th>Where the history comes from</th><th>What is missing</th></tr></thead>
             <tbody>
@@ -210,12 +210,13 @@ Fix: Nastavte v počítači jiný server, který překládá jména na adresy (D
               <tr><td>openSUSE, SLES, run as root</td><td><code>/var/log/zypp/history</code></td><td>The old version, if the history does not have the earlier installation.</td></tr>
               <tr><td>openSUSE, SLES, as a normal service</td><td>the RPM database (<code>rpm -qa</code>), as only root may read the zypp history</td><td>Removed packages and old versions.</td></tr>
               <tr><td>NixOS</td><td>the system generations in <code>/nix/var/nix/profiles</code></td><td>Which packages changed.</td></tr>
-              <tr><td>Silverblue, CoreOS, Bazzite (rpm-ostree)</td><td>not read yet</td><td>Updates of the system.</td></tr>
+              <tr><td>Silverblue, Kinoite, CoreOS, Bazzite (rpm-ostree)</td><td>the version of the booted image in <code>/usr/lib/os-release</code>, read at each start</td><td>Packages added with <code>rpm-ostree install</code>. They do not change the version.</td></tr>
               <tr><td>Snap programs, on any system</td><td>the list of installed snaps from <code>/run/snapd.socket</code></td><td>Removed programs and old versions.</td></tr>
               <tr><td>Flatpak programs, on any system</td><td>the <a href="/docs/words/#word-journal">system log</a></td><td>What is older than the log.</td></tr>
             </tbody>
           </table></div>
-          <p>Our container reads no Snap and Flatpak changes.</p>
+          <p>An image update shows after the restart. The time is the restart, not the day the update was made. The first start only remembers the version.</p>
+          <p>Our container reads no Snap, Flatpak or image changes.</p>
           <p>When there is no list, the evidence says why: no updates, a file that cannot be read, or a system that monaitoring cannot read.</p>
         </section>
 
