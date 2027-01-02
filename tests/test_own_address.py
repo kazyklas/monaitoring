@@ -172,7 +172,11 @@ def test_which_addresses_are_opened(listen: str, addresses: list[str]) -> None:
                 probe.bind(("::1", 0))
         except OSError:
             pytest.skip("this computer has no IPv6")
-    sockets = open_sockets(ServerAddress(listen=listen), port=0)
+    for _ in range(5):  # the free port of one address can be taken on the other one
+        sockets = open_sockets(ServerAddress(listen=listen), port=0)
+        if len(sockets) == len(addresses):
+            break
+        close(sockets)
     try:
         start_listening(sockets)
         assert bound(sockets) == addresses
