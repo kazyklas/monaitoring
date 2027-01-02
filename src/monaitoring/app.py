@@ -69,7 +69,7 @@ from .config import (
 from .connection import Connection, Memory, Outside
 from .containers import Engines, check_container_api, own_addresses
 from .dashboard import ACTIVE, IncidentDetail, IncidentRow, Overview, ServiceDetail, ServiceSummary
-from .dashboard_checks import DashboardChecks
+from .dashboard_checks import CheckError, DashboardChecks
 from .detectors import (
     APP_GONE,
     CHECK_OFF,
@@ -4018,6 +4018,70 @@ def build_app(
     async def delete_mute(key: str, monitor: MonitorDep, actor: ActorDep) -> None:
         if not monitor.store.clear_mute(key):
             raise HTTPException(404, "no such mute")
+
+    # Checks of the dashboard (dashboard_checks.py). Reads are open like the others; every
+    # change and the test need the admin key.
+    @app.get("/api/checks")
+    async def list_checks(monitor: MonitorDep) -> dict[str, Any]:
+        return monitor.checks.listing(monitor.redact)
+
+    @app.get("/api/checks/yaml", response_class=PlainTextResponse)
+    async def checks_as_yaml(monitor: MonitorDep) -> str:
+        return monitor.checks.yaml_text()
+
+    @app.post("/api/checks", status_code=201)
+    async def add_check(
+        body: dict[str, Any], monitor: MonitorDep, actor: ActorDep
+    ) -> dict[str, Any]:
+        try:
+            row = monitor.checks.create(body, actor, monitor.now())
+        except CheckError as exc:
+            raise HTTPException(exc.status, exc.text) from None
+        monitor.checks_changed()
+        return monitor.checks.describe(row)
+
+    @app.put("/api/checks/{check_id}")
+    async def change_check(
+        check_id: int, body: dict[str, Any], monitor: MonitorDep, actor: ActorDep
+    ) -> dict[str, Any]:
+        try:
+            row = monitor.checks.change(check_id, body, actor, monitor.now())
+        except CheckError as exc:
+            raise HTTPException(exc.status, exc.text) from None
+        monitor.checks_changed()
+        return monitor.checks.describe(row)
+
+    @app.delete("/api/checks/{check_id}", status_code=204)
+    async def remove_check(check_id: int, monitor: MonitorDep, actor: ActorDep) -> None:
+        try:
+            monitor.checks.remove(check_id, actor, monitor.now())
+        except CheckError as exc:
+            raise HTTPException(exc.status, exc.text) from None
+        monitor.checks_changed()
+
+    @app.post("/api/checks/undo")
+    async def undo_check(monitor: MonitorDep, actor: ActorDep) -> dict[str, Any]:
+        try:
+            monitor.checks.undo(actor, monitor.now())
+        except CheckError as exc:
+            raise HTTPException(exc.status, exc.text) from None
+        monitor.checks_changed()
+        return monitor.checks.listing(monitor.redact)
+
+    @app.post("/api/checks/test")
+    async def test_check(
+        body: dict[str, Any], monitor: MonitorDep, actor: ActorDep
+    ) -> dict[str, Any]:
+        try:
+            return await monitor.checks.test(
+                body,
+                client=monitor.client,
+                unverified=monitor.unverified_client,
+                redact=monitor.redact,
+                timeout_s=monitor.config.detectors.probes.timeout_s,
+            )
+        except CheckError as exc:
+            raise HTTPException(exc.status, exc.text) from None
 
     @app.post("/api/events", status_code=202)
     async def app_event(event: AppEvent, request: Request, monitor: MonitorDep) -> Accepted:

@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import socket
 import sqlite3
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 
-from monaitoring.dashboard_checks import FILE_WINS, FILE_WINS_DNS, SWITCHED_OFF, probe_entry
+from monaitoring.app import create_app
+from monaitoring.config import parse_config_text
+from monaitoring.dashboard_checks import (
+    FILE_WINS,
+    FILE_WINS_DNS,
+    MAX_CHECKS,
+    SWITCHED_OFF,
+    probe_entry,
+)
 from monaitoring.models import IncidentState, utcnow
 from monaitoring.store import Store
 
 from .conftest import live_server
+from .test_api import admin, client
 from .test_clients import config, ok, web_app
 
 T0 = datetime(2027, 1, 2, 9, 0, tzinfo=UTC)
@@ -205,3 +216,157 @@ async def test_a_damaged_row_does_not_stop_the_start(tmp_path: Path) -> None:
             c.execute("UPDATE dashboard_checks SET entry='{not json'")
         monitor.checks.load()
         assert monitor.config.probes == []
+
+
+@pytest.fixture
+async def api(tmp_path: Path) -> AsyncIterator[FastAPI]:
+    cfg = config(tmp_path)
+    cfg.server.allowed_hosts = ["test"]
+    application = create_app(cfg, start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application):
+        yield application
+
+
+async def test_the_api_adds_a_website_that_is_checked_at_once(api: FastAPI, tmp_path: Path) -> None:
+    async with web_app(ok) as site, client(api) as c:
+        sent = await c.post(
+            "/api/checks", json={"name": "site", "url": site.url}, headers=admin(api)
+        )
+        assert sent.status_code == 201, sent.text
+        listing = (await c.get("/api/checks")).json()
+        assert [(x["name"], x["used"]) for x in listing["checks"]] == [("site", True)]
+        detector = api.state.monitor.probe_detector
+        await detector.check()
+        assert detector.last_ok == {"site": True}
+
+
+async def test_a_change_needs_the_admin_key(api: FastAPI) -> None:
+    async with client(api) as c:
+        sent = await c.post("/api/checks", json={"name": "s", "url": "https://x.test/"})
+        assert sent.status_code == 401
+        sent = await c.post(
+            "/api/checks",
+            json={"name": "s", "url": "https://x.test/"},
+            headers={"Authorization": "Bearer no"},
+        )
+        assert sent.status_code == 401
+
+
+async def test_a_wrong_value_is_refused_in_words_and_a_secret_is_never_echoed(api: FastAPI) -> None:
+    async with client(api) as c:
+        with_password = {"name": "s", "url": "https://user:hunter2-pass@x.test/"}
+        sent = await c.post("/api/checks", json=with_password, headers=admin(api))
+        assert sent.status_code == 400
+        assert "password" in sent.json()["detail"]
+        assert "hunter2" not in sent.text
+        headers = {"name": "s", "url": "https://x.test/", "headers": {"Authorization": "x"}}
+        sent = await c.post("/api/checks", json=headers, headers=admin(api))
+        assert sent.status_code == 400
+        assert "config file" in sent.json()["detail"]
+
+
+async def test_a_name_that_the_file_has_is_refused(tmp_path: Path) -> None:
+    cfg = config(tmp_path, probes=[{"name": "site", "url": "https://file.test/"}])
+    cfg.server.allowed_hosts = ["test"]
+    application = create_app(cfg, start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application), client(application) as c:
+        sent = await c.post(
+            "/api/checks",
+            json={"name": "site", "url": "https://dash.test/"},
+            headers=admin(application),
+        )
+        assert sent.status_code == 409
+        assert sent.json()["detail"] == FILE_WINS
+
+
+async def test_undo_takes_back_the_last_change_only(api: FastAPI) -> None:
+    async with client(api) as c:
+        made = await c.post(
+            "/api/checks", json={"name": "s", "url": "https://a.test/"}, headers=admin(api)
+        )
+        check_id = made.json()["id"]
+        changed = {"name": "s", "url": "https://b.test/"}
+        assert (
+            await c.put(f"/api/checks/{check_id}", json=changed, headers=admin(api))
+        ).status_code == 200
+        assert [str(p.url) for p in api.state.monitor.config.probes] == ["https://b.test/"]
+        assert (await c.post("/api/checks/undo", headers=admin(api))).status_code == 200
+        assert [str(p.url) for p in api.state.monitor.config.probes] == ["https://a.test/"]
+        again = await c.post("/api/checks/undo", headers=admin(api))
+        assert again.status_code == 409
+        assert "undone already" in again.json()["detail"]
+
+
+async def test_with_editing_off_the_api_answers_403(tmp_path: Path) -> None:
+    cfg = config(tmp_path)
+    cfg.server.allowed_hosts = ["test"]
+    cfg.server.edit_in_dashboard = False
+    application = create_app(cfg, start_background=False, store=Store(":memory:"))
+    async with application.router.lifespan_context(application), client(application) as c:
+        sent = await c.post(
+            "/api/checks", json={"name": "s", "url": "https://a.test/"}, headers=admin(application)
+        )
+        assert sent.status_code == 403
+        assert "server.edit_in_dashboard" in sent.json()["detail"]
+
+
+async def test_the_yaml_of_the_checks_is_valid_config(api: FastAPI) -> None:
+    async with client(api) as c:
+        await c.post(
+            "/api/checks", json={"name": "site", "url": "https://a.test/"}, headers=admin(api)
+        )
+        await c.post("/api/checks", json={"kind": "dns", "name": "ntfy.test"}, headers=admin(api))
+        text = (await c.get("/api/checks/yaml")).text
+    loaded = parse_config_text(text)
+    assert [str(p.url) for p in loaded.probes] == ["https://a.test/"]
+    assert loaded.detectors.dns.names == ["ntfy.test"]
+
+
+async def test_a_dns_name_is_one_name_by_the_rules_of_the_config(api: FastAPI) -> None:
+    async with client(api) as c:
+        sent = await c.post(
+            "/api/checks", json={"kind": "dns", "name": "two names.test"}, headers=admin(api)
+        )
+        assert sent.status_code == 400
+        sent = await c.post(
+            "/api/checks", json={"kind": "dns", "name": "ntfy.test"}, headers=admin(api)
+        )
+        assert sent.status_code == 201
+        assert api.state.monitor.config.detectors.dns.names == ["ntfy.test"]
+
+
+async def test_the_test_answers_the_reason_and_writes_no_history(api: FastAPI) -> None:
+    closed = f"tcp://127.0.0.1:{_closed_port()}"
+    async with client(api) as c:
+        answer = (
+            await c.post(
+                "/api/checks/test", json={"name": "port", "url": closed}, headers=admin(api)
+            )
+        ).json()
+        assert answer["works"] is False
+        assert answer["reason"]
+        assert api.state.monitor.store.probe_history("port", limit=5) == []
+        assert api.state.monitor.store.list_dashboard_checks() == []
+
+
+async def test_the_test_is_one_at_a_time_and_ten_a_minute(api: FastAPI) -> None:
+    closed = f"tcp://127.0.0.1:{_closed_port()}"
+    async with client(api) as c:
+        answers = [
+            await c.post("/api/checks/test", json={"name": "p", "url": closed}, headers=admin(api))
+            for _ in range(11)
+        ]
+    assert [a.status_code for a in answers[:10]] == [200] * 10
+    assert answers[10].status_code == 429
+
+
+async def test_a_full_list_of_checks_refuses_one_more(api: FastAPI) -> None:
+    store = api.state.monitor.store
+    for n in range(MAX_CHECKS):
+        store.add_dashboard_check("dns", f"n{n}.test", {"name": f"n{n}.test"}, "a", T0)
+    async with client(api) as c:
+        sent = await c.post(
+            "/api/checks", json={"kind": "dns", "name": "last.test"}, headers=admin(api)
+        )
+    assert sent.status_code == 409
+    assert "Remove one first" in sent.json()["detail"]

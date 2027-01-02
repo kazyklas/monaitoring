@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 
 from . import message_links
@@ -38,6 +39,7 @@ from .config import Config, ServerConfig, SettleConfig
 from .containers import ContainerInfo
 from .coverage import AREAS, Coverage, area, assemble, hidden_ids
 from .dashboard import FailingNotifier
+from .dashboard_checks import DashboardChecks
 from .detectors.container_memory import OUT_OF_MEMORY
 from .detectors.drives import DriveView
 from .detectors.power import UpsView
@@ -883,6 +885,10 @@ class _Logins:
         )
 
 
+def _demo_answer(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, text="demo")
+
+
 class DemoMonitor(Monitor):
     """What the routes of app.py ask. `Monitor.__init__` is not called on purpose: no
     detector, client, notifier, model or file of the real program exists here."""
@@ -902,6 +908,11 @@ class DemoMonitor(Monitor):
             ),
         )
         self.outbox = _Outbox(notifier_names(cfg.notify))  # type: ignore[assignment]
+        self.checks = DashboardChecks(cfg, store)
+        self.checks.load()
+        # A test of a check never leaves the demo: every answer is made up.
+        self.client = httpx.AsyncClient(transport=httpx.MockTransport(_demo_answer))
+        self.unverified_client = self.client
         self.redaction = Redactor  # type: ignore[assignment]
         self.bus = EventBus()
         self.diagnoser = _Diagnoser(self)  # type: ignore[assignment]
@@ -945,6 +956,10 @@ class DemoMonitor(Monitor):
         self._seed_history()
         self._seed()
         self.images = self._images()
+
+    def checks_changed(self) -> None:
+        """The demo has no detectors to change, so only the rows are read again."""
+        self.checks.refresh()
 
     def now(self) -> datetime:
         return self.at or utcnow()

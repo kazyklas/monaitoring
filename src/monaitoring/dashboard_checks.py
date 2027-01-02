@@ -9,21 +9,32 @@ references and the AI see them at once, with no restart. With
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import sqlite3
+import time
+from collections import deque
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+import yaml
 from pydantic import ValidationError
 
 from .config import Config, DnsDetector, ProbeConfig
-from .models import DashboardCheck
+from .detectors.http_probe import HttpProbeDetector, is_web
+from .detectors.tls import fetch_cert
+from .models import DashboardChange, DashboardCheck
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 MAX_CHECKS = 200
+_NAME = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+TESTS_PER_MINUTE = 10
 # What the dashboard may write. Everything else is a secret, a path or a program to start.
 FIELDS = (
     "name",
@@ -47,10 +58,20 @@ REFUSED = {
 FILE_WINS = "the config file has a check with this name, so this one is not used"
 FILE_WINS_DNS = "the config file has this name, so this one is not used"
 SWITCHED_OFF = "editing in the dashboard is off (server.edit_in_dashboard), so this one is not used"
+OFF_TEXT = (
+    "Editing in the dashboard is off (server.edit_in_dashboard is false). "
+    "Write the check in the config file."
+)
 
 
 class CheckError(ValueError):
-    """A value that cannot be used. The text is for the person and says what to do."""
+    """A value or a request that cannot be used. The text is for the person and says what
+    to do next; `status` is the HTTP answer."""
+
+    def __init__(self, text: str, status: int = 400) -> None:
+        super().__init__(text)
+        self.text = text
+        self.status = status
 
 
 def probe_entry(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -69,7 +90,7 @@ def probe_entry(data: Mapping[str, Any]) -> dict[str, Any]:
     except ValueError:
         raise CheckError("This address is not valid, for example https://example.org.") from None
     if parts.username or parts.password:
-        # Never echo the address: it holds the secret.
+        # The address is not echoed: it holds the secret.
         raise CheckError("The address has a user name or a password in it. Leave them out.")
     given = {key: value for key, value in data.items() if key in FIELDS and value is not None}
     try:
@@ -96,8 +117,9 @@ def dns_entry(data: Mapping[str, Any]) -> dict[str, Any]:
         names = DnsDetector.model_validate({"names": [name]}).names
     except ValidationError as exc:
         raise CheckError(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from None
-    if len(names) != 1:
-        raise CheckError("Write one name, for example example.org.")
+    # The config takes any text here, so the shape of a name is checked in the dashboard.
+    if len(names) != 1 or not _NAME.fullmatch(names[0]) or len(names[0]) > 253:
+        raise CheckError("Write one name, for example example.org, without a space or a slash.")
     return {"name": names[0]}
 
 
@@ -113,6 +135,8 @@ class DashboardChecks:
         self.file_dns = list(config.detectors.dns.names)
         self.rows: list[DashboardCheck] = []
         self.reasons: dict[int, str] = {}  # check id -> why it is not used; "" when it is
+        self._testing = asyncio.Lock()
+        self._test_times: deque[float] = deque()  # monotonic, the tests of the last minute
 
     def load(self) -> None:
         """At the start: the rows are read and used. Said once when editing is off."""
@@ -166,3 +190,215 @@ class DashboardChecks:
         self.config.probes = probes
         self.config.detectors.dns.names = dns
         return before - {p.name for p in probes}
+
+    # -- what the API answers -------------------------------------------------------------
+
+    def listing(self, redact: Any) -> dict[str, Any]:
+        """Every check: from the file and from the dashboard, used or not and why. Headers
+        are never shown, only that there are some."""
+        checks: list[dict[str, Any]] = [
+            {
+                "id": None,
+                "from": "file",
+                "kind": "probe",
+                "name": p.name,
+                "url": redact(str(p.url)),
+                "used": True,
+                "why": "",
+                "has_headers": bool(p.headers or p.headers_file),
+            }
+            for p in self.file_probes
+        ]
+        checks += [
+            {"id": None, "from": "file", "kind": "dns", "name": n, "used": True, "why": ""}
+            for n in self.file_dns
+        ]
+        checks += [self.describe(row) for row in self.rows]
+        return {
+            "editable": self.editable,
+            "limit": MAX_CHECKS,
+            "checks": checks,
+            "changes": [change_view(c) for c in self.store.list_dashboard_changes(20)],
+        }
+
+    def describe(self, row: DashboardCheck) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "from": "dashboard",
+            "kind": row.kind,
+            "name": row.name,
+            "entry": row.entry,
+            "used": self.reason(row.id) == "",
+            "why": self.reason(row.id),
+            "by": row.by,
+            "changed": row.changed.isoformat(),
+        }
+
+    def yaml_text(self) -> str:
+        """The checks in use, in the form of the config file. Loaded back by the config code
+        in the tests, so that the text is valid."""
+        probes = [row.entry for row in self.rows if row.kind == "probe" and not self.reason(row.id)]
+        dns = [row.name for row in self.rows if row.kind == "dns" and not self.reason(row.id)]
+        data: dict[str, Any] = {}
+        if probes:
+            data["probes"] = probes
+        if dns:
+            data["detectors"] = {"dns": {"names": dns}}
+        return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+
+    # -- writes (the admin key is checked by the route) ------------------------------------
+
+    def _allowed(self) -> None:
+        if not self.editable:
+            raise CheckError(OFF_TEXT, 403)
+
+    def _file_has(self, kind: str, name: str) -> bool:
+        if kind == "probe":
+            return name in {p.name for p in self.file_probes}
+        return name in self.file_dns
+
+    def _parse(self, body: Mapping[str, Any]) -> tuple[str, dict[str, Any], str]:
+        kind = body.get("kind", "probe")
+        if kind == "probe":
+            entry = probe_entry(body)
+        elif kind == "dns":
+            entry = dns_entry(body)
+        else:
+            raise CheckError("`kind` is `probe` (a website, port or ping) or `dns` (a name).")
+        name = str(entry["name"])
+        if self._file_has(kind, name):
+            raise CheckError(FILE_WINS if kind == "probe" else FILE_WINS_DNS, 409)
+        return kind, entry, name
+
+    def _row(self, check_id: int) -> DashboardCheck:
+        for row in self.store.list_dashboard_checks():
+            if row.id == check_id:
+                return row
+        raise CheckError("There is no such check; it may have been removed.", 404)
+
+    def create(self, body: Mapping[str, Any], actor: str, now: datetime) -> DashboardCheck:
+        self._allowed()
+        if len(self.store.list_dashboard_checks()) >= MAX_CHECKS:
+            raise CheckError(f"There are {MAX_CHECKS} checks already. Remove one first.", 409)
+        kind, entry, name = self._parse(body)
+        try:
+            return self.store.add_dashboard_check(kind, name, entry, actor, now)
+        except sqlite3.IntegrityError:
+            raise CheckError(
+                "A check with this name exists already. Choose another name.", 409
+            ) from None
+
+    def change(
+        self, check_id: int, body: Mapping[str, Any], actor: str, now: datetime
+    ) -> DashboardCheck:
+        self._allowed()
+        current = self._row(check_id)
+        kind, entry, name = self._parse(body)
+        if kind != current.kind:
+            raise CheckError("The kind cannot change. Remove the check and add it again.")
+        try:
+            changed = self.store.change_dashboard_check(check_id, name, entry, actor, now)
+        except sqlite3.IntegrityError:
+            raise CheckError(
+                "A check with this name exists already. Choose another name.", 409
+            ) from None
+        if changed is None:
+            raise CheckError("There is no such check; it may have been removed.", 404)
+        return changed
+
+    def remove(self, check_id: int, actor: str, now: datetime) -> None:
+        self._allowed()
+        if not self.store.remove_dashboard_check(check_id, actor, now):
+            raise CheckError("There is no such check; it may have been removed.", 404)
+
+    def undo(self, actor: str, now: datetime) -> None:
+        self._allowed()
+        last = self.store.list_dashboard_changes(1)
+        if last and not last[0].undone and last[0].what != "added":
+            if self._file_has(last[0].kind, last[0].name):
+                raise CheckError("The config file has this name now, so it cannot be undone.", 409)
+        try:
+            self.store.undo_dashboard_change(actor, now)
+        except ValueError as exc:
+            raise CheckError(str(exc), 409) from None
+
+    async def test(
+        self,
+        body: Mapping[str, Any],
+        *,
+        client: httpx.AsyncClient,
+        unverified: httpx.AsyncClient,
+        redact: Any,
+        timeout_s: float,
+    ) -> dict[str, Any]:
+        """One check with the code of the real check. Its result goes to a store of its own
+        and is dropped: no incident, no history. One at a time, and a few a minute."""
+        if body.get("kind", "probe") != "probe":
+            raise CheckError("A DNS name is not tested here. Save it, and see the page for it.")
+        probe = ProbeConfig.model_validate(probe_entry(body))
+        if self._testing.locked():
+            raise CheckError("Another test is running. Wait for it, then try again.", 429)
+        async with self._testing:
+            now = time.monotonic()
+            while self._test_times and now - self._test_times[0] >= 60:
+                self._test_times.popleft()
+            if len(self._test_times) >= TESTS_PER_MINUTE:
+                raise CheckError("At most 10 tests a minute. Wait a minute, then try again.", 429)
+            self._test_times.append(now)
+            return await test_now(
+                probe, client=client, unverified=unverified, redact=redact, timeout_s=timeout_s
+            )
+
+
+def change_view(change: DashboardChange) -> dict[str, Any]:
+    return {
+        "id": change.id,
+        "ts": change.ts.isoformat(),
+        "by": change.by,
+        "what": change.what,
+        "kind": change.kind,
+        "name": change.name,
+        "old": change.old,
+        "new": change.new,
+        "undone": change.undone,
+    }
+
+
+async def test_now(
+    probe: ProbeConfig,
+    *,
+    client: httpx.AsyncClient,
+    unverified: httpx.AsyncClient,
+    redact: Any,
+    timeout_s: float,
+) -> dict[str, Any]:
+    """The answer of one check: works or not, status, time, reason (the words of an incident)
+    and until when the certificate is valid."""
+    store = Store(":memory:")
+    try:
+        detector = HttpProbeDetector(
+            [probe],
+            client,
+            store,
+            failures_to_open=1,
+            timeout_s=timeout_s,
+            redact=redact,
+            unverified=unverified,
+        )
+        await detector.check()
+        rows = store.probe_history(probe.name, limit=1)
+    finally:
+        store.close()
+    row = rows[0] if rows else None
+    until = None
+    parts = urlsplit(str(probe.url))
+    if is_web(probe) and parts.scheme == "https" and probe.tls == "verify":
+        cert = await fetch_cert(parts.hostname or "", parts.port or 443, timeout_s)
+        until = cert.expires.isoformat() if cert.expires else None
+    return {
+        "works": bool(row and row.ok),
+        "status": row.status_code if row else None,
+        "ms": round(row.latency_ms) if row and row.latency_ms is not None else None,
+        "reason": (row.error or "") if row else "no answer was recorded",
+        "certificate_until": until,
+    }
