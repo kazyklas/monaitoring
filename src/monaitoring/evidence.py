@@ -469,10 +469,12 @@ class Collector:
         unverified: httpx.AsyncClient | None = None,  # for the websites with `tls: ignore`
         upkeep: Callable[[], list[str]] | None = None,
         power: Callable[[], list[str]] | None = None,
+        machines: Callable[[], list[str]] | None = None,
     ) -> None:
         self.history = history
         self.upkeep = upkeep
         self.power = power
+        self.machines = machines
         self.jobs = jobs
         self.storage = storage
         self.drives = drives
@@ -1229,6 +1231,7 @@ class Collector:
         out = [format_vitals(vitals)]
         out += self.upkeep() if self.upkeep else []
         out += self.power() if self.power else []
+        out += self.machines() if self.machines else []
         for name, part in (
             ("disks", functools.partial(self._full_disks, signals)),
             ("usage", functools.partial(self._usage, signals, own)),

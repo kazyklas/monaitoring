@@ -261,6 +261,20 @@ sudo docker volume rm NAME</pre></div>
           </ul>
           <p>A higher number is not always newer. An image built more than 180 days before yours is left out. For this monaitoring asks the registry when a new major version was built. Docker Hub counts that like a download, so it asks at most 20 times in 6 hours.</p>
         </section>
+        <section>
+          <h2 id="machines">Virtual machines</h2>
+          <p>monaitoring can watch the virtual machines of libvirt (KVM and QEMU). It asks <code>virsh</code> every 60 seconds. It tells you when a machine crashed, when a disk error paused it, or when it did not start with the computer.</p>
+          <p>This is off by default, because a question can wake a sleeping libvirt. Set <code>detectors.machines.libvirt</code> to <code>true</code> to turn it on.</p>
+          <ul>
+            <li><b>A crash</b> is critical: "crashed". It also counts when a machine is paused after a crash. Look at its console or its log in <code>/var/log/libvirt/qemu/</code>, then start it again.</li>
+            <li><b>A disk error</b> is critical: "paused by a disk error". The disk is usually full. Free some space, then resume the machine.</li>
+            <li><b>A machine that did not start</b> is major: "failed to start", or "did not start with the computer". It is checked five minutes after the computer started.</li>
+            <li><b>A stop by you</b> is no message. Only a machine that should start with the computer, and did not, is reported.</li>
+            <li><b>libvirt does not answer</b> after three looks in a row, which is three minutes. Its machines are not asked until it answers.</li>
+          </ul>
+          <p>monaitoring only reads. It uses <code>virsh --readonly</code> and never starts, stops or changes a machine. It watches at most 200 machines.</p>
+          <p>On NixOS, add <code>pkgs.libvirt</code> to <code>services.monaitoring.path</code>. The container does not work: its image has no <code>virsh</code> and does not get the libvirt socket.</p>
+        </section>
       </main>
     </div>
 

@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -38,10 +39,11 @@ from monaitoring.config import (
 )
 from monaitoring.config import DnsDetector as DnsSettings
 from monaitoring.config import JournalDetector as JournalSettings
+from monaitoring.config import MachinesDetector as MachinesSettings
 from monaitoring.config import PressureDetector as PressureSettings
 from monaitoring.config import ResourcesDetector as ResourcesSettings
 from monaitoring.config import SystemdDetector as SystemdSettings
-from monaitoring.detectors import resources, run_periodic
+from monaitoring.detectors import CHECK_OFF, machines, resources, run_periodic
 from monaitoring.detectors import systemd as systemd_module
 from monaitoring.detectors.containers import ContainerDetector
 from monaitoring.detectors.dns import DnsDetector, SystemResolver
@@ -2454,3 +2456,379 @@ async def test_resources_reports_oom_kills_from_the_kernel_journal() -> None:
     oom = [s for s in await det.check() if s.source == "oom"]
     assert [s.subject for s in oom] == ["llama-server"]
     assert oom[0].cause_marker == "oom"
+
+
+# -- virtual machines (libvirt) ----------------------------------------------------------
+# The answers below were recorded from `virsh --readonly -c test:///… ` (libvirt 12.8, its
+# made-up driver). "paused (ioerror)", "crashed" and "shut off (failed)" come from libvirt's
+# source, not from a run: the test driver cannot make them.
+
+VIRSH_LIST = "11111111-2222-3333-4444-555555555555\n66666666-7777-8888-9999-aaaaaaaaaaaa\n"
+VIRSH_WEB = "Id:             1\nName:           web one\nState: running\nAutostart:      disable\n"
+VIRSH_DASH = "Id:             2\nName:           -dash\nState: running\nAutostart:      enable\n"
+WEB = "11111111-2222-3333-4444-555555555555"
+DASH = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+
+FAKE_VIRSH = """#!{python} -I
+# Replays recorded answers from {folder}: list.txt, dominfo-UUID.txt, domstate-UUID.txt.
+import pathlib
+import sys
+
+folder = pathlib.Path({folder!r})
+args = sys.argv[1:]
+with (folder / "calls.txt").open("a") as log:
+    log.write(" ".join(args) + "\\n")
+cmd = args[3]
+path = folder / ("list.txt" if cmd == "list" else f"{{cmd}}-{{args[-1]}}.txt")
+if not path.exists():
+    print("error: failed to connect to the hypervisor", file=sys.stderr)
+    sys.exit(1)
+sys.stdout.write(path.read_text())
+"""
+
+
+def _fake_virsh(folder: Path, answers: dict[str, str]) -> str:
+    """A virsh that prints the recorded `answers` (file name -> text) of `folder`."""
+    for name, text in answers.items():
+        (folder / name).write_text(text)
+    script = folder / "virsh"
+    script.write_text(FAKE_VIRSH.format(python=sys.executable, folder=str(folder)))
+    script.chmod(0o755)
+    return str(script)
+
+
+def _machines_only(signals: list[Signal]) -> list[Signal]:
+    return [s for s in signals if s.subject != "libvirt"]  # libvirt's own OK is not news
+
+
+def _machine_answers(state: str, autostart: str = "disable") -> dict[str, str]:
+    """The recorded answers for one machine (`state` is the domstate line)."""
+    info = f"Name:           web one\nState:          x\nAutostart:      {autostart}\n"
+    return {
+        "list.txt": f"{WEB}\n",
+        f"dominfo-{WEB}.txt": info,
+        f"domstate-{WEB}.txt": f"{state}\n",
+    }
+
+
+def test_virsh_answers_are_read_as_recorded() -> None:
+    assert machines.parse_uuids(VIRSH_LIST) == [WEB, DASH]
+    many = "\n".join(f"{i:08x}-0000-0000-0000-000000000000" for i in range(300))
+    assert len(machines.parse_uuids(many)) == 200  # at most 200 machines
+    assert machines.parse_uuids("junk\n" + VIRSH_LIST) == [WEB, DASH]
+    assert machines.parse_dominfo(VIRSH_WEB) == ("web one", False)
+    assert machines.parse_dominfo(VIRSH_DASH) == ("-dash", True)  # a name may begin with -
+    assert machines.parse_state("shut off (destroyed)\n") == ("shut off", "destroyed")
+    assert machines.parse_state("running (unknown)\n") == ("running", "unknown")
+    assert machines.parse_state("paused (user)\n") == ("paused", "user")
+    assert machines.parse_dominfo("Name: x\n") is None  # no autostart line: not read
+
+
+def test_a_person_stop_is_silent_and_autostart_waits_five_minutes() -> None:
+    stopped = machines.Info("web one", "shut off", "destroyed", autostart=True)
+    # It ran this boot and a person stopped it: no problem, however long the computer ran.
+    assert machines.verdict(stopped, ran=True, open_kind=None, started=True, uptime=9e3) is None
+    off = machines.Info("web one", "shut off", "unknown", autostart=True)
+    kw = {"ran": False, "open_kind": None, "started": False}
+    assert machines.verdict(off, uptime=299, **kw) is None  # the start delay is not over
+    assert machines.verdict(off, uptime=300, **kw) == machines.AUTOSTART
+
+
+def test_a_crash_is_told_only_for_a_machine_that_ran_and_stays_open() -> None:
+    crashed = machines.Info("web one", "shut off", "crashed", autostart=False)
+    kw = {"open_kind": None, "started": False, "uptime": 9e3}
+    assert machines.verdict(crashed, ran=True, **kw) == machines.CRASHED
+    assert machines.verdict(crashed, ran=False, **kw) is None  # not running at the last look
+    # Still off at a later look (and after a restart): the same problem, not "recovered".
+    assert machines.verdict(crashed, ran=False, **{**kw, "open_kind": machines.CRASHED}) == (
+        machines.CRASHED
+    )
+
+
+def test_a_paused_disk_error_is_critical_and_joins_the_disk_incident() -> None:
+    paused = machines.Info("web one", "paused", "ioerror", autostart=False)
+    kind = machines.verdict(paused, ran=True, open_kind=None, started=True, uptime=9e3)
+    assert kind == machines.PAUSED_IO
+    title, message, severity, marker = machines.problem_text(kind, "web one")
+    assert (severity, marker) == (Severity.CRITICAL, "disk-full")
+    assert "full" in message and "web one" in title
+
+
+async def test_a_restart_keeps_a_crash_open_until_the_machine_runs(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    cfg = MachinesSettings(libvirt=True)
+    virsh = _fake_virsh(tmp_path, _machine_answers("running (unknown)"))
+    first = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    assert _machines_only(await first.check()) == []  # it runs: nothing to say
+    _fake_virsh(tmp_path, _machine_answers("shut off (crashed)"))
+    down = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    [told] = [s for s in await down.check() if s.status == SignalStatus.FAILING]
+    assert (told.subject, told.severity) == ("web one", Severity.CRITICAL)
+    # kill -9 and a start again: the same machine, still off, is still the same problem.
+    again = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    assert [s.status for s in _machines_only(await again.check())] == [SignalStatus.FAILING]
+    _fake_virsh(tmp_path, _machine_answers("running (unknown)"))
+    back = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    [ok] = [s for s in await back.check() if s.subject == "web one"]
+    assert ok.status == SignalStatus.OK
+
+
+async def test_autostart_is_asked_after_a_new_boot_only(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    cfg = MachinesSettings(libvirt=True)
+    virsh = _fake_virsh(tmp_path, _machine_answers("running (unknown)", "enable"))
+    clock = {"up": 120.0}
+    first = machines.MachineDetector(
+        cfg, store, virsh=lambda: virsh, boot=lambda: "b1", clock=lambda: clock["up"]
+    )
+    assert _machines_only(await first.check()) == []  # it ran in this boot
+    _fake_virsh(tmp_path, _machine_answers("shut off (shutdown)", "enable"))
+    clock["up"] = 900.0  # a person stopped it: silent, also later in the same boot
+    later = machines.MachineDetector(
+        cfg, store, virsh=lambda: virsh, boot=lambda: "b1", clock=lambda: clock["up"]
+    )
+    assert [s for s in await later.check() if s.subject != "libvirt"] == []
+    clock["up"] = 60.0  # the computer restarted, and the machine did not start with it
+    new_boot = machines.MachineDetector(
+        cfg, store, virsh=lambda: virsh, boot=lambda: "b2", clock=lambda: clock["up"]
+    )
+    assert _machines_only(await new_boot.check()) == []  # the start delay is not over
+    _fake_virsh(tmp_path, _machine_answers("shut off (unknown)", "enable"))
+    clock["up"] = 400.0
+    told = machines.MachineDetector(
+        cfg, store, virsh=lambda: virsh, boot=lambda: "b2", clock=lambda: clock["up"]
+    )
+    [problem] = [s for s in await told.check() if s.status == SignalStatus.FAILING]
+    assert problem.title == "web one: did not start with the computer"
+
+
+async def test_libvirt_that_does_not_answer_is_told_after_three_looks(tmp_path: Path) -> None:
+    cfg = MachinesSettings(libvirt=True)
+    virsh = _fake_virsh(tmp_path, {})  # no answer: the list call fails
+    detector = machines.MachineDetector(cfg, Store(":memory:"), virsh=lambda: virsh)
+    seen = [await detector.check() for _ in range(3)]
+    assert seen[0] == seen[1] == []  # one or two looks in a row are not yet a problem
+    [told] = seen[2]
+    assert (told.subject, told.title) == ("libvirt", "libvirt: does not answer")
+    assert detector.state == "down"
+
+
+async def test_the_made_up_driver_reports_every_machine_running(tmp_path: Path) -> None:
+    if shutil.which("virsh") is None:
+        pytest.skip("virsh is not installed")
+    xml = tmp_path / "machines.xml"  # the made-up driver: every machine in it runs
+    xml.write_text(
+        "<node>"
+        "<domain type='test' id='1'><name>web one</name>"
+        f"<uuid>{WEB}</uuid><memory unit='KiB'>524288</memory><os><type>hvm</type></os></domain>"
+        "<domain type='test' id='2'><name>-dash</name>"
+        f"<uuid>{DASH}</uuid><memory unit='KiB'>524288</memory><os><type>hvm</type></os></domain>"
+        "</node>"
+    )
+    cfg = MachinesSettings(libvirt=True, uri=f"test://{xml}")
+    detector = machines.MachineDetector(cfg, Store(":memory:"), boot=lambda: "b1")
+    signals = await detector.check()
+    assert detector.machines == 2
+    assert [s for s in signals if s.status == SignalStatus.FAILING] == []
+
+
+async def test_machines_are_not_asked_while_the_check_is_off(tmp_path: Path) -> None:
+    virsh = _fake_virsh(tmp_path, _machine_answers("shut off (crashed)"))
+    detector = machines.MachineDetector(
+        MachinesSettings(), Store(":memory:"), virsh=lambda: virsh
+    )  # libvirt is false by default
+    assert await detector.check() == []
+    assert not (tmp_path / "calls.txt").exists()
+    assert detector.not_watched("machines:web one") == CHECK_OFF
+
+
+async def test_the_ai_is_told_about_the_machines_that_are_not_running(tmp_path: Path) -> None:
+    virsh = _fake_virsh(tmp_path, _machine_answers("shut off (shutdown)"))
+    detector = machines.MachineDetector(
+        MachinesSettings(libvirt=True), Store(":memory:"), virsh=lambda: virsh, boot=lambda: "b1"
+    )
+    await detector.check()
+    lines = detector.lines()
+    assert lines[0] == "Virtual machines (libvirt): 1 seen, 1 answered."
+    assert lines[1] == "web one: shut off (shutdown), not autostarted."
+
+
+async def test_a_machine_that_libvirt_loses_closes_its_problem(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    cfg = MachinesSettings(libvirt=True)
+    virsh = _fake_virsh(tmp_path, _machine_answers("running (unknown)"))
+    await machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1").check()
+    _fake_virsh(tmp_path, _machine_answers("shut off (crashed)"))
+    first = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    assert [s.status for s in _machines_only(await first.check())] == [SignalStatus.FAILING]
+    (tmp_path / "list.txt").write_text("")  # removed: no machine is listed any more
+    later = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    [gone] = _machines_only(await later.check())
+    assert (gone.subject, gone.status) == ("web one", SignalStatus.OK)
+
+
+async def test_without_virsh_nothing_is_said_and_the_area_says_so() -> None:
+    detector = machines.MachineDetector(
+        MachinesSettings(libvirt=True), Store(":memory:"), virsh=lambda: None
+    )
+    assert await detector.check() == []
+    assert (detector.state, detector.checked) == ("no virsh", True)
+
+
+# -- virtual machines: the words of virsh, and the rules that depend on them ---------------
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("paused (I/O error)", ("paused", "ioerror")),  # what virsh 12.8 prints
+        ("paused (ioerror)", ("paused", "ioerror")),  # what libvirt's API calls it
+        ("running (from snapshot)", ("running", "from snapshot")),
+        ("shut off (from snapshot)", ("shut off", "from snapshot")),
+        ("paused (starting up)", ("paused", "starting up")),
+        ("paused (post-copy failed)", ("paused", "post-copy failed")),
+        ("shut off", ("shut off", "")),
+    ],
+)
+def test_every_word_of_virsh_in_the_brackets_is_read(line: str, expected: tuple[str, str]) -> None:
+    assert machines.parse_state(line + "\n") == expected
+
+
+@pytest.mark.parametrize(
+    ("info", "open_kind", "expected"),
+    [
+        (machines.Info("x", "paused", "crashed", False), None, machines.CRASHED),  # preserve
+        (machines.Info("x", "paused", "ioerror", False), None, machines.PAUSED_IO),
+    ],
+)
+def test_a_paused_machine_tells_why_it_is_paused(
+    info: machines.Info, open_kind: str | None, expected: str
+) -> None:
+    kw = {"ran": True, "open_kind": open_kind, "started": True, "uptime": 9e3}
+    assert machines.verdict(info, **kw) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("failed", machines.AUTOSTART),  # did not start with the computer
+        ("crashed", machines.AUTOSTART),
+        ("unknown", machines.AUTOSTART),  # what libvirt says after a start of the computer
+        ("shutdown", None),  # libvirt ran it since it began: a person stopped it
+        ("destroyed", None),
+    ],
+)
+def test_autostart_is_judged_by_the_reason_a_machine_is_off(
+    reason: str, expected: str | None
+) -> None:
+    info = machines.Info("x", "shut off", reason, autostart=True)
+    kw = {"ran": False, "open_kind": None, "started": False, "uptime": 400}
+    assert machines.verdict(info, **kw) == expected
+
+
+@pytest.mark.parametrize(
+    ("open_kind", "reason", "expected"),
+    [
+        (machines.CRASHED, "unknown", machines.CRASHED),  # libvirt was restarted
+        (machines.FAILED, "unknown", machines.FAILED),
+        (machines.CRASHED, "", machines.CRASHED),
+        (machines.CRASHED, "shutdown", None),  # a person stopped it: the problem ends
+        (machines.CRASHED, "destroyed", None),
+    ],
+)
+def test_an_open_crash_stays_open_after_a_restart_of_libvirt(
+    open_kind: str, reason: str, expected: str | None
+) -> None:
+    info = machines.Info("x", "shut off", reason, autostart=False)
+    kw = {"ran": False, "started": True, "uptime": 9e3}
+    assert machines.verdict(info, open_kind=open_kind, **kw) == expected
+
+
+async def test_a_first_look_late_in_the_boot_counts_every_machine_as_started(
+    tmp_path: Path,
+) -> None:
+    store = Store(":memory:")
+    cfg = MachinesSettings(libvirt=True)
+    # (was monaitoring running before this boot, uptime at its first look, problems at 400 s)
+    for before, first_uptime, problems in [(False, 120, 0), (True, 1200, 0), (True, 120, 1)]:
+        store = Store(":memory:")
+        virsh = _fake_virsh(tmp_path, _machine_answers("shut off (unknown)", "enable"))
+        if before:  # a run in an earlier boot
+            old = machines.MachineDetector(cfg, store, virsh=lambda v=virsh: v, boot=lambda: "b0")
+            await old.check()
+        late = machines.MachineDetector(
+            cfg, store, virsh=lambda v=virsh: v, boot=lambda: "b1", clock=lambda t=first_uptime: t
+        )
+        await late.check()
+        later = machines.MachineDetector(
+            cfg, store, virsh=lambda v=virsh: v, boot=lambda: "b1", clock=lambda: 400.0
+        )
+        found = [s for s in _machines_only(await later.check()) if s.status == SignalStatus.FAILING]
+        assert len(found) == problems, (before, first_uptime)
+
+
+async def test_a_renamed_machine_closes_the_old_name(tmp_path: Path) -> None:
+    store = Store(":memory:")
+    cfg = MachinesSettings(libvirt=True)
+    virsh = _fake_virsh(tmp_path, _machine_answers("running (unknown)"))
+    await machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1").check()
+    _fake_virsh(tmp_path, _machine_answers("shut off (crashed)"))
+    old = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    assert [s.status for s in _machines_only(await old.check())] == [SignalStatus.FAILING]
+    (tmp_path / f"dominfo-{WEB}.txt").write_text(
+        "Name:           web two\nAutostart:      disable\n"
+    )
+    renamed = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
+    told = {(s.subject, s.status) for s in _machines_only(await renamed.check())}
+    assert told == {("web one", SignalStatus.OK), ("web two", SignalStatus.FAILING)}
+
+
+def _machine_signal(subject: str, marker: str, title: str, severity: Severity) -> Signal:
+    return Signal(
+        source="machines",
+        subject=subject,
+        status=SignalStatus.FAILING,
+        message="Look at it.",
+        title=title,
+        severity=severity,
+        cause_marker=marker,
+    )
+
+
+def _open_incidents(store: Store) -> list[Any]:
+    return [i for i in store.list_incidents() if i.state is IncidentState.OPEN]
+
+
+def test_the_machines_that_did_not_start_are_one_incident() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    for name in ("web one", "web two", "web three"):
+        engine.process(
+            _machine_signal(
+                name,
+                machines.MARKERS[machines.AUTOSTART],
+                f"{name}: did not start with the computer",
+                Severity.MAJOR,
+            )
+        )
+    assert len(_open_incidents(store)) == 1
+
+
+def test_a_paused_machine_joins_the_open_disk_incident() -> None:
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    disk = Signal(
+        source="storage",
+        subject="disk:/",
+        status=SignalStatus.FAILING,
+        message="The disk is full.",
+        severity=Severity.CRITICAL,
+        cause_marker="disk-full",
+    )
+    engine.process(disk)
+    engine.process(
+        _machine_signal(
+            "web one", "disk-full", "web one: paused by a disk error", Severity.CRITICAL
+        )
+    )
+    assert len(_open_incidents(store)) == 1

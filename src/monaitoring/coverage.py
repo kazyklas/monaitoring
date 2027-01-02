@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import gpu_sysfs
 from .aiuse import next_day
 from .containers import denied_advice
+from .detectors.machines import socket_exists
 from .detectors.publicname import FIXES, OFFLINE
 from .detectors.user_units import MOST_OPEN
 from .gpu import GpuState, words
@@ -619,6 +620,37 @@ def _vpn(m: Monitor) -> dict[str, Any]:
     return _is("unset", reason=reason, fix=fix)
 
 
+def _machines(m: Monitor) -> dict[str, Any]:
+    """Virtual machines, asked from libvirt with virsh. Off until the config says so."""
+    cfg = m.config.detectors.machines
+    if not cfg.libvirt:
+        if socket_exists():  # libvirt runs here, so say how to watch its machines
+            return _is(
+                "off",
+                reason="libvirt runs on this computer, but its machines are not watched.",
+                fix="Set detectors.machines.libvirt to true.",
+            )
+        return _off("detectors.machines.libvirt")
+    found = _detector(m, "machines")
+    if _failed(m, "machines"):
+        return _broken()
+    if found is None or not found.checked or found.state == "late":
+        return _is("starting")
+    if found.state == "no virsh":
+        return _is(
+            "missing",
+            reason="virsh is not installed, so no machine is asked.",
+            fix="Install libvirt's virsh, or set detectors.machines.libvirt to false.",
+        )
+    if found.state == "down":
+        return _is(
+            "failing",
+            reason="libvirt does not answer, so its machines are not asked.",
+            fix="Check that libvirt runs on this computer.",
+        )
+    return _is("watching", _count(found.machines, "machine"))
+
+
 def _power(m: Monitor) -> dict[str, Any] | None:
     """None: no UPS, no battery and nothing that was asked for, so nothing to show."""
     cfg = m.config.detectors.power
@@ -1175,6 +1207,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "public_name": ("Public name", "#public-name", False, _public_names),
     "domains": ("Domain names", "#domain-names", False, _domains),
     "vpn": ("VPN", "#vpn", False, _vpn),
+    "machines": ("Virtual machines", "#machines", False, _machines),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
     "drives": ("Drive health", "#drives", False, _drives),
@@ -1214,6 +1247,7 @@ DETECTOR_AREAS = {
     "containers": ("containers",),
     "upkeep": ("upkeep",),
     "power": ("power",),
+    "machines": ("machines",),
 }
 
 

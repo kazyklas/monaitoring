@@ -66,6 +66,7 @@ CANNOT = {
     "updates": "check for waiting updates",
     "power": "watch the battery backup",
     "vpn": "check the VPN",
+    "machines": "check the virtual machines",
     # loops
     "sweep": "follow up on open incidents",
     "outbox": "send notifications",

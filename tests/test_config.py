@@ -895,3 +895,12 @@ def test_the_tunnels_of_the_vpn() -> None:
         parse_config({"detectors": {"vpn": {"tunnels": {"wg0": "10.0.0.2/32"}}}})
     with pytest.raises(ConfigError, match="vpn.tailscale: write auto, false or the full path"):
         parse_config({"detectors": {"vpn": {"tailscale": "tailscaled.sock"}}})
+
+
+def test_machines_are_off_and_the_uri_is_checked() -> None:
+    cfg = parse_config({}).detectors.machines
+    assert (cfg.libvirt, cfg.uri, cfg.ignore) == (False, "qemu:///system", [])
+    test = parse_config({"detectors": {"machines": {"uri": "test:///x.xml"}}})
+    assert test.detectors.machines.uri == "test:///x.xml"
+    with pytest.raises(ConfigError):
+        parse_config({"detectors": {"machines": {"uri": "qemu:/// system"}}})
