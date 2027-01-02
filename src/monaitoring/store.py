@@ -24,6 +24,8 @@ from typing import Any, NamedTuple
 from .logsources import is_covered
 from .models import (
     FOREVER,
+    DashboardChange,
+    DashboardCheck,
     DiagnosisRecord,
     HostEvent,
     Incident,
@@ -447,6 +449,31 @@ MIGRATIONS: list[str] = [
     ALTER TABLE incidents ADD COLUMN muted_severity TEXT;
     ALTER TABLE mutes ADD COLUMN severity TEXT;
     """,
+    # v25: checks that a person adds in the dashboard (websites, ports, pings, DNS names), and
+    # the changes to them, so that the newest one can be undone. The config file wins.
+    """
+    CREATE TABLE dashboard_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL UNIQUE,
+        entry TEXT NOT NULL,
+        created TEXT NOT NULL,
+        changed TEXT NOT NULL,
+        by_whom TEXT NOT NULL
+    );
+    CREATE TABLE dashboard_check_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        by_whom TEXT NOT NULL,
+        what TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        old TEXT,
+        new TEXT,
+        undone_at TEXT,
+        undone_by TEXT
+    );
+    """,
 ]
 
 JOB_RUNS_KEPT = 30
@@ -544,6 +571,58 @@ def _severity_clause(info: bool | None) -> tuple[str, tuple[str, ...]]:
 
 def _ts(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f+00:00")
+
+
+def _note_change(
+    c: sqlite3.Connection,
+    now: datetime,
+    by: str,
+    what: str,
+    kind: str,
+    name: str,
+    old: dict[str, Any] | None,
+    new: dict[str, Any] | None,
+) -> None:
+    """Keep the newest 200 changes: the page shows them and undo needs the last one."""
+    c.execute(
+        "INSERT INTO dashboard_check_changes(ts, by_whom, what, kind, name, old, new)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (_ts(now), by, what, kind, name, _dumps(old), _dumps(new)),
+    )
+    c.execute(
+        "DELETE FROM dashboard_check_changes WHERE id NOT IN"
+        " (SELECT id FROM dashboard_check_changes ORDER BY id DESC LIMIT 200)"
+    )
+
+
+def _dumps(value: dict[str, Any] | None) -> str | None:
+    return None if value is None else json.dumps(value, sort_keys=True)
+
+
+def _check(r: sqlite3.Row) -> DashboardCheck:
+    return DashboardCheck(
+        id=r["id"],
+        kind=r["kind"],
+        name=r["name"],
+        entry=json.loads(r["entry"]),
+        created=datetime.fromisoformat(r["created"]),
+        changed=datetime.fromisoformat(r["changed"]),
+        by=r["by_whom"],
+    )
+
+
+def _change(r: sqlite3.Row) -> DashboardChange:
+    return DashboardChange(
+        id=r["id"],
+        ts=datetime.fromisoformat(r["ts"]),
+        by=r["by_whom"],
+        what=r["what"],
+        kind=r["kind"],
+        name=r["name"],
+        old=json.loads(r["old"]) if r["old"] is not None else None,
+        new=json.loads(r["new"]) if r["new"] is not None else None,
+        undone=r["undone_at"] is not None,
+    )
 
 
 def _dt(value: str | None) -> datetime | None:
@@ -1902,6 +1981,116 @@ class Store:
             c.execute(f"UPDATE jobs SET {columns} WHERE name=?", (*values.values(), name))
             _keep_runs(c, name)
         return True
+
+    # -- dashboard checks ----------------------------------------------------------------
+    # Checks that a person adds in the dashboard. The rows are only kept here: the config
+    # file wins over them and the service decides which ones run. Each change is noted
+    # with its old and new value, so that the newest one can be undone.
+
+    def list_dashboard_checks(self) -> list[DashboardCheck]:
+        return [_check(r) for r in self._all("SELECT * FROM dashboard_checks ORDER BY id")]
+
+    def add_dashboard_check(
+        self, kind: str, name: str, entry: dict[str, Any], by: str, now: datetime
+    ) -> DashboardCheck:
+        """Raises sqlite3.IntegrityError when the name is taken."""
+        ts = _ts(now)
+        with self._tx() as c:
+            cur = c.execute(
+                "INSERT INTO dashboard_checks(kind, name, entry, created, changed, by_whom)"
+                " VALUES (?,?,?,?,?,?)",
+                (kind, name, json.dumps(entry), ts, ts, by),
+            )
+            _note_change(c, now, by, "added", kind, name, None, entry)
+            check_id = int(cur.lastrowid or 0)
+        return DashboardCheck(
+            id=check_id, kind=kind, name=name, entry=entry, created=now, changed=now, by=by
+        )
+
+    def change_dashboard_check(
+        self, check_id: int, name: str, entry: dict[str, Any], by: str, now: datetime
+    ) -> DashboardCheck | None:
+        """None when there is no such check. Raises sqlite3.IntegrityError for a taken name."""
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM dashboard_checks WHERE id=?", (check_id,)).fetchone()
+            if row is None:
+                return None
+            c.execute(
+                "UPDATE dashboard_checks SET name=?, entry=?, changed=?, by_whom=? WHERE id=?",
+                (name, json.dumps(entry), _ts(now), by, check_id),
+            )
+            old = json.loads(row["entry"])
+            _note_change(c, now, by, "changed", row["kind"], name, old, entry)
+        return DashboardCheck(
+            id=check_id,
+            kind=row["kind"],
+            name=name,
+            entry=entry,
+            created=datetime.fromisoformat(row["created"]),
+            changed=now,
+            by=by,
+        )
+
+    def remove_dashboard_check(self, check_id: int, by: str, now: datetime) -> bool:
+        with self._tx() as c:
+            row = c.execute("SELECT * FROM dashboard_checks WHERE id=?", (check_id,)).fetchone()
+            if row is None:
+                return False
+            c.execute("DELETE FROM dashboard_checks WHERE id=?", (check_id,))
+            old = json.loads(row["entry"])
+            _note_change(c, now, by, "removed", row["kind"], row["name"], old, None)
+        return True
+
+    def list_dashboard_changes(self, limit: int = 200) -> list[DashboardChange]:
+        rows = self._all("SELECT * FROM dashboard_check_changes ORDER BY id DESC LIMIT ?", (limit,))
+        return [_change(r) for r in rows]
+
+    def undo_dashboard_change(self, by: str, now: datetime) -> None:
+        """Take back the newest change, only that one, and only when nothing has changed since.
+        Raises ValueError with a sentence for the page when that is not possible."""
+        with self._tx() as c:
+            row = c.execute(
+                "SELECT * FROM dashboard_check_changes ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                raise ValueError("There is no change to undo.")
+            if row["undone_at"] is not None:
+                raise ValueError("The last change was undone already. Only one can be undone.")
+            current = c.execute(
+                "SELECT * FROM dashboard_checks WHERE name=?", (row["name"],)
+            ).fetchone()
+            now_entry = json.loads(current["entry"]) if current is not None else None
+            new = json.loads(row["new"]) if row["new"] is not None else None
+            if now_entry != new:
+                raise ValueError(
+                    "This entry was changed after that change, so it cannot be undone. "
+                    "Change it back by hand."
+                )
+            old = json.loads(row["old"]) if row["old"] is not None else {}
+            if row["what"] == "added":
+                c.execute("DELETE FROM dashboard_checks WHERE name=?", (row["name"],))
+            elif row["what"] == "changed":
+                # The entry holds its name, so a renamed check gets its old name back.
+                c.execute(
+                    "UPDATE dashboard_checks SET name=?, entry=?, changed=?, by_whom=?"
+                    " WHERE name=?",
+                    (str(old["name"]), json.dumps(old), _ts(now), by, row["name"]),
+                )
+            else:  # removed: it comes back as it was
+                try:
+                    c.execute(
+                        "INSERT INTO dashboard_checks(kind, name, entry, created, changed,"
+                        " by_whom) VALUES (?,?,?,?,?,?)",
+                        (row["kind"], row["name"], json.dumps(old), _ts(now), _ts(now), by),
+                    )
+                except sqlite3.IntegrityError:
+                    raise ValueError(
+                        "Another check has this name now, so the change cannot be undone."
+                    ) from None
+            c.execute(
+                "UPDATE dashboard_check_changes SET undone_at=?, undone_by=? WHERE id=?",
+                (_ts(now), by, row["id"]),
+            )
 
     # -- probes --------------------------------------------------------------------------
 

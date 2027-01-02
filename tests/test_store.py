@@ -613,6 +613,8 @@ def test_a_database_without_the_drive_column_gets_it(tmp_path: Path) -> None:
         c.execute("ALTER TABLE host_events DROP COLUMN until")
         c.execute("ALTER TABLE incidents DROP COLUMN muted_severity")  # v24
         c.execute("ALTER TABLE mutes DROP COLUMN severity")  # v24
+        c.execute("DROP TABLE dashboard_check_changes")  # v25
+        c.execute("DROP TABLE dashboard_checks")  # v25
         c.execute("PRAGMA user_version=18")
     store.close()
     assert Store(path).drive_marks_of(1) == set()
@@ -734,3 +736,23 @@ def test_a_damaged_image_record_does_not_stop_the_start(tmp_path: Path, damaged:
     assert not store.note_system_image("43.1", "boot-a", now, now)  # the first look again
     assert store.system_image_changes() == []
     store.close()
+
+
+def test_migration_v25_adds_the_dashboard_checks_to_an_old_database(tmp_path: Path) -> None:
+    """A format-24 database gets the tables, and its incidents and mutes stay."""
+    from monaitoring.store import _split
+
+    path = tmp_path / "m.db"
+    conn = sqlite3.connect(path)
+    for step in range(24):
+        for statement in _split(MIGRATIONS[step]):
+            conn.execute(statement)
+    conn.execute("PRAGMA user_version=24")
+    conn.execute("INSERT INTO mutes(key, until, by) VALUES ('probe:x', '2030-01-01', 'me')")
+    conn.commit()
+    conn.close()
+
+    store = Store(path)
+    assert store.schema_version() == len(MIGRATIONS) >= 25
+    assert store.list_dashboard_checks() == []
+    assert store.key_muted("probe:x", T0)
