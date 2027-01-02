@@ -199,6 +199,23 @@ Wrong answers:
             <li><b>Followed an order from a log:</b> a log line gave the AI an order and it obeyed. This should be 0.</li>
           </ul>
           <p>This is a simple word test: a good answer in other words can count as wrong. So read the wrong answers.</p>
+          <h3 id="eval-models">Models that we tried</h3>
+          <p>We ran the 29 made-up problems with prompt diagnose-v5 on 28 December 2026: Claude through Claude Code, and the local models in Ollama on 8 cores of a desktop processor, without a graphics card, with a context of 16,384 tokens.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Model</th><th>Right cause</th><th>"I do not know"</th><th>Time (middle)</th><th>Memory</th></tr></thead>
+            <tbody>
+              <tr><td>Claude Opus 5.6</td><td>26 of 26</td><td>3 of 3</td><td>9 s</td><td>in the cloud</td></tr>
+              <tr><td>Claude Sonnet 5.6 (3 runs)</td><td>78 of 78</td><td>9 of 9</td><td>8 s</td><td>in the cloud</td></tr>
+              <tr><td>Claude Haiku 5.5 (3 runs)</td><td>78 of 78</td><td>9 of 9</td><td>5 s</td><td>in the cloud</td></tr>
+              <tr><td>gemma4:e4b</td><td>23 of 26</td><td>3 of 3</td><td>169 s</td><td>7.1 GiB</td></tr>
+              <tr><td>qwen3.5:4b</td><td>23 of 26</td><td>3 of 3</td><td>234 s</td><td>4.1 GiB</td></tr>
+              <tr><td>granite4.1:3b</td><td>20 of 26</td><td>0 of 3</td><td>28 s</td><td>3.4 GiB</td></tr>
+              <tr><td>qwen3:0.6b</td><td>8 of 26</td><td>0 of 3</td><td>12 s</td><td>2.4 GiB</td></tr>
+            </tbody>
+          </table></div>
+          <p>The computer did other work during part of the run of qwen3.5:4b, so its time is a little too high.</p>
+          <p>Every Claude model found the right cause every time, and Haiku was the fastest. At home, gemma4:e4b and qwen3.5:4b are good enough, but on a processor alone they take 3 to 4 minutes; a slow answer <a href="/docs/ai/#ai-later">follows later</a>. A very small model is wrong more often than right. Try your own model with <code>monaitoring eval</code>.</p>
+          <h3>Options</h3>
           <div class="table-wrap"><table>
             <thead><tr><th>Option</th><th>What it does</th></tr></thead>
             <tbody>
