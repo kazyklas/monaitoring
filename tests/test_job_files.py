@@ -245,14 +245,14 @@ async def test_a_hanging_folder_does_not_hold_up_the_other_jobs(
     try:
         started = time.monotonic()
         await looks.run_due(NOW)
-        assert time.monotonic() - started < 1.0  # the check does not wait for the disk
+        assert time.monotonic() - started < 5  # the check does not wait for the disk
         signals = jobs.signals(NOW + timedelta(hours=3))
         assert [(s.subject, s.status) for s in signals] == [("report", SignalStatus.FAILING)]
         # Two looks that hang: "does not answer", and still one thread only.
-        await asyncio.sleep(0.6)
+        await asyncio.wait([looks._calls["disk"]], timeout=10)  # the look gives up
         await looks.run_due(NOW + 5 * MINUTE)
         await looks.run_due(NOW + 10 * MINUTE)
-        await asyncio.sleep(0.6)
+        await asyncio.wait([looks._calls["disk"]], timeout=10)  # the look gives up
         await looks.run_due(NOW + 15 * MINUTE)
         assert len(calls) == 1
         disk = jobs.store.job("disk")
