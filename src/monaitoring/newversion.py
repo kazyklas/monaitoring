@@ -7,8 +7,9 @@ The last good answer is kept in the `meta` table, so a restart within the day as
 
 Only the tag is read, and only when it looks like `v1.2.3`; the link is built from that tag.
 A draft, a prerelease, a redirect, an error, a wrong or too big answer is silence, and the
-question comes back the next day. Versions are compared as numbers: 0.10.0 is newer than
-0.9.1. A version that is not plain (a run from source) is never compared.
+question comes back the next day. A 404 means that there is no release yet. Versions are
+compared as numbers: 0.10.0 is newer than 0.9.1. A version that is not plain (a run from
+source) is never compared.
 """
 
 from __future__ import annotations
@@ -186,8 +187,8 @@ class NewVersion:
         now = self.now()
         if self.asked is not None and timedelta() <= now - self.asked < ASK_AGAIN:
             return
-        release = await self._ask()
-        if release is not None:
+        answered, release = await self._ask()
+        if answered:
             self.found, self.failing_since = release, None
         elif self.failing_since is None:
             self.failing_since = now.astimezone().date()
@@ -199,7 +200,8 @@ class NewVersion:
         }
         self.store.set_meta(META, json.dumps(kept, sort_keys=True))
 
-    async def _ask(self) -> Release | None:
+    async def _ask(self) -> tuple[bool, Release | None]:
+        """Whether GitHub gave a usable answer, and the release in it."""
         try:
             async with new_client() as client:
                 response = await fetch(
@@ -211,7 +213,10 @@ class NewVersion:
                     headers=HEADERS,
                 )
         except httpx.HTTPError:  # no network, a limit, a redirect we do not follow: silence
-            return None
-        if response.status_code != 200:  # 404 (no release), 403 or 429 (limit), 3xx
-            return None
-        return read_answer(response.content)
+            return False, None
+        if response.status_code == 404:  # how GitHub says that there is no release yet
+            return True, None
+        if response.status_code != 200:  # 403 or 429 (limit), 3xx, 5xx
+            return False, None
+        release = read_answer(response.content)
+        return release is not None, release

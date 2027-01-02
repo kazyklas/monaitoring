@@ -140,13 +140,12 @@ async def test_a_bad_answer_is_silent_and_asked_again_the_next_day(
     tmp_path: Path, server: tuple[str, list[dict[str, str]], dict[str, Route]]
 ) -> None:
     address, asked, routes = server
-    routes["/404"] = (404, b'{"message": "Not Found"}', {})
     routes["/403"] = (403, b"{}", {})
     routes["/redirect"] = (302, b"", {"Location": "http://127.0.0.1:9/"})
     routes["/html"] = (200, b"<html>busy</html>", {})
     routes["/huge"] = (200, b"x" * (2 * 1024 * 1024), {})
     clock = [NOW]
-    for number, path in enumerate(("/404", "/403", "/redirect", "/html", "/huge", "/none")):
+    for number, path in enumerate(("/403", "/redirect", "/html", "/huge")):
         probe = make(Store(tmp_path / f"{number}.db"), f"{address}{path}", "0.3.0", clock)
         await probe.ask_if_due()
         assert probe.notice() is None and probe.failing_since == NOW.date(), path
@@ -156,14 +155,24 @@ async def test_a_bad_answer_is_silent_and_asked_again_the_next_day(
     assert failing.why().endswith("since 2 January 2027.")
 
     store = Store(tmp_path / "again.db")
-    await make(store, f"{address}/404", "0.3.0", clock).ask_if_due()
+    await make(store, f"{address}/403", "0.3.0", clock).ask_if_due()
     before = len(asked)
-    again = make(store, f"{address}/404", "0.3.0", clock)  # a restart on the same day
+    again = make(store, f"{address}/403", "0.3.0", clock)  # a restart on the same day
     await again.ask_if_due()
     assert len(asked) == before and again.failing_since == NOW.date()
     clock[0] = NOW + timedelta(days=1)
     await again.ask_if_due()
     assert len(asked) == before + 1  # tomorrow the question comes back, once
+
+
+async def test_no_release_yet_is_an_answer(
+    tmp_path: Path, server: tuple[str, list[dict[str, str]], dict[str, Route]]
+) -> None:
+    address, _, routes = server
+    routes["/404"] = (404, b'{"message": "Not Found"}', {})
+    probe = make(Store(tmp_path / "m.db"), f"{address}/404", "0.3.0", [NOW])
+    await probe.ask_if_due()
+    assert probe.notice() is None and probe.why() == ""
 
 
 async def test_a_version_from_source_asks_nothing(
