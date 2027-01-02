@@ -2655,7 +2655,9 @@ async def test_the_ai_is_told_about_the_machines_that_are_not_running(tmp_path: 
 async def test_a_machine_that_libvirt_loses_closes_its_problem(tmp_path: Path) -> None:
     store = Store(":memory:")
     cfg = MachinesSettings(libvirt=True)
-    virsh = _fake_virsh(tmp_path, _machine_answers("shut off (crashed)"))
+    virsh = _fake_virsh(tmp_path, _machine_answers("running (unknown)"))
+    await machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1").check()
+    _fake_virsh(tmp_path, _machine_answers("shut off (crashed)"))
     first = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
     assert [s.status for s in _machines_only(await first.check())] == [SignalStatus.FAILING]
     (tmp_path / "list.txt").write_text("")  # removed: no machine is listed any more
