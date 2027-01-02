@@ -108,7 +108,7 @@ def _plain(label: str, error: Mapping[str, Any]) -> str:
     if kind == "value_error":
         return str(error["msg"]).removeprefix("Value error, ")
     if kind == "less_than_equal":
-        return f"Write a number up to {ctx.get('le')}."
+        return f"Write a number up to {ctx.get('le'):g}."
     if kind == "less_than":
         return f"Write a number below {ctx.get('lt')}."
     if kind == "greater_than_equal":

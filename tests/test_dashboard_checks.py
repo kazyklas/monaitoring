@@ -403,6 +403,9 @@ async def test_without_a_login_the_addresses_and_changes_are_not_listed(api: Fas
         assert "changes" not in listed
         assert (await c.get("/api/checks/yaml")).status_code == 401
         assert (await c.post("/api/checks/undo")).status_code == 401
+        # The link on the overview stays: most people at home never log in to read.
+        shown = {s["name"]: s["url"] for s in (await c.get("/api/services")).json()}
+        assert shown["hook"] == TOKEN_URL.partition("?")[0]
 
 
 async def test_the_dashboard_checks_come_before_the_ones_from_the_file(api: FastAPI) -> None:

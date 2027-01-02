@@ -799,6 +799,8 @@ class Monitor:
                     )
         self.close_unwatched()
         self.bus.publish("services", {})
+        if self._discovery_again is not None:
+            self._discovery_again.cancel()  # the newest list counts
         self._discovery_again = asyncio.create_task(self._refresh_discovery_later())
 
     async def _refresh_discovery_later(self) -> None:
@@ -4397,9 +4399,11 @@ async def _ping_body(request: Request) -> tuple[bytes, bool]:
 
 
 def _probe_list(monitor: Monitor, hide: bool = False) -> list[tuple[str, str]]:
-    """(name, address) of the websites. Without a login the addresses stay out: they can
-    carry a token in the query."""
-    return [(p.name, "" if hide else str(p.url)) for p in monitor.all_probes()]
+    """(name, address) of the websites. `hide`, for a visitor without a login: the address is
+    there, because the overview links to it, but not its query, which can hold a token."""
+    return [
+        (p.name, str(p.url).partition("?")[0] if hide else str(p.url)) for p in monitor.all_probes()
+    ]
 
 
 def anonymous_view(monitor: Monitor, request: Request) -> bool:

@@ -174,7 +174,7 @@
             <li>Only the admin key can add, change, remove or undo a check. Only websites, ports, pings and DNS names can be added there. Other settings stay in the file.</li>
             <li>Headers, <code>unit</code> and <code>container</code> can never be set in the dashboard. An address with a user name or a password is refused.</li>
             <li>The test of a check asks once and keeps nothing. It does not show the page or the headers of the answer.</li>
-            <li>Without a login, <code>/api/checks</code>, <code>/api/services</code>, <code>/api/overview</code> and <code>/api/settings</code> leave out the addresses, the values and the changes of the checks. <code>/api/checks/yaml</code> needs a login (401).</li>
+            <li>Without a login, <code>/api/checks</code> leaves out the addresses, the values and the changes of the checks. The overview links to your websites, but leaves out the part of an address after <code>?</code>, because it can hold a token. <code>/api/checks/yaml</code> needs a login (401).</li>
           </ul>
         </section>
 
