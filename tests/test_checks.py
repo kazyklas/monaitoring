@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -364,6 +365,7 @@ async def test_address_that_does_not_answer_is_one_incident(
         times[0] = 60.0 * look
         seen = await detector.check()
     assert _tank(seen) == []  # the checks of the address say nothing meanwhile
+    assert detector.down_subjects == [f"exporter 127.0.0.1:{exporter.server_address[1]}"]
     [down] = [
         s for s in seen if s.subject.startswith("exporter ") and s.status == SignalStatus.FAILING
     ]
@@ -525,3 +527,117 @@ async def test_a_changing_message_is_one_incident_and_one_notification(tmp_path:
                 pushed += [event.kind.value for event in engine.process(signal) if event.notify]
     assert len(engine.store.list_incidents()) == 1
     assert len(pushed) == 1
+
+
+# "What is watched" (coverage.py): the real Monitor, as in test_coverage.py.
+from .test_coverage import by_id, check_all, make_config, watching  # noqa: E402
+
+
+async def test_area_says_why_the_folder_cannot_be_read(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    os.chmod(folder, 0o777)
+    async with watching(make_config(tmp_path)) as monitor:
+        await check_all(monitor)
+        area = by_id(monitor)["checks"]
+    os.chmod(folder, 0o755)
+    assert (area.state, "others can write" in area.reason) == ("no_access", True)
+
+
+async def test_area_says_no_results_yet_without_a_folder(tmp_path: Path) -> None:
+    async with watching(make_config(tmp_path)) as monitor:
+        await check_all(monitor)
+        area = by_id(monitor)["checks"]
+    assert (area.state, area.reason) == ("unset", "No results yet.")
+
+
+async def test_area_counts_the_broken_files(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    _write(folder, "ok.json", {"name": "pool", "status": "ok"})
+    _write(folder, "half.json", '{"name": ')
+    async with watching(make_config(tmp_path)) as monitor:
+        await check_all(monitor)
+        await check_all(monitor)  # a broken file is told after two looks
+        area = by_id(monitor)["checks"]
+    assert (area.state, area.reason) == ("failing", "1 result file cannot be read.")
+
+
+async def test_evidence_of_a_check_has_its_message_age_limit_and_value(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    from monaitoring.evidence import Collector
+    from monaitoring.models import utcnow
+
+    from .test_evidence import Journal, Units
+
+    folder, detector = _folder(tmp_path)
+    _write(
+        folder,
+        "tape.json",
+        {"name": "tape drive", "status": "failing", "message": "needs cleaning", "valid_for": "2h"},
+    )
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    for signal in await detector.check():
+        if signal.subject == "tape drive":
+            [event] = engine.process(signal)
+    collector = Collector(
+        parse_config({}),
+        store,
+        journal=Journal(10),  # type: ignore[arg-type]
+        units=Units(),
+        checks=lambda: detector,
+    )  # type: ignore[arg-type]
+    parts = await collector.collect(event.incident, utcnow())
+    assert "needs cleaning" in parts["own_check"] and "valid for 2 h" in parts["own_check"]
+
+
+async def test_the_token_of_an_exporter_address_is_in_no_log_incident_or_evidence(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from monaitoring.evidence import Collector
+    from monaitoring.models import utcnow
+
+    from .test_evidence import Journal, Units
+
+    token = "TOKEN" + "x" * 20
+    config = ChecksConfig.model_validate(
+        {
+            "dir": str(tmp_path / "none"),
+            "watch": [
+                {
+                    "name": "water tank",
+                    "prometheus": f"http://127.0.0.1:9/metrics?token={token}",
+                    "metric": "tank",
+                    "below": 1,
+                }
+            ],
+        }
+    )
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    detector = ChecksDetector(
+        config,
+        tmp_path,
+        client=httpx.AsyncClient(),
+        now=lambda: NOW,
+        clock=lambda: 0.0,
+        store=store,
+    )
+    seen: list[Signal] = []
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(3):
+            seen = await detector.check()
+    [down] = [s for s in seen if s.status == SignalStatus.FAILING]
+    [event] = engine.process(down)
+    collector = Collector(
+        parse_config({}),
+        store,
+        journal=Journal(10),  # type: ignore[arg-type]
+        units=Units(),
+        checks=lambda: detector,
+    )  # type: ignore[arg-type]
+    parts = await collector.collect(event.incident, utcnow())
+    texts = [caplog.text, str(seen), str(store.list_incidents()), " ".join(parts.values())]
+    assert not any(token in text for text in texts)

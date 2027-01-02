@@ -64,6 +64,17 @@ MAX_LOGGED = 200
 WORDS = {"above": "above", "below": "below", "equals": "equal to"}
 
 
+TIMED_OUT = "the folder did not answer within 5 s"
+
+
+def _result_note(answer: Answer) -> str:
+    status = "failing" if answer.failing else "ok"
+    return (
+        f"result {status}: {answer.message or 'no text'}; written {age_words(answer.age_s)} ago, "
+        f"valid for {age_words(answer.valid_for_s)}"
+    )
+
+
 def age_words(seconds: float) -> str:
     """`3 h`, `2 days`, `25 min`: short, for the message of an incident."""
     if seconds >= 2 * 86400:
@@ -143,6 +154,14 @@ class ChecksDetector:
         self._values: dict[str, _Value] = {}  # watched value name -> what is known
         self._down: dict[str, int] = {}  # address -> looks in a row without values
         self._logged: set[str] = set()  # what was already written to the log once
+        # For "What is watched" and the evidence of an incident (coverage.py, evidence.py).
+        self.folder_state = "starting"  # "starting", "missing", "ok" or "unreadable"
+        self.folder_reason = ""  # why the folder cannot be read, in words
+        self.answered = 0  # result files read at the last look
+        self.broken_files: dict[str, str] = {}  # file -> why it is broken, at the last look
+        self.down_subjects: list[str] = []  # exporter addresses that do not answer
+        self._file_notes: dict[str, str] = {}  # check name -> what its last result says
+        self._value_notes: dict[str, str] = {}  # check name -> what its last value says
 
     async def check(self) -> list[Signal]:
         signals = await self._look_files()
@@ -158,12 +177,16 @@ class ChecksDetector:
             )
         except TimeoutError:
             self._blind = True
+            self.folder_state, self.folder_reason = "unreadable", TIMED_OUT
             return []
         if found.state == "unreadable":
             self._once(f"the folder {self.folder} cannot be read: {found.reason}")
             self._blind = True
+            self.folder_state, self.folder_reason = "unreadable", found.reason
             return []
         self._blind = False
+        self.folder_state, self.folder_reason = found.state, ""
+        self._file_notes = {}
         first, self._first = self._first, False
         self._looked = True  # from here on the look can say what is gone (_reap)
         self._unread = found.unread
@@ -185,6 +208,7 @@ class ChecksDetector:
                 broken.append(Broken(answer.file, "its name is the name of another check"))
                 continue
             names.add(answer.name)
+            self._file_notes[answer.name] = _result_note(answer)
             signals.append(self._result(answer))
             signals.append(self._file_ok(answer.file))
         counts: dict[str, int] = {}
@@ -203,8 +227,19 @@ class ChecksDetector:
                 )
         self._broken_looks = counts
         self._names = names
+        self.answered = len(found.answers)
+        self.broken_files = {item.file: item.reason for item in broken}
         self._reap(gone - (names | self._files), first)
         return signals
+
+    def evidence_for(self, subject: str) -> str | None:
+        """What the evidence of an incident says about one subject of this check, or None."""
+        if subject.startswith("file "):
+            reason = self.broken_files.get(subject[5:])
+            return f"cannot be read: {reason}" if reason else None
+        if subject.startswith("exporter "):
+            return "the address does not give its values"
+        return self._file_notes.get(subject) or self._value_notes.get(subject)
 
     def _reap(self, vanished: set[str], first: bool) -> None:
         """Ends the open problems of files that are gone, without \"Recovered\". After a start
@@ -273,6 +308,9 @@ class ChecksDetector:
             self._down[url] = 0
             signals.append(Signal(source=SOURCE, subject=subject, status=SignalStatus.OK))
         self._down = {url: n for url, n in self._down.items() if url in self.subject_of}
+        self.down_subjects = [
+            self.subject_of[url] for url in urls if self._down.get(url, 0) >= DOWN_LOOKS
+        ]
         for entry in self.watch:
             page = pages[str(entry.prometheus)]
             if page is None:
@@ -325,6 +363,7 @@ class ChecksDetector:
             return self._signal(entry, SignalStatus.FAILING, problem)
         state.problem_looks = 0
         value = found[0].value
+        self._value_notes[entry.name] = f"value {value:g}"
         limit = entry.above if entry.above is not None else entry.below
         if entry.above is not None:
             bad, kind = value > entry.above, "above"
@@ -333,6 +372,10 @@ class ChecksDetector:
         else:
             limit = entry.equals
             bad, kind = value == entry.equals, "equals"
+        self._value_notes[entry.name] = (
+            f"value {value:g}; a problem when it is {WORDS[kind]} {limit:g}, "
+            f"for {age_words(entry.hold_s)}"
+        )
         now = self.clock()
         if bad:
             state.good_since = None

@@ -513,6 +513,7 @@ class Monitor:
             )
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
+        self.checks_detector: ChecksDetector | None = None  # built below; for the evidence
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
         self.container_check: ContainerDetector | None = None
@@ -563,6 +564,7 @@ class Monitor:
             unverified=self.unverified_client,
             listeners=self.refresh_listeners,
             jobs=self.jobs,
+            checks=lambda: self.checks_detector,
             history=self.history,
             upkeep=self.upkeep_lines,
             power=self.power_lines,
@@ -1144,16 +1146,15 @@ class Monitor:
             )
             self.detectors.append(self.updates)
         # Your own checks: a folder that is not there is silence, so it is cheap to add.
-        self.detectors.append(
-            ChecksDetector(
-                self.config.checks,
-                self.config.server.state_dir,
-                client=self.client,
-                redact=self.redact,
-                store=self.store,
-                close=self._close_quietly,
-            )
+        self.checks_detector = ChecksDetector(
+            self.config.checks,
+            self.config.server.state_dir,
+            client=self.client,
+            redact=self.redact,
+            store=self.store,
+            close=self._close_quietly,
         )
+        self.detectors.append(self.checks_detector)
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
 
