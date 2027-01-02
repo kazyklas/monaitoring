@@ -11,8 +11,9 @@ after two looks in a row: a half-written file does not alarm. A file older than 
 Exporters. A page is read once per look, however many checks use it. Three looks in a row
 without the values make one incident for the address (`exporter host:port`); the checks of
 that address say nothing meanwhile. A value must be out of range for its `for` before it is
-told, and must be in range for the same time before "Recovered". A check that is not known
-yet (the first looks after a start) says nothing until its value has been in range for `for`:
+told, and must be in range for the smaller of `for` and 5 minutes before "Recovered". A check
+that is not known yet (the first looks after a start) says nothing until its value has been in
+range that long:
 a restart never gives a "Recovered" that nobody saw.
 
 A look that could not look (the folder is unreadable, a file cannot be opened, the look did
@@ -52,6 +53,9 @@ EXPORTER_BYTES = 4 * 1024 * 1024
 EXPORTER_AT_ONCE = 4
 DOWN_LOOKS = 3  # an address that does not answer this many looks in a row is a problem
 PROBLEM_LOOKS = 3  # a value that is not one number this many looks in a row is a problem
+# A value that is good again must stay good this long (at most) before "Recovered": a check
+# with `for: 1d` would otherwise say "Recovered" a day late.
+RECOVER_S = 300.0
 GONE_FILE = "not watched any more: its result file is gone"
 GONE_CHECK = "not watched any more: its result file is gone or it has another name"
 NO_TEXT = "reports a problem, with no text: look at what wrote the file"
@@ -332,7 +336,7 @@ class ChecksDetector:
         if state.state == "ok":
             return self._signal(entry, SignalStatus.OK, "")
         state.good_since = now if state.good_since is None else state.good_since
-        if now - state.good_since >= entry.hold_s:
+        if now - state.good_since >= min(entry.hold_s, RECOVER_S):
             state.state, state.good_since = "ok", None
             return self._signal(entry, SignalStatus.OK, "")
         if state.state == "failing":
