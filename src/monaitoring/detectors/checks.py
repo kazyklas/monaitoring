@@ -111,9 +111,20 @@ class ChecksDetector:
         self.interval_s: float = 60.0
         self.folder = cfg.dir if cfg.dir is not None else state_dir / "checks.d"
         self.watch: list[WatchedValue] = list(cfg.watch)
-        self.addresses = {where(str(entry.prometheus)) for entry in self.watch}
+        # One problem per full address (its path can differ), named by host:port. Two
+        # addresses with the same host:port are numbered in the order of the config.
+        self.subject_of: dict[str, str] = {}
+        per_host: dict[str, int] = {}
+        for entry in self.watch:
+            url = str(entry.prometheus)
+            if url in self.subject_of:
+                continue
+            addr = where(url)
+            per_host[addr] = per_host.get(addr, 0) + 1
+            number = "" if per_host[addr] == 1 else f" ({per_host[addr]})"
+            self.subject_of[url] = f"exporter {addr}{number}"
         self.configured = frozenset(
-            [entry.name for entry in self.watch] + [f"exporter {addr}" for addr in self.addresses]
+            [entry.name for entry in self.watch] + list(self.subject_of.values())
         )
         self.client = client
         self.redact = redact
@@ -231,7 +242,7 @@ class ChecksDetector:
         return Signal(source=SOURCE, subject=f"file {file}", status=SignalStatus.OK)
 
     async def _exporters(self) -> list[Signal]:
-        urls = sorted({str(entry.prometheus) for entry in self.watch})
+        urls = list(self.subject_of)  # in the order of the config
         gate = asyncio.Semaphore(EXPORTER_AT_ONCE)
 
         async def read(url: str) -> list[Sample] | None:
@@ -240,26 +251,24 @@ class ChecksDetector:
 
         pages = dict(zip(urls, await asyncio.gather(*(read(url) for url in urls)), strict=True))
         signals: list[Signal] = []
-        for addr in sorted(self.addresses):
-            mine = [url for url in urls if where(url) == addr]
-            if any(pages[url] is None for url in mine):
-                self._down[addr] = self._down.get(addr, 0) + 1
-                if self._down[addr] >= DOWN_LOOKS:
+        for url in urls:
+            subject = self.subject_of[url]
+            if pages[url] is None:
+                self._down[url] = self._down.get(url, 0) + 1
+                if self._down[url] >= DOWN_LOOKS:
                     signals.append(
                         Signal(
                             source=SOURCE,
-                            subject=f"exporter {addr}",
+                            subject=subject,
                             status=SignalStatus.FAILING,
                             severity=Severity.MAJOR,
                             message=DOWN_TEXT,
                         )
                     )
                 continue  # the checks of this address say nothing while it is down
-            self._down[addr] = 0
-            signals.append(
-                Signal(source=SOURCE, subject=f"exporter {addr}", status=SignalStatus.OK)
-            )
-        self._down = {addr: n for addr, n in self._down.items() if addr in self.addresses}
+            self._down[url] = 0
+            signals.append(Signal(source=SOURCE, subject=subject, status=SignalStatus.OK))
+        self._down = {url: n for url, n in self._down.items() if url in self.subject_of}
         for entry in self.watch:
             page = pages[str(entry.prometheus)]
             if page is None:

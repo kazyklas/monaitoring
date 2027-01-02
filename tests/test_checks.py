@@ -247,6 +247,11 @@ async def test_a_look_reads_at_most_200_files(tmp_path: Path) -> None:
 # Exporters: a real small HTTP server answers the page (the fixture `exporter`).
 class _Page(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        if self.path.startswith("/broken"):  # a second path of the same server, no answer
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = self.server.body.encode()  # type: ignore[attr-defined]
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -356,7 +361,9 @@ async def test_address_that_does_not_answer_is_one_incident(
         times[0] = 60.0 * look
         seen = await detector.check()
     assert _tank(seen) == []  # the checks of the address say nothing meanwhile
-    [down] = [s for s in seen if s.subject.startswith("exporter ")]
+    [down] = [
+        s for s in seen if s.subject.startswith("exporter ") and s.status == SignalStatus.FAILING
+    ]
     port = exporter.server_address[1]
     assert (down.subject, down.status) == (f"exporter 127.0.0.1:{port}", SignalStatus.FAILING)
 
@@ -427,3 +434,47 @@ async def test_recovered_after_five_minutes_even_with_a_long_for(
     await detector.check()
     times[0] = 86460 + 300  # in range for 5 minutes: recovered, not a day later
     assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]
+
+
+async def test_each_address_is_its_own_problem_and_the_path_stays_out(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    # Two addresses on one host:port: the first answers, the second does not answer.
+    config = ChecksConfig.model_validate(
+        {
+            "dir": str(tmp_path / "none"),
+            "watch": [
+                {
+                    "name": "water tank",
+                    "prometheus": _url(exporter),
+                    "metric": 'tank_level_percent{tank="roof"}',
+                    "below": 20,
+                    "for": "1m",
+                },
+                {
+                    "name": "pump",
+                    "prometheus": _url(exporter).replace("/metrics", "/broken"),
+                    "metric": "pump_on",
+                    "below": 1,
+                    "for": "1m",
+                },
+            ],
+        }
+    )
+    times = [0.0]
+    detector = ChecksDetector(
+        config, tmp_path, client=httpx.AsyncClient(), now=lambda: NOW, clock=lambda: times[0]
+    )
+    seen: list[Signal] = []
+    for look in range(3):
+        times[0] = 60.0 * look
+        seen = await detector.check()
+    assert [s for s in seen if s.subject == "water tank"][0].status == SignalStatus.FAILING
+    [down] = [
+        s for s in seen if s.subject.startswith("exporter ") and s.status == SignalStatus.FAILING
+    ]
+    port = exporter.server_address[1]
+    assert down.subject == f"exporter 127.0.0.1:{port} (2)"
+    healthy = [s.status for s in seen if s.subject == f"exporter 127.0.0.1:{port}"]
+    assert healthy == [SignalStatus.OK]  # the other path of the same host still answers
+    assert "broken" not in down.subject + down.message
