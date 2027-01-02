@@ -95,6 +95,9 @@ assert check "a hanging monaitoring is restarted, without a core file" (
   # Type=notify would make a boot and a switch wait for READY=1.
   && (svc.serviceConfig.Type or "simple") == "simple"
 );
+assert check "dashboard checks are off unless the user turns them on" (
+  c.services.monaitoring.settings.server.edit_in_dashboard == false
+);
 assert check "may ask the kernel which service listens where" (
   svc.serviceConfig.RestrictAddressFamilies == [
     "AF_INET"
@@ -176,6 +179,8 @@ pkgs.runCommand "monaitoring-module-eval"
     test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$yaml")" = 3
     grep -q 'api_key_file: /run/token' "$yaml"
     test "$(grep -c 'config_dir: /var/lib/monaitoring/claude$' "$shortYaml")" = 1
+    # The checks of the dashboard are off on NixOS, unless the user turns them on.
+    grep -q 'edit_in_dashboard: false' "$yaml"
     # Issue #58: `yaml` above was built through check-config, so a good config passes. A
     # broken one fails there, with the reason; one with an error in it is built.
     grep -q 'webhook needs `url` or `url_file`' "$brokenBuild/testBuildFailure.log"

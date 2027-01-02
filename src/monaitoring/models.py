@@ -236,6 +236,32 @@ class ProbeRow(BaseModel):
     error: str | None
 
 
+class DashboardCheck(BaseModel):
+    """A check that was added in the dashboard. `entry` has the fields of the config form."""
+
+    id: int
+    kind: str  # "probe" or "dns"
+    name: str
+    entry: dict[str, Any]
+    created: AwareDatetime
+    changed: AwareDatetime
+    by: str
+
+
+class DashboardChange(BaseModel):
+    """One change to a dashboard check, kept for the page and for undo."""
+
+    id: int
+    ts: AwareDatetime
+    by: str
+    what: str  # added, changed or removed
+    kind: str
+    name: str
+    old: dict[str, Any] | None
+    new: dict[str, Any] | None
+    undone: bool
+
+
 class DiagnosisRecord(BaseModel):
     id: int
     incident_id: int

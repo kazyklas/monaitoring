@@ -279,6 +279,34 @@ async def test_every_route_and_page_answers() -> None:
             "POST", "/internal/unit-failed/{unit}", "/internal/unit-failed/a.service", ok=401
         )
         await call("POST", "/internal/mcp", ok=401, headers=AUTH, json={})
+        await call("GET", "/api/checks")
+        await call("GET", "/api/checks/yaml")
+        made = (
+            await call(
+                "POST",
+                "/api/checks",
+                ok=201,
+                headers=AUTH,
+                json={"name": "s", "url": "https://demo.test/"},
+            )
+        ).json()
+        await call(
+            "PUT",
+            "/api/checks/{check_id}",
+            f"/api/checks/{made['id']}",
+            headers=AUTH,
+            json={"name": "s", "url": "https://demo.test/x"},
+        )
+        await call("POST", "/api/checks/undo", headers=AUTH)
+        await call(
+            "POST",
+            "/api/checks/test",
+            headers=AUTH,
+            json={"name": "s", "url": "https://demo.test/"},
+        )
+        await call(
+            "DELETE", "/api/checks/{check_id}", f"/api/checks/{made['id']}", ok=204, headers=AUTH
+        )
         await call("GET", "/metrics", ok=404)
         await call("GET", "/themes/{name}", "/themes/theme.css")
         for page in (

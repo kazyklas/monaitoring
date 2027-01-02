@@ -23,7 +23,14 @@ from monaitoring import references
 from monaitoring.app import Monitor
 from monaitoring.auth import load_or_create_token
 from monaitoring.cli import main
-from monaitoring.config import Config, ConfigError, ProviderConfig, load_config, parse_config
+from monaitoring.config import (
+    Config,
+    ConfigError,
+    ProbeConfig,
+    ProviderConfig,
+    load_config,
+    parse_config,
+)
 from monaitoring.config_errors import plain_types
 from monaitoring.files import read_secret_file
 from monaitoring.notifiers import build_notifiers, channel, send_test
@@ -859,3 +866,17 @@ def test_who_can_read_the_dashboard(text: str, keys: list[str]) -> None:
             "`auth.read: login`, or "
             "`auth.read: open` if you want that."
         )
+
+
+def test_a_problem_of_a_dashboard_check_names_the_check_not_a_line_of_the_file() -> None:
+    """A check made in the dashboard has no line in the file: its warnings say which check
+    it is, and point nowhere else."""
+    config = parse_config({"detectors": {"vpn": {"tailscale": False}}})
+    probe = ProbeConfig.model_validate({"name": "db", "url": "tcp://db.example.org:3306"})
+    probe._from_dashboard = True
+    config.probes = [probe]
+    problems = references.check_references(config, service=True)
+    (warning,) = [p for p in problems if "MySQL" in p.text]
+    assert warning.text.startswith("The check db in the dashboard: MySQL")
+    assert warning.loc == ("dashboard", "db", "url")
+    assert "is not in the config" not in warning.text

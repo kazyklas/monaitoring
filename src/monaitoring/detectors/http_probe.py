@@ -391,6 +391,15 @@ class HttpProbeDetector:
             self._cut_off.add(url)
         return url in self._cut_off
 
+    def judge_from_the_start(self, name: str) -> None:
+        """The address of a check changed: its earlier results say nothing about the new one,
+        so it needs its failures again before it alerts."""
+        for table in (self.last_ok, self._streak, self._failed_in, self._reached):
+            table.pop(name, None)
+        self.pings_refused.discard(name)
+        if self.outside is not None:
+            self.outside.forget(f"probe:{name}")
+
     async def _check_in_turn(self, probe: ProbeConfig) -> list[Signal]:
         async with self._slots:
             return await self._check_one(probe)

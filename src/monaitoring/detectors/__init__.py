@@ -43,7 +43,7 @@ from ..selfwatch import check_limit
 log = logging.getLogger(__name__)
 
 # Why a problem was closed without "Recovered": the line in its history.
-NOT_IN_CONFIG = "not watched any more: it is not in the config"
+NOT_IN_CONFIG = "not watched any more: no check has this name now"
 IN_IGNORE_UNITS = "not watched any more: it is in ignore_units"
 CHECK_OFF = "not watched any more: this check is switched off or cannot run here"
 IN_IGNORE_CONTAINERS = "not watched any more: it is in detectors.containers.ignore"

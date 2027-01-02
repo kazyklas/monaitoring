@@ -1,4 +1,13 @@
-import { Activity, Boxes, LayoutGrid, ScrollText, Settings, Siren, type LucideIcon } from "lucide-react";
+import {
+  Activity,
+  Boxes,
+  LayoutGrid,
+  ListChecks,
+  ScrollText,
+  Settings,
+  Siren,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { Part } from "@/components/errors";
@@ -15,6 +24,7 @@ const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
   { to: "/", label: "Overview", icon: LayoutGrid, end: true },
   { to: "/incidents", label: "Incidents", icon: Siren },
   { to: "/images", label: "Images", icon: Boxes },
+  { to: "/checks", label: "Checks", icon: ListChecks },
   { to: "/digest", label: "Digest", icon: ScrollText },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
@@ -153,7 +163,7 @@ function Shell({ session }: { session: SessionInfo | null }) {
           className="fixed inset-x-3 bottom-3 z-30 lg:hidden"
           style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
         >
-          <div className="glass grid grid-cols-5 gap-1 rounded-2xl p-1.5">
+          <div className="glass grid grid-cols-6 gap-0.5 rounded-2xl p-1.5">
             {NAV.map((n) => (
               <NavLink
                 key={n.to}

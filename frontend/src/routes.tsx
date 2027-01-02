@@ -1,6 +1,7 @@
 import type { RouteObject } from "react-router";
 import { NotFound, RouteError } from "./components/errors";
 import { Layout } from "./components/layout";
+import { ChecksPage } from "./pages/checks";
 import { DigestPage } from "./pages/digest";
 import { ImagesPage } from "./pages/images";
 import { IncidentPage } from "./pages/incident";
@@ -18,6 +19,7 @@ export const routes: RouteObject[] = [
       { path: "incidents", element: <IncidentsPage /> },
       { path: "incidents/:id", element: <IncidentPage /> },
       { path: "services/*", element: <ServicePage /> },
+      { path: "checks", element: <ChecksPage /> },
       { path: "digest", element: <DigestPage /> },
       { path: "images", element: <ImagesPage /> },
       { path: "settings", element: <SettingsPage /> },

@@ -1531,6 +1531,7 @@ async def test_monitor_starts_with_a_silent_bus(
         config.detectors.pressure.enabled = config.detectors.sensors.enabled = False
         config.detectors.storage.enabled = config.detectors.crashes.enabled = False
         config.images.enabled = False  # never the container API of the machine under test
+        config.detectors.dns.enabled = False  # built for the dashboard's names, not needed here
         app = create_app(config, store=Store(":memory:"))
 
         async def start_and_stop() -> list[str]:

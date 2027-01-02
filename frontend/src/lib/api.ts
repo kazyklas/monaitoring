@@ -17,6 +17,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The form field the refusal is about, when the API names one. */
+    public field?: string,
   ) {
     super(message);
   }
@@ -49,9 +51,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
   if (!resp.ok) {
     let detail = resp.statusText;
+    let field: string | undefined;
     try {
       const data = await resp.json();
       if (typeof data.detail === "string") detail = data.detail;
+      if (typeof data.field === "string") field = data.field;
     } catch {
       /* not JSON */
     }
@@ -66,7 +70,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       else if (elsewhere || detail === "admin token required")
         detail = "Needs the admin token (Settings) or a trusted proxy login.";
     }
-    throw new ApiError(resp.status, detail);
+    throw new ApiError(resp.status, detail, field);
   }
   if (resp.status === 204) return undefined as T;
   return (await resp.json()) as T;
@@ -75,5 +79,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
+  put: <T>(path: string, body?: unknown) => request<T>("PUT", path, body),
   del: <T>(path: string) => request<T>("DELETE", path),
 };
