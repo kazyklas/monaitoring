@@ -514,6 +514,8 @@ class _EngineWatch:
                 parent.engines.drop_end(c.id)
         for gone in set(self.ends) - stopped:
             del self.ends[gone]
+        # An update between two checks: the new version ran, so how it ended matters.
+        self.running |= self.by_name.ended_unseen([c for c in containers if c.name in stopped])
         await self._ask(containers, published, failing_keys, booted and not settling)
         self._judge_restart(containers, published)
         signals += await self.by_name.check(

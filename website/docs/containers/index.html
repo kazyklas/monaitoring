@@ -97,9 +97,9 @@
             <li>it ran for a day or longer and is gone for 10 minutes, and its image has just got a newer version.</li>
             <li>it uses 95 % of its own memory limit for 5 minutes (<code>memory_limit_percent</code>). When monaitoring itself runs in a container, this needs the <code>/sys/fs/cgroup</code> line of our compose file. Is the program meant to use that much? Press <b>Resolve</b>: you hear of it again only after it used less.</li>
           </ul>
-          <p>A container that was already stopped when monaitoring first saw it is not reported. To leave one out, name it in <code>detectors.containers.ignore</code>.</p>
+          <p>A container that was already stopped when monaitoring first saw its name is not reported. To leave one out, name it in <code>detectors.containers.ignore</code>.</p>
           <h3 id="container-updates">Automatic updates</h3>
-          <p>Compose and Watchtower remove a container and make a new one. If that goes wrong, you hear it. You removed a container on purpose? Press <b>Resolve</b>.</p>
+          <p>Compose and Watchtower remove a container and make a new one. If that goes wrong, you hear it, also when the new one stops at once with an error. You removed a container on purpose? Press <b>Resolve</b>.</p>
           <p>A Compose container that is gone without a newer image shows only on the dashboard, for a day. If an engine lists none of your containers after a restart, you get one message.</p>
           <h3 id="engine-down">When the engine stops</h3>
           <ul>
