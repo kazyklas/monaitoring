@@ -6,14 +6,20 @@ set -eu
 checks=${1:?usage: mail-queue.sh CHECKS_FOLDER [LIMIT]}
 limit=${2:-50}
 
-# One line of `postqueue -p` starts with the queue id of a mail.
-waiting=$(postqueue -p | grep -c '^[0-9A-F]' || true)
-if [ "$waiting" -gt "$limit" ]; then
+# A queue that cannot be read is a failure, not an empty queue: say so, do not write "ok".
+if ! queue=$(postqueue -p 2>/dev/null); then
     status=failing
-    message="$waiting mails wait in the queue, more than $limit; look with postqueue -p"
+    message="postqueue cannot read the queue; run it by hand as the user of this check"
 else
-    status=ok
-    message=""
+    # One line of `postqueue -p` starts with the queue id of a mail.
+    waiting=$(printf '%s\n' "$queue" | grep -c '^[0-9A-F]' || true)
+    if [ "$waiting" -gt "$limit" ]; then
+        status=failing
+        message="$waiting mails wait in the queue, more than $limit; look with postqueue -p"
+    else
+        status=ok
+        message=""
+    fi
 fi
 
 tmp="$checks/.mail-queue.tmp"
