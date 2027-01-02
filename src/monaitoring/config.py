@@ -510,6 +510,8 @@ class ProbeConfig(_Section):
     # container or unit. Only needed when monaitoring does not find it by itself.
     unit: str | None = Field(default=None, min_length=1, max_length=256)
     container: str | None = Field(default=None, min_length=1, max_length=128)
+    # Set by the merge of the dashboard's checks (dashboard_checks.py), never by the file.
+    _from_dashboard: bool = PrivateAttr(default=False)
 
     @field_validator("unit")
     @classmethod

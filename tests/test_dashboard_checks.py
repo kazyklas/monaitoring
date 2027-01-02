@@ -18,6 +18,7 @@ from monaitoring.dashboard_checks import (
     FILE_WINS_DNS,
     MAX_CHECKS,
     SWITCHED_OFF,
+    complete_address,
     probe_entry,
 )
 from monaitoring.models import IncidentState, utcnow
@@ -130,7 +131,7 @@ async def test_a_website_added_in_the_dashboard_is_checked_at_once(tmp_path: Pat
         monitor = live.monitor
         entry = probe_entry({"name": "site", "url": site.url})
         monitor.store.add_dashboard_check("probe", "site", entry, "admin", utcnow())
-        monitor.checks_changed()
+        monitor.dashboard_checks_changed()
         detector = monitor.probe_detector
         assert detector is not None
         await detector.check()
@@ -143,11 +144,11 @@ async def test_a_changed_address_is_used_at_once(tmp_path: Path) -> None:
         check = monitor.store.add_dashboard_check(
             "probe", "site", probe_entry({"name": "site", "url": site.url}), "admin", utcnow()
         )
-        monitor.checks_changed()
+        monitor.dashboard_checks_changed()
         closed = f"tcp://127.0.0.1:{_closed_port()}"
         new = probe_entry({"name": "site", "url": closed, "failures_to_open": 1})
         monitor.store.change_dashboard_check(check.id, "site", new, "admin", utcnow())
-        monitor.checks_changed()
+        monitor.dashboard_checks_changed()
         detector = monitor.probe_detector
         assert detector is not None
         await detector.check()
@@ -160,7 +161,7 @@ async def test_a_removed_check_closes_its_open_problem_without_recovered(tmp_pat
     async with live_server(config(tmp_path)) as live:
         monitor = live.monitor
         check = monitor.store.add_dashboard_check("probe", "port", entry, "admin", utcnow())
-        monitor.checks_changed()
+        monitor.dashboard_checks_changed()
         detector = monitor.probe_detector
         assert detector is not None
         for signal in await detector.check():
@@ -168,7 +169,7 @@ async def test_a_removed_check_closes_its_open_problem_without_recovered(tmp_pat
         ((incident_id, key, _),) = monitor.store.active_failing_keys("probe:")
         assert key == "probe:port"
         monitor.store.remove_dashboard_check(check.id, "admin", utcnow())
-        monitor.checks_changed()
+        monitor.dashboard_checks_changed()
         assert monitor.store.get_incident(incident_id).state is IncidentState.RESOLVED
         assert monitor.store.active_failing_keys("probe:") == []
         assert monitor.config.probes == []
@@ -183,11 +184,11 @@ async def test_the_config_file_wins_over_a_check_with_the_same_name(tmp_path: Pa
             "probe", "site", probe_entry({"name": "site", "url": "https://dash.test/"}), "a", T0
         )
         name = monitor.store.add_dashboard_check("dns", "ntfy.test", {"name": "ntfy.test"}, "a", T0)
-        monitor.checks.load()  # what a start does with the rows
+        monitor.dashboard_checks.load()  # what a start does with the rows
         assert [str(p.url) for p in monitor.config.probes] == ["https://file.test/"]
         assert monitor.config.detectors.dns.names == ["ntfy.test"]
-        assert monitor.checks.reason(site.id) == FILE_WINS
-        assert monitor.checks.reason(name.id) == FILE_WINS_DNS
+        assert monitor.dashboard_checks.reason(site.id) == FILE_WINS
+        assert monitor.dashboard_checks.reason(name.id) == FILE_WINS_DNS
 
 
 async def test_with_editing_off_the_dashboard_checks_are_not_used(tmp_path: Path) -> None:
@@ -198,9 +199,9 @@ async def test_with_editing_off_the_dashboard_checks_are_not_used(tmp_path: Path
         row = monitor.store.add_dashboard_check(
             "probe", "site", probe_entry({"name": "site", "url": "https://dash.test/"}), "a", T0
         )
-        monitor.checks.load()
+        monitor.dashboard_checks.load()
         assert monitor.config.probes == []
-        assert monitor.checks.reason(row.id) == SWITCHED_OFF
+        assert monitor.dashboard_checks.reason(row.id) == SWITCHED_OFF
 
 
 async def test_a_damaged_row_does_not_stop_the_start(tmp_path: Path) -> None:
@@ -214,7 +215,7 @@ async def test_a_damaged_row_does_not_stop_the_start(tmp_path: Path) -> None:
         )
         with monitor.store._tx() as c:
             c.execute("UPDATE dashboard_checks SET entry='{not json'")
-        monitor.checks.load()
+        monitor.dashboard_checks.load()
         assert monitor.config.probes == []
 
 
@@ -316,7 +317,7 @@ async def test_the_yaml_of_the_checks_is_valid_config(api: FastAPI) -> None:
             "/api/checks", json={"name": "site", "url": "https://a.test/"}, headers=admin(api)
         )
         await c.post("/api/checks", json={"kind": "dns", "name": "ntfy.test"}, headers=admin(api))
-        text = (await c.get("/api/checks/yaml")).text
+        text = (await c.get("/api/checks/yaml", headers=admin(api))).text
     loaded = parse_config_text(text)
     assert [str(p.url) for p in loaded.probes] == ["https://a.test/"]
     assert loaded.detectors.dns.names == ["ntfy.test"]
@@ -370,3 +371,134 @@ async def test_a_full_list_of_checks_refuses_one_more(api: FastAPI) -> None:
         )
     assert sent.status_code == 409
     assert "Remove one first" in sent.json()["detail"]
+
+
+TOKEN_URL = "https://example.org/hook?token=open-sesame"
+
+
+async def test_without_a_login_the_addresses_and_changes_are_not_listed(api: FastAPI) -> None:
+    """Reading is open when no login is set, so nothing that shows an address, a value or a
+    change may answer to an anonymous visitor: not the list, not the YAML, not the settings,
+    not the services."""
+    async with client(api) as c:
+        await c.post("/api/checks", json={"name": "hook", "url": TOKEN_URL}, headers=admin(api))
+        await c.post("/api/checks", json={"name": "gone", "url": TOKEN_URL}, headers=admin(api))
+        listed = (await c.get("/api/checks", headers=admin(api))).json()["checks"]
+        gone_id = next(x["id"] for x in listed if x["name"] == "gone")
+        assert (await c.delete(f"/api/checks/{gone_id}", headers=admin(api))).status_code == 204
+        assert "open-sesame" in (await c.get("/api/checks/yaml", headers=admin(api))).text
+        answers = [
+            (await c.get("/api/checks")).text,
+            (await c.get("/api/checks/yaml")).text,
+            (await c.get("/api/settings")).text,
+            (await c.get("/api/services")).text,
+            (await c.get("/api/overview")).text,
+        ]
+        for text in answers:
+            assert "open-sesame" not in text
+            assert "expect_text" not in text
+        listed = (await c.get("/api/checks")).json()
+        assert listed["limited"] is True
+        assert set(listed["checks"][0]) == {"kind", "name", "from", "used", "why"}
+        assert "changes" not in listed
+        assert (await c.get("/api/checks/yaml")).status_code == 401
+        assert (await c.post("/api/checks/undo")).status_code == 401
+
+
+async def test_the_dashboard_checks_come_before_the_ones_from_the_file(api: FastAPI) -> None:
+    async with client(api) as c:
+        await c.post(
+            "/api/checks", json={"name": "mine", "url": "https://x.test/"}, headers=admin(api)
+        )
+        listed = (await c.get("/api/checks", headers=admin(api))).json()["checks"]
+        assert [x["from"] for x in listed] == ["dashboard"]
+
+
+async def test_a_name_is_trimmed_and_a_name_with_a_line_break_is_refused(api: FastAPI) -> None:
+    async with client(api) as c:
+        sent = await c.post(
+            "/api/checks", json={"name": "  site  ", "url": "https://x.test/"}, headers=admin(api)
+        )
+        assert sent.status_code == 201
+        assert sent.json()["name"] == "site"
+        sent = await c.post(
+            "/api/checks", json={"name": "x\ny\x1b", "url": "https://x.test/"}, headers=admin(api)
+        )
+        assert sent.status_code == 400
+        assert sent.json()["field"] == "name"
+
+
+def test_an_address_without_a_scheme_gets_https_or_http() -> None:
+    assert complete_address("example.org") == "https://example.org"
+    assert complete_address("192.168.0.10:8080") == "http://192.168.0.10:8080"
+    assert complete_address("example.org:443") == "https://example.org:443"
+    assert complete_address("tcp://127.0.0.1:22") == "tcp://127.0.0.1:22"
+
+
+async def test_the_api_stores_the_completed_address(api: FastAPI) -> None:
+    async with client(api) as c:
+        sent = await c.post(
+            "/api/checks", json={"name": "box", "url": "192.168.0.10:8080"}, headers=admin(api)
+        )
+        assert sent.status_code == 201
+        assert sent.json()["entry"]["url"] == "http://192.168.0.10:8080/"
+
+
+async def test_a_wrong_number_is_refused_under_its_field_in_plain_words(api: FastAPI) -> None:
+    async with client(api) as c:
+        sent = await c.post(
+            "/api/checks",
+            json={"name": "s", "url": "https://x.test/", "timeout_s": "abc"},
+            headers=admin(api),
+        )
+        assert sent.status_code == 400
+        assert sent.json()["field"] == "timeout_s"
+        assert "Write a number" in sent.json()["detail"]
+        assert "pydantic" not in sent.json()["detail"]
+
+
+def test_every_refusal_sentence_starts_with_a_capital() -> None:
+    for text in (FILE_WINS, FILE_WINS_DNS, SWITCHED_OFF):
+        assert text[0].isupper()
+
+
+async def test_a_change_of_address_ends_the_open_problem_as_not_watched(tmp_path: Path) -> None:
+    """The old address is not watched any more: the problem closes with that reason, not
+    with "Recovered", and the new address is judged from its first check."""
+    first = f"tcp://127.0.0.1:{_closed_port()}"
+    entry = probe_entry({"name": "port", "url": first, "failures_to_open": 1})
+    async with live_server(config(tmp_path)) as live:
+        monitor = live.monitor
+        check = monitor.store.add_dashboard_check("probe", "port", entry, "admin", utcnow())
+        monitor.dashboard_checks_changed()
+        detector = monitor.probe_detector
+        assert detector is not None
+        for signal in await detector.check():
+            await monitor.emit(signal)
+        ((incident_id, _, _),) = monitor.store.active_failing_keys("probe:")
+        new = probe_entry({"name": "port", "url": f"tcp://127.0.0.1:{_closed_port()}"})
+        monitor.store.change_dashboard_check(check.id, "port", new, "admin", utcnow())
+        monitor.dashboard_checks_changed()
+        incident = monitor.store.get_incident(incident_id)
+        assert incident.state is IncidentState.RESOLVED
+        assert incident.recovered_at is None
+        assert "port" not in detector.last_ok  # judged again from its next check
+
+
+async def test_a_change_starts_the_discovery_in_the_background(tmp_path: Path) -> None:
+    """The answer does not wait for the proxies: the refresh runs as its own task."""
+    async with live_server(config(tmp_path)) as live:
+        monitor = live.monitor
+        called: list[bool] = []
+
+        async def fake_refresh() -> None:
+            called.append(True)
+
+        monitor.refresh_discovery = fake_refresh  # type: ignore[method-assign]
+        monitor.store.add_dashboard_check(
+            "probe", "site", probe_entry({"name": "site", "url": "https://x.test/"}), "a", utcnow()
+        )
+        monitor.dashboard_checks_changed()
+        assert monitor._discovery_again is not None
+        await monitor._discovery_again
+        assert called == [True]

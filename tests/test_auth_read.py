@@ -102,7 +102,10 @@ async def test_every_get_route_with_and_without_a_login(
         for way, headers in ways.items():
             for declared, asked in routes:
                 status = (await c.get(asked, headers=headers)).status_code
-                closed = read == "login" and way == "nothing" and declared not in OPEN
+                # The YAML of the checks needs a login whatever the read setting says.
+                closed = (read == "login" and way == "nothing" and declared not in OPEN) or (
+                    way == "nothing" and declared == "/api/checks/yaml"
+                )
                 assert (status == 401) == closed or declared == "/internal/mcp", (
                     way,
                     asked,

@@ -27,6 +27,22 @@ interface Form {
   tls: string;
 }
 
+/** The fields behind "More", in the order of the form. */
+const MORE_FIELDS = [
+  "severity",
+  "expect_status",
+  "expect_text",
+  "reject_text",
+  "group",
+  "link",
+  "failures_to_open",
+  "timeout_s",
+  "tls",
+] as const;
+
+/** Errors by field. `general` is for the whole check. */
+type Errors = Partial<Record<keyof Form | "url" | "general", string>>;
+
 const EMPTY: Form = {
   kind: "probe",
   address: "",
@@ -49,16 +65,48 @@ export function suggestName(address: string): string {
   return rest.split(/[/:?#]/)[0].toLowerCase();
 }
 
+/**
+ * The address as it is checked. Without a scheme: https:// for a name, http:// for host:port,
+ * https:// for port 443. The same rule as the server (dashboard_checks.complete_address).
+ */
+export function completeAddress(text: string): string {
+  const address = text.trim();
+  if (address.includes("://") || /^(tcp|ping):/i.test(address)) return address;
+  const match = /:(\d+)$/.exec(address);
+  if (match && match[1] !== "443") return `http://${address}`;
+  return `https://${address}`;
+}
+
+/** The numbers of the form that are not numbers: the words that say what to write. */
+export function numberErrors(form: Form): Errors {
+  const errors: Errors = {};
+  for (const key of ["expect_status", "failures_to_open"] as const) {
+    const value = form[key].trim();
+    if (value && !/^\d+$/.test(value)) errors[key] = "Write a number, without decimals.";
+  }
+  const timeout = form.timeout_s.trim();
+  if (timeout && !/^\d+(\.\d+)?$/.test(timeout)) errors.timeout_s = "Write a number, for example 5 or 2.5.";
+  return errors;
+}
+
 /** The body the API takes. Empty fields are left out, so that the defaults apply. */
 export function bodyOf(form: Form): Record<string, unknown> {
   if (form.kind === "dns") return { kind: "dns", name: form.name.trim() };
-  const body: Record<string, unknown> = { name: form.name.trim(), url: form.address.trim() };
+  const body: Record<string, unknown> = {
+    name: form.name.trim(),
+    url: completeAddress(form.address),
+  };
   const text: (keyof Form)[] = ["severity", "expect_text", "reject_text", "group", "link", "tls"];
   for (const key of text) if (String(form[key]).trim()) body[key] = String(form[key]).trim();
   for (const key of ["expect_status", "failures_to_open"] as const)
     if (form[key].trim()) body[key] = Number.parseInt(form[key], 10);
   if (form.timeout_s.trim()) body.timeout_s = Number.parseFloat(form.timeout_s);
   return body;
+}
+
+/** Whether a saved check has a value behind "More", so that the section opens by itself. */
+export function isMoreOpen(entry: Record<string, unknown>): boolean {
+  return MORE_FIELDS.some((key) => entry[key] !== undefined && entry[key] !== null && entry[key] !== "");
 }
 
 /** One check as YAML for the config file. The values are text or numbers, quoted as JSON. */
@@ -70,20 +118,12 @@ export function yamlOf(entry: Record<string, unknown>, kind: "probe" | "dns"): s
   return `probes:\n${lines.join("\n")}\n`;
 }
 
-/** Which field an error is about, by the words of the API. */
-function fieldOf(message: string): "address" | "name" | "general" {
-  if (/address|http|tcp|ping|port|host|password|headers|unit|container/i.test(message))
-    return "address";
-  if (/\bname\b/i.test(message)) return "name";
-  return "general";
-}
-
 export function ChecksPage() {
   const { data, error } = useLiveQuery<CheckList>("/api/checks", ["services"]);
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
   const [nameTouched, setNameTouched] = useState(false);
-  const [errors, setErrors] = useState<{ address?: string; name?: string; general?: string }>({});
+  const [errors, setErrors] = useState<Errors>({});
   const [test, setTest] = useState<CheckTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -93,6 +133,7 @@ export function ChecksPage() {
   if (error && !data) return <p className="text-bad">{error}</p>;
   if (!data) return <p className="text-fg-2">Loading...</p>;
   const editable = data.editable;
+  const limited = data.limited === true;
 
   function set<K extends keyof Form>(key: K, value: Form[K]) {
     setForm((f) => ({ ...f, [key]: value }));
@@ -126,36 +167,64 @@ export function ChecksPage() {
       failures_to_open: text("failures_to_open"),
       timeout_s: text("timeout_s"),
       tls: text("tls"),
-      more: ["severity", "expect_status", "group", "link", "tls"].some((k) => text(k) !== ""),
+      more: isMoreOpen(e),
     });
     setEditing(check.id);
   }
 
+  /** Shows a refusal under its field. A field behind "More" opens that part of the form. */
+  function refuse(err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const field = err instanceof ApiError ? err.field : undefined;
+    if (field === "url" || field === "name" || (MORE_FIELDS as readonly string[]).includes(field ?? "")) {
+      setErrors({ [field as string]: message });
+      if (field !== "url" && field !== "name") setForm((f) => ({ ...f, more: true }));
+    } else {
+      setErrors({ general: message });
+    }
+  }
+
+  /** The form with the address completed and the numbers checked; null when a number is wrong. */
+  function readyForm(): Form | null {
+    const bad = numberErrors(form);
+    if (Object.keys(bad).length > 0) {
+      setErrors(bad);
+      if (Object.keys(bad).some((k) => (MORE_FIELDS as readonly string[]).includes(k)))
+        setForm((f) => ({ ...f, more: true }));
+      return null;
+    }
+    const done = { ...form, address: completeAddress(form.address) };
+    setForm(done);
+    return done;
+  }
+
   async function runTest() {
-    setTesting(true);
     setErrors({});
+    const ready = readyForm();
+    if (!ready) return;
+    setTesting(true);
     try {
-      setTest(await api.post<CheckTest>("/api/checks/test", bodyOf(form)));
+      setTest(await api.post<CheckTest>("/api/checks/test", bodyOf(ready)));
     } catch (err) {
-      const message = (err as Error).message;
-      setErrors({ [fieldOf(message)]: message });
+      refuse(err);
     } finally {
       setTesting(false);
     }
   }
 
   async function save() {
-    setSaving(true);
     setErrors({});
+    const ready = readyForm();
+    if (!ready) return;
+    setSaving(true);
     try {
-      const body = bodyOf(form);
+      const body = bodyOf(ready);
       if (editing === "new") await api.post("/api/checks", body);
       else await api.put(`/api/checks/${editing}`, body);
       setEditing(null);
       setForm(EMPTY);
     } catch (err) {
-      const message = err instanceof ApiError || err instanceof Error ? err.message : String(err);
-      setErrors({ [fieldOf(message)]: message });
+      refuse(err);
     } finally {
       setSaving(false);
     }
@@ -188,20 +257,29 @@ export function ChecksPage() {
   }
 
   const last = data.changes.find((c) => !c.undone);
-  const sections: [string, CheckEntry[]][] = [
-    ["Websites, ports and pings", data.checks.filter((c) => c.kind === "probe")],
-    ["DNS names", data.checks.filter((c) => c.kind === "dns")],
-  ];
+  // The checks made here come first; the ones from the config file below them.
+  const own = data.checks.filter((c) => c.from === "dashboard");
+  const fromFile = data.checks.filter((c) => c.from === "file");
+  const fieldError = (key: keyof Errors) =>
+    errors[key] ? <span className="text-xs text-bad">{errors[key]}</span> : null;
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Checks</h1>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void showAll()}>Show all as YAML</Button>
-          {editable && editing === null && <Button onClick={() => open(null)}>Add a check</Button>}
-        </div>
+        <h1 className="text-2xl font-semibold tracking-tight">Dashboard checks</h1>
+        {!limited && (
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => void showAll()}>Show all as YAML</Button>
+            {editable && editing === null && <Button onClick={() => open(null)}>Add a check</Button>}
+          </div>
+        )}
       </div>
+      {limited && (
+        <p className="text-sm text-fg-2">
+          Log in under Settings to see the addresses. Without a login, only the names and whether
+          they are used are shown.
+        </p>
+      )}
       {!editable && (
         <p className="text-sm text-fg-2">
           Editing here is off (<code className="num">server.edit_in_dashboard</code>). The checks
@@ -210,7 +288,7 @@ export function ChecksPage() {
       )}
       {notice && <p className="text-sm text-fg-2" role="status">{notice}</p>}
 
-      {editable && editing !== null && (
+      {editable && !limited && editing !== null && (
         <Card>
           <CardHeader>
             <CardTitle>{editing === "new" ? "Add a check" : "Change a check"}</CardTitle>
@@ -234,8 +312,12 @@ export function ChecksPage() {
                     setForm((f) => ({ ...f, address, name: nameTouched ? f.name : suggestName(address) }));
                     setTest(null);
                   }}
+                  onBlur={() => setForm((f) => ({ ...f, address: completeAddress(f.address) }))}
                 />
-                {errors.address && <span className="text-xs text-bad">{errors.address}</span>}
+                <span className="text-xs text-fg-2">
+                  Without a scheme: https:// is added, or http:// after a port (not 443).
+                </span>
+                {fieldError("url")}
               </label>
             )}
             <label className="flex flex-col gap-1 text-sm">
@@ -248,7 +330,7 @@ export function ChecksPage() {
                   set("name", e.target.value);
                 }}
               />
-              {errors.name && <span className="text-xs text-bad">{errors.name}</span>}
+              {fieldError("name")}
             </label>
             {form.kind === "probe" && (
               <button
@@ -270,34 +352,42 @@ export function ChecksPage() {
                       <option key={s} value={s}>{s}</option>
                     ))}
                   </select>
+                  {fieldError("severity")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Expected status
                   <input className={input} inputMode="numeric" value={form.expect_status} onChange={(e) => set("expect_status", e.target.value)} />
+                  {fieldError("expect_status")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Text the page must have
                   <input className={input} value={form.expect_text} onChange={(e) => set("expect_text", e.target.value)} />
+                  {fieldError("expect_text")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Text the page must not have
                   <input className={input} value={form.reject_text} onChange={(e) => set("reject_text", e.target.value)} />
+                  {fieldError("reject_text")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Group
                   <input className={input} value={form.group} onChange={(e) => set("group", e.target.value)} />
+                  {fieldError("group")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Link for people
                   <input className={input} value={form.link} onChange={(e) => set("link", e.target.value)} />
+                  {fieldError("link")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Failed checks in a row before it alerts
                   <input className={input} inputMode="numeric" value={form.failures_to_open} onChange={(e) => set("failures_to_open", e.target.value)} />
+                  {fieldError("failures_to_open")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Timeout in seconds
                   <input className={input} inputMode="decimal" value={form.timeout_s} onChange={(e) => set("timeout_s", e.target.value)} />
+                  {fieldError("timeout_s")}
                 </label>
                 <label className="flex flex-col gap-1 text-sm">
                   Certificate
@@ -305,6 +395,7 @@ export function ChecksPage() {
                     <option value="">Check it (default)</option>
                     <option value="ignore">Do not check it (own certificate)</option>
                   </select>
+                  {fieldError("tls")}
                 </label>
               </div>
             )}
@@ -338,48 +429,17 @@ export function ChecksPage() {
         </Card>
       )}
 
-      {sections.map(([title, list]) => (
-        <Card key={title}>
-          <CardHeader>
-            <CardTitle>{title}</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            {list.length === 0 && <p className="text-sm text-fg-2">None yet.</p>}
-            {list.map((c) => {
-              const address = c.url ?? (c.entry?.url as string | undefined);
-              return (
-              <div key={`${c.from}-${c.id}-${c.name}`} className="flex flex-col gap-1.5 border-b border-border pb-2 last:border-0">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <span className="flex min-w-0 items-center gap-1.5 font-medium break-all">
-                    {c.from === "file" && <Lock className="size-3.5 shrink-0" aria-hidden />}
-                    {c.name}
-                  </span>
-                  <span className={c.used ? "text-xs text-ok" : "text-xs text-warn"}>
-                    {c.used ? "Watched" : "Not used"}
-                  </span>
-                </div>
-                {address && <div className="text-xs break-all text-fg-2">{address}</div>}
-                {c.from === "file" && <div className="text-xs text-fg-2">From the config file.</div>}
-                {!c.used && c.why && <div className="text-xs break-words text-warn">{c.why}.</div>}
-                {c.from === "dashboard" && (
-                  <div className="flex flex-wrap gap-2">
-                    {editable && <Button size="sm" variant="outline" onClick={() => open(c)}>Change</Button>}
-                    {editable && <Button size="sm" variant="outline" onClick={() => void remove(c)}>Remove</Button>}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setYaml({ title: c.name, text: yamlOf(c.entry ?? {}, c.kind) })}
-                    >
-                      Show as YAML
-                    </Button>
-                  </div>
-                )}
-              </div>
-              );
-            })}
-          </CardContent>
-        </Card>
-      ))}
+      <CheckList
+        title="Checks you added here"
+        list={own}
+        empty="None yet."
+        editable={editable && !limited}
+        showYaml={!limited}
+        onChange={open}
+        onRemove={remove}
+        onYaml={(c) => setYaml({ title: c.name, text: yamlOf(c.entry ?? {}, c.kind) })}
+      />
+      <CheckList title="Checks from the config file" list={fromFile} empty="None." editable={false} showYaml={false} />
 
       {yaml && (
         <Card>
@@ -393,24 +453,88 @@ export function ChecksPage() {
         </Card>
       )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Last change</CardTitle>
-          {editable && last && (
-            <Button size="sm" variant="outline" onClick={() => void undo()}>Undo</Button>
-          )}
-        </CardHeader>
-        <CardContent className="text-sm">
-          {last ? (
-            <p className="break-words">
-              {last.what === "added" ? "Added" : last.what === "changed" ? "Changed" : "Removed"}{" "}
-              <strong>{last.name}</strong> by {last.by} at {new Date(last.ts).toLocaleString()}.
-            </p>
-          ) : (
-            <p className="text-fg-2">No change yet.</p>
-          )}
-        </CardContent>
-      </Card>
+      {!limited && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Last change</CardTitle>
+            {editable && last && (
+              <Button size="sm" variant="outline" onClick={() => void undo()}>Undo</Button>
+            )}
+          </CardHeader>
+          <CardContent className="text-sm">
+            {last ? (
+              <p className="break-words">
+                {last.what === "added" ? "Added" : last.what === "changed" ? "Changed" : "Removed"}{" "}
+                <strong>{last.name}</strong> by {last.by} at {new Date(last.ts).toLocaleString()}.
+              </p>
+            ) : (
+              <p className="text-fg-2">No change yet.</p>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
+  );
+}
+
+function CheckList({
+  title,
+  list,
+  empty,
+  editable,
+  showYaml,
+  onChange,
+  onRemove,
+  onYaml,
+}: {
+  title: string;
+  list: CheckEntry[];
+  empty: string;
+  editable: boolean;
+  showYaml: boolean;
+  onChange?: (c: CheckEntry) => void;
+  onRemove?: (c: CheckEntry) => void;
+  onYaml?: (c: CheckEntry) => void;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        {list.length === 0 && <p className="text-sm text-fg-2">{empty}</p>}
+        {list.map((c) => {
+          const address = c.url ?? (c.entry?.url as string | undefined);
+          return (
+            <div
+              key={`${c.from}-${c.id}-${c.name}`}
+              className="flex flex-col gap-1.5 border-b border-border pb-2 last:border-0"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span className="flex min-w-0 items-center gap-1.5 font-medium break-all">
+                  {c.from === "file" && <Lock className="size-3.5 shrink-0" aria-hidden />}
+                  {c.name}
+                </span>
+                <span className={c.used ? "text-xs text-ok" : "text-xs text-warn"}>
+                  {c.used ? "Watched" : "Not used"}
+                </span>
+              </div>
+              {address && <div className="text-xs break-all text-fg-2">{address}</div>}
+              {c.from === "file" && <div className="text-xs text-fg-2">From the config file.</div>}
+              {!c.used && c.why && <div className="text-xs break-words text-warn">{c.why}.</div>}
+              {c.from === "dashboard" && (editable || showYaml) && (
+                <div className="flex flex-wrap gap-2">
+                  {editable && <Button size="sm" variant="outline" onClick={() => onChange?.(c)}>Change</Button>}
+                  {editable && <Button size="sm" variant="outline" onClick={() => onRemove?.(c)}>Remove</Button>}
+                  {showYaml && (
+                    <Button size="sm" variant="ghost" onClick={() => onYaml?.(c)}>Show as YAML</Button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
   );
 }

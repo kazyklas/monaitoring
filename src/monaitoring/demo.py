@@ -908,14 +908,14 @@ class DemoMonitor(Monitor):
             ),
         )
         self.outbox = _Outbox(notifier_names(cfg.notify))  # type: ignore[assignment]
-        self.checks = DashboardChecks(cfg, store)
-        self.checks.load()
+        self.dashboard_checks = DashboardChecks(cfg, store)
+        self.dashboard_checks.load()
         if not store.list_dashboard_checks():  # two, so that the page has what to show
             when = at or utcnow()
             wiki = {"name": "wiki", "url": "https://wiki.example.org/"}
             store.add_dashboard_check("probe", "wiki", wiki, "admin", when)
             store.add_dashboard_check("dns", "example.org", {"name": "example.org"}, "admin", when)
-            self.checks.refresh()
+            self.dashboard_checks.refresh()
         # A test of a check never leaves the demo: every answer is made up.
         self.client = new_client(transport=httpx.MockTransport(_demo_answer))
         self.unverified_client = self.client
@@ -963,9 +963,9 @@ class DemoMonitor(Monitor):
         self._seed()
         self.images = self._images()
 
-    def checks_changed(self) -> None:
+    def dashboard_checks_changed(self) -> None:
         """The demo has no detectors to change, so only the rows are read again."""
-        self.checks.refresh()
+        self.dashboard_checks.refresh()
 
     def now(self) -> datetime:
         return self.at or utcnow()

@@ -24,7 +24,7 @@ const NAV: { to: string; label: string; icon: LucideIcon; end?: boolean }[] = [
   { to: "/", label: "Overview", icon: LayoutGrid, end: true },
   { to: "/incidents", label: "Incidents", icon: Siren },
   { to: "/images", label: "Images", icon: Boxes },
-  { to: "/checks", label: "Checks", icon: ListChecks },
+  { to: "/checks", label: "Dashboard checks", icon: ListChecks },
   { to: "/digest", label: "Digest", icon: ScrollText },
   { to: "/settings", label: "Settings", icon: Settings },
 ];

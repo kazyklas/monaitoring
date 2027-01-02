@@ -856,15 +856,31 @@ class _Check:
                 "they are made; make it longer, or shorten `probe_days`.",
             )
 
+    def _probe_place(
+        self, i: int, probe: ProbeConfig, field: str
+    ) -> tuple[tuple[str | int, ...], str]:
+        """Where a problem of a website is: its line in the file, or its check in the
+        dashboard (which has no line), and the words that say which one it is."""
+        if probe._from_dashboard:
+            return ("dashboard", probe.name, field), f"The check {probe.name} in the dashboard: "
+        return ("probes", i, field), ""
+
     def probes(self) -> None:
         for i, probe in enumerate(self.config.probes):
             if probe.tls == "ignore" and probe.url.scheme == "http":
+                loc, who = self._probe_place(i, probe, "tls")
+                fix = (
+                    "write the address with https://, or change the certificate setting of the "
+                    "check."
+                    if probe._from_dashboard
+                    else "write the https:// address, or remove the line if the page does not "
+                    "lead to https."
+                )
                 self.add(
                     "warning",
-                    ("probes", i, "tls"),
-                    "`tls: ignore` is only about certificates, and an http:// address has none; "
-                    "write the https:// address, or remove the line if the page does not lead "
-                    "to https.",
+                    loc,
+                    f"{who}`tls: ignore` is only about certificates, and an http:// address has "
+                    f"none; {fix}",
                 )
 
     def checks(self) -> None:
@@ -874,21 +890,23 @@ class _Check:
                 self.headers_file(("probes", i, "headers_file"), probe.headers_file, probe)
             at = urlsplit(str(probe.url))
             if at.scheme == "tcp" and at.port == 3306 and not is_loopback(at.hostname or ""):
+                loc, who = self._probe_place(i, probe, "url")
                 self.add(
                     "warning",
-                    ("probes", i, "url"),
-                    "MySQL and MariaDB block a computer after 100 connections without a login, "
-                    "and every check is one: then no program on this computer can reach the "
-                    "database. Check that computer with ping://, or set `max_connect_errors` "
+                    loc,
+                    f"{who}MySQL and MariaDB block a computer after 100 connections without a "
+                    "login, and every check is one: then no program on this computer can reach "
+                    "the database. Check that computer with ping://, or set `max_connect_errors` "
                     "on it to a very high number.",
                 )
         pings = (i for i, p in enumerate(self.config.probes) if p.url.scheme == "ping")
         if (first := next(pings, None)) is not None and not netcheck.ping_allowed():
+            loc, who = self._probe_place(first, self.config.probes[first], "url")
             self.add(
                 "warning",
-                ("probes", first, "url"),
-                "pings are not allowed for monaitoring on this computer, so `ping://` checks "
-                "do nothing and raise no alarm. Set the kernel setting "
+                loc,
+                f"{who}pings are not allowed for monaitoring on this computer, so `ping://` "
+                "checks do nothing and raise no alarm. Set the kernel setting "
                 "net.ipv4.ping_group_range to `0 2147483647`, or use tcp://host:port with a "
                 "port that the device has.",
             )

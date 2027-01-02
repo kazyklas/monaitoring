@@ -848,6 +848,8 @@ export interface CheckChange {
 
 export interface CheckList {
   editable: boolean;
+  /** No login: the addresses, values and changes are left out of the answer. */
+  limited?: boolean;
   limit: number;
   checks: CheckEntry[];
   changes: CheckChange[];

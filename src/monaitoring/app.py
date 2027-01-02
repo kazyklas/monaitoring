@@ -231,6 +231,7 @@ from .watchdog import Watchdog
 log = logging.getLogger(__name__)
 
 SWEEP_INTERVAL_S = 15
+DISCOVERY_AFTER_CHANGE_S = 15  # a dashboard check changed: the proxies are looked at again
 ASK_AGAIN_AFTER_S = 60  # after a start: the checks need a round to see what works again
 ASK_AGAIN_FOR = timedelta(hours=24)  # a problem older than this is not asked about again
 ASKED_AGAIN = "asked_again"  # in `meta`: the open problems that had their second question
@@ -524,6 +525,7 @@ class Monitor:
             )
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
+        self._discovery_again: asyncio.Task[None] | None = None
         self.checks_detector: ChecksDetector | None = None  # built below; for the evidence
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
@@ -541,8 +543,8 @@ class Monitor:
         self.tls: TlsDetector | None = None
         # Checks that a person added in the dashboard join the config before the detectors
         # are built, so that the first one needs no restart.
-        self.checks = DashboardChecks(config, store)
-        self.checks.load()
+        self.dashboard_checks = DashboardChecks(config, store)
+        self.dashboard_checks.load()
         self._certificate_look = asyncio.Lock()
         self._certificate_looked = -math.inf  # monotonic: the last look for a website check
         self._build_detectors()
@@ -776,16 +778,32 @@ class Monitor:
             f"tls:{host}:{port}" for host, port in https_targets(str(p.url) for p in probes)
         }
 
-    def checks_changed(self) -> None:
+    def dashboard_checks_changed(self) -> None:
         """After a check was added, changed, removed or undone in the dashboard: the monitor
-        uses the new list at once and closes the problems of what is not watched any more."""
-        gone = self.checks.refresh()
+        uses the new list at once and closes the problems of what is not watched any more.
+        A check whose address changed starts judging the new address from the start, and its
+        open problem ends as "not watched any more", not as "Recovered". The discovery of the
+        proxies looks again in the background: the answer does not wait for it."""
+        merged = self.dashboard_checks.refresh()
         if self.probe_detector is not None:
             self.probe_detector.probes = self.all_probes()
+            for name in merged.moved:
+                self.probe_detector.judge_from_the_start(name)
         self._configured = self._configured_keys()
-        self.metrics.forget_probes(gone)
+        self.metrics.forget_probes(merged.gone)
+        for name in merged.moved:
+            for incident_id, key, subject in self.store.active_failing_keys("probe:"):
+                if key == f"probe:{name}":
+                    self._close_gone(
+                        incident_id, key, subject, "not watched any more: its address changed"
+                    )
         self.close_unwatched()
         self.bus.publish("services", {})
+        self._discovery_again = asyncio.create_task(self._refresh_discovery_later())
+
+    async def _refresh_discovery_later(self) -> None:
+        with contextlib.suppress(Exception):  # the proxies are looked at again at the next round
+            await asyncio.wait_for(self.refresh_discovery(), DISCOVERY_AFTER_CHANGE_S)
 
     async def refresh_discovery(self) -> None:
         if not self.discovery.enabled:
@@ -914,7 +932,7 @@ class Monitor:
     def _build_detectors(self) -> None:
         det = self.config.detectors
         outside = self._connection()
-        editable = self.checks.editable  # the detectors wait for the first check
+        editable = self.dashboard_checks.editable  # the detectors wait for the first check
         if det.probes.enabled and (self.config.probes or self.discovery.enabled or editable):
             self.probe_detector = HttpProbeDetector(
                 self.all_probes(),
@@ -3119,7 +3137,7 @@ def _say_what_is_set_up(monitor: Monitor) -> None:
         config.detectors.probes.enabled
         and not config.probes
         and not monitor.discovery.enabled
-        and not monitor.checks.editable
+        and not monitor.dashboard_checks.editable
     ):
         off.append("website checks (probes is empty)")
     if config.models.default is None and config.models.escalation is None:
@@ -3283,6 +3301,13 @@ def build_app(
         docs_url=None,
         redoc_url=None,
     )
+
+    @app.exception_handler(CheckError)
+    async def refused_check(request: Request, exc: CheckError) -> JSONResponse:
+        """A refused check: the text for the message, and the field it is about, so the page
+        shows it under that field."""
+        return JSONResponse({"detail": exc.text, "field": exc.field}, status_code=exc.status)
+
     app.add_middleware(ReadGate)  # added first: inside the others
     app.add_middleware(HeadLikeGet)
     app.add_middleware(BodyLimitMiddleware)
@@ -3556,7 +3581,7 @@ def build_app(
         return dashboard.usage_report(await monitor.usage.read(), monitor.collector.redactor())
 
     @app.get("/api/overview")
-    async def get_overview(monitor: MonitorDep) -> Overview:
+    async def get_overview(monitor: MonitorDep, request: Request) -> Overview:
         vitals = monitor.vitals
         resources = monitor.config.detectors.resources
         if vitals is not None and resources.enabled:
@@ -3564,7 +3589,7 @@ def build_app(
         return dashboard.overview(
             monitor.store,
             monitor.now(),
-            _probe_list(monitor),
+            _probe_list(monitor, hide=anonymous_view(monitor, request)),
             monitor.config.detectors.dns.names,
             vitals,
             monitor.diagnoser.enabled,
@@ -3610,23 +3635,23 @@ def build_app(
         )
 
     @app.get("/api/services")
-    async def list_services(monitor: MonitorDep) -> list[ServiceSummary]:
+    async def list_services(monitor: MonitorDep, request: Request) -> list[ServiceSummary]:
         return dashboard.services(
             monitor.store,
             monitor.now(),
-            _probe_list(monitor),
+            _probe_list(monitor, hide=anonymous_view(monitor, request)),
             monitor.config.detectors.dns.names,
             _links(monitor),
             checked=_checked(monitor),
         )
 
     @app.get("/api/services/{name:path}")
-    async def get_service(name: str, monitor: MonitorDep) -> ServiceDetail:
+    async def get_service(name: str, monitor: MonitorDep, request: Request) -> ServiceDetail:
         now = monitor.now()
         all_services = dashboard.services(
             monitor.store,
             now,
-            _probe_list(monitor),
+            _probe_list(monitor, hide=anonymous_view(monitor, request)),
             monitor.config.detectors.dns.names,
             _links(monitor),
             checked=_checked(monitor),
@@ -4028,66 +4053,57 @@ def build_app(
     # Checks of the dashboard (dashboard_checks.py). Reads are open like the others; every
     # change and the test need the admin key.
     @app.get("/api/checks")
-    async def list_checks(monitor: MonitorDep) -> dict[str, Any]:
-        return monitor.checks.listing(monitor.redact)
+    async def list_checks(monitor: MonitorDep, request: Request) -> dict[str, Any]:
+        return monitor.dashboard_checks.listing(
+            monitor.redact, limited=anonymous_view(monitor, request)
+        )
 
     @app.get("/api/checks/yaml", response_class=PlainTextResponse)
-    async def checks_as_yaml(monitor: MonitorDep) -> str:
-        return monitor.checks.yaml_text()
+    async def checks_as_yaml(monitor: MonitorDep, request: Request) -> str:
+        if anonymous_view(monitor, request):  # the file shows every address: login only
+            raise HTTPException(401, HIDDEN)
+        return monitor.dashboard_checks.yaml_text()
 
     @app.post("/api/checks", status_code=201)
     async def add_check(
         body: dict[str, Any], monitor: MonitorDep, actor: ActorDep
     ) -> dict[str, Any]:
-        try:
-            row = monitor.checks.create(body, actor, monitor.now())
-        except CheckError as exc:
-            raise HTTPException(exc.status, exc.text) from None
-        monitor.checks_changed()
-        return monitor.checks.describe(row)
+        row = monitor.dashboard_checks.create(body, actor, monitor.now())
+        monitor.dashboard_checks_changed()
+        return monitor.dashboard_checks.describe(row)
 
     @app.put("/api/checks/{check_id}")
     async def change_check(
         check_id: int, body: dict[str, Any], monitor: MonitorDep, actor: ActorDep
     ) -> dict[str, Any]:
-        try:
-            row = monitor.checks.change(check_id, body, actor, monitor.now())
-        except CheckError as exc:
-            raise HTTPException(exc.status, exc.text) from None
-        monitor.checks_changed()
-        return monitor.checks.describe(row)
+        row = monitor.dashboard_checks.change(check_id, body, actor, monitor.now())
+        monitor.dashboard_checks_changed()
+        return monitor.dashboard_checks.describe(row)
 
     @app.delete("/api/checks/{check_id}", status_code=204)
     async def remove_check(check_id: int, monitor: MonitorDep, actor: ActorDep) -> None:
-        try:
-            monitor.checks.remove(check_id, actor, monitor.now())
-        except CheckError as exc:
-            raise HTTPException(exc.status, exc.text) from None
-        monitor.checks_changed()
+        monitor.dashboard_checks.remove(check_id, actor, monitor.now())
+        monitor.dashboard_checks_changed()
 
     @app.post("/api/checks/undo")
-    async def undo_check(monitor: MonitorDep, actor: ActorDep) -> dict[str, Any]:
-        try:
-            monitor.checks.undo(actor, monitor.now())
-        except CheckError as exc:
-            raise HTTPException(exc.status, exc.text) from None
-        monitor.checks_changed()
-        return monitor.checks.listing(monitor.redact)
+    async def undo_check(monitor: MonitorDep, actor: ActorDep, request: Request) -> dict[str, Any]:
+        monitor.dashboard_checks.undo(actor, monitor.now())
+        monitor.dashboard_checks_changed()
+        return monitor.dashboard_checks.listing(
+            monitor.redact, limited=anonymous_view(monitor, request)
+        )
 
     @app.post("/api/checks/test")
     async def test_check(
         body: dict[str, Any], monitor: MonitorDep, actor: ActorDep
     ) -> dict[str, Any]:
-        try:
-            return await monitor.checks.test(
-                body,
-                client=monitor.client,
-                unverified=monitor.unverified_client,
-                redact=monitor.redact,
-                timeout_s=monitor.config.detectors.probes.timeout_s,
-            )
-        except CheckError as exc:
-            raise HTTPException(exc.status, exc.text) from None
+        return await monitor.dashboard_checks.test(
+            body,
+            client=monitor.client,
+            unverified=monitor.unverified_client,
+            redact=monitor.redact,
+            timeout_s=monitor.config.detectors.probes.timeout_s,
+        )
 
     @app.post("/api/events", status_code=202)
     async def app_event(event: AppEvent, request: Request, monitor: MonitorDep) -> Accepted:
@@ -4380,8 +4396,15 @@ async def _ping_body(request: Request) -> tuple[bytes, bool]:
     return bytes(kept), total > len(kept)
 
 
-def _probe_list(monitor: Monitor) -> list[tuple[str, str]]:
-    return [(p.name, str(p.url)) for p in monitor.all_probes()]
+def _probe_list(monitor: Monitor, hide: bool = False) -> list[tuple[str, str]]:
+    """(name, address) of the websites. Without a login the addresses stay out: they can
+    carry a token in the query."""
+    return [(p.name, "" if hide else str(p.url)) for p in monitor.all_probes()]
+
+
+def anonymous_view(monitor: Monitor, request: Request) -> bool:
+    """True when nobody is logged in: then addresses, values and changes stay hidden."""
+    return monitor.auth.viewer(request) is None
 
 
 def _checked(monitor: Monitor) -> dashboard.Checked:

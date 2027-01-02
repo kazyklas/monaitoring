@@ -114,10 +114,10 @@ async def test_what_left_the_config_is_closed_and_says_why(tmp_path: Path) -> No
         },
     )
     gone = {
-        "probe:gone": "it is not in the config",
-        "tls:gone.test:443": "it is not in the config",
-        "dns:gone.test": "it is not in the config",  # the last name: the check does not run
-        "network:vpn:wg9": "it is not in the config",
+        "probe:gone": "no check has this name now",
+        "tls:gone.test:443": "no check has this name now",
+        "dns:gone.test": "no check has this name now",  # the last name: the check does not run
+        "network:vpn:wg9": "no check has this name now",
         "app:old:disk: full": "this app is not in the config",
         "systemd:old.service": "it is in ignore_units",
         "systemd-restart:old.service": "it is in ignore_units",

@@ -407,7 +407,7 @@ def services(
                 key=key,
                 kind="probe",
                 status=status,
-                url=url,
+                url=url or None,
                 latency_ms=last[0].latency_ms if last else None,
                 uptime_24h=round(100 * ok / checks, 2) if checks else None,
                 buckets=buckets,

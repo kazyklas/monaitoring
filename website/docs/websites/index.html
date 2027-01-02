@@ -201,10 +201,12 @@ sudo sysctl --system</pre></div>
 
         <section>
           <h2 id="dashboard-checks">Add a check in the dashboard</h2>
-          <p>Open <a href="/docs/dashboard/">Checks</a> in the menu and press <b>Add a check</b>. Type the address first. The name is filled in from the address.</p>
+          <p>Open <a href="/docs/dashboard/">Dashboard checks</a> in the menu and press <b>Add a check</b>. Type the address first. The name is filled in from the address. These checks are not the <a href="/docs/own-checks/">own checks</a>, which are scripts in a folder.</p>
+          <p>An address without a scheme gets <code>https://</code>, or <code>http://</code> when it has a port other than 443: <code>example.org</code> is checked as <code>https://example.org</code>, and <code>192.168.0.10:8080</code> as <code>http://192.168.0.10:8080</code>. The page shows the full address before the test.</p>
           <p>Press <b>Test now</b> to see the answer. Then press <b>Save</b>. The check runs at once, with no restart.</p>
           <p>Press <b>Show as YAML</b> to copy a check into the config file. <b>Undo</b> takes back the last change.</p>
-          <p>The config file wins. A check with the same name in the file is not used, and the page says so.</p>
+          <p>The config file wins. A check with the same name in the file is not used, and the page says so. The checks you added come first on the page, the ones from the file below them.</p>
+          <p>Without a login the page shows only the names, the kind and whether each check is used, with the reason. The addresses, the YAML and the changes need a login.</p>
           <p>Up to 200 checks are kept. Headers, services and containers are set in the config file only. To turn editing off, set <code>server.edit_in_dashboard: false</code>.</p>
         </section>
 

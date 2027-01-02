@@ -15,7 +15,8 @@ import re
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,7 +25,7 @@ import httpx
 import yaml
 from pydantic import ValidationError
 
-from .config import Config, DnsDetector, ProbeConfig
+from .config import Config, DnsDetector, ProbeConfig, one_line_name
 from .detectors.http_probe import HttpProbeDetector, is_web
 from .detectors.tls import fetch_cert
 from .models import DashboardChange, DashboardCheck
@@ -33,7 +34,6 @@ from .store import Store
 log = logging.getLogger(__name__)
 
 MAX_CHECKS = 200
-_NAME = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 TESTS_PER_MINUTE = 10
 # What the dashboard may write. Everything else is a secret, a path or a program to start.
 FIELDS = (
@@ -55,53 +55,143 @@ REFUSED = {
     "unit": "The service behind a check is set in the config file, not in the dashboard.",
     "container": "The container behind a check is set in the config file, not in the dashboard.",
 }
-FILE_WINS = "the config file has a check with this name, so this one is not used"
-FILE_WINS_DNS = "the config file has this name, so this one is not used"
-SWITCHED_OFF = "editing in the dashboard is off (server.edit_in_dashboard), so this one is not used"
+# The words of the form for each field, used in the sentences that say what to write.
+LABELS = {
+    "url": "the address",
+    "name": "the name",
+    "severity": "the severity",
+    "expect_status": "the expected status",
+    "expect_text": "the text the page must have",
+    "reject_text": "the text the page must not have",
+    "group": "the group",
+    "link": "the link for people",
+    "failures_to_open": "the number of failed checks",
+    "timeout_s": "the timeout",
+    "tls": "the certificate setting",
+}
+FILE_WINS = "The config file has a check with this name, so this one is not used"
+FILE_WINS_DNS = "The config file has this name, so this one is not used"
+SWITCHED_OFF = "Editing in the dashboard is off (server.edit_in_dashboard), so this one is not used"
 OFF_TEXT = (
     "Editing in the dashboard is off (server.edit_in_dashboard is false). "
     "Write the check in the config file."
 )
+_NAME_SHAPE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 
 
 class CheckError(ValueError):
-    """A value or a request that cannot be used. The text is for the person and says what
-    to do next; `status` is the HTTP answer."""
+    """A value or a request that cannot be used. `text` is for the person and says what to
+    do next; `field` is the form field it is about (None: the whole check)."""
 
-    def __init__(self, text: str, status: int = 400) -> None:
+    def __init__(self, text: str, status: int = 400, field: str | None = None) -> None:
         super().__init__(text)
         self.text = text
         self.status = status
+        self.field = field
+
+
+@dataclass(frozen=True)
+class Merged:
+    """What a merge changed, for the monitor: website names that stopped, and names whose
+    address changed."""
+
+    gone: set[str]
+    moved: set[str]
+
+
+def _plain(label: str, error: Mapping[str, Any]) -> str:
+    """pydantic's sentence in plain words, for the field `label`."""
+    ctx = error.get("ctx") or {}
+    kind = str(error.get("type", ""))
+    if kind == "missing":
+        return f"Write {label}."
+    if kind == "value_error":
+        return str(error["msg"]).removeprefix("Value error, ")
+    if kind == "less_than_equal":
+        return f"Write a number up to {ctx.get('le')}."
+    if kind == "less_than":
+        return f"Write a number below {ctx.get('lt')}."
+    if kind == "greater_than_equal":
+        return f"Write a number of at least {ctx.get('ge')}."
+    if kind == "greater_than":
+        return f"Write a number above {ctx.get('gt')}."
+    if kind.startswith("int_") or kind == "int_type":
+        return "Write a whole number."
+    if kind.startswith("float_") or kind == "finite_number":
+        return "Write a number."
+    if kind == "string_too_long":
+        return f"Write at most {ctx.get('max_length')} characters."
+    if kind == "string_too_short":
+        return f"Write {label}."
+    if kind == "literal_error":
+        return f"Choose {ctx.get('expected')}."
+    if kind in ("url_scheme", "url_parsing", "url_type", "url_too_long"):
+        return "Write a full address, for example https://example.org."
+    return f"This is not right for {label}."
+
+
+def _line(value: str, field: str) -> str:
+    """A name or an address on one line, without the blanks at the ends."""
+    text = value.strip()
+    try:
+        one_line_name(text)
+    except ValueError:
+        raise CheckError(
+            f"Write {LABELS[field]} on one line, without control characters.", field=field
+        ) from None
+    return text
+
+
+def complete_address(text: str) -> str:
+    """The address as it is checked. Without a scheme: https:// for a name, and http:// for
+    `host:port` (a port is usually a device's own web page), except port 443 (https). The
+    page shows this completed address before the test, so what is tested is on screen."""
+    if "://" in text or text.lower().startswith(("tcp:", "ping:")):
+        return text
+    host, sep, port = text.partition(":")
+    if sep and port.isdigit() and int(port) == 443:
+        return f"https://{text}"
+    if sep and port.isdigit():
+        return f"http://{text}"
+    return f"https://{text}"
 
 
 def probe_entry(data: Mapping[str, Any]) -> dict[str, Any]:
     """The stored form of a website, port or ping. The values are checked by ProbeConfig."""
     for key in data:
         if key in REFUSED:
-            raise CheckError(REFUSED[key])
+            raise CheckError(REFUSED[key], field=key)
     unknown = sorted(set(data) - set(FIELDS) - {"kind"})
     if unknown:
-        raise CheckError(f"`{unknown[0]}` is not a field of a check in the dashboard.")
+        raise CheckError(
+            f"`{unknown[0]}` is not a field of a check in the dashboard.", field=unknown[0]
+        )
     url = data.get("url")
     if not isinstance(url, str) or not url.strip():
-        raise CheckError("Write the address first, for example https://example.org.")
+        raise CheckError("Write the address first, for example https://example.org.", field="url")
+    text = complete_address(_line(url, "url"))
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(text)
     except ValueError:
-        raise CheckError("This address is not valid, for example https://example.org.") from None
+        raise CheckError(
+            "This address is not valid, for example https://example.org.", field="url"
+        ) from None
     if parts.username or parts.password:
         # The address is not echoed: it holds the secret.
-        raise CheckError("The address has a user name or a password in it. Leave them out.")
+        raise CheckError(
+            "The address has a user name or a password in it. Leave them out.", field="url"
+        )
     given = {key: value for key, value in data.items() if key in FIELDS and value is not None}
+    given["url"] = text
+    if isinstance(given.get("name"), str):
+        given["name"] = _line(str(given["name"]), "name")
     try:
         probe = ProbeConfig.model_validate(given)
     except ValidationError as exc:
         first = exc.errors()[0]
-        field = ".".join(str(part) for part in first["loc"])
-        msg = str(first["msg"]).removeprefix("Value error, ")
-        if msg == "Field required":
-            raise CheckError(f"Write `{field}` too.") from None
-        raise CheckError(f"`{field}`: {msg}" if field else msg) from None
+        field = str(first["loc"][0]) if first["loc"] else None
+        label = LABELS.get(field or "", "this value")
+        raise CheckError(_plain(label, first), field=field) from None
     return probe.model_dump(mode="json", include=set(given))
 
 
@@ -109,17 +199,21 @@ def dns_entry(data: Mapping[str, Any]) -> dict[str, Any]:
     """The stored form of a DNS name, checked by the rules of `detectors.dns.names`."""
     unknown = sorted(set(data) - {"name", "kind"})
     if unknown:
-        raise CheckError(f"`{unknown[0]}` is not a field of a DNS name in the dashboard.")
+        raise CheckError(
+            f"`{unknown[0]}` is not a field of a DNS name in the dashboard.", field=unknown[0]
+        )
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
-        raise CheckError("Write the name first, for example example.org.")
+        raise CheckError("Write the name first, for example example.org.", field="name")
+    name = _line(name, "name")
     try:
         names = DnsDetector.model_validate({"names": [name]}).names
     except ValidationError as exc:
-        raise CheckError(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from None
-    # The config takes any text here, so the shape of a name is checked in the dashboard.
-    if len(names) != 1 or not _NAME.fullmatch(names[0]) or len(names[0]) > 253:
-        raise CheckError("Write one name, for example example.org, without a space or a slash.")
+        raise CheckError(_plain(LABELS["name"], exc.errors()[0]), field="name") from None
+    if len(names) != 1 or not _NAME_SHAPE.fullmatch(names[0]) or len(names[0]) > 253:
+        raise CheckError(
+            "Write one name, for example example.org, without a space or a slash.", field="name"
+        )
     return {"name": names[0]}
 
 
@@ -153,18 +247,17 @@ class DashboardChecks:
                 len(self.rows),
             )
 
-    def refresh(self) -> set[str]:
-        """Read the rows again, after a change, and merge them. Returns what stopped."""
+    def refresh(self) -> Merged:
+        """Read the rows again, after a change, and merge them."""
         self.rows = self.store.list_dashboard_checks()
         return self.apply()
 
     def reason(self, check_id: int) -> str:
         return self.reasons.get(check_id, "")
 
-    def apply(self) -> set[str]:
-        """Merge the used checks into the config. Returns the website names that were
-        watched before and are not any more."""
-        before = {p.name for p in self.config.probes}
+    def apply(self) -> Merged:
+        """Merge the used checks into the config, and say what that changed."""
+        before = {p.name: str(p.url) for p in self.config.probes}
         file_names = {p.name for p in self.file_probes}
         probes = list(self.file_probes)
         dns = list(self.file_dns)
@@ -177,10 +270,12 @@ class DashboardChecks:
                     self.reasons[row.id] = FILE_WINS
                     continue
                 try:
-                    probes.append(ProbeConfig.model_validate(row.entry))
+                    probe = ProbeConfig.model_validate(row.entry)
                 except ValidationError:
-                    self.reasons[row.id] = "this check is not valid any more, change or remove it"
+                    self.reasons[row.id] = "This check is not valid any more, change or remove it"
                     continue
+                probe._from_dashboard = True  # the references say "the check in the dashboard"
+                probes.append(probe)
                 self.reasons[row.id] = ""
             elif row.name in self.file_dns:
                 self.reasons[row.id] = FILE_WINS_DNS
@@ -189,50 +284,67 @@ class DashboardChecks:
                 self.reasons[row.id] = ""
         self.config.probes = probes
         self.config.detectors.dns.names = dns
-        return before - {p.name for p in probes}
+        after = {p.name: str(p.url) for p in probes}
+        return Merged(
+            gone=set(before) - set(after),
+            moved={name for name in before.keys() & after.keys() if before[name] != after[name]},
+        )
 
     # -- what the API answers -------------------------------------------------------------
 
-    def listing(self, redact: Any) -> dict[str, Any]:
-        """Every check: from the file and from the dashboard, used or not and why. Headers
-        are never shown, only that there are some."""
-        checks: list[dict[str, Any]] = [
-            {
-                "id": None,
-                "from": "file",
-                "kind": "probe",
-                "name": p.name,
-                "url": redact(str(p.url)),
-                "used": True,
-                "why": "",
-                "has_headers": bool(p.headers or p.headers_file),
-            }
-            for p in self.file_probes
-        ]
+    def listing(self, redact: Callable[[str], str], limited: bool) -> dict[str, Any]:
+        """Every check: from the file and from the dashboard, used or not and why. Without a
+        login only the kind, the name, where it is from, whether it is used and why: no
+        address, no value and no change. Headers are never shown, only that there are some."""
+        checks = [self.describe(row, limited) for row in self.rows]  # the dashboard's first
+        checks += [self._file_probe(p, redact, limited) for p in self.file_probes]
         checks += [
-            {"id": None, "from": "file", "kind": "dns", "name": n, "used": True, "why": ""}
+            {"kind": "dns", "name": n, "from": "file", "used": True, "why": ""}
             for n in self.file_dns
         ]
-        checks += [self.describe(row) for row in self.rows]
-        return {
+        out: dict[str, Any] = {
             "editable": self.editable,
+            "limited": limited,
             "limit": MAX_CHECKS,
             "checks": checks,
-            "changes": [change_view(c) for c in self.store.list_dashboard_changes(20)],
         }
+        if not limited:
+            out["changes"] = [change_view(c) for c in self.store.list_dashboard_changes(20)]
+        return out
 
-    def describe(self, row: DashboardCheck) -> dict[str, Any]:
-        return {
-            "id": row.id,
-            "from": "dashboard",
+    def _file_probe(
+        self, probe: ProbeConfig, redact: Callable[[str], str], limited: bool
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "kind": "probe",
+            "name": probe.name,
+            "from": "file",
+            "used": True,
+            "why": "",
+        }
+        if not limited:
+            out |= {
+                "url": redact(str(probe.url)),
+                "has_headers": bool(probe.headers or probe.headers_file),
+            }
+        return out
+
+    def describe(self, row: DashboardCheck, limited: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {
             "kind": row.kind,
             "name": row.name,
-            "entry": row.entry,
+            "from": "dashboard",
             "used": self.reason(row.id) == "",
             "why": self.reason(row.id),
-            "by": row.by,
-            "changed": row.changed.isoformat(),
         }
+        if not limited:
+            out |= {
+                "id": row.id,
+                "entry": row.entry,
+                "by": row.by,
+                "changed": row.changed.isoformat(),
+            }
+        return out
 
     def yaml_text(self) -> str:
         """The checks in use, in the form of the config file. Loaded back by the config code
@@ -267,7 +379,7 @@ class DashboardChecks:
             raise CheckError("`kind` is `probe` (a website, port or ping) or `dns` (a name).")
         name = str(entry["name"])
         if self._file_has(kind, name):
-            raise CheckError(FILE_WINS if kind == "probe" else FILE_WINS_DNS, 409)
+            raise CheckError(FILE_WINS if kind == "probe" else FILE_WINS_DNS, 409, field="name")
         return kind, entry, name
 
     def _row(self, check_id: int) -> DashboardCheck:
@@ -285,7 +397,7 @@ class DashboardChecks:
             return self.store.add_dashboard_check(kind, name, entry, actor, now)
         except sqlite3.IntegrityError:
             raise CheckError(
-                "A check with this name exists already. Choose another name.", 409
+                "A check with this name exists already. Choose another name.", 409, field="name"
             ) from None
 
     def change(
@@ -300,7 +412,7 @@ class DashboardChecks:
             changed = self.store.change_dashboard_check(check_id, name, entry, actor, now)
         except sqlite3.IntegrityError:
             raise CheckError(
-                "A check with this name exists already. Choose another name.", 409
+                "A check with this name exists already. Choose another name.", 409, field="name"
             ) from None
         if changed is None:
             raise CheckError("There is no such check; it may have been removed.", 404)
@@ -330,7 +442,7 @@ class DashboardChecks:
         *,
         client: httpx.AsyncClient,
         unverified: httpx.AsyncClient,
-        redact: Any,
+        redact: Callable[[str], str],
         timeout_s: float,
     ) -> dict[str, Any]:
         """One check with the code of the real check. Its result goes to a store of its own
@@ -371,7 +483,7 @@ async def test_now(
     *,
     client: httpx.AsyncClient,
     unverified: httpx.AsyncClient,
-    redact: Any,
+    redact: Callable[[str], str],
     timeout_s: float,
 ) -> dict[str, Any]:
     """The answer of one check: works or not, status, time, reason (the words of an incident)
