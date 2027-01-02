@@ -246,6 +246,19 @@
 #    every: 1d
 #    min_size: 10M               # a smaller newest file is a failed run (files only)
 
+## Your own checks (docs: Your own checks). Result files: scripts write *.json files into
+## `dir` (default <state_dir>/checks.d), see examples/checks. Values of Prometheus exporters:
+## one value, one comparison, one time. Names cannot start with "file " or "exporter ".
+#checks:
+#  dir: /srv/checks              # absolute; a folder that does not exist yet is fine
+#  watch:
+#    - name: water tank
+#      prometheus: http://127.0.0.1:9100/metrics    # no user name or password in it
+#      metric: tank_level_percent{tank="roof"}
+#      below: 20                  # or above: 80, or equals: 0
+#      for: 10m                   # out of range this long before it is told (1m to 1d)
+#      severity: major
+
 ## State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
 ## creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.
 ## The proxy must send the secret in <state_dir>/proxy-secret as X-Monaitoring-Proxy-Secret

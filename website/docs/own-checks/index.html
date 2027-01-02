@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Your own checks · monaitoring</title>
+    <meta
+      name="description"
+      content="Show your own results and values in monaitoring: files that scripts write, and exporter values."
+    />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/site.css" />
+    <script>
+      try {
+        const t = localStorage.getItem("monaitoring-site.theme");
+        if (t) document.documentElement.dataset.theme = t;
+        else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light";
+      } catch {}
+    </script>
+    <script src="/assets/docs-nav.js" defer></script>
+    <script src="/assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="wrap">
+        <div class="bar glass">
+          <a class="logo" href="/" aria-label="monaitoring home">
+            <span class="logo-mark"><svg class="icon"><use href="/assets/icons.svg#activity" /></svg></span>
+            <span class="logo-text"><b>monaitoring</b><span>AI host monitoring</span></span>
+          </a>
+          <nav class="nav" aria-label="Main">
+            <a href="/#features">Features</a>
+            <a href="/#how">How it works</a>
+            <a href="/#integrations">Integrations</a>
+            <a href="/#install">Install</a>
+            <a href="/docs/" aria-current="true">Docs</a>
+            <a href="/docs/config/">Configuration</a>
+          </nav>
+          <div class="header-actions">
+            <button class="icon-btn" type="button" data-theme-toggle aria-label="Switch light or dark theme">
+              <svg class="icon"><use href="/assets/icons.svg#sun" /></svg>
+            </button>
+            <a class="btn btn-sm gh-btn" href="https://github.com/kazyklas/monaitoring">
+              <svg class="icon"><use href="/assets/icons.svg#github" /></svg><span>GitHub</span>
+            </a>
+            <button class="icon-btn menu-btn" type="button" data-menu aria-expanded="false" aria-label="Menu">
+              <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="wrap docs">
+      <aside class="docs-side glass" aria-label="Documentation">
+        <ul>
+          <li><a href="/docs/#all-pages">All pages of the docs</a></li>
+        </ul>
+      </aside>
+
+      <main id="main" class="docs-content">
+        <button class="btn btn-sm docs-toggle" type="button" aria-expanded="false">
+          <svg class="icon"><use href="/assets/icons.svg#menu" /></svg>Contents
+        </button>
+
+        <section>
+          <h1 id="own-checks">Your own checks</h1>
+          <p>monaitoring knows the things it was built for. Your own scripts can tell it more: a tape drive that needs cleaning, a mail queue, a value from a smart home hub.</p>
+          <ul>
+            <li><b>Result files:</b> a script writes a small file. Cron or a timer can do it.</li>
+            <li><b>Values of exporters:</b> a number that a Prometheus exporter already publishes.</li>
+          </ul>
+          <p>Both only read. Nothing is started. Each check works like the other problems: it is explained, muted and sent.</p>
+        </section>
+
+        <section>
+          <h2 id="own-checks-files">Result files</h2>
+          <p>monaitoring reads every <code>*.json</code> file in the checks folder once a minute. One file is one check:</p>
+<div class="code"><pre data-lang="json">{"name": "tape drive", "status": "failing", "message": "needs cleaning", "severity": "minor", "valid_for": "2h"}</pre></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>required</td><td>Name of the check: 1 to 80 characters, one line. Two files cannot share a name.</td></tr>
+              <tr><td><code>status</code></td><td>required</td><td><code>ok</code> or <code>failing</code>.</td></tr>
+              <tr><td><code>message</code></td><td>empty</td><td>What is wrong, in one sentence. At most 1,000 characters.</td></tr>
+              <tr><td><code>severity</code></td><td><code>major</code></td><td><code>info</code>, <code>minor</code>, <code>major</code> or <code>critical</code>.</td></tr>
+              <tr><td><code>valid_for</code></td><td><code>25h</code></td><td>How long the file counts: 1 minute to 366 days. Older than that, the check fails with "no result".</td></tr>
+            </tbody>
+          </table></div>
+          <p>Other keys are ignored. A file that is not valid JSON, or has a wrong value, is broken. Only that file is broken.</p>
+          <h3>Write the file in two steps</h3>
+          <p>A reader may look while a file is being written. Write a file with another name first, then move it. A move in the same folder is one step:</p>
+<div class="code"><pre data-lang="sh">printf '%s\n' '{"name": "tape drive", "status": "ok"}' > /srv/checks/tape.tmp
+mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
+          <h3>What you will see</h3>
+          <ul>
+            <li><b>failing:</b> an incident with your message. It ends when a file says <code>ok</code>.</li>
+            <li><b>No result:</b> the file is older than <code>valid_for</code>. The script that writes it may have stopped: "no result for 3 h".</li>
+            <li><b>Deleted:</b> the incident ends with "not watched any more". Nobody is told "Recovered", because nothing is known to be well.</li>
+            <li><b>Broken:</b> a file that cannot be read is reported after two looks in a row, as minor. Its content is never shown.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 id="own-checks-values">Values of exporters</h2>
+          <p>If an exporter already publishes a number, monaitoring can watch it. Give one value, one comparison and a time. There is no query language:</p>
+<div class="code"><pre data-lang="yaml">checks:
+  watch:
+    - name: water tank
+      prometheus: http://127.0.0.1:9100/metrics
+      metric: tank_level_percent{tank="roof"}
+      below: 20
+      for: 10m</pre></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>required</td><td>Name of the check, as for result files.</td></tr>
+              <tr><td><code>prometheus</code></td><td>required</td><td>Address of the <code>/metrics</code> page. No user name or password.</td></tr>
+              <tr><td><code>metric</code></td><td>required</td><td>One metric with its labels, such as <code>tank_level_percent{tank="roof"}</code>.</td></tr>
+              <tr><td><code>above</code>, <code>below</code>, <code>equals</code></td><td>exactly one</td><td>The value is a problem when it is above, below or equal to this number.</td></tr>
+              <tr><td><code>for</code></td><td><code>5m</code></td><td>How long the value must stay out of range before it is told. 1 minute to 1 day.</td></tr>
+              <tr><td><code>severity</code></td><td><code>major</code></td><td>Severity of its incident.</td></tr>
+            </tbody>
+          </table></div>
+          <p>The check reads the page once a minute. A value must be back in range for the same time, but at most 5 minutes, before the incident is over.</p>
+          <h3>What you will see</h3>
+          <ul>
+            <li><b>The value:</b> "water tank: is 17, below 20 for 10 min". The text shows the number, not the unit.</li>
+            <li><b>No single value:</b> the metric is missing, has no value, or matches several series. After three looks: "matches 2 values, write more labels".</li>
+            <li><b>The address does not answer:</b> after three looks, one incident for the address, "exporter 127.0.0.1:9100". Its checks say nothing until it answers again.</li>
+            <li><b>Two addresses on one host and port:</b> the second is named "exporter 127.0.0.1:9100 (2)".</li>
+          </ul>
+          <p>The path and the query of an address are never shown, because they can hold a token.</p>
+        </section>
+
+        <section>
+          <h2 id="own-checks-folder">Where the folder is and who may write to it</h2>
+          <p>The default folder is <code>checks.d</code> in the state folder of monaitoring. A folder that you name with <code>checks.dir</code> must be an absolute path.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Install</th><th>Default folder</th><th>A script of another user</th></tr></thead>
+            <tbody>
+              <tr><td><a href="/docs/systemd/#install-package">Package</a></td><td><code>/var/lib/monaitoring/checks.d</code></td><td>The state folder is private to the service (mode 0700). Set <code>checks.dir</code> to a folder of that user, such as <code>/srv/checks</code>, and let the service read it.</td></tr>
+              <tr><td><a href="/docs/nixos/">NixOS</a></td><td><code>/var/lib/monaitoring/checks.d</code></td><td>The same as the package. Set <code>checks.dir</code> in <code>services.monaitoring.settings</code>.</td></tr>
+              <tr><td><a href="/docs/container/">Container</a></td><td><code>/data/checks.d</code> in the volume</td><td>Mount a host folder there, read only: <code>- /srv/checks:/data/checks.d:ro</code>. The files keep the number of the host user that wrote them.</td></tr>
+            </tbody>
+          </table></div>
+          <p>monaitoring reads a file only when its owner is root, the service, or the owner of the folder. A file that others can write is not read. Links are not followed. Give the folder to the one user who writes into it: <code>chown backup /srv/checks</code>, <code>chmod 0755 /srv/checks</code>.</p>
+          <p>monaitoring never runs a file, a script or a command from this folder. Its files are read only, at most 64 KB each, and at most 200 of them.</p>
+        </section>
+
+        <section>
+          <h2 id="own-checks-examples">Three example scripts</h2>
+          <p>The folder <a href="https://github.com/kazyklas/monaitoring/tree/main/examples/checks">examples/checks</a> in the repository has three small scripts: the age of the newest file in a folder, the number of mails in the queue, and a value from Home Assistant. Each writes one result file in two steps. Run them from cron, and check the result on the dashboard.</p>
+        </section>
+
+        <section>
+          <h2 id="own-checks-trouble">If it does not work</h2>
+          <ul>
+            <li><b>"No results yet"</b> in "What is watched": the folder is missing or empty. Check the path in <code>checks.dir</code>.</li>
+            <li><b>"The checks folder cannot be read"</b>: the reason follows. Make it a real folder, owned by root, the service or the writer, and not writable by others.</li>
+            <li><b>"cannot be read: its owner is not ..."</b>: change the owner of the file, or let the writer own the folder.</li>
+            <li><b>"cannot be read: others can write it"</b>: remove the write permission for others with <code>chmod o-w</code>.</li>
+            <li><b>"it is a link"</b>: write the real file instead of a link.</li>
+            <li><b>"name starts with &quot;file &quot; or &quot;exporter &quot;"</b>: monaitoring uses those words. Give the check another name.</li>
+            <li><b>An exporter does not answer:</b> open the address with <code>curl</code> on the same computer. If it gives no numbers, the exporter is not running there.</li>
+          </ul>
+        </section>
+      </main>
+    </div>
+
+    <footer class="site-footer">
+      <div class="wrap">
+        <div class="footer-bottom">
+          <span>Apache-2.0 · © monaitoring contributors · <a href="https://github.com/kazyklas/monaitoring/edit/main/website/docs/own-checks/index.html">Edit this page on GitHub</a></span>
+          <span><a href="/">Home</a> · <a href="https://github.com/kazyklas/monaitoring">GitHub</a></span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

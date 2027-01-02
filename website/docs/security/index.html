@@ -127,6 +127,18 @@
         </section>
 
         <section>
+          <h2 id="security-checks">Your own checks</h2>
+          <ul>
+            <li><b>Nothing is run.</b> A result file is read as data. The program never starts a file, a script or a command from the checks folder.</li>
+            <li><b>Who may write.</b> Only root, the service user and the owner of the checks folder. A file of anybody else, a link, or a file that others can write is not read.</li>
+            <li><b>Limits.</b> 64 KB per file, 200 files, only <code>*.json</code> names that do not start with a dot.</li>
+            <li><b>Addresses.</b> An exporter address is shown as host and port only. Its path and query can hold a token, and they are never shown or logged.</li>
+            <li><b>The text of a file</b> has its passwords removed, as in <a href="/docs/security/#security-secrets">Passwords in logs</a>, before it is shown or sent to a model.</li>
+          </ul>
+          <p>Give the folder to the one user who writes into it. See <a href="/docs/own-checks/#own-checks-folder">where the folder is</a>.</p>
+        </section>
+
+        <section>
           <h2 id="security-secrets">Passwords in logs</h2>
           <p>Programs write passwords into their logs. monaitoring removes them before it saves, shows or sends a text. It finds text with a usual shape, and every secret in the files you list in <code>redact.files</code>.</p>
           <p><b>A secret with no usual shape that is in no file is not found.</b> List your secret files. Names of watched things, and your own config (such as an address to check), are shown as written, so put no password there.</p>
