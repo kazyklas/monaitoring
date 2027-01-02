@@ -156,6 +156,8 @@ class ChecksDetector:
         # that is switched off is not taken for one that is gone.
         self.commands: list[CommandCheck] = list(cfg.commands) if cfg.allow_commands else []
         self._commands_off = bool(cfg.commands) and not cfg.allow_commands
+        self.listed_off = len(cfg.commands) if self._commands_off else 0  # for "What is watched"
+        self._untrusted: set[str] = set()  # programs whose rights were refused at the last start
         self.home = state_dir / "checks-home"  # the HOME of every program: empty, not shared
         self._program: dict[str, _Program] = {
             entry.name: _Program(next_at=clock() + i * COMMAND_STAGGER_S)
@@ -479,6 +481,7 @@ class ChecksDetector:
             # The rights are looked at before every start: a folder can change after one.
             why = await asyncio.to_thread(why_not_trusted, entry.command[0])
             if why is not None:
+                self._untrusted.add(entry.name)
                 self._once(f"{entry.name}: not started: {why}")
                 signals.append(
                     Signal(
@@ -490,6 +493,7 @@ class ChecksDetector:
                     )
                 )
                 continue
+            self._untrusted.discard(entry.name)
             state.began = now
             state.task = asyncio.create_task(
                 run_program(entry.command, timeout_s=entry.timeout_s, home=self.home)
@@ -554,6 +558,18 @@ class ChecksDetector:
             )
         )
         return signals
+
+    @property
+    def untrusted_programs(self) -> list[str]:
+        """Programs that are not started, because their rights are not safe (for the page)."""
+        return sorted(self._untrusted)
+
+    @property
+    def silent_programs(self) -> list[str]:
+        """Programs that gave no answer in a row, and are told so (for the page)."""
+        return sorted(
+            entry.name for entry in self.commands if self._program[entry.name].silent >= SILENT_TOLD
+        )
 
     async def stop_programs(self) -> None:
         """At a stop: the programs that run are cancelled and awaited; each one ends its

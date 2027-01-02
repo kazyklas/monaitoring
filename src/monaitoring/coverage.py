@@ -1236,7 +1236,30 @@ def _checks(m: Monitor) -> dict[str, Any] | None:
             reason=f"{_count(len(broken), 'result file')} cannot be read.",
             fix=advice_for(broken.values()),
         )
-    if not det.watch and det.answered == 0:
+    if det.listed_off:
+        return _is(
+            "unset",
+            reason=f"{_count(det.listed_off, 'program')} listed in checks.commands, "
+            "but they do not run.",
+            fix="Set checks.allow_commands: true in the config file to let them run.",
+        )
+    untrusted = det.untrusted_programs
+    if untrusted:
+        return _is(
+            "failing",
+            _names(untrusted, "program", "programs"),
+            reason=f"{_count(len(untrusted), 'program')} not started: its folder is not safe.",
+            fix="Move the program to a folder that only root or this service can write to.",
+        )
+    silent = det.silent_programs
+    if silent:
+        return _is(
+            "failing",
+            _names(silent, "program", "programs"),
+            reason=f"{_count(len(silent), 'program')} gives no answer.",
+            fix="Run the program by hand as the service user to see why.",
+        )
+    if not det.watch and det.answered == 0 and not det.commands:
         return _is(
             "unset",
             reason="No results yet.",
@@ -1244,7 +1267,8 @@ def _checks(m: Monitor) -> dict[str, Any] | None:
         )
     results = _count(det.answered, "result file") if det.answered else "no results yet"
     values = _count(len(det.watch), "exporter value") if det.watch else ""
-    return _is("watching", "; ".join(part for part in (results, values) if part))
+    programs = _count(len(det.commands), "program") if det.commands else ""
+    return _is("watching", "; ".join(part for part in (results, values, programs) if part))
 
 
 # id -> (title, docs anchor, who is told, how it is)
