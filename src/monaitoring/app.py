@@ -1150,6 +1150,8 @@ class Monitor:
                 self.config.server.state_dir,
                 client=self.client,
                 redact=self.redact,
+                store=self.store,
+                close=self._close_quietly,
             )
         )
         # Last: it needs no source that could be missing.

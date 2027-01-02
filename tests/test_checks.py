@@ -355,3 +355,30 @@ async def test_several_matches_are_a_problem_after_three_looks(
         SignalStatus.FAILING,
         "matches 2 values, write more labels",
     )
+
+
+class _Open:
+    """The open problems of the store, as far as the check uses them."""
+
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = keys
+
+    def active_failing_keys(self, prefix: str) -> list[tuple[int, str, str]]:
+        return [(n, key, key.removeprefix("check:")) for n, key in enumerate(self.keys, 1)]
+
+
+async def test_gone_file_is_closed_without_recovered_also_after_a_start(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    closed: list[tuple[int, str, str, str]] = []
+    store = _Open(["check:tape drive"])
+    config = ChecksConfig(dir=folder)
+    detector = ChecksDetector(
+        config,
+        tmp_path,
+        now=lambda: NOW,
+        store=store,  # type: ignore[arg-type]
+        close=lambda *args: closed.append(args),
+    )
+    assert await detector.check() == []  # the first look after a start closes what is gone
+    assert [c[1] for c in closed] == ["check:tape drive"] and "gone" in closed[0][3]

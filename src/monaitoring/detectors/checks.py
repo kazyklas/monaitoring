@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from ..fetch import fetch
 from ..models import Severity, Signal, SignalStatus
 from ..onethread import OneThread
 from ..promtext import FormatError, Sample, parse_selector, read_samples, select
+from ..store import Store, is_storage_error
 from .checkfiles import Answer, Look, look
 
 log = logging.getLogger(__name__)
@@ -99,6 +101,8 @@ class ChecksDetector:
         redact: Callable[[str], str] = str,
         now: Callable[[], float] = time.time,
         clock: Callable[[], float] = time.monotonic,
+        store: Store | None = None,
+        close: Callable[[int, str, str, str], None] | None = None,
     ) -> None:
         self.interval_s: float = 60.0
         self.folder = cfg.dir if cfg.dir is not None else state_dir / "checks.d"
@@ -109,6 +113,9 @@ class ChecksDetector:
         )
         self.client = client
         self.redact = redact
+        self.store = store  # to end the problems of files that are gone
+        self.close = close
+        self._first = True  # the first look that could look, after a start
         self.now = now
         self.clock = clock
         self._reader: OneThread[Look] = OneThread("checks")
@@ -142,11 +149,15 @@ class ChecksDetector:
             self._blind = True
             return []
         self._blind = False
+        first, self._first = self._first, False
+        self._looked = True  # from here on the look can say what is gone (_reap)
         self._unread = found.unread
+        gone = self._names | self._files
         self._files = set(found.listed)
         if found.state == "missing":
             self._names = set()
             self._broken_looks = {}
+            self._reap(gone, first)
             return []
         signals: list[Signal] = []
         names: set[str] = set()
@@ -173,7 +184,23 @@ class ChecksDetector:
                 )
         self._broken_looks = counts
         self._names = names
+        self._reap(gone - (names | self._files), first)
         return signals
+
+    def _reap(self, vanished: set[str], first: bool) -> None:
+        """Ends the open problems of files that are gone, without \"Recovered\". After a start
+        it also ends those that were open before it, as the monitor does for the other
+        sources. A look that could not look ends nothing (not_watched says so)."""
+        if not (vanished or first) or self.store is None or self.close is None:
+            return
+        try:
+            for incident_id, key, subject in self.store.active_failing_keys(f"{SOURCE}:"):
+                if why := self.not_watched(key):
+                    self.close(incident_id, key, subject, why)
+        except sqlite3.DatabaseError as exc:
+            if not is_storage_error(exc):
+                raise
+            log.warning("checks: the problems of gone files could not be ended: %s", exc)
 
     def _result(self, answer: Answer) -> Signal:
         if answer.age_s > answer.valid_for_s:
