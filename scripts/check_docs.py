@@ -32,7 +32,9 @@ from monaitoring.config import Config, DiscoveryConfig, parse_config_text
 from monaitoring.config_errors import _sections, is_model, plain_types
 from monaitoring.short_forms import written_out
 
-SITE = "https://gray-glacier-0e522ec03.6.azurestaticapps.net"
+SITE = "https://monaitoring.tkops.cloud"
+# The address that the hosting made up. It changes when the website moves, so nobody links to it.
+MADE_UP = "azurestaticapps.net"
 
 # How long a page, a sentence, and a paragraph or list item may be, in words without tables and
 # code. There are no exceptions: take something out, or move a topic to a page of its own.
@@ -293,6 +295,9 @@ class Check:
             for href, line in page.links:
                 if href.startswith(("/", "#", SITE)) and not href.startswith("//"):
                     self.link(page.path, line, href, page)
+        for url, page in self.pages.items():
+            if f'<link rel="canonical" href="{SITE}{url}" />' not in page.path.read_text():
+                self.fault(page.path, 1, f"no canonical link to {SITE}{url}")
         # Addresses in the README, the program and the dashboard.
         anywhere = re.compile(rf"{re.escape(SITE)}[\w/.#-]*")
         short = re.compile(r'(?:\{DOCS\}|\bdocs=")#([a-z][\w-]*)')
@@ -302,6 +307,8 @@ class Check:
                 continue
             text = path.read_text(encoding="utf-8", errors="ignore")
             for number, line in enumerate(text.splitlines(), 1):
+                if MADE_UP in line:
+                    self.fault(path, number, f"write {SITE}, not the address of the hosting")
                 for href in anywhere.findall(line):
                     self.link(path, number, href.rstrip("."), None)
                 for anchor in short.findall(line):

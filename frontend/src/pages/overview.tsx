@@ -19,6 +19,7 @@ import { UpsCard } from "@/components/ups";
 import { UsageList } from "@/components/usage";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DOCS } from "@/lib/docs";
 import { ago, bytes, clock, duration, ms, pct } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import type { ImagesReport, Overview, Service, Vitals } from "@/lib/types";
@@ -111,7 +112,6 @@ export function OverviewPage() {
 }
 
 const SHOWN = 24;
-const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 
 /** The tiles come ordered by group, so each group is one stretch; "" is those without. */
 function grouped(services: Service[]): [string, Service[]][] {

@@ -28,7 +28,7 @@ next=init
 if [ -e /usr/local/bin/monaitoring ]; then
   echo "/usr/local/bin/monaitoring is there too, and 'monaitoring' means that one."
   echo "Run sudo $program $next, then remove the old one:"
-  echo "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/systemd/#install-change"
+  echo "https://monaitoring.tkops.cloud/docs/systemd/#install-change"
 else
   echo "monaitoring is installed. Next step: sudo monaitoring $next"
 fi

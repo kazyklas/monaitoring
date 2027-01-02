@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/kazyklas/monaitoring/security/advisories/new
     about: Report it privately, not as an issue. SECURITY.md says what counts.
   - name: Documentation
-    url: https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/
+    url: https://monaitoring.tkops.cloud/docs/
     about: Installation, settings and troubleshooting.

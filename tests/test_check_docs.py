@@ -69,6 +69,14 @@ def test_a_link_to_nowhere_is_named_with_file_and_line(copy: Path) -> None:
     assert "README.md:2: no id 'also-gone'" in found
 
 
+def test_every_page_and_link_has_the_address_that_stays(copy: Path) -> None:
+    change(copy, "docs/cli/index.html", f'href="{check_docs.SITE}/docs/cli/"', 'href="/docs/cli/"')
+    (copy / "README.md").write_text("see https://made-up.6.azurestaticapps.net/docs/\n")
+    found = faults(copy)
+    assert f"no canonical link to {check_docs.SITE}/docs/cli/" in found
+    assert f"README.md:1: write {check_docs.SITE}" in found
+
+
 def test_an_id_is_on_one_page_only(copy: Path) -> None:
     add(copy, "docs/cli/index.html", '<p id="notifiers">x</p>')
     assert 'id="notifiers" is also on' in faults(copy)

@@ -3,16 +3,16 @@
 monaitoring watches one Linux computer. When something breaks, it tells you once, says why,
 and shows the log lines that prove it.
 
-![The monaitoring dashboard with made-up data: four open incidents with their cause, and every service with its uptime](https://gray-glacier-0e522ec03.6.azurestaticapps.net/assets/overview-light.webp)
+![The monaitoring dashboard with made-up data: four open incidents with their cause, and every service with its uptime](https://monaitoring.tkops.cloud/assets/overview-light.webp)
 
-**Documentation:** <https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/>
+**Documentation:** <https://monaitoring.tkops.cloud/docs/>
 
 ## What it does
 
 - **Finds problems by itself**, with plain code and no AI: services and containers that fail,
   also those of normal users, full or dying disks, memory, heat, the internet and VPN
   connection, waiting security updates, new users and administrators, crashes, power failures and
-  [more](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/). You only add the
+  [more](https://monaitoring.tkops.cloud/docs/checks/). You only add the
   websites and other devices that you want to watch.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Sends one message per problem.** A broken service, its container and its website are one
@@ -36,12 +36,12 @@ and shows the log lines that prove it.
 ## Quick start
 
 Packages and the container image are published from the first tagged release; until then,
-use NixOS or [run from source](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-source).
+use NixOS or [run from source](https://monaitoring.tkops.cloud/docs/#install-source).
 
 **Look first**, with made-up data and no setup: `uv run monaitoring demo` in a checkout with a
-built dashboard ([how](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#quickstart)), or `uvx monaitoring demo` from the first tagged release.
+built dashboard ([how](https://monaitoring.tkops.cloud/docs/#quickstart)), or `uvx monaitoring demo` from the first tagged release.
 
-**NixOS** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-nixos))
+**NixOS** ([docs](https://monaitoring.tkops.cloud/docs/#install-nixos))
 
 ```nix
 inputs.monaitoring.url = "github:kazyklas/monaitoring";            # flake.nix
@@ -51,9 +51,9 @@ services.monaitoring.enable = true;                                 # sends noth
 ```
 
 After the switch, send a real test message under **Settings** in the dashboard, or with
-[`check-config --send-test`](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#check).
+[`check-config --send-test`](https://monaitoring.tkops.cloud/docs/#check).
 
-**Container** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-container))
+**Container** ([docs](https://monaitoring.tkops.cloud/docs/#install-container))
 
 ```sh
 git clone https://github.com/kazyklas/monaitoring.git && cd monaitoring/packaging/container
@@ -65,22 +65,22 @@ sudo docker compose up -d    # Podman needs two more settings: see the docs
 sudo docker exec monaitoring monaitoring check-config --send-test /config/config.yaml
 ```
 
-**Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL** ([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#one-command), also by hand)
+**Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL** ([docs](https://monaitoring.tkops.cloud/docs/#one-command), also by hand)
 
 ```sh
 # Installs the package, then asks four questions. It asks before it writes settings.
 curl -fsSL https://github.com/kazyklas/monaitoring/releases/latest/download/install.sh | sudo sh
 ```
 
-**Other systems with systemd**: [install it with `uv`](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#install-with-uv).
+**Other systems with systemd**: [install it with `uv`](https://monaitoring.tkops.cloud/docs/#install-with-uv).
 
 Then open <http://127.0.0.1:9130>. In a checkout, before the first release:
 `uv run monaitoring init --config config.yaml`
-([get started](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#get-started)).
+([get started](https://monaitoring.tkops.cloud/docs/#get-started)).
 To write the config yourself, use `monaitoring install-service` instead of `init`.
 
 Something not working? `monaitoring doctor` says what is wrong and what to do
-([docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#doctor)).
+([docs](https://monaitoring.tkops.cloud/docs/#doctor)).
 
 ## Minimal config
 
@@ -104,16 +104,16 @@ Every key has a default. The annotated example is
 
 | Topic | Page |
 | --- | --- |
-| Get started with `monaitoring init` | [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/) |
-| First alert, fewer messages, which AI | [guides](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/guides/) |
-| Update, back up, move, remove | [upkeep](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/upkeep/) |
-| Install (package, container, NixOS, source) | [install](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/install/) |
-| What is watched | [websites](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/websites/), [checks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/checks/), [disks](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/disks/), [containers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/containers/), [jobs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/jobs/) |
-| Messages: when, where, how often | [alerts](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/alerts/), [quiet hours](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/quiet/), [notifiers](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/notifiers/) |
-| AI: how it works, which model, what it costs | [ai](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai/), [models](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/ai-models/) |
-| Every setting | [config](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/config/) |
-| Security, reverse proxy, login | [access](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/access/), [security](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/security/), [proxy](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/proxy/) |
-| Something does not work | [troubleshooting](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/troubleshooting/) |
+| Get started with `monaitoring init` | [docs](https://monaitoring.tkops.cloud/docs/) |
+| First alert, fewer messages, which AI | [guides](https://monaitoring.tkops.cloud/docs/guides/) |
+| Update, back up, move, remove | [upkeep](https://monaitoring.tkops.cloud/docs/upkeep/) |
+| Install (package, container, NixOS, source) | [install](https://monaitoring.tkops.cloud/docs/install/) |
+| What is watched | [websites](https://monaitoring.tkops.cloud/docs/websites/), [checks](https://monaitoring.tkops.cloud/docs/checks/), [disks](https://monaitoring.tkops.cloud/docs/disks/), [containers](https://monaitoring.tkops.cloud/docs/containers/), [jobs](https://monaitoring.tkops.cloud/docs/jobs/) |
+| Messages: when, where, how often | [alerts](https://monaitoring.tkops.cloud/docs/alerts/), [quiet hours](https://monaitoring.tkops.cloud/docs/quiet/), [notifiers](https://monaitoring.tkops.cloud/docs/notifiers/) |
+| AI: how it works, which model, what it costs | [ai](https://monaitoring.tkops.cloud/docs/ai/), [models](https://monaitoring.tkops.cloud/docs/ai-models/) |
+| Every setting | [config](https://monaitoring.tkops.cloud/docs/config/) |
+| Security, reverse proxy, login | [access](https://monaitoring.tkops.cloud/docs/access/), [security](https://monaitoring.tkops.cloud/docs/security/), [proxy](https://monaitoring.tkops.cloud/docs/proxy/) |
+| Something does not work | [troubleshooting](https://monaitoring.tkops.cloud/docs/troubleshooting/) |
 
 The design and its reasoning are in the
 [design doc](https://github.com/kazyklas/monaitoring/blob/main/docs/design.md).

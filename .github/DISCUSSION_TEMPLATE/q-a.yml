@@ -2,7 +2,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        The [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/) may have the answer already.
+        The [docs](https://monaitoring.tkops.cloud/docs/) may have the answer already.
 
         **This page is public:** take passwords, tokens, secret addresses and private names out of everything you paste.
   - type: textarea
