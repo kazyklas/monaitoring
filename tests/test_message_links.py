@@ -247,6 +247,25 @@ async def test_a_mute_made_while_critical_stays_quiet_when_it_comes_back(tmp_pat
         assert monitor.store.get_incident(ident).muted
 
 
+async def test_a_watched_thing_muted_while_critical_stays_quiet(tmp_path: Path) -> None:
+    """The severity of a thing is kept with its mute (what the API does), so a mute made at
+    critical is not ended when the thing is back at major and critical again."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        now_severity = monitor.store.severity_of_key("probe:shop")
+        assert now_severity is Severity.CRITICAL
+        until = utcnow() + timedelta(hours=8)
+        monitor.store.set_mute("probe:shop", until, "me", now_severity)
+        service.sent.clear()
+        await fail(monitor, "shop", "major")
+        await fail(monitor, "shop", "critical")
+        await monitor.outbox.deliver_pending()
+        assert service.sent == []
+        assert monitor.store.key_muted("probe:shop", utcnow())
+
+
 async def test_a_critical_thing_that_joins_a_muted_incident_is_told(tmp_path: Path) -> None:
     """The incident was muted at major. Another thing of the same cause joins it at critical:
     the mute ends, although that thing was not in the incident when the mute was made."""
