@@ -4,11 +4,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
 import { clock } from "@/lib/format";
+import { DOCS } from "@/lib/docs";
 import { useLiveQuery } from "@/lib/live";
 import type { Area, AreaState, Coverage } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 
 /** The word carries the meaning; the colour only helps. In the order they are shown. */
 const STATES: Record<AreaState, { word: string; color: string; order: number }> = {

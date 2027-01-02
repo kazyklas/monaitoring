@@ -6,7 +6,7 @@
 set -eu
 
 RELEASE=https://github.com/kazyklas/monaitoring/releases/latest/download
-DOCS=https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/
+DOCS=https://monaitoring.tkops.cloud/docs/
 ROOT=${MONAITORING_TEST_ROOT:-} # only for the tests: the files of this computer are below it
 
 say() { printf '%s\n' "$*"; }

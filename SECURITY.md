@@ -21,5 +21,5 @@ report is waiting, without details.
 - Text from a log or a web page makes the model use a tool it must not use.
 
 Not a problem: everybody who can reach the port can *read* the dashboard. That is
-[documented](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/#security); put a
+[documented](https://monaitoring.tkops.cloud/docs/#security); put a
 proxy with a login in front of it.

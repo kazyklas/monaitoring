@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs } from "@/components/ui/tabs";
 import { api, ApiError } from "@/lib/api";
+import { DOCS } from "@/lib/docs";
 import { clock, duration, full, ms } from "@/lib/format";
 import { useLiveQuery } from "@/lib/live";
 import { servicePath } from "@/lib/service-path";
@@ -24,8 +25,6 @@ import type {
   Severity,
 } from "@/lib/types";
 import { cn, hasHappened } from "@/lib/utils";
-
-const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/";
 
 const PART_LABELS: Record<string, string> = {
   signals: "Signals",

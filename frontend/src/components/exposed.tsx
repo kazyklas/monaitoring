@@ -1,8 +1,7 @@
 import { TriangleAlert } from "lucide-react";
 import { getToken } from "@/lib/api";
+import { DOCS } from "@/lib/docs";
 import type { SessionInfo } from "@/lib/types";
-
-const DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/access/#home-network";
 
 /** The network can read the dashboard and nobody decided that. Said to who can change it. */
 export function ExposedBar({ session }: { session: SessionInfo | null }) {
@@ -13,7 +12,7 @@ export function ExposedBar({ session }: { session: SessionInfo | null }) {
       <p className="min-w-0 break-words">
         <strong>Warning:</strong> Everybody in your network can read this dashboard. Set{" "}
         <code className="num">auth.read: login</code> or <code className="num">auth.read: open</code>.{" "}
-        <a href={DOCS} className="font-medium text-accent underline">
+        <a href={`${DOCS}access/#home-network`} className="font-medium text-accent underline">
           How to set it
         </a>
       </p>

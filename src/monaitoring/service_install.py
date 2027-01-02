@@ -41,7 +41,7 @@ SERVICE_USER = "monaitoring"  # as in references.py
 USUAL_PROGRAM = "/usr/local/bin/monaitoring"  # what the unit files name
 PACKAGE_PROGRAM = "/usr/bin/monaitoring"  # of the .deb and .rpm (packaging/linux/)
 PROGRAM_FOLDERS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")  # never PATH: we are root
-DOCS = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/"
+DOCS = "https://monaitoring.tkops.cloud/docs/"
 # The block `install-monaitoring` of the docs (a test compares them).
 INSTALL_COMMANDS = (
     "sudo env UV_PYTHON_INSTALL_DIR=/opt/monaitoring/python /usr/local/bin/uv python install "

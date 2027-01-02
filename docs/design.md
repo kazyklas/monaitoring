@@ -1,6 +1,6 @@
 # monaitoring: design doc
 
-This is the plan behind monaitoring and the reasons for it, written in December 2026. For how monaitoring works today, read the [docs](https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/).
+This is the plan behind monaitoring and the reasons for it, written in December 2026. For how monaitoring works today, read the [docs](https://monaitoring.tkops.cloud/docs/).
 
 ## Summary
 

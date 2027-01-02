@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [project.urls]
-Documentation = "https://gray-glacier-0e522ec03.6.azurestaticapps.net/docs/"
+Documentation = "https://monaitoring.tkops.cloud/docs/"
 Source = "https://github.com/kazyklas/monaitoring"
 Issues = "https://github.com/kazyklas/monaitoring/issues"
 Changelog = "https://github.com/kazyklas/monaitoring/releases"
