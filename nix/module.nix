@@ -463,6 +463,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # The checks of the dashboard are off on NixOS: the Nix settings are the source. A user
+    # who wants the page to edit them sets `settings.server.edit_in_dashboard = true`.
+    services.monaitoring.settings.server.edit_in_dashboard = lib.mkDefault false;
     assertions = [
       {
         assertion = !repo.pullRequests || (repo.enable && repo.tokenFile != null);

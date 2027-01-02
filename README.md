@@ -12,8 +12,8 @@ and shows the log lines that prove it.
 - **Finds problems by itself**, with plain code and no AI: services and containers that fail,
   also those of normal users, full or dying disks, memory, heat, the internet and VPN
   connection, waiting security updates, new users and administrators, crashes, power failures and
-  [more](https://monaitoring.tkops.cloud/docs/checks/). You only add the
-  websites and other devices that you want to watch.
+  [more](https://monaitoring.tkops.cloud/docs/checks/). You add the
+  websites and other devices that you want to watch, in the config file or in the dashboard.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Watches your own checks.** A script writes a small file, or a number is read from an
   exporter that already runs. [Details](https://monaitoring.tkops.cloud/docs/own-checks/).

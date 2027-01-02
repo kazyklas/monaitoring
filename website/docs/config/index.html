@@ -128,6 +128,12 @@
         </section>
 
         <section>
+          <h2 id="which-source-wins">Which source wins</h2>
+          <p>The config file always wins. Checks that you add in the dashboard are kept in the database. A check with the same name as one in the file is not used. Every other dashboard check is used, with no restart.</p>
+          <p>Set <code>server.edit_in_dashboard</code> to <code>false</code> to turn the editing off. The checks in the database are then not used.</p>
+        </section>
+
+        <section>
           <h2 id="cfg-server">server</h2>
           <div class="table-wrap"><table>
             <thead><tr><th>Key</th><th>Default</th><th>Description</th></tr></thead>
@@ -138,6 +144,7 @@
               <tr><td><code>allowed_hosts</code></td><td><code>[]</code></td><td>Names that the dashboard answers to, such as a proxy's public name; IP addresses and <code>localhost</code> always work. <code>*.example.org</code> is every name below it, <code>*</code> any name, and an empty list means any name when <code>listen</code> reaches other computers.</td></tr>
               <tr><td><code>public_url</code></td><td>none</td><td>Where you open the dashboard, such as <code>https://monaitoring.example.org</code>; <a href="/docs/notifiers/#message-links">messages link to it</a>. No path, user name, <code>?</code> or <code>#</code>: the dashboard does not work below a path.</td></tr>
               <tr><td><code>themes_dir</code></td><td>none</td><td>A folder with a <code>theme.css</code>, fonts and pictures (<a href="/docs/dashboard/#themes">themes</a>).</td></tr>
+              <tr><td><code>edit_in_dashboard</code></td><td><code>true</code></td><td>Whether checks can be added and changed in the dashboard (<a href="/docs/websites/#dashboard-checks">websites</a>). <code>false</code>: the checks in the database are not used, and every change answers 403.</td></tr>
               <tr><td><code>frame_ancestors</code></td><td><code>[]</code></td><td>Pages that may show the dashboard in a frame, such as <code>http://myhost:7575</code>: no path, at most 20. See <a href="/docs/access/#frames">frames</a>.</td></tr>
             </tbody>
           </table></div>

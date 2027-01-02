@@ -200,8 +200,18 @@ sudo sysctl --system</pre></div>
         </section>
 
         <section>
+          <h2 id="dashboard-checks">Add a check in the dashboard</h2>
+          <p>Open <a href="/docs/dashboard/">Checks</a> in the menu and press <b>Add a check</b>. Type the address first. The name is filled in from the address.</p>
+          <p>Press <b>Test now</b> to see the answer. Then press <b>Save</b>. The check runs at once, with no restart.</p>
+          <p>Press <b>Show as YAML</b> to copy a check into the config file. <b>Undo</b> takes back the last change.</p>
+          <p>The config file wins. A check with the same name in the file is not used, and the page says so.</p>
+          <p>Up to 200 checks are kept. Headers, services and containers are set in the config file only. To turn editing off, set <code>server.edit_in_dashboard: false</code>.</p>
+        </section>
+
+        <section>
           <h2 id="websites-help">If it does not work</h2>
           <ul>
+            <li><b>A check from the dashboard is not used:</b> the config file has a check with the same name. Rename one of them.</li>
             <li><b><code>HTTP 401</code> or <code>403</code>:</b> the page needs a <a href="#probe-headers">token</a>, or a firewall blocks programs. Allow the user agent, or check another address.</li>
             <li><b>No connection:</b> <a href="/docs/trouble-checks/#website-connection">what the message means</a>.</li>
             <li><b>A certificate error:</b> <a href="/docs/trouble-checks/#own-certificate">install the authority</a>, or use <a href="#own-certificate-check"><code>tls: ignore</code></a>.</li>
