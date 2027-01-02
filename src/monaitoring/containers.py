@@ -68,6 +68,8 @@ MAX_CLAIMS = 2000
 PURPOSE = "purpose"  # somebody stopped it through the engine
 SELF = "self"  # it ended by itself
 UNKNOWN = "unknown"
+# `UNKNOWN`, and Docker has nothing at all of this end: it may have been restarted since.
+NO_TRACE = "no trace"
 ENDED_SAID = {PURPOSE: "stopped on purpose through the engine", SELF: "by itself"}
 # For the events of one container, or Podman's own details of it.
 EVENTS_TIMEOUT_S = 2.0
@@ -697,28 +699,35 @@ def _ns(event: dict[str, Any]) -> int:
 def _from_events(events: list[dict[str, Any]], info: dict[str, Any], kind: str) -> str:
     """What follows the last `start` of a container. `docker stop` logs `kill`, `die` and
     `stop` (only `stop` while it is being restarted), `docker kill` logs `kill` and `die`, a
-    crash only `die`. A `kill` that did not end it (HUP to reload) says nothing."""
+    crash only `die`. A `kill` that did not end it (HUP to reload) says nothing. Docker has
+    none of these, nor a deadly `kill`, for an end that it does not remember."""
     config = as_dict(info.get("Config"))
     found = [(str(e.get("Action") or e.get("status") or ""), e) for e in sorted(events, key=_ns)]
     starts = [i for i, (action, _e) in enumerate(found) if action == "start"]
     after = found[starts[-1] + 1 :] if starts else found
     if any(action == "stop" for action, _e in after):
         return PURPOSE
+    deadly = DEADLY | {_number(config.get("StopSignal"))}
+    kills = [
+        e
+        for action, e in after
+        if action == "kill"
+        and _number(as_dict(as_dict(e.get("Actor")).get("Attributes")).get("signal"))
+        in deadly - {0}
+    ]
     ends = [e for action, e in after if action == "die"]
     if not ends:
-        return UNKNOWN  # no longer kept, or the daemon was started again
+        # No longer kept, or the daemon was started again.
+        return NO_TRACE if kind == "Docker" and not kills else UNKNOWN
     try:
         timeout = config.get("StopTimeout")
         window = (STOP_TIMEOUT_S if timeout is None else max(0, int(timeout))) + KILL_SLACK_S
     except (TypeError, ValueError, OverflowError):
         window = STOP_TIMEOUT_S + KILL_SLACK_S
-    deadly = DEADLY | {_number(config.get("StopSignal"))}
-    for action, event in after:
-        sent = as_dict(as_dict(event.get("Actor")).get("Attributes")).get("signal")
-        if action == "kill" and _number(sent) in deadly - {0}:
-            # The `kill` of a `docker kill` can be logged a moment after its `die`.
-            if -1 <= (_ns(ends[-1]) - _ns(event)) / 1e9 <= window:
-                return PURPOSE
+    for event in kills:
+        # The `kill` of a `docker kill` can be logged a moment after its `die`.
+        if -1 <= (_ns(ends[-1]) - _ns(event)) / 1e9 <= window:
+            return PURPOSE
     # Where the engine did not say what it is, a lone `die` proves nothing: Podman has one
     # also for `podman stop`.
     return SELF if kind == "Docker" else UNKNOWN
@@ -774,8 +783,8 @@ async def _podman_flagged(client: ContainerClient, container_id: str, info: dict
 
 
 async def who_ended(client: ContainerClient, container_id: str, info: dict[str, Any]) -> str:
-    """Who ended a stopped container: `PURPOSE`, `SELF` or `UNKNOWN`. `info` is its
-    `inspect`. Raises `TimeoutError` or `httpx.HTTPError` when the engine did not answer and
+    """Who ended a stopped container: `PURPOSE`, `SELF`, `UNKNOWN` or `NO_TRACE`. `info` is
+    its `inspect`. Raises `TimeoutError` or `httpx.HTTPError` when the engine did not answer and
     may answer later."""
     if (known := ended_without_asking(client, info)) is not None:
         return known
@@ -1186,7 +1195,7 @@ class Engines:
             answer = await who_ended(client, container_id, info)
         except (TimeoutError, httpx.HTTPError, ValueError):
             return ""
-        if answer != UNKNOWN:
+        if answer not in (UNKNOWN, NO_TRACE):
             self.keep_end(container_id, finished, answer)
         return ENDED_SAID.get(answer, "")
 
