@@ -45,7 +45,7 @@ from . import config_errors
 from .config_errors import ConfigError, unknown_keys
 from .files import MAX_SECRET_BYTES, read_limited, read_secret_file
 from .models import Severity
-from .short_forms import Words, written_out, written_seconds
+from .short_forms import Words, written_bytes, written_out, written_seconds
 from .webhook_auth import HEADER_NAME, header_problem, parse_headers
 
 __all__ = ["Config", "ConfigError", "load_config", "load_server_address", "unknown_keys"]
@@ -1307,6 +1307,10 @@ class JobConfig(_Section):
     severity: Severity = Severity.MAJOR
     token: Token | None = None  # for the address /ping/TOKEN; or token_file
     token_file: Path | None = None
+    # A folder, or a pattern of files: the newest match says when the job ran (jobfiles.py).
+    files: str | None = Field(default=None, max_length=1024)
+    # An empty or smaller newest file is a failed run; not used for folders.
+    min_size: int | None = Field(default=None, ge=1, le=1024**4)
 
     @field_validator("name")
     @classmethod
@@ -1314,6 +1318,42 @@ class JobConfig(_Section):
         if not JOB_NAME.match(value):
             raise ValueError("use letters, digits, spaces and . _ - only, at most 64")
         return value
+
+    @field_validator("min_size", mode="before")
+    @classmethod
+    def _size(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+            return value
+        size = written_bytes(value)
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise ValueError("write a size such as 500K, 10M or 1.5G")
+        return size
+
+    @field_validator("files")
+    @classmethod
+    def _files(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.startswith("/") or "\n" in value:
+            raise ValueError("write an absolute path, such as /srv/backup/phone")
+        if "**" in value:
+            raise ValueError("write no ** in files: one * stands for one part of the path")
+        return value
+
+    @model_validator(mode="after")
+    def _files_need(self) -> JobConfig:
+        if self.files is None:
+            if self.min_size is not None:
+                raise ValueError("min_size needs files: the folder or pattern of the backup")
+            return self
+        if self.every is None:
+            raise ValueError("a job with files needs every: how often a new file should come")
+        if self.token is not None or self.token_file is not None or self.max_runtime is not None:
+            raise ValueError(
+                "files cannot be used with token, token_file or max_runtime: a report must not "
+                "hide that no file came"
+            )
+        return self
 
     @field_validator("every", "grace", "max_runtime", mode="before")
     @classmethod
