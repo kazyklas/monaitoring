@@ -3114,7 +3114,13 @@ def _say_what_is_set_up(monitor: Monitor) -> None:
     off = []
     if not config.notify:
         off.append("messages (notify is empty)")
-    if config.detectors.probes.enabled and not config.probes and not monitor.discovery.enabled:
+    # With editing in the dashboard on, websites can still be added: they are not off.
+    if (
+        config.detectors.probes.enabled
+        and not config.probes
+        and not monitor.discovery.enabled
+        and not monitor.checks.editable
+    ):
         off.append("website checks (probes is empty)")
     if config.models.default is None and config.models.escalation is None:
         off.append("AI (models is empty)")

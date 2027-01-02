@@ -449,7 +449,7 @@ def test_after_a_good_start_the_log_says_what_is_set_up(tmp_path: Path) -> None:
         assert f"dashboard and API: http://127.0.0.1:{port}" in output
         assert f"is in {state / 'admin-token'}" in output
         assert (state / "admin-token").read_text().strip() not in output
-        assert "off: messages (notify is empty), website checks (probes is empty), AI" in output
+        assert "off: messages (notify is empty), AI" in output
         assert not (tmp_path / "from-the-environment").exists()
         assert program.stop(signal.SIGTERM) == 0
 
