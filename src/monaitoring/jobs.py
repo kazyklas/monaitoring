@@ -19,6 +19,7 @@ import hmac
 import json
 import logging
 import os
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -163,28 +164,56 @@ def _bytes_text(size: int) -> str:
     return f"{size} bytes"
 
 
-# A path in a message is also a title: a long one is shortened in the middle.
-PATH_SHOWN = 30
+# A title is "name: message"; it stays below 200 characters.
+TITLE_MAX = 199
 
 
-def _short(path: str) -> str:
-    if len(path) <= PATH_SHOWN:
+def _middle(path: str, room: int) -> str:
+    """`path` shortened in the middle to `room` characters (the start and the end stay)."""
+    if len(path) <= room:
         return path
-    return f"{path[:12]}...{path[-15:]}"
+    if room <= 3:
+        return path[:room]
+    head = (room - 3) // 2
+    tail = room - 3 - head
+    return path[:head] + "..." + (path[-tail:] if tail else "")
 
 
-def _cannot(state: FileState, pattern: str) -> str:
-    where = _short(state.where or root(pattern))
+def _fit(name: str, before: str, path: str, after: str) -> str:
+    """`before`, the path, `after`. The path is shortened only when the title would be too
+    long; a normal path is shown in full."""
+    room = TITLE_MAX - len(name) - 2 - len(before) - len(after)
+    return before + _middle(path, room) + after
+
+
+def _cannot(name: str, state: FileState, pattern: str) -> str:
+    where = state.where or root(pattern)
     if state.kind == "missing":
-        return f"cannot be checked: {where} does not exist. Is its disk mounted?"
+        return _fit(name, "cannot be checked: ", where, " does not exist. Is its disk mounted?")
     if state.kind == "unreadable":
-        return (
-            f"cannot be checked: may not read {where}. "
-            f"Run: sudo setfacl -m u:monaitoring:rx {where}"
+        full = (
+            f"cannot be checked: monaitoring may not read {where}. Run: "
+            f"sudo setfacl -m u:monaitoring:rx {shlex.quote(where)}"
+        )
+        if len(name) + 2 + len(full) <= TITLE_MAX:
+            return full
+        # The command is never cut: without room for it, a sentence says what to do.
+        return _fit(
+            name,
+            "cannot be checked: monaitoring may not read ",
+            where,
+            ". Give the user monaitoring the right to read it.",
         )
     if state.kind == "hang":
-        return f"cannot be checked: {where} does not answer. Is its server or its disk on?"
-    return f"cannot be checked: over 50,000 files to look at in {where}. Write a narrower pattern."
+        return _fit(
+            name, "cannot be checked: ", where, " does not answer. Is its server or its disk on?"
+        )
+    return _fit(
+        name,
+        "cannot be checked: over 50,000 files to look at in ",
+        where,
+        ". Write a narrower pattern.",
+    )
 
 
 def judge_files(
@@ -195,7 +224,9 @@ def judge_files(
     if not state.looked:  # a restart says nothing until it has looked
         return Verdict("waiting", hold=True, next_due=due)
     if state.failed >= 2:
-        return Verdict("unreadable", _cannot(state, pattern), next_due=due)
+        return Verdict("unreadable", _cannot(row.name, state, pattern), next_due=due)
+    if state.failed == 1:  # one look that could not look says nothing either way
+        return Verdict("waiting", hold=True, next_due=due)
     if row.last_result == "failed" and row.last_failure:
         text = (
             f"the newest file, from {_when(row.last_failure, now)}, {row.failure_output}. "
@@ -207,14 +238,21 @@ def judge_files(
     # The deadline has passed: only a look that began after it may say "late".
     if state.answered is None or state.answered < due:
         return Verdict("waiting", hold=True, next_due=due)
-    shown = _short(pattern)
     if row.last_success is None and state.kind == "none":
-        text = f"no file found: {shown} matches nothing. Check the path, and whether it runs."
+        text = _fit(
+            row.name,
+            "no file found: ",
+            pattern,
+            " matches nothing. Check the path, and whether it runs.",
+        )
     else:
         since = row.last_success or row.known_at
-        text = (
-            f"no new file in {shown} since {_when(since, now)}. "
-            "Look at the device or the program that makes this backup."
+        text = _fit(
+            row.name,
+            "no new file in ",
+            pattern,
+            f" since {_when(since, now)}. "
+            "Look at the device or the program that makes this backup.",
         )
     return Verdict("late", text, next_due=due)
 
@@ -367,10 +405,10 @@ class Jobs:
         state = self.looks.setdefault(name, FileState())
         if cfg is None or cfg.files is None or row is None:
             return
-        state.answered, state.looked = state.current, True
-        if answer is None:
+        if answer is None:  # our own bug: nothing was looked at, so nothing is said
             state.next_look = now + timedelta(seconds=FILE_FAST_S)
             return
+        state.answered, state.looked = state.current, True
         state.failed = state.failed + 1 if answer.kind in _CANNOT else 0
         state.kind, state.where = answer.kind, answer.where
         if answer.kind == "found":

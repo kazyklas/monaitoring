@@ -19,6 +19,13 @@ from monaitoring.references import check_references
 from monaitoring.short_forms import written_bytes
 from monaitoring.store import Store
 
+from .conftest import live_server, raw_client
+
+T = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+FOLDER = "/srv/backup/phone"
+NOW = T
+MINUTE = timedelta(minutes=1)
+
 
 def test_sizes_are_read_with_1024() -> None:
     assert written_bytes("500K") == 500 * 1024
@@ -28,32 +35,19 @@ def test_sizes_are_read_with_1024() -> None:
     assert written_bytes("10 parsecs") == "10 parsecs"  # left for the error message
 
 
-def test_files_needs_every() -> None:
-    with pytest.raises(ValidationError, match="needs every"):
-        Config.model_validate({"jobs": [{"name": "phone", "files": "/srv/backup/phone"}]})
-
-
-def test_files_cannot_have_a_token() -> None:
-    job = {"name": "phone", "files": "/srv/backup/phone", "every": "1d", "token": "t" * 20}
-    with pytest.raises(ValidationError, match="cannot be used with token"):
+@pytest.mark.parametrize(
+    ("job", "message"),
+    [
+        ({"name": "phone", "files": FOLDER}, "needs every"),
+        ({"name": "phone", "files": FOLDER, "every": "1d", "token": "t" * 20}, "token"),
+        ({"name": "a", "files": "srv/x", "every": "1d"}, "absolute path"),
+        ({"name": "a", "files": "/srv/**", "every": "1d"}, "no \\*\\*"),
+        ({"name": "a", "every": "1d", "min_size": "10M"}, "min_size needs files"),
+    ],
+)
+def test_files_and_min_size_are_refused_when_wrong(job: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
         Config.model_validate({"jobs": [job]})
-
-
-def test_files_is_an_absolute_path_without_double_star() -> None:
-    with pytest.raises(ValidationError, match="absolute path"):
-        Config.model_validate({"jobs": [{"name": "a", "files": "srv/x", "every": "1d"}]})
-    with pytest.raises(ValidationError, match="no \\*\\*"):
-        Config.model_validate({"jobs": [{"name": "a", "files": "/srv/**", "every": "1d"}]})
-
-
-def test_min_size_needs_files_and_reads_a_size() -> None:
-    with pytest.raises(ValidationError, match="min_size needs files"):
-        Config.model_validate({"jobs": [{"name": "a", "every": "1d", "min_size": "10M"}]})
-    job = {"name": "db", "files": "/srv/db/*.gz", "every": "1d", "min_size": "10M"}
-    assert Config.model_validate({"jobs": [job]}).jobs[0].min_size == 10 * 1024**2
-
-
-T = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
 
 
 def _file(path: Path, size: int, ago_s: float) -> Path:
@@ -74,15 +68,18 @@ def test_newest_file_leaves_out_dot_names_unfinished_copies_and_the_future(tmp_p
     assert (found.kind, found.mtime_ns, found.size) == ("found", new.stat().st_mtime_ns, 20)
 
 
-def test_pattern_follows_links_and_never_matches_a_dot_folder(tmp_path: Path) -> None:
+def test_pattern_follows_links_and_dot_parts_match_dot_names_only_when_asked(
+    tmp_path: Path,
+) -> None:
     _file(tmp_path / "2026" / "12" / "a.gz", 5, 86400)
     _file(tmp_path / ".2027" / "1" / "b.gz", 5, 60)  # a wildcard does not match a dot
+    _file(tmp_path / ".snapshots" / "x" / "c.gz", 7, 60)  # a part that begins with a dot does
     (tmp_path / "latest").symlink_to(tmp_path / "2026" / "12" / "a.gz")
-    pattern = f"{tmp_path}/*/*/*.gz"
-    found = jobfiles.newest(pattern, T)
+    found = jobfiles.newest(f"{tmp_path}/*/*/*.gz", T)
     assert found.kind == "found" and found.size == 5
     assert found.mtime_ns == (tmp_path / "2026" / "12" / "a.gz").stat().st_mtime_ns
     assert jobfiles.newest(f"{tmp_path}/latest", T).kind == "found"
+    assert jobfiles.newest(f"{tmp_path}/.snap*/x/*.gz", T).size == 7
 
 
 def test_a_folder_of_runs_counts_as_a_folder_without_size(tmp_path: Path) -> None:
@@ -93,12 +90,19 @@ def test_a_folder_of_runs_counts_as_a_folder_without_size(tmp_path: Path) -> Non
     assert jobfiles.newest(f"{tmp_path}/none-*", T).kind == "none"
 
 
-def test_a_missing_folder_is_told_with_its_path(tmp_path: Path) -> None:
+def test_missing_is_told_only_before_the_first_wildcard(tmp_path: Path) -> None:
     missing = tmp_path / "disk" / "phone"
     found = jobfiles.newest(str(missing), T)
     assert (found.kind, found.where) == ("missing", str(missing))
     found = jobfiles.newest(f"{tmp_path}/disk/*.gz", T)
     assert (found.kind, found.where) == ("missing", str(tmp_path / "disk"))
+    # After a wildcard a folder that is gone, a file in its place or a loop of links is
+    # simply no match: a pattern never says "missing" there.
+    _file(tmp_path / "b" / "README", 5, 60)
+    _file(tmp_path / "b" / "two" / "x.txt", 5, 60)
+    os.symlink(tmp_path / "b" / "loop", tmp_path / "b" / "loop")
+    assert jobfiles.newest(f"{tmp_path}/b/*/dump", T).kind == "none"
+    assert jobfiles.newest(f"{tmp_path}/b/*/db/*.sql", T).kind == "none"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
@@ -112,16 +116,21 @@ def test_a_folder_that_cannot_be_read_is_told(tmp_path: Path) -> None:
     assert (found.kind, found.where) == ("unreadable", str(folder))
 
 
+def test_lost_found_is_never_read_and_never_a_file(tmp_path: Path) -> None:
+    (tmp_path / "lost+found").mkdir()
+    (tmp_path / "lost+found").chmod(0o000)  # root only on a real disk: unreadable for us
+    try:
+        assert jobfiles.newest(str(tmp_path), T).kind == "none"
+        assert jobfiles.newest(f"{tmp_path}/*/*", T).kind == "none"
+    finally:
+        (tmp_path / "lost+found").chmod(0o755)
+
+
 def test_too_many_entries_stop_the_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for index in range(6):
         _file(tmp_path / f"f{index}.jpg", 1, 60)
     monkeypatch.setattr(jobfiles, "MAX_ENTRIES", 5)
     assert jobfiles.newest(str(tmp_path), T).kind == "too_many"
-
-
-FOLDER = "/srv/backup/phone"
-NOW = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
-MINUTE = timedelta(minutes=1)
 
 
 def _jobs(store: Store | None = None, **extra: object) -> Jobs:
@@ -131,7 +140,7 @@ def _jobs(store: Store | None = None, **extra: object) -> Jobs:
     return jobs
 
 
-def _look(jobs: Jobs, answer: Newest, now: datetime) -> None:
+def _look(jobs: Jobs, answer: Newest | None, now: datetime) -> None:
     jobs.file_started("phone", now)
     jobs.file_answer("phone", answer, now)
 
@@ -144,56 +153,78 @@ def _verdict(jobs: Jobs, now: datetime) -> Verdict:
     return jobs.verdict(jobs.store.job("phone"), now)  # type: ignore[arg-type]
 
 
-def test_a_new_file_is_a_good_run_and_counts_once() -> None:
+def test_a_file_is_a_good_run_once_and_only_after_it_stopped_being_written() -> None:
     jobs = _jobs()
-    when = NOW - 10 * MINUTE
-    _look(jobs, _found(when, 2048), NOW)
-    _look(jobs, _found(when, 2048), NOW + 5 * MINUTE)  # the same file again
+    when = NOW - timedelta(seconds=30)
+    _look(jobs, _found(when, 2048), NOW)  # still being written: it counts at a later look
+    assert jobs.store.job_runs("phone") == []
+    _look(jobs, _found(when, 2048), NOW + 5 * MINUTE)
+    _look(jobs, _found(when, 2048), NOW + 10 * MINUTE)  # the same file again
     row = jobs.store.job("phone")
     assert row is not None and (row.last_result, row.last_success) == ("ok", when)
     assert len(jobs.store.job_runs("phone")) == 1
-    assert _verdict(jobs, NOW + 5 * MINUTE).state == "ok"
+    assert _verdict(jobs, NOW + 10 * MINUTE).state == "ok"
 
 
-def test_an_empty_newest_file_fails_only_when_the_next_look_finds_it_unchanged() -> None:
-    jobs = _jobs()
+@pytest.mark.parametrize(
+    ("size", "min_size", "said"),
+    [
+        (0, None, "is empty"),
+        (1024**2, "10M", "has only 1 MiB, at least 10 MiB are expected"),
+    ],
+)
+def test_an_empty_or_small_newest_file_fails_only_when_the_next_look_finds_it_unchanged(
+    size: int, min_size: str | None, said: str
+) -> None:
+    jobs = _jobs(**({"min_size": min_size} if min_size else {}))
     when = NOW - 10 * MINUTE
-    _look(jobs, _found(when, 0), NOW)
+    _look(jobs, _found(when, size), NOW)
     assert _verdict(jobs, NOW).state == "waiting"
-    _look(jobs, _found(when, 0), NOW + 5 * MINUTE)
+    _look(jobs, _found(when, size), NOW + 5 * MINUTE)
     verdict = _verdict(jobs, NOW + 5 * MINUTE)
     assert verdict.state == "failed"
     assert verdict.problem is not None
     assert verdict.problem.startswith("the newest file, from ")
-    assert verdict.problem.endswith(", is empty. Look at the program that makes this backup.")
+    assert verdict.problem.endswith(f", {said}. Look at the program that makes this backup.")
 
 
-def test_a_file_smaller_than_min_size_says_both_sizes() -> None:
-    jobs = _jobs(min_size="10M")
-    when = NOW - 10 * MINUTE
-    _look(jobs, _found(when, 1024**2), NOW)
-    _look(jobs, _found(when, 1024**2), NOW + 5 * MINUTE)
-    assert "has only 1 MiB, at least 10 MiB are expected" in str(
-        _verdict(jobs, NOW + 5 * MINUTE).problem
-    )
-
-
-def test_a_file_still_being_written_counts_at_a_later_look() -> None:
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        (Newest("missing", where=FOLDER), f"cannot be checked: {FOLDER} does not exist."),
+        (
+            Newest("unreadable", where="/srv/backup/phone"),
+            "cannot be checked: monaitoring may not read /srv/backup/phone. "
+            "Run: sudo setfacl -m u:monaitoring:rx /srv/backup/phone",
+        ),
+        (
+            Newest("unreadable", where="/srv/" + "backup-" * 60),
+            "cannot be checked: monaitoring may not read /srv/backup-backup-",
+        ),
+    ],
+)
+def test_cannot_be_checked_is_said_after_two_looks_and_stays_below_200(
+    answer: Newest, problem: str
+) -> None:
     jobs = _jobs()
-    when = NOW - timedelta(seconds=30)
-    _look(jobs, _found(when, 2048), NOW)
-    assert jobs.store.job_runs("phone") == []
-    _look(jobs, _found(when, 2048), NOW + 5 * MINUTE)
-    assert len(jobs.store.job_runs("phone")) == 1
-
-
-def test_a_folder_that_is_missing_is_told_after_two_looks() -> None:
-    jobs = _jobs()
-    _look(jobs, Newest("missing", where=FOLDER), NOW)
+    _look(jobs, answer, NOW)
     assert _verdict(jobs, NOW).state != "unreadable"
-    _look(jobs, Newest("missing", where=FOLDER), NOW + 5 * MINUTE)
+    _look(jobs, answer, NOW + 5 * MINUTE)
     verdict = _verdict(jobs, NOW + 5 * MINUTE)
-    assert verdict.problem == f"cannot be checked: {FOLDER} does not exist. Is its disk mounted?"
+    assert verdict.state == "unreadable" and verdict.problem is not None
+    assert verdict.problem.startswith(problem)
+    assert len("phone: " + verdict.problem) < 200
+
+
+def test_a_look_that_could_not_look_says_nothing_and_an_internal_error_changes_nothing() -> None:
+    jobs = _jobs()
+    later = NOW + timedelta(days=3)  # past the deadline of a daily job
+    _look(jobs, None, later)  # our own bug: not a look, so nothing is said
+    assert not jobs.looks["phone"].looked
+    assert _verdict(jobs, later).state == "waiting"
+    _look(jobs, Newest("missing", where=FOLDER), later)  # one look that could not look
+    row = jobs.store.job("phone")
+    assert row is not None and jobs.signal(row, later) is None  # not "late", not "ok"
 
 
 def test_after_a_restart_nothing_is_said_until_the_first_look() -> None:
@@ -278,13 +309,17 @@ def test_check_config_warns_about_a_folder_that_is_not_there(tmp_path: Path) -> 
     assert found[0].text.startswith("this folder does not exist (yet)")
 
 
-def test_a_title_stays_below_200_characters_with_a_long_path() -> None:
-    long_folder = "/srv/" + "backup-" * 60
-    jobs = _jobs(files=f"{long_folder}/*.gz")
-    jobs.file_started("phone", NOW)
-    jobs.file_answer("phone", Newest("unreadable", where=long_folder), NOW)
-    jobs.file_started("phone", NOW + 5 * MINUTE)
-    jobs.file_answer("phone", Newest("unreadable", where=long_folder), NOW + 5 * MINUTE)
-    verdict = _verdict(jobs, NOW + 5 * MINUTE)
-    assert verdict.problem is not None
-    assert len("x" * 64 + ": " + verdict.problem) < 200
+async def test_a_report_for_a_job_with_files_is_refused_and_the_job_stays(tmp_path: Path) -> None:
+    config = Config.model_validate(
+        {
+            "server": {"state_dir": str(tmp_path)},
+            "jobs": [{"name": "phone", "files": FOLDER, "every": "1d"}],
+        }
+    )
+    async with live_server(config) as live, raw_client(base_url=live.url) as c:
+        hook = {"Authorization": f"Bearer {live.token('hook-token')}"}
+        report = {"name": "phone", "event": "end", "run": "r1", "exit_code": 0, "every_s": 86400}
+        refused = await c.post("/internal/job", json=report, headers=hook)
+        assert refused.status_code == 409 and "watches its files" in refused.text
+        jobs = await c.get("/api/jobs")
+        assert jobs.json()[0]["by"] == "files" and jobs.json()[0]["runs"] == []

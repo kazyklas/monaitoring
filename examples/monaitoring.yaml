@@ -237,6 +237,9 @@
 #  - name: phone photos          # a backup that only leaves files: watch its newest one
 #    files: /srv/backup/phone    # a folder, or a pattern such as /srv/backup/db/*.sql.gz
 #    every: 3d
+#  - name: database dump
+#    files: /srv/backup/db/*.sql.gz
+#    every: 1d
 #    min_size: 10M               # a smaller newest file is a failed run (files only)
 
 ## State-changing API calls (ack, resolve, mute) need the admin token that monaitoring

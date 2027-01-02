@@ -146,7 +146,7 @@ curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/$code</p
           <p>You hear when no new file came within <code>every</code> and the grace. An empty newest file, or one smaller than <code>min_size</code>, is a failed backup. Nothing changes on the device.</p>
           <p>The service must be able to list the folder: <code>sudo setfacl -m u:monaitoring:rx /srv/backup/phone</code>. Give <code>x</code> to each folder above it too. In a container, mount the folder read-only at the same path.</p>
           <p>A pattern must match only the backups. A file such as <code>.md5</code> or <code>.done</code> next to them would count as a new file.</p>
-          <p>monaitoring reads the time that a file was last written. A program that keeps the old time of a file brings a file that looks old. Let such a backup end with <code>touch</code> on a file in the folder.</p>
+          <p>monaitoring reads the time that a file was last written. A program that keeps the old time of a file brings a file that looks old. <code>rsync -a</code> gives the folder the time of its source: name a file in it that changes with each run, or end the script with <code>touch</code>.</p>
           <p>A folder that is missing or cannot be read is reported as <b>cannot be checked</b>, after two looks. A job with <code>files</code> cannot take reports from <code>monaitoring job</code>.</p>
         </section>
 

@@ -8,6 +8,7 @@ entry that is listed counts, so that a huge folder stops at `MAX_ENTRIES`.
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import glob
 import os
@@ -21,6 +22,8 @@ MAX_ENTRIES = 50_000
 UNFINISHED = (".part", ".partial", ".filepart", ".tmp", ".crdownload")
 # A time this far ahead is a clock that jumped, not a file: it is left out.
 FUTURE_SLACK_S = 60
+# Folders that every ext4 disk has, root only, and never a backup: they are not read.
+SKIPPED_NAMES = ("lost+found",)
 
 # "hang" is not said here: joblooks.py gives it when a look does not end in time.
 Kind = Literal["found", "none", "missing", "unreadable", "too_many", "hang"]
@@ -49,15 +52,24 @@ def newest(pattern: str, now: datetime) -> Newest:
         return stop.answer
 
 
+def _gone(exc: OSError) -> bool:
+    """Not there: missing, a file where a folder should be, or a loop of links."""
+    return isinstance(exc, FileNotFoundError | NotADirectoryError) or exc.errno == errno.ELOOP
+
+
 def _newest(pattern: str, now_s: float, budget: list[int]) -> Newest:
     parts = [part for part in pattern.split("/") if part]
     bases = ["/"]
+    wildcard_seen = False
     for part in parts:
         if glob.has_magic(part):
-            bases = _expand(bases, part, budget)
+            # Only a folder before the first wildcard can be "missing": after it, a folder
+            # that is gone is just one that has no match.
+            bases = _expand(bases, part, budget, strict=not wildcard_seen)
+            wildcard_seen = True
         else:
             bases = [os.path.join(base, part) for base in bases]
-    if not any(glob.has_magic(part) for part in parts):
+    if not wildcard_seen:
         # No wildcard: a folder means everything directly in it, a file means that file.
         return _plain(bases[0], now_s, budget)
     return _best(bases, now_s, budget)
@@ -66,29 +78,35 @@ def _newest(pattern: str, now_s: float, budget: list[int]) -> Newest:
 def _plain(path: str, now_s: float, budget: list[int]) -> Newest:
     try:
         info = os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return Newest("missing", where=path)
-    except OSError:
-        return Newest("unreadable", where=path)
+    except OSError as exc:
+        return Newest("missing" if _gone(exc) else "unreadable", where=path)
     if not stat.S_ISDIR(info.st_mode):
         return _answer([info], now_s)
-    names = _list(path, budget)
+    names = [
+        name
+        for name in _list(path, budget, strict=True)
+        if not name.startswith(".") and not name.lower().endswith(UNFINISHED)
+    ]
     return _best([os.path.join(path, name) for name in names], now_s, budget)
 
 
-def _expand(bases: list[str], part: str, budget: list[int]) -> list[str]:
+def _expand(bases: list[str], part: str, budget: list[int], *, strict: bool) -> list[str]:
     """Every entry of each folder in `bases` whose name matches `part`."""
     found: list[str] = []
     for base in bases:
-        for name in _list(base, budget):
-            # A wildcard never matches a name that begins with a dot.
-            if not name.startswith(".") and fnmatch.fnmatchcase(name, part):
+        for name in _list(base, budget, strict=strict):
+            # A wildcard never matches a name that begins with a dot, as in a shell; a part
+            # that begins with a dot may.
+            if name.startswith(".") and not part.startswith("."):
+                continue
+            if fnmatch.fnmatchcase(name, part):
                 found.append(os.path.join(base, name))
     return found
 
 
-def _list(folder: str, budget: list[int]) -> list[str]:
-    """The names directly in `folder`, without dot names and unfinished copies."""
+def _list(folder: str, budget: list[int], *, strict: bool) -> list[str]:
+    """The names directly in `folder`. `strict`: a folder that is gone is "missing"; else it
+    simply has no match."""
     try:
         with os.scandir(folder) as entries:
             names = []
@@ -96,14 +114,14 @@ def _list(folder: str, budget: list[int]) -> list[str]:
                 budget[0] -= 1
                 if budget[0] < 0:
                     raise _Stop(Newest("too_many"))
-                if not entry.name.startswith(".") and not entry.name.lower().endswith(UNFINISHED):
+                if entry.name not in SKIPPED_NAMES:
                     names.append(entry.name)
-    except NotADirectoryError:  # a file in the place of a folder: nothing matches in it
+    except OSError as exc:
+        if not _gone(exc):
+            raise _Stop(Newest("unreadable", where=folder)) from None
+        if strict:
+            raise _Stop(Newest("missing", where=folder)) from None
         return []
-    except FileNotFoundError:
-        raise _Stop(Newest("missing", where=folder)) from None
-    except OSError:
-        raise _Stop(Newest("unreadable", where=folder)) from None
     return names
 
 
@@ -114,9 +132,9 @@ def _best(paths: list[str], now_s: float, budget: list[int]) -> Newest:
             continue
         try:
             infos.append(os.stat(path))  # follows a link: it counts as what it points to
-        except FileNotFoundError:
-            continue  # a dangling link is not there
-        except OSError:
+        except OSError as exc:
+            if _gone(exc):
+                continue  # a dangling link, or a path through a file: not there
             raise _Stop(Newest("unreadable", where=os.path.dirname(path))) from None
     return _answer(infos, now_s)
 
