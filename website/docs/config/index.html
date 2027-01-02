@@ -296,6 +296,7 @@ links:
               <tr><td><code>support_end</code></td><td><code>true</code></td><td>Warn about the end of security updates.</td></tr>
               <tr><td><code>updates</code></td><td><code>true</code></td><td>Watch <a href="/docs/checks/#updates">waiting security updates</a>.</td></tr>
               <tr><td><code>updates_after_days</code></td><td><code>14</code></td><td>A waiting security update is a problem after this many days. <code>0</code>: never. 0 to 3650.</td></tr>
+              <tr><td><code>new_version</code></td><td><code>false</code></td><td>Ask GitHub once a day whether a newer release of monaitoring exists. <a href="/docs/upkeep/#new-version">Details</a>.</td></tr>
               <tr><td colspan="3"><b>detectors.power</b> (see <a href="/docs/hardware/#ups">Battery backup (UPS)</a>)</td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the UPS and the battery of a laptop.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>30s</code></td><td>Time between looks. <code>5s</code> to <code>5m</code>. While something runs on battery it is 10 seconds.</td></tr>

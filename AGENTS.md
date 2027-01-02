@@ -375,6 +375,10 @@ There is no CHANGELOG file. The release page lists the merged pull requests, sor
 (`.github/release.yml`). Describe user-visible changes in the pull request; do not create a
 changelog unless asked.
 
+The `v*` tag also makes a GitHub release (the `github-release` job of `release.yml`). The
+notice of `detectors.upkeep.new_version` reads the latest GitHub release, so it shows a newer
+version only once the tag and that release both exist.
+
 ## Secrets
 
 CI (job `nix`) searches every commit for passwords, keys and tokens with `gitleaks`. Do the
