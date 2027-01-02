@@ -198,6 +198,7 @@ window.DOCS_IDS = {
   "login": "/docs/access/",
   "login-was-me": "/docs/trouble-messages/",
   "logins": "/docs/checks/",
+  "machines": "/docs/containers/",
   "message-buttons": "/docs/notifiers/",
   "message-links": "/docs/notifiers/",
   "metrics": "/docs/metrics/",

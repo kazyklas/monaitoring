@@ -91,6 +91,7 @@
             <li><b>The system log</b>, all of it: its user is in the group <code>systemd-journal</code>.</li>
             <li>The state of services and the list of listening ports. As a system service or on NixOS also every file that all users may read; in a container only what you mount into it.</li>
             <li><b>The containers</b>, if you give it the <a href="/docs/containers/#container-access">socket</a>. <b>Whoever may use the Docker socket can take over the computer</b>, so use a read-only socket proxy.</li>
+            <li><b>The virtual machines</b>, if you set <code>detectors.machines.libvirt</code>: the read-only libvirt socket. Any user may open it by default. monaitoring starts, stops and changes nothing.</li>
             <li>The status of <a href="/docs/checks/#vpn">Tailscale</a>. It names your network, devices and people. monaitoring only keeps whether it works and when the login ends.</li>
             <li>The files <code>/etc/passwd</code> and <code>/etc/group</code>, which every user may read. The names of all users are stored (<a href="/docs/checks/#accounts">more</a>).</li>
             <li>An NVIDIA card, if there is one: the service gets the card's device files, and nothing else of <code>/dev</code>.</li>
