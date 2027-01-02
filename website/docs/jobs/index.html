@@ -133,6 +133,24 @@ curl -fsS -m 10 --retry 3 -o /dev/null http://127.0.0.1:9130/ping/TOKEN/$code</p
         </section>
 
         <section>
+          <h2 id="jobs-files">A backup that cannot report</h2>
+          <p>Some backups cannot run a command. A phone, a NAS or an old program only leaves a new file in a folder. monaitoring can watch that folder instead:</p>
+<div class="code"><pre data-lang="yaml">jobs:
+  - name: phone photos
+    files: /srv/backup/phone        # a folder: its newest file
+    every: 3d
+  - name: database dump
+    files: /srv/backup/db/*.sql.gz  # or a pattern
+    every: 1d
+    min_size: 10M                   # a smaller file is a failed backup</pre></div>
+          <p>You hear when no new file came within <code>every</code> and the grace. An empty newest file, or one smaller than <code>min_size</code>, is a failed backup. Nothing changes on the device.</p>
+          <p>The service must be able to list the folder: <code>sudo setfacl -m u:monaitoring:rx /srv/backup/phone</code>. Give <code>x</code> to each folder above it too. In a container, mount the folder read-only at the same path.</p>
+          <p>A pattern must match only the backups. A file such as <code>.md5</code> or <code>.done</code> next to them would count as a new file.</p>
+          <p>monaitoring reads the time that a file was last written. A program that keeps the old time of a file brings a file that looks old. Let such a backup end with <code>touch</code> on a file in the folder.</p>
+          <p>A folder that is missing or cannot be read is reported as <b>cannot be checked</b>, after two looks. A job with <code>files</code> cannot take reports from <code>monaitoring job</code>.</p>
+        </section>
+
+        <section>
           <h2 id="jobs-examples">Examples</h2>
           <p><b>restic</b> ends with 3 when it could not read some files. That counts as failed.</p>
 <div class="code"><pre data-lang="sh">/usr/local/bin/monaitoring job "restic backup" --every 1d -- restic -r /mnt/backup --password-file /root/restic-password backup /srv</pre></div>

@@ -163,14 +163,24 @@ def _bytes_text(size: int) -> str:
     return f"{size} bytes"
 
 
+# A path in a message is also a title: a long one is shortened in the middle.
+PATH_SHOWN = 30
+
+
+def _short(path: str) -> str:
+    if len(path) <= PATH_SHOWN:
+        return path
+    return f"{path[:12]}...{path[-15:]}"
+
+
 def _cannot(state: FileState, pattern: str) -> str:
-    where = state.where or root(pattern)
+    where = _short(state.where or root(pattern))
     if state.kind == "missing":
         return f"cannot be checked: {where} does not exist. Is its disk mounted?"
     if state.kind == "unreadable":
         return (
-            f"cannot be checked: monaitoring may not read {where}. Give it the right with: "
-            f"sudo setfacl -m u:monaitoring:rx {where}"
+            f"cannot be checked: may not read {where}. "
+            f"Run: sudo setfacl -m u:monaitoring:rx {where}"
         )
     if state.kind == "hang":
         return f"cannot be checked: {where} does not answer. Is its server or its disk on?"
@@ -197,12 +207,13 @@ def judge_files(
     # The deadline has passed: only a look that began after it may say "late".
     if state.answered is None or state.answered < due:
         return Verdict("waiting", hold=True, next_due=due)
+    shown = _short(pattern)
     if row.last_success is None and state.kind == "none":
-        text = f"no file found: {pattern} matches nothing. Check the path, and whether it runs."
+        text = f"no file found: {shown} matches nothing. Check the path, and whether it runs."
     else:
         since = row.last_success or row.known_at
         text = (
-            f"no new file in {pattern} since {_when(since, now)}. "
+            f"no new file in {shown} since {_when(since, now)}. "
             "Look at the device or the program that makes this backup."
         )
     return Verdict("late", text, next_due=due)

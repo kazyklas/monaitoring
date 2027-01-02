@@ -276,3 +276,15 @@ def test_check_config_warns_about_a_folder_that_is_not_there(tmp_path: Path) -> 
     found = [p for p in problems if p.key == "jobs[0].files"]
     assert [p.level for p in found] == ["warning"]
     assert found[0].text.startswith("this folder does not exist (yet)")
+
+
+def test_a_title_stays_below_200_characters_with_a_long_path() -> None:
+    long_folder = "/srv/" + "backup-" * 60
+    jobs = _jobs(files=f"{long_folder}/*.gz")
+    jobs.file_started("phone", NOW)
+    jobs.file_answer("phone", Newest("unreadable", where=long_folder), NOW)
+    jobs.file_started("phone", NOW + 5 * MINUTE)
+    jobs.file_answer("phone", Newest("unreadable", where=long_folder), NOW + 5 * MINUTE)
+    verdict = _verdict(jobs, NOW + 5 * MINUTE)
+    assert verdict.problem is not None
+    assert len("x" * 64 + ": " + verdict.problem) < 200

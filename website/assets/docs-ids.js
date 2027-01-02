@@ -185,6 +185,7 @@ window.DOCS_IDS = {
   "internet-wrong": "/docs/trouble-checks/",
   "jobs": "/docs/jobs/",
   "jobs-examples": "/docs/jobs/",
+  "jobs-files": "/docs/jobs/",
   "jobs-how": "/docs/jobs/",
   "jobs-limits": "/docs/jobs/",
   "jobs-ping": "/docs/jobs/",
