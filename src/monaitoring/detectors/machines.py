@@ -61,14 +61,24 @@ FAILED = "failed"  # its program did not start the machine
 PAUSED_IO = "paused-io"  # paused because its disk gave an error: usually a full disk
 AUTOSTART = "autostart"  # it starts with the computer, and it did not
 LIBVIRT = "libvirt"  # libvirt itself does not answer
-# A shut-off machine with one of these reasons is not stopped by a person, so autostart
-# is asked about it. Others (migrated, saved, from-snapshot) are a person's or another host's.
-AUTOSTART_REASONS = ("shutdown", "destroyed", "unknown", "")
-# States in which a machine is running (also when paused by a person or a migration).
-UP_STATES = ("running", "blocked", "idle", "pmsuspended", "in shutdown", "dying", "paused")
+# A shut-off machine with one of these reasons may have been meant to start with the computer.
+# libvirt gives "shutdown" and "destroyed" only for a machine that ran since libvirt began:
+# a person stopped it, so it is not asked about. "unknown" is what libvirt says after a start
+# of the computer. Reasons such as migrated, saved or from snapshot are a person's or another
+# host's.
+AUTOSTART_REASONS = ("", "unknown", "failed", "crashed")
+# A problem that stays while the machine is off with one of these: libvirt was restarted.
+FORGETTING_REASONS = ("", "unknown")
+# States in which a machine is up (also paused by a person or a migration, or in shutdown).
+UP_STATES = ("running", "blocked", "idle", "pmsuspended", "in shutdown", "paused")
+# A computer that is up longer than this when the check first looks: the start was not seen,
+# so no machine can be told to have failed to start with it.
+SEEN_START_S = 900
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-STATE = re.compile(r"([a-z ]+?)(?: \(([a-z-]+)\))?")
+STATE = re.compile(r"([a-z ]+?)(?: \(([^()]*)\))?")
+# virsh prints this reason with a space and capitals; the API calls it "ioerror".
+REASON_SPELLING = {"i/o error": "ioerror"}
 
 MARKERS = {
     CRASHED: f"{SOURCE}:crashed",
@@ -112,7 +122,8 @@ def parse_state(text: str) -> tuple[str, str] | None:
     found = STATE.fullmatch(line)
     if found is None:
         return None
-    return found.group(1), found.group(2) or ""
+    reason = (found.group(2) or "").strip().lower()
+    return found.group(1), REASON_SPELLING.get(reason, reason)
 
 
 def verdict(
@@ -122,10 +133,14 @@ def verdict(
     `open_kind`: the problem it had before, so that a stop after a crash stays one."""
     if info.state == "crashed":
         return CRASHED
+    if info.state == "paused" and info.reason == "crashed":  # on_crash=preserve
+        return CRASHED
     if info.state == "paused" and info.reason == "ioerror":
         return PAUSED_IO
     if info.state != "shut off":
         return None
+    if open_kind in (CRASHED, FAILED) and info.reason in FORGETTING_REASONS:
+        return open_kind
     if info.reason == "crashed" and (ran or open_kind == CRASHED):
         return CRASHED
     if info.reason == "failed" and (ran or open_kind == FAILED):
@@ -377,10 +392,13 @@ class MachineDetector:
     def _judge(self, uuids: list[str], infos: dict[str, Info]) -> list[Signal]:
         memory = self.memory
         boot = self.boot()
-        if boot != memory.boot:  # a new start of the computer
-            memory.boot = boot
-            memory.started = []
         uptime = self.clock()
+        if boot != memory.boot:  # a new start of the computer
+            # Not seen (no memory, or the check came late): every listed machine counts as
+            # started, so that a machine a person stopped long ago is not told.
+            unseen = memory.boot is None or uptime > SEEN_START_S
+            memory.boot = boot
+            memory.started = sorted(uuids) if unseen else []
         out: list[Signal] = []
         answered = set(infos)
         up = {u for u, i in infos.items() if i.state in UP_STATES}
@@ -390,10 +408,16 @@ class MachineDetector:
             if uuid in ignored:
                 continue
             name = self.redact(info.name)
+            open_kind = None
+            if uuid in memory.opened:
+                open_kind, was = memory.opened[uuid]
+                if was != name:  # renamed: the old name ends, the problem goes on
+                    del memory.opened[uuid]
+                    out.append(self._signal(was, was, SignalStatus.OK))
             kind = verdict(
                 info,
                 ran=uuid in memory.up,
-                open_kind=memory.opened[uuid][0] if uuid in memory.opened else None,
+                open_kind=open_kind,
                 started=uuid in started,
                 uptime=uptime,
             )
