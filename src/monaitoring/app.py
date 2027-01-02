@@ -1145,7 +1145,12 @@ class Monitor:
             self.detectors.append(self.updates)
         # Your own checks: a folder that is not there is silence, so it is cheap to add.
         self.detectors.append(
-            ChecksDetector(self.config.checks, self.config.server.state_dir, redact=self.redact)
+            ChecksDetector(
+                self.config.checks,
+                self.config.server.state_dir,
+                client=self.client,
+                redact=self.redact,
+            )
         )
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))

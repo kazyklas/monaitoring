@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from monaitoring.config import ChecksConfig, parse_config
 from monaitoring.detectors.checks import ChecksDetector
-from monaitoring.models import Severity, SignalStatus
+from monaitoring.models import Severity, Signal, SignalStatus
 from monaitoring.promtext import FormatError, parse_selector, read_samples, select
 
 WATCH = {
@@ -216,3 +220,140 @@ async def test_a_look_reads_at_most_200_files(tmp_path: Path) -> None:
         _write(folder, f"c{number:03}.json", {"name": f"c{number:03}", "status": "ok"})
     subjects = {s.subject for s in await detector.check()}
     assert "c199" in subjects and "c200" not in subjects
+
+
+# Exporters: a real small HTTP server answers the page (the fixture `exporter`).
+class _Page(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        body = self.server.body.encode()  # type: ignore[attr-defined]
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def exporter() -> Iterator[ThreadingHTTPServer]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+    server.body = 'tank_level_percent{tank="roof"} 17\n'  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _url(server: ThreadingHTTPServer) -> str:
+    return f"http://127.0.0.1:{server.server_address[1]}/metrics"
+
+
+def _exporter_check(tmp_path: Path, url: str, times: list[float]) -> ChecksDetector:
+    """A detector that watches `water tank` (below 20 for 2 min). `times[0]` is its clock."""
+    config = ChecksConfig.model_validate(
+        {
+            "dir": str(tmp_path / "none"),
+            "watch": [
+                {
+                    "name": "water tank",
+                    "prometheus": url,
+                    "metric": 'tank_level_percent{tank="roof"}',
+                    "below": 20,
+                    "for": "2m",
+                }
+            ],
+        }
+    )
+    return ChecksDetector(
+        config, tmp_path, client=httpx.AsyncClient(), now=lambda: NOW, clock=lambda: times[0]
+    )
+
+
+def _tank(signals: list[Signal]) -> list[Signal]:
+    return [s for s in signals if s.subject == "water tank"]
+
+
+async def test_value_is_told_after_its_time_and_ends_after_its_time_in_range(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    assert _tank(await detector.check()) == []  # first look: the value is out of range
+    times[0] = 120
+    [told] = _tank(await detector.check())
+    assert (told.status, told.message) == (
+        SignalStatus.FAILING,
+        "is 17, below 20 for 2 min; check the value at its source",
+    )
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times[0] = 240
+    assert (
+        _tank(await detector.check())[0].status == SignalStatus.FAILING
+    )  # not yet in range for 2 min
+    times[0] = 360
+    assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]
+
+
+async def test_short_dip_is_no_alarm(tmp_path: Path, exporter: ThreadingHTTPServer) -> None:
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    await detector.check()
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times[0] = 60
+    await detector.check()
+    exporter.body = 'tank_level_percent{tank="roof"} 17\n'  # type: ignore[attr-defined]
+    times[0] = 120
+    assert all(s.status == SignalStatus.OK for s in _tank(await detector.check()))
+
+
+async def test_after_a_start_a_good_value_is_not_recovered_at_once(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    assert _tank(await detector.check()) == []
+    times[0] = 120
+    assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]
+
+
+async def test_address_that_does_not_answer_is_one_incident(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    url = _url(exporter)
+    exporter.shutdown()
+    exporter.server_close()
+    times = [0.0]
+    detector = _exporter_check(tmp_path, url, times)
+    seen: list[Signal] = []
+    for look in range(3):
+        times[0] = 60.0 * look
+        seen = await detector.check()
+    assert _tank(seen) == []  # the checks of the address say nothing meanwhile
+    [down] = [s for s in seen if s.subject.startswith("exporter ")]
+    assert (down.subject, down.status) == (
+        f"exporter 127.0.0.1:{url.split(':')[2].split('/')[0]}",
+        SignalStatus.FAILING,
+    )
+
+
+async def test_several_matches_are_a_problem_after_three_looks(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    exporter.body = (  # type: ignore[attr-defined]
+        'tank_level_percent{tank="roof", zone="a"} 17\n'
+        'tank_level_percent{tank="roof", zone="b"} 17\n'
+    )
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    for look in range(2):
+        times[0] = 60.0 * look
+        assert _tank(await detector.check()) == []
+    times[0] = 120
+    [problem] = _tank(await detector.check())
+    assert (problem.status, problem.message) == (
+        SignalStatus.FAILING,
+        "matches 2 values, write more labels",
+    )

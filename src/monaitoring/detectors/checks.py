@@ -1,39 +1,61 @@
-"""Your own checks: result files that scripts write into a folder (checkfiles.py).
+"""Your own checks: result files that scripts write into a folder (checkfiles.py), and one
+number from a Prometheus exporter that already runs (the `watch:` entries of the config).
 
 Every result is a normal signal with the source `check` and the name of the check as its
-subject, so incidents, muting and notifications work as for the other detectors. A file that
-is broken is reported under the subject `file <name>.json`, as minor, after two looks in a
-row: a half-written file does not alarm. A file that is older than its `valid_for` is
-"no result": it is a failure, and it ends only when the file is written again.
+subject, so incidents, muting and notifications work as for the other detectors.
+
+Files. A file that is broken is reported under the subject `file <name>.json`, as minor,
+after two looks in a row: a half-written file does not alarm. A file older than its
+`valid_for` is "no result": it is a failure, and it ends only when the file is written again.
+
+Exporters. A page is read once per look, however many checks use it. Three looks in a row
+without the values make one incident for the address (`exporter host:port`); the checks of
+that address say nothing meanwhile. A value must be out of range for its `for` before it is
+told, and must be in range for the same time before "Recovered". A check that is not known
+yet (the first looks after a start) says nothing until its value has been in range for `for`:
+a restart never gives a "Recovered" that nobody saw.
 
 A look that could not look (the folder is unreadable, a file cannot be opened, the look did
 not answer) says nothing, and ends nothing. A deleted file or folder is "not watched any
 more", which closes its incident without a "Recovered" message.
-
-Nothing is said before the first look has finished after a start.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from ..config import ChecksConfig
+import httpx
+
+from ..config import ChecksConfig, WatchedValue
+from ..fetch import fetch
 from ..models import Severity, Signal, SignalStatus
 from ..onethread import OneThread
+from ..promtext import FormatError, Sample, parse_selector, read_samples, select
 from .checkfiles import Answer, Look, look
 
 log = logging.getLogger(__name__)
 
 SOURCE = "check"
-WAIT_S = 5.0  # a look that takes longer is "did not answer": nothing is said
+WAIT_S = 5.0  # a look of the folder that takes longer is "did not answer": nothing is said
+EXPORTER_S = 10.0  # the whole request to one exporter
+EXPORTER_BYTES = 4 * 1024 * 1024
+EXPORTER_AT_ONCE = 4
+DOWN_LOOKS = 3  # an address that does not answer this many looks in a row is a problem
+PROBLEM_LOOKS = 3  # a value that is not one number this many looks in a row is a problem
 GONE_FILE = "not watched any more: its result file is gone"
 GONE_CHECK = "not watched any more: its result file is gone or it has another name"
 NO_TEXT = "reports a problem, with no text: look at what wrote the file"
+DOWN_TEXT = "does not give its values: check that the exporter runs at this address"
 MAX_LOGGED = 200
+WORDS = {"above": "above", "below": "below", "equals": "equal to"}
 
 
 def age_words(seconds: float) -> str:
@@ -45,6 +67,25 @@ def age_words(seconds: float) -> str:
     return f"{max(1, int(seconds // 60))} min"
 
 
+def where(url: str) -> str:
+    """`host:port` of an address: the subject of an exporter that does not answer. No path,
+    because a path can hold a token."""
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return f"{parts.hostname or ''}:{port}"
+
+
+@dataclass
+class _Value:
+    """What is known about one exporter value, between two looks."""
+
+    state: str = "unknown"  # "unknown" (after a start), "ok" or "failing"
+    bad_since: float | None = None
+    good_since: float | None = None
+    problem_looks: int = 0
+    message: str = ""  # what the failing signal says while it lasts
+
+
 class ChecksDetector:
     name = "checks"
     sources = (f"{SOURCE}:",)
@@ -54,14 +95,22 @@ class ChecksDetector:
         cfg: ChecksConfig,
         state_dir: Path,
         *,
+        client: httpx.AsyncClient | None = None,
         redact: Callable[[str], str] = str,
         now: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.interval_s: float = 30.0
+        self.interval_s: float = 60.0
         self.folder = cfg.dir if cfg.dir is not None else state_dir / "checks.d"
-        self.configured = frozenset(entry.name for entry in cfg.watch)
+        self.watch: list[WatchedValue] = list(cfg.watch)
+        self.addresses = {where(str(entry.prometheus)) for entry in self.watch}
+        self.configured = frozenset(
+            [entry.name for entry in self.watch] + [f"exporter {addr}" for addr in self.addresses]
+        )
+        self.client = client
         self.redact = redact
         self.now = now
+        self.clock = clock
         self._reader: OneThread[Look] = OneThread("checks")
         self._looked = False  # a look has finished since the start
         self._blind = False  # the last look could not look at the folder
@@ -69,9 +118,18 @@ class ChecksDetector:
         self._names: set[str] = set()  # check names read at the last look
         self._files: set[str] = set()  # file names listed at the last look
         self._broken_looks: dict[str, int] = {}  # file -> looks in a row it was broken
+        self._values: dict[str, _Value] = {}  # watched value name -> what is known
+        self._down: dict[str, int] = {}  # address -> looks in a row without values
         self._logged: set[str] = set()  # what was already written to the log once
 
     async def check(self) -> list[Signal]:
+        signals = await self._look_files()
+        if self.watch:
+            signals += await self._exporters()
+        self._looked = True
+        return signals
+
+    async def _look_files(self) -> list[Signal]:
         try:
             found = await self._reader.run(
                 partial(look, self.folder, self.now(), self.redact), WAIT_S
@@ -79,7 +137,6 @@ class ChecksDetector:
         except TimeoutError:
             self._blind = True
             return []
-        self._looked = True
         if found.state == "unreadable":
             self._once(f"the folder {self.folder} cannot be read")
             self._blind = True
@@ -141,6 +198,128 @@ class ChecksDetector:
     def _file_ok(self, file: str) -> Signal:
         # Ends an incident for a broken file once it reads again; ignored when there is none.
         return Signal(source=SOURCE, subject=f"file {file}", status=SignalStatus.OK)
+
+    async def _exporters(self) -> list[Signal]:
+        urls = sorted({str(entry.prometheus) for entry in self.watch})
+        gate = asyncio.Semaphore(EXPORTER_AT_ONCE)
+
+        async def read(url: str) -> list[Sample] | None:
+            async with gate:
+                return await self._scrape(url)
+
+        pages = dict(zip(urls, await asyncio.gather(*(read(url) for url in urls)), strict=True))
+        signals: list[Signal] = []
+        for addr in sorted(self.addresses):
+            mine = [url for url in urls if where(url) == addr]
+            if any(pages[url] is None for url in mine):
+                self._down[addr] = self._down.get(addr, 0) + 1
+                if self._down[addr] >= DOWN_LOOKS:
+                    signals.append(
+                        Signal(
+                            source=SOURCE,
+                            subject=f"exporter {addr}",
+                            status=SignalStatus.FAILING,
+                            severity=Severity.MAJOR,
+                            message=DOWN_TEXT,
+                        )
+                    )
+                continue  # the checks of this address say nothing while it is down
+            self._down[addr] = 0
+            signals.append(
+                Signal(source=SOURCE, subject=f"exporter {addr}", status=SignalStatus.OK)
+            )
+        self._down = {addr: n for addr, n in self._down.items() if addr in self.addresses}
+        for entry in self.watch:
+            page = pages[str(entry.prometheus)]
+            if page is None:
+                continue
+            signal = self._judge(entry, page)
+            if signal is not None:
+                signals.append(signal)
+        return signals
+
+    async def _scrape(self, url: str) -> list[Sample] | None:
+        """The values of one page, or None when it does not answer with them. Its text is
+        never kept or shown: only the numbers are read."""
+        if self.client is None:
+            return None
+        try:
+            resp = await fetch(
+                self.client,
+                "GET",
+                url,
+                deadline_s=EXPORTER_S,
+                max_bytes=EXPORTER_BYTES,
+                follow_redirects=False,
+            )
+        except httpx.HTTPError:
+            return None
+        if resp.status_code != 200:
+            return None
+        text = resp.content.decode("utf-8", "replace")
+        try:
+            return await asyncio.to_thread(read_samples, text)
+        except FormatError:
+            return None
+
+    def _judge(self, entry: WatchedValue, samples: list[Sample]) -> Signal | None:
+        state = self._values.setdefault(entry.name, _Value())
+        found = select(samples, parse_selector(entry.metric))
+        problem = ""
+        if not found:
+            problem = "the metric is not in the answer: check its name and its labels"
+        elif len(found) > 1:
+            problem = f"matches {len(found)} values, write more labels"
+        elif math.isnan(found[0].value):
+            problem = "has no value (NaN): check the exporter"
+        if problem:
+            state.bad_since = state.good_since = None
+            state.problem_looks += 1
+            if state.problem_looks < PROBLEM_LOOKS:
+                return None
+            state.state, state.message = "failing", problem
+            return self._signal(entry, SignalStatus.FAILING, problem)
+        state.problem_looks = 0
+        value = found[0].value
+        limit = entry.above if entry.above is not None else entry.below
+        if entry.above is not None:
+            bad, kind = value > entry.above, "above"
+        elif entry.below is not None:
+            bad, kind = value < entry.below, "below"
+        else:
+            limit = entry.equals
+            bad, kind = value == entry.equals, "equals"
+        now = self.clock()
+        if bad:
+            state.good_since = None
+            state.bad_since = now if state.bad_since is None else state.bad_since
+            if state.state == "failing" or now - state.bad_since >= entry.hold_s:
+                state.state = "failing"
+                state.message = (
+                    f"is {value:g}, {WORDS[kind]} {limit:g} for {age_words(entry.hold_s)}; "
+                    "check the value at its source"
+                )
+                return self._signal(entry, SignalStatus.FAILING, state.message)
+            return None
+        state.bad_since = None
+        if state.state == "ok":
+            return self._signal(entry, SignalStatus.OK, "")
+        state.good_since = now if state.good_since is None else state.good_since
+        if now - state.good_since >= entry.hold_s:
+            state.state, state.good_since = "ok", None
+            return self._signal(entry, SignalStatus.OK, "")
+        if state.state == "failing":
+            return self._signal(entry, SignalStatus.FAILING, state.message)
+        return None
+
+    def _signal(self, entry: WatchedValue, status: SignalStatus, message: str) -> Signal:
+        return Signal(
+            source=SOURCE,
+            subject=entry.name,
+            status=status,
+            severity=entry.severity,
+            message=message,
+        )
 
     def not_watched(self, key: str) -> str | None:
         """Why a key of this check is not watched any more, or None when it is or when the
