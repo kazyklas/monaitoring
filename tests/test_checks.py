@@ -722,6 +722,15 @@ def _alive(pid: int) -> bool:
     return state != "Z"  # a zombie has ended
 
 
+async def _ends(pid: int) -> bool:
+    """A killed process needs a moment until it is gone, longer on a busy computer."""
+    for _ in range(500):
+        if not _alive(pid):
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
 async def test_a_program_gets_an_empty_environment(tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setenv("MONITOR_TEST_SECRET", "s3cret-value")
     script = _script(tmp_path / "env.sh", "env | tr '\\n' ' '")
@@ -740,7 +749,7 @@ async def test_a_program_that_ignores_sigterm_is_killed_with_its_children(
     run = await programs.run_program([script], timeout_s=0.5, home=tmp_path / "home")
     assert (run.code, run.reason) == (None, "timed out after 0.5 s")
     leader, child = (int(x) for x in pids.read_text().split())
-    assert not _alive(leader) and not _alive(child)
+    assert await _ends(leader) and not _alive(child)
 
 
 async def test_output_is_cut_to_4_kb_and_the_rest_is_read_away(tmp_path: Path) -> None:
@@ -928,7 +937,7 @@ async def test_a_program_that_times_out_gives_no_answer_and_its_group_is_gone(
     detector, box = _detector(tmp_path, _command("hang", script, timeout="1s", every="1m"))
     await _cycle(detector, box)
     child = int(pids.read_text())
-    assert not _alive(child)
+    assert await _ends(child)
     assert detector._value_notes["program hang"].startswith("no answer (timed out after 1 s)")
 
 
@@ -992,7 +1001,7 @@ async def test_a_stop_ends_a_program_that_hangs_and_starts_at_most_three(
     await detector.stop_programs()
     assert time.monotonic() - started < 10
     for pid in (int(x) for x in pids.read_text().split()):
-        assert not _alive(pid)
+        assert await _ends(pid)
 
 
 async def test_a_program_runs_on_every_look_even_when_the_look_is_a_little_early(
