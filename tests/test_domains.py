@@ -213,3 +213,11 @@ async def test_a_name_that_runs_out_is_one_incident_that_recovers(registries: An
     _answer(registries, "example.org", "2028-01-01T00:00:00Z")
     [renewed] = await _detector(["example.org"], store, NOW + timedelta(days=1)).check()
     assert [e.kind for e in engine.process(renewed)] == [EventKind.RECOVERED]
+
+
+def test_a_meta_row_that_is_not_what_we_wrote_is_dropped() -> None:
+    text = json.dumps({"names": {"example.org": {"fails": "x"}}, "lists": 5})
+    assert domains._load(text) == domains.State()
+    assert domains._load("[" * 100_000) == domains.State()
+    good = json.dumps({"names": {"example.org": {"expires": "2027-03-01T00:00:00+00:00"}}})
+    assert domains._load(good).names["example.org"].expires == "2027-03-01T00:00:00+00:00"

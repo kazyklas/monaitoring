@@ -438,16 +438,49 @@ def _since(entry: Name) -> datetime:
     return when or utcnow()
 
 
+_TYPES: dict[str, type] = {
+    "expires": str,
+    "asked": str,
+    "tried": str,
+    "since": str,
+    "fails": int,
+    "stop": bool,
+    "renew": bool,
+    "unknown": bool,
+}
+
+
+def _name(raw: object) -> Name | None:
+    """One name of `meta`, when every field has the type we wrote. Else it is asked again."""
+    if not isinstance(raw, dict):
+        return None
+    entry = Name(**{k: v for k, v in raw.items() if k in _TYPES})
+    if all(isinstance(getattr(entry, k), t) for k, t in _TYPES.items()):
+        return entry
+    return None
+
+
 def _load(text: str | None) -> State:
-    """What `meta` holds, or nothing at all when it is not what we wrote."""
+    """What `meta` holds. Whatever is not what we wrote is dropped, never raised."""
     try:
-        raw = json.loads(text) if text else {}
-        names = {
-            n: Name(**{k: v for k, v in e.items() if k in Name.__dataclass_fields__})
-            for n, e in (raw.get("names") or {}).items()
-            if isinstance(e, dict)
-        }
-        lists = Registries(**(raw.get("lists") or {}))
-        return State(names=names, lists=lists)
-    except (ValueError, TypeError, AttributeError):
+        raw: object = json.loads(text) if text else {}
+    except (ValueError, RecursionError):
         return State()
+    if not isinstance(raw, dict):
+        return State()
+    listed: object = raw.get("names")
+    names: dict[str, Name] = {}
+    for n, e in listed.items() if isinstance(listed, dict) else ():
+        if isinstance(n, str) and (entry := _name(e)) is not None:
+            names[n] = entry
+    lists: object = raw.get("lists")
+    if not isinstance(lists, dict):
+        return State(names=names)
+    fetched, tried = lists.get("fetched"), lists.get("tried")
+    servers: object = lists.get("servers")
+    known: dict[str, str] = {}
+    if isinstance(servers, dict):
+        known = {e: s for e, s in servers.items() if isinstance(e, str) and isinstance(s, str)}
+    if not (isinstance(fetched, str) and isinstance(tried, str)):
+        return State(names=names)  # the list is read again
+    return State(names=names, lists=Registries(fetched=fetched, tried=tried, servers=known))
