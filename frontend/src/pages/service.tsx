@@ -58,7 +58,13 @@ export function ServicePage() {
           {s.kind} · <span className="num">{s.key}</span>
         </span>
         {s.url && <span className="num min-w-0 text-xs text-fg-2 sm:truncate">{s.url}</span>}
-        <Button size="sm" className="ml-auto" onClick={() => void mute()} disabled={s.status === "muted"}>
+        <Button
+          size="sm"
+          className="ml-auto"
+          title="No messages for 24 hours, unless it becomes critical. Not for a problem that is critical already."
+          onClick={() => void mute()}
+          disabled={s.status === "muted"}
+        >
           <BellOff /> Mute 24 h
         </Button>
         <Button size="sm" onClick={() => void mute(true)} disabled={s.status === "muted"}>
