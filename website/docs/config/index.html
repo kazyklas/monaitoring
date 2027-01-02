@@ -598,6 +598,12 @@ site_notes: /etc/monaitoring/site-notes.md   # free text the model reads with ev
               <tr><td><code>checks.watch.above</code>, <code>below</code>, <code>equals</code></td><td>exactly one</td><td>A problem when the value is above, below or equal to this number.</td></tr>
               <tr><td><code>checks.watch.hold_s</code> (the key is <em>for</em>)</td><td><code>5m</code></td><td>How long the value must stay out of range before it is told. 1 minute to 1 day.</td></tr>
               <tr><td><code>checks.watch.severity</code></td><td><code>major</code></td><td>Severity of its incident.</td></tr>
+              <tr><td><code>checks.allow_commands</code></td><td><code>false</code></td><td>Let the programs of <code>checks.commands</code> run. Only this file can set it. <a href="/docs/own-checks/#own-checks-programs">Programs</a>.</td></tr>
+              <tr><td><code>checks.commands.name</code></td><td>required</td><td>Name of the check, unique over all checks.</td></tr>
+              <tr><td><code>checks.commands.command</code></td><td>required</td><td>The program with its full path, and its arguments: a list of 1 to 50 words. No shell.</td></tr>
+              <tr><td><code>checks.commands.every_s</code> (the key is <em>every</em>)</td><td><code>5m</code></td><td>How often the program runs. 1 minute to 1 day.</td></tr>
+              <tr><td><code>checks.commands.timeout_s</code> (the key is <em>timeout</em>)</td><td><code>30s</code></td><td>When it is stopped. 1 second to 5 minutes, and less than <code>every</code>.</td></tr>
+              <tr><td><code>checks.commands.severity</code></td><td><code>critical</code></td><td>Severity for exit code 2. Exit code 1 is always minor.</td></tr>
             </tbody>
           </table></div>
           <p id="retention"><code>forever</code> deletes nothing. <code>0</code> is refused. To keep the whole history of your websites, set <code>probe_days</code> and <code>probe_hourly_days</code> to <code>forever</code>.</p>

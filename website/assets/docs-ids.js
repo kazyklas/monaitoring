@@ -243,6 +243,7 @@ window.DOCS_IDS = {
   "own-checks-examples": "/docs/own-checks/",
   "own-checks-files": "/docs/own-checks/",
   "own-checks-folder": "/docs/own-checks/",
+  "own-checks-programs": "/docs/own-checks/",
   "own-checks-trouble": "/docs/own-checks/",
   "own-checks-values": "/docs/own-checks/",
   "package-remove": "/docs/systemd/",

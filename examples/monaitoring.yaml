@@ -249,7 +249,8 @@
 
 ## Your own checks (docs: Your own checks). Result files: scripts write *.json files into
 ## `dir` (default <state_dir>/checks.d), see examples/checks. Values of Prometheus exporters:
-## one value, one comparison, one time. Names cannot start with "file " or "exporter ".
+## one value, one comparison, one time. Programs: only with allow_commands: true (docs: Your own checks).
+## Names cannot start with "file ", "exporter " or "program ".
 #checks:
 #  dir: /srv/checks              # absolute; a folder that does not exist yet is fine
 #  watch:
@@ -259,6 +260,13 @@
 #      below: 20                  # or above: 80, or equals: 0
 #      for: 10m                   # out of range this long before it is told (1m to 1d)
 #      severity: major
+#  allow_commands: false          # true: run the programs of `commands` (off: they are listed, not run)
+#  commands:                      # a list of words, never a shell line; the full path first
+#    - name: root disk
+#      command: [/usr/lib/nagios/plugins/check_disk, -w, 10%, -c, 5%, -p, /]
+#      every: 15m                 # 1m to 1d
+#      timeout: 30s               # 1s to 5m, less than every; then SIGTERM, 2 s later SIGKILL
+#      severity: critical         # for exit code 2 (1 is always minor); 0 ok, 3 no answer
 
 ## State-changing API calls (ack, resolve, mute) need the admin token that monaitoring
 ## creates at <state_dir>/admin-token, or an identity from a reverse proxy that you trust.

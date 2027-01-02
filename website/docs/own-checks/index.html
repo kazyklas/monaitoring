@@ -74,7 +74,7 @@
             <li><b>Result files:</b> a script writes a small file. Cron or a timer can do it.</li>
             <li><b>Values of exporters:</b> a number that a Prometheus exporter already publishes.</li>
           </ul>
-          <p>Both only read. Nothing is started. Each check works like the other problems: it is explained, muted and sent.</p>
+          <p>Both only read. Nothing is started, unless you allow programs (<a href="#own-checks-programs">Programs</a>, off by default). Each check works like the other problems: it is explained, muted and sent.</p>
         </section>
 
         <section>
@@ -158,6 +158,57 @@ mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
         </section>
 
         <section>
+          <h2 id="own-checks-programs">Programs</h2>
+          <p><b>Off by default.</b> A program is not read-only. It runs as the monaitoring user, and it can change what that user may change. Allow only programs that read.</p>
+          <p>To allow programs, set <code>checks.allow_commands: true</code> in the config file. Then list each program with its full path and its arguments:</p>
+<div class="code"><pre data-lang="yaml">checks:
+  allow_commands: true
+  commands:
+    - name: root disk
+      command: [/usr/lib/nagios/plugins/check_disk, -w, 10%, -c, 5%, -p, /]
+      every: 15m
+      timeout: 30s</pre></div>
+          <p>The command is a list of words, not a shell line. No shell runs it, so pipes, <code>;</code> and <code>$NAMES</code> are plain text. The first word is the program, and it needs its full path.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>required</td><td>Name of the check, as for the other checks.</td></tr>
+              <tr><td><code>command</code></td><td>required</td><td>The program and its arguments: 1 to 50 words.</td></tr>
+              <tr><td><code>every</code></td><td><code>5m</code></td><td>How often it runs: 1 minute to 1 day.</td></tr>
+              <tr><td><code>timeout</code></td><td><code>30s</code></td><td>When it is stopped: 1 second to 5 minutes, and less than <code>every</code>.</td></tr>
+              <tr><td><code>severity</code></td><td><code>critical</code></td><td>Severity for exit code 2. Exit code 1 is always minor.</td></tr>
+            </tbody>
+          </table></div>
+          <p>The program says its result with its exit code. The first line of its output is the message.</p>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Exit code</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>0</code></td><td>OK.</td></tr>
+              <tr><td><code>1</code></td><td>Failing, minor.</td></tr>
+              <tr><td><code>2</code></td><td>Failing, critical (or the <code>severity</code> you set).</td></tr>
+              <tr><td><code>3</code>, any other code, a signal, a timeout</td><td>No answer. Neither OK nor failing.</td></tr>
+            </tbody>
+          </table></div>
+          <h3>What you will see</h3>
+          <ul>
+            <li><b>Failing:</b> told after two failing runs in a row, with the first line of its output. It ends with the first exit code 0.</li>
+            <li><b>No answer:</b> nothing is said at first. After three runs in a row: "gives no answer: timed out after 30 s". The next exit code 0, 1 or 2 ends it.</li>
+            <li><b>Not started:</b> the program or a folder above it can be written by others, so it is not run. An incident says so. Move the program to a folder that only root can write to.</li>
+          </ul>
+          <h3>Limits</h3>
+          <ul>
+            <li>At most 3 programs run at the same time. A program that is still running is not started again.</li>
+            <li>The program gets no input and an empty environment: <code>PATH</code>, <code>LANG</code> and an empty <code>HOME</code>. Its folder is <code>/</code>.</li>
+            <li>At most 4 KB of its output is read. Its text is cleaned of secrets, and the part after <code>|</code> (performance data) is left out.</li>
+            <li>At a timeout the whole program is stopped: first <code>SIGTERM</code>, then <code>SIGKILL</code> after 2 s.</li>
+            <li>Its arguments are never shown: not in the log, the dashboard or the AI. The AI gets the exit code, the message and the time of the run.</li>
+            <li>Only the config file can list a program. The dashboard, the API and the AI cannot.</li>
+          </ul>
+          <p>The service is hardened, so some programs do not work. <code>sudo</code> and programs with a setuid bit do not run. <code>ping</code> does not work: the service has no network rights for it. Use a <code>tcp://</code> probe instead.</p>
+          <p>A program can read <code>/home</code>, but not write there. <code>/tmp</code> is private to it. In the container only the programs in the image or in a mounted folder exist.</p>
+        </section>
+
+        <section>
           <h2 id="own-checks-trouble">If it does not work</h2>
           <ul>
             <li><b>"No results yet"</b> in "What is watched": the folder is missing or empty. Check the path in <code>checks.dir</code>.</li>
@@ -171,6 +222,8 @@ mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
             <li><b>"the top level is not an object", "status is not ok or failing", "severity is not ...", "valid_for is not a time ..."</b>: the text after the message says which value is allowed. Write that value.</li>
             <li><b>"name is missing or longer than 80 characters"</b>, <b>"name has spaces at the ends or control characters"</b>: give the check a name of 1 to 80 characters, without spaces at the ends.</li>
             <li><b>"name starts with &quot;file &quot; or &quot;exporter &quot;"</b>, <b>"its name is the name of another check"</b>: monaitoring uses those words, or another file has the name. Give the check another name.</li>
+            <li><b>"is not started: ... writable"</b>: the program, the file it links to, or a folder above it can be written by others. Remove that write permission with <code>chmod o-w</code> and <code>chmod g-w</code>, or move the program.</li>
+            <li><b>"gives no answer"</b>: run the program by hand as the monaitoring user. It must end with 0, 1 or 2 within its timeout.</li>
             <li><b>An exporter does not answer:</b> open the address with <code>curl</code> on the same computer. If it gives no numbers, the exporter is not running there.</li>
           </ul>
         </section>

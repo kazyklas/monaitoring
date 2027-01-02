@@ -16,7 +16,7 @@ and shows the log lines that prove it.
   websites and devices to watch in the config file or the dashboard.
 - **Watches backups and other jobs.** It tells you when one fails, hangs or does not run.
 - **Watches your own checks.** A script writes a small file, or a number is read from an
-  exporter that already runs. [Details](https://monaitoring.tkops.cloud/docs/own-checks/).
+  exporter. [Details](https://monaitoring.tkops.cloud/docs/own-checks/).
 - **Sends one message per problem.** A broken service, its container and its website are one
   problem, not three. After a boot it waits until the computer has settled. In quiet hours
   that you choose, only critical problems reach you.
@@ -24,7 +24,7 @@ and shows the log lines that prove it.
   OpenAI and others, or your Claude subscription. It says what broke, why, and which commands
   fix it. Every log line that it quotes is checked. Without an AI you still see the log and
   the state of the computer.
-- **Never changes the computer.** The AI gets no shell. Passwords and keys that monaitoring
+- **Never changes the computer** (unless you allow a program). The AI gets no shell. Passwords and keys that monaitoring
   recognises are removed before the AI reads anything.
 - **Reaches you** through ntfy, Telegram, Slack, Discord, Teams, Matrix, Pushover, Gotify,
   email, a webhook, Apprise, or an on-call tool: PagerDuty, incident.io, Jira Service
