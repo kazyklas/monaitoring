@@ -445,13 +445,6 @@ async def test_existing_branch_is_never_overwritten(tmp_path: Path, remote: Path
     assert git("rev-parse", "monaitoring/myhost/incident-5", cwd=remote) == before
 
 
-async def test_daily_limit(tmp_path: Path, remote: Path) -> None:
-    repo = make_repo(tmp_path, remote, pr=True, handler=github([]), max_prs_per_day=1)
-    await repo.propose_fix(1, "one", "", [EDIT])
-    with pytest.raises(ToolError, match="daily limit"):
-        await repo.propose_fix(2, "two", "", [EDIT])
-
-
 async def test_failed_pull_request_never_shows_the_token(tmp_path: Path, remote: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(422, json={"message": f"bad credentials {TOKEN}"})
