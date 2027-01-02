@@ -2664,3 +2664,11 @@ async def test_a_machine_that_libvirt_loses_closes_its_problem(tmp_path: Path) -
     later = machines.MachineDetector(cfg, store, virsh=lambda: virsh, boot=lambda: "b1")
     [gone] = _machines_only(await later.check())
     assert (gone.subject, gone.status) == ("web one", SignalStatus.OK)
+
+
+async def test_without_virsh_nothing_is_said_and_the_area_says_so() -> None:
+    detector = machines.MachineDetector(
+        MachinesSettings(libvirt=True), Store(":memory:"), virsh=lambda: None
+    )
+    assert await detector.check() == []
+    assert (detector.state, detector.checked) == ("no virsh", True)
