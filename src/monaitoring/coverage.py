@@ -720,6 +720,9 @@ def _upkeep(m: Monitor) -> dict[str, Any]:
         missing = updates.why
         if missing and not _WITH_NAMES.get():  # what apt or dnf said may name packages
             missing = missing.partition(":")[0].rstrip(".") + "."
+    if (newer := m.newversion) is not None:
+        said.append("a newer version of monaitoring")
+        missing = " ".join(filter(None, (missing, newer.why())))
     if not said:
         nothing = "Nothing about this computer's upkeep can be read here."
         return _is("missing", reason=missing or nothing)

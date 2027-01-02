@@ -194,6 +194,7 @@ from .models import (
     same_cause,
     utcnow,
 )
+from .newversion import NewVersion
 from .nixos_repo import NixosRepo
 from .notifier_ids import known_notifiers, notifier_names
 from .notifiers import DEFAULT_APIS, Outbox, build_notifiers
@@ -536,6 +537,7 @@ class Monitor:
         self.sensors: SensorsDetector | None = None
         self.upkeep: UpkeepDetector | None = None
         self.updates: UpdatesDetector | None = None
+        self.newversion: NewVersion | None = None  # the notice of a newer release, if asked
         self.logins: LoginsDetector | None = None
         self.power: PowerDetector | None = None
         self.machines: MachineDetector | None = None
@@ -1208,6 +1210,8 @@ class Monitor:
                 image=in_image(),
             )
             self.detectors.append(self.updates)
+            if det.upkeep.new_version:
+                self.newversion = NewVersion(self.store, image=in_image())
         # Your own checks: a folder that is not there is silence, so it is cheap to add.
         self.checks_detector = ChecksDetector(
             self.config.checks,
@@ -2018,6 +2022,8 @@ class Monitor:
             running("nixos", self.nixos.refresh_forever)
         if self.images is not None:
             running("images", self.images.run_forever)
+        if self.newversion is not None:
+            running("newversion", self.newversion.run_forever)
         return tasks
 
     async def check_storage(self) -> None:
@@ -2686,6 +2692,7 @@ class Monitor:
             restart_line=self.upkeep.restart_line(now) if self.upkeep else "",
             support_line=self.upkeep.support_line(now) if self.upkeep else "",
             updates_line=self.updates.line(now) if self.updates else "",
+            version_line=self.newversion.line() if self.newversion else "",
             logins_line=self.logins.failed_line(now) if self.logins else "",
             pause=self.settle.paused_by_hand(now),
         )
@@ -3006,6 +3013,8 @@ class Settings(BaseModel):
     apps: list[dict[str, Any]]
     models: dict[str, Any]
     tier2_budget: int | None
+    # A newer release of monaitoring, when the question is on and has an answer; not to the limited.
+    newer: dict[str, Any] | None = None
     tier2_used_today: int
     # The daily limit of the first AI, and what was used. None while nobody is logged in.
     ai: aiuse.AiUse | None = None
@@ -3781,6 +3790,7 @@ def build_app(
         return Settings(
             limited=limited,
             version=__version__,
+            newer=None if limited or monitor.newversion is None else monitor.newversion.notice(),
             detectors=detectors,
             notify_rules=cfg.notify_rules.model_dump(mode="json")
             | {

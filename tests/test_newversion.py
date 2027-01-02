@@ -10,10 +10,12 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from monaitoring import coverage, digest
 from monaitoring.config import Config
 from monaitoring.newversion import META, NewVersion, plain, read_answer
 from monaitoring.store import Store
@@ -175,3 +177,37 @@ async def test_a_version_from_source_asks_nothing(
 
 def test_the_question_is_off_by_default() -> None:
     assert Config().detectors.upkeep.new_version is False
+
+
+def test_the_daily_summary_has_one_line_about_a_newer_release(tmp_path: Path) -> None:
+    store = Store(tmp_path / "m.db")
+    store.set_meta(META, json.dumps({"asked": NOW.isoformat(), "tag": "v0.3.1"}))
+    found = make(store, "http://127.0.0.1:9/x", "0.3.0", [NOW], nixos=False)
+    _, body, _ = digest.build(
+        store,
+        NOW,
+        vitals=None,
+        certs={},
+        cert_warn_days=14,
+        disk_warn_percent=90,
+        version_line=found.line(),
+    )
+    assert body.count("monaitoring 0.3.1 is available.") == 1
+    assert found.line() in body
+
+
+def test_what_is_watched_says_since_when_there_was_no_answer(tmp_path: Path) -> None:
+    store = Store(tmp_path / "m.db")
+    store.set_meta(META, json.dumps({"asked": NOW.isoformat(), "failing_since": "2027-01-01"}))
+    stale = make(store, "http://127.0.0.1:9/x", "0.3.0", [NOW])
+    upkeep = SimpleNamespace(looked=True, sync=None, offset=None, restart_needed=None, release=None)
+    monitor = SimpleNamespace(
+        config=Config(),
+        upkeep=upkeep,
+        updates=None,
+        newversion=stale,
+        selfwatch=SimpleNamespace(failing=lambda name: False),
+    )
+    said = coverage._upkeep(monitor)
+    assert "a newer version of monaitoring" in said["detail"]
+    assert "since 1 January 2027." in said["reason"]
