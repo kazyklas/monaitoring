@@ -247,6 +247,32 @@ async def test_a_mute_made_while_critical_stays_quiet_when_it_comes_back(tmp_pat
         assert monitor.store.get_incident(ident).muted
 
 
+async def test_a_critical_thing_that_joins_a_muted_incident_is_told(tmp_path: Path) -> None:
+    """The incident was muted at major. Another thing of the same cause joins it at critical:
+    the mute ends, although that thing was not in the incident when the mute was made."""
+    service = Service()
+    async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
+        await emit_joined(monitor, "shop")
+        [ident] = [i.id for i in monitor.store.list_incidents()]
+        monitor.store.mute_incident(ident, utcnow() + timedelta(hours=8))
+        await monitor.outbox.deliver_pending()
+        service.sent.clear()
+        await monitor.emit(
+            Signal(
+                source="probe",
+                subject="blog",
+                status=SignalStatus.FAILING,
+                message="HTTP 503",
+                severity=Severity.CRITICAL,
+                cause_marker="test:one-cause",
+            )
+        )
+        await monitor.outbox.deliver_pending()
+        assert len(monitor.store.subjects_of(ident)) == 2
+        assert json.dumps(service.sent).count("You had muted this until") == 1
+        assert not monitor.store.get_incident(ident).muted
+
+
 async def test_a_mute_forever_is_never_told_when_it_becomes_critical(tmp_path: Path) -> None:
     service = Service()
     async with running(make_config(tmp_path, NTFY), service) as (_, monitor):
