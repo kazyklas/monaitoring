@@ -324,6 +324,7 @@ class MachineDetector:
     def _no_answer(self) -> list[Signal]:
         self._fails += 1
         self.state = "down" if self._fails >= LOOKS_TO_DOWN else "late"
+        self._lines = []  # what the last look said is not news now
         self.checked = True
         if self._fails < LOOKS_TO_DOWN:
             return []
