@@ -94,7 +94,7 @@ async def wire(kind: str, msg: Message, **cfg: Any) -> str:
 @pytest.mark.parametrize(
     ("channel", "kind"),
     [(channel, "opened") for channel in CHANNELS]
-    + [("ntfy", kind) for kind in KINDS if kind != "opened"]
+    + [("discord", kind) for kind in KINDS if kind != "opened"]
     + [(channel, "recovered") for channel in PAGING],
 )
 async def test_every_channel_and_kind_links_to_its_page(channel: str, kind: str) -> None:
