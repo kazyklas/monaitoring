@@ -42,7 +42,7 @@ from ..models import Severity, Signal, SignalStatus
 from ..onethread import OneThread
 from ..promtext import FormatError, Sample, parse_selector, read_samples, select
 from ..store import Store, is_storage_error
-from .checkfiles import Answer, Broken, Look, look
+from .checkfiles import Answer, Broken, Look, advice_for, look
 
 log = logging.getLogger(__name__)
 
@@ -221,8 +221,7 @@ class ChecksDetector:
                         subject=f"file {item.file}",
                         status=SignalStatus.FAILING,
                         severity=Severity.MINOR,
-                        message=f"cannot be read: {item.reason}; write it to a new name, then "
-                        "move it into the folder",
+                        message=f"cannot be read: {item.reason}; {advice_for([item.reason])}",
                     )
                 )
         self._broken_looks = counts
@@ -236,7 +235,7 @@ class ChecksDetector:
         """What the evidence of an incident says about one subject of this check, or None."""
         if subject.startswith("file "):
             reason = self.broken_files.get(subject[5:])
-            return f"cannot be read: {reason}" if reason else None
+            return f"cannot be read: {reason}; {advice_for([reason])}" if reason else None
         if subject.startswith("exporter "):
             return "the address does not give its values"
         return self._file_notes.get(subject) or self._value_notes.get(subject)

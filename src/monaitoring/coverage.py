@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import gpu_sysfs
 from .aiuse import next_day
 from .containers import denied_advice
+from .detectors.checkfiles import advice_for
 from .detectors.machines import socket_exists
 from .detectors.publicname import FIXES, OFFLINE
 from .detectors.user_units import MOST_OPEN
@@ -1233,7 +1234,7 @@ def _checks(m: Monitor) -> dict[str, Any] | None:
             "failing",
             names,
             reason=f"{_count(len(broken), 'result file')} cannot be read.",
-            fix="Write the file again under a new name, then move it into the checks folder.",
+            fix=advice_for(broken.values()),
         )
     if not det.watch and det.answered == 0:
         return _is(

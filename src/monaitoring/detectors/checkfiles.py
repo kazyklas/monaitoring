@@ -15,7 +15,7 @@ import errno
 import json
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -42,6 +42,45 @@ class Answer:
     severity: Severity
     valid_for_s: int
     age_s: float  # from the modification time; a time in the future is 0
+
+
+# What a person does about each reason a file cannot be read. The reasons are the fixed
+# sentences above; a reason missing here gets no advice rather than the wrong one.
+ADVICE = {
+    "it is a link, and links are not followed": "write a real file in its place, not a link",
+    "it is not a regular file": "remove it; only files belong in the folder",
+    "its owner is not root, this service or the folder's owner": (
+        "let the script's user own it, or this service's user, or the folder's owner"
+    ),
+    "others can write it": "remove the write permission for others (chmod o-w)",
+    "it is larger than 64 KiB": "shorten the message; one result is a few lines",
+    "it is not valid JSON": "write it to a new name, then move it into the folder",
+    "the top level is not an object": "write one JSON object with name, status and message",
+    "name is missing or longer than 80 characters": "give it a name of 1 to 80 characters",
+    'name starts with "file " or "exporter ", which are taken': "give it another name",
+    "name has spaces at the ends or control characters": (
+        "remove the spaces at the ends and any control characters from the name"
+    ),
+    "status is not ok or failing": 'write status as "ok" or "failing"',
+    "message is not text": "write message as a text",
+    "severity is not info, minor, major or critical": (
+        "write severity as info, minor, major or critical"
+    ),
+    "valid_for is not a time from 1 minute to 366 days": (
+        "write valid_for as a time from 1 minute to 366 days, for example 2h"
+    ),
+    "its name is the name of another check": "give it another name",
+}
+
+
+def advice_for(reasons: Iterable[str]) -> str:
+    """The advice for the reasons of broken files, each once, in the order given."""
+    seen: list[str] = []
+    for reason in reasons:
+        text = ADVICE.get(reason)
+        if text and text not in seen:
+            seen.append(text)
+    return "; ".join(seen)
 
 
 @dataclass(frozen=True)

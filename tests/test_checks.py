@@ -188,6 +188,23 @@ async def test_unsafe_files_are_not_read(tmp_path: Path) -> None:
     assert "open" not in {s.subject for s in await detector.check()}
 
 
+async def test_each_broken_file_gets_the_advice_for_its_own_reason(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "real.json", {"name": "real", "status": "ok"})
+    os.symlink(folder / "real.json", folder / "link.json")
+    _write(folder, "open.json", {"name": "open", "status": "failing"})
+    os.chmod(folder / "open.json", 0o666)
+    _write(folder, "half.json", '{"name": "half", "stat')
+    await detector.check()
+    messages = {
+        s.subject: s.message for s in await detector.check() if s.subject.startswith("file")
+    }
+    assert "write a real file" in messages["file link.json"]
+    assert "chmod o-w" in messages["file open.json"]
+    assert "new name, then move it" in messages["file half.json"]
+    assert "new name" not in messages["file link.json"]
+
+
 async def test_deleted_file_ends_without_recovered(tmp_path: Path) -> None:
     folder, detector = _folder(tmp_path)
     path = _write(folder, "tape.json", {"name": "tape drive", "status": "failing", "message": "x"})

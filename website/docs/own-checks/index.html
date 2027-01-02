@@ -161,10 +161,15 @@ mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
           <ul>
             <li><b>"No results yet"</b> in "What is watched": the folder is missing or empty. Check the path in <code>checks.dir</code>.</li>
             <li><b>"The checks folder cannot be read"</b>: the reason follows. Make it a real folder, owned by root, the service or the writer, and not writable by others.</li>
-            <li><b>"cannot be read: its owner is not ..."</b>: change the owner of the file, or let the writer own the folder.</li>
+            <li><b>"cannot be read: it is not a regular file"</b>: remove it. Only files belong in the folder.</li>
+            <li><b>"cannot be read: its owner is not ..."</b>: let the script's user own the file, or this service's user, or the folder's owner.</li>
             <li><b>"cannot be read: others can write it"</b>: remove the write permission for others with <code>chmod o-w</code>.</li>
-            <li><b>"it is a link"</b>: write the real file instead of a link.</li>
-            <li><b>"name starts with &quot;file &quot; or &quot;exporter &quot;"</b>: monaitoring uses those words. Give the check another name.</li>
+            <li><b>"cannot be read: it is a link"</b>: write a real file in its place. Links are not followed.</li>
+            <li><b>"cannot be read: it is larger than 64 KiB"</b>: shorten the message. One result is a few lines.</li>
+            <li><b>"cannot be read: it is not valid JSON"</b>: the writer was still writing, or the file is damaged. Write it to a new name, then move it into the folder.</li>
+            <li><b>"the top level is not an object", "status is not ok or failing", "severity is not ...", "valid_for is not a time ..."</b>: the text after the message says which value is allowed. Write that value.</li>
+            <li><b>"name is missing or longer than 80 characters"</b>, <b>"name has spaces at the ends or control characters"</b>: give the check a name of 1 to 80 characters, without spaces at the ends.</li>
+            <li><b>"name starts with &quot;file &quot; or &quot;exporter &quot;"</b>, <b>"its name is the name of another check"</b>: monaitoring uses those words, or another file has the name. Give the check another name.</li>
             <li><b>An exporter does not answer:</b> open the address with <code>curl</code> on the same computer. If it gives no numbers, the exporter is not running there.</li>
           </ul>
         </section>
