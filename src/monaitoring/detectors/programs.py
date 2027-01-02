@@ -52,7 +52,9 @@ def why_not_trusted(program: str, owners: frozenset[int] | None = None) -> str |
     try:
         real = Path(os.path.realpath(program))  # a link is allowed when its target is fine
         found = os.stat(real)
-        folders = [*reversed(real.parents)]  # from / down to the folder of the program
+        # From / down to the folder of the program, and to the folder of the link: who can
+        # write there could make the link lead to another program.
+        folders = dict.fromkeys([*reversed(Path(program).parents), *reversed(real.parents)])
         checked = [(folder, os.stat(folder)) for folder in folders]
     except OSError as exc:
         return f"{name} cannot be read: {exc.strerror or type(exc).__name__}"
@@ -82,10 +84,6 @@ def _group_signal(pid: int, sig: signal.Signals) -> None:
         log.warning("a check's program could not be signalled")
 
 
-def _lower_priority() -> None:
-    os.nice(10)  # runs in the child, before it execs the program
-
-
 async def _head(stream: asyncio.StreamReader) -> bytes:
     """The first OUT_BYTES; the rest is read and dropped, so the writer never waits."""
     kept = bytearray()
@@ -104,16 +102,22 @@ async def run_program(argv: list[str], *, timeout_s: float, home: Path) -> Progr
     fails: a timeout, a signal, a missing file or a folder that cannot be made are results."""
     try:
         await asyncio.to_thread(home.mkdir, parents=True, exist_ok=True)
+        # The file that was looked at, not the link: it cannot be changed in between. The
+        # program still sees the name of the config (some do different work for each name).
+        real = await asyncio.to_thread(os.path.realpath, argv[0])
         proc = await asyncio.create_subprocess_exec(
             *argv,
+            executable=real,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd="/",
             env={"PATH": PROGRAM_PATH, "LANG": "C.UTF-8", "HOME": str(home)},
             start_new_session=True,  # its own process group: all of it can be stopped
-            preexec_fn=_lower_priority,
         )
+        # From here and not with `preexec_fn`, which can hang in a program with threads.
+        with suppress(OSError):
+            os.setpriority(os.PRIO_PROCESS, proc.pid, 10)
     except OSError as exc:
         return ProgramRun(None, "", f"cannot start ({exc.strerror or type(exc).__name__})")
     assert proc.stdout is not None and proc.stderr is not None

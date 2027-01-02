@@ -159,7 +159,7 @@ mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
 
         <section>
           <h2 id="own-checks-programs">Programs</h2>
-          <p><b>Off by default.</b> A program is not read-only. It runs as the monaitoring user, and it can change what that user may change. Allow only programs that read.</p>
+          <p><b>Off by default.</b> A program is not read-only. It runs as the monaitoring user: it can read the keys of monaitoring, and change what that user may change. Allow only programs that read.</p>
           <p>To allow programs, set <code>checks.allow_commands: true</code> in the config file. Then list each program with its full path and its arguments:</p>
 <div class="code"><pre data-lang="yaml">checks:
   allow_commands: true
@@ -205,7 +205,7 @@ mv /srv/checks/tape.tmp /srv/checks/tape.json</pre></div>
             <li>Only the config file can list a program. The dashboard, the API and the AI cannot.</li>
           </ul>
           <p>The service is hardened, so some programs do not work. <code>sudo</code> and programs with a setuid bit do not run. <code>ping</code> does not work: the service has no network rights for it. Use a <code>tcp://</code> probe instead.</p>
-          <p>A program can read <code>/home</code>, but not write there. <code>/tmp</code> is private to it. In the container only the programs in the image or in a mounted folder exist.</p>
+          <p>A program can read <code>/home</code>, but not write there. <code>/tmp</code> is private to it. In the container only the programs in the image or in a mounted folder exist. Set <code>init: true</code> in <code>compose.yaml</code> then, so that stopped programs leave nothing behind.</p>
         </section>
 
         <section>

@@ -75,6 +75,7 @@ FAILS_TOLD = 2  # failing runs in a row before a program is told as failing
 SILENT_TOLD = 3  # runs in a row without an answer before "gives no answer" is told
 NO_TEXT_COMMAND = "exits with a problem and prints no text: run the program by hand to see why"
 NOT_STARTED_ADVICE = "only root or monaitoring may be able to write to its folder"
+NO_PROGRAM_ADVICE = "check its path under checks.commands"
 
 
 def _result_note(answer: Answer) -> str:
@@ -489,13 +490,14 @@ class ChecksDetector:
             if why is not None:
                 self._untrusted.add(entry.name)
                 self._once(f"{entry.name}: not started: {why}")
+                advice = NOT_STARTED_ADVICE if "above it" in why else NO_PROGRAM_ADVICE
                 signals.append(
                     Signal(
                         source=SOURCE,
                         subject=entry.name,
                         status=SignalStatus.FAILING,
                         severity=Severity.MINOR,
-                        message=f"is not started: {why}; {NOT_STARTED_ADVICE}",
+                        message=f"is not started: {why}; {advice}",
                     )
                 )
                 continue

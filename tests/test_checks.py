@@ -790,6 +790,29 @@ def test_a_program_in_a_folder_anyone_can_write_is_not_started(tmp_path: Path) -
     assert "check.sh" in reason and str(tmp_path) not in reason  # the name only, not the folder
 
 
+def test_a_link_in_a_folder_anyone_can_write_is_not_started(tmp_path: Path) -> None:
+    """Who can write to the folder of the link could make it lead to another program."""
+    system = os.path.realpath(shutil.which("sh") or "/bin/sh")
+    folder = tmp_path / "open"
+    folder.mkdir()
+    folder.chmod(0o777)
+    (folder / "link").symlink_to(system)
+    places = [Path(system), *Path(system).parents, *(folder / "link").parents]
+    owners = frozenset(os.stat(p).st_uid for p in places)
+    reason = programs.why_not_trusted(str(folder / "link"), owners)
+    assert reason is not None and "writable by a group or by others" in reason
+
+
+async def test_a_program_runs_with_low_priority_and_keeps_its_name(tmp_path: Path) -> None:
+    script = _script(tmp_path / "nice.sh", "sleep 0.3\nexec cut -d' ' -f19 /proc/$$/stat")
+    run = await programs.run_program([script], timeout_s=10, home=tmp_path / "home")
+    assert int(run.line) >= 10
+    (tmp_path / "sh-link").symlink_to(shutil.which("sh") or "/bin/sh")
+    argv = [str(tmp_path / "sh-link"), "-c", "echo $0"]  # busybox and the like look at the name
+    run = await programs.run_program(argv, timeout_s=10, home=tmp_path / "home")
+    assert run.line.endswith("sh-link")
+
+
 def test_a_program_of_another_owner_is_not_started(tmp_path: Path) -> None:
     script = _script(tmp_path / "check.sh", "exit 0")
     reason = programs.why_not_trusted(script, frozenset({4242}))  # not us, not root
