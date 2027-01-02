@@ -119,6 +119,7 @@ window.DOCS_IDS = {
   "docker-starts-again": "/docs/trouble-checks/",
   "doctor": "/docs/troubleshooting/",
   "does-not-start": "/docs/trouble-start/",
+  "domain-names": "/docs/websites/",
   "drive-failing": "/docs/trouble-disks/",
   "drives": "/docs/disks/",
   "end-of-support": "/docs/checks/",
