@@ -80,6 +80,7 @@ class Name:
     fails: int = 0  # failed questions since the last answer
     since: str = ""  # the first of them
     unknown: bool = False  # the registry answered that it does not know the name
+    answered_as: str = ""  # the name that answered: the name itself, or a shorter one
 
 
 @dataclass
@@ -157,9 +158,17 @@ def candidates(name: str) -> list[str]:
 
 
 def judge(
-    expires: datetime | None, stop: bool, renew: bool, now: datetime, warn_days: int
+    expires: datetime | None,
+    stop: bool,
+    renew: bool,
+    now: datetime,
+    warn_days: int,
+    answered_after: bool,
 ) -> tuple[Severity | None, str]:
-    """(severity, what is said) of a name. None: it is fine. The text names no domain."""
+    """(severity, what is said) of a name. None: it is fine. The text names no domain.
+
+    "Ran out" is said only from an answer that came after the date: a registry often renews
+    a name on the day it ends, and an older answer cannot know that."""
     if stop:
         return Severity.CRITICAL, (
             "is being taken away by the registry. Renew it at your provider now, "
@@ -167,8 +176,13 @@ def judge(
         )
     if expires is None:
         return None, ""
-    when = _day(expires)
+    when = _day(expires, now)
     if expires <= now:
+        if not answered_after:
+            return Severity.MAJOR, (
+                f"should have run out on {when}, but the registry does not answer. "
+                "Check at your provider that it was renewed."
+            )
         if renew:
             return None, ""  # the registry renews it and waits for the payment
         return Severity.CRITICAL, (
@@ -187,12 +201,20 @@ def judge(
     )
 
 
-def _day(when: datetime) -> str:
-    return f"{when.day} {MONTHS[when.month - 1]}"
+def _day(when: datetime, now: datetime) -> str:
+    """`11 Jan`, and the year when it is not the year of now: `30 Aug 2031`."""
+    text = f"{when.day} {MONTHS[when.month - 1]}"
+    return text if when.year == now.year else f"{text} {when.year}"
 
 
 def _stamp(text: str) -> datetime | None:
     return parse_date(text) if text else None
+
+
+def _answered_after(entry: Name) -> bool:
+    """Whether the last answer came after the date it gave."""
+    answered, expires = _stamp(entry.asked), _stamp(entry.expires)
+    return answered is not None and expires is not None and answered > expires
 
 
 def _due(stamp: str, wait: timedelta, now: datetime) -> bool:
@@ -254,6 +276,9 @@ def _parsed(response: httpx.Response) -> object:
         return None
 
 
+UNKNOWN_NOW = "the registry does not know this name any more"
+UNKNOWN_SPELLING = "the registry does not know this name: check the spelling"
+NO_ANSWER = "the registry did not answer: it is asked again later"
 LIST_UNREAD = "the list of registries of IANA could not be read yet: it is tried again"
 
 
@@ -278,6 +303,8 @@ class DomainsDetector:
         self.checked = False
         self.why: dict[str, str] = {}  # name -> why it cannot be judged just now
         self.silent: dict[str, datetime] = {}  # name -> since when no answer came
+        # names whose registry tells no date, or no server: not a failure of monaitoring
+        self.undated: set[str] = set()
         self._state: State | None = None
         self._saved = ""
         self._said: set[str] = set()  # the reasons that went to the log already
@@ -286,13 +313,14 @@ class DomainsDetector:
         return None if key.removeprefix(self.sources[0]) in self.names else NOT_IN_CONFIG
 
     async def check(self) -> list[Signal]:
-        self.why, self.silent = {}, {}
+        self.why, self.silent, self.undated = {}, {}, set()
         if not self.names:  # nothing is asked and nothing is said
             self.checked = True
             return []
         state = self._read()
         now = self.now()
         await self._read_registries(state, now)
+        self._save(state)  # a stop in the middle keeps what came before it
         out: list[Signal] = []
         asked = False
         for name in self.names:
@@ -302,7 +330,7 @@ class DomainsDetector:
             if server is None:
                 self.why[name] = LIST_UNREAD
             elif not server:
-                self._reason(name, f"the registry of .{ending} tells nobody when a name runs out")
+                self._undated(name, f"the registry of .{ending} tells nobody when a name runs out")
             elif self._due(entry, now):
                 if asked:
                     await asyncio.sleep(GAP_S)  # one question at a time, spread out
@@ -312,13 +340,16 @@ class DomainsDetector:
             if since is not None and entry.fails >= SILENT_TRIES and now - since >= SILENT:
                 self.silent[name] = since
             if entry.asked and entry.unknown:
-                self._reason(name, "the registry does not know this name: check the spelling")
+                self._reason(name, UNKNOWN_NOW if entry.expires else UNKNOWN_SPELLING)
             elif entry.asked and not entry.expires:
-                self._reason(name, f"the registry of .{ending} does not say when a name runs out")
-            expires = parse_date(entry.expires) if entry.asked else None
+                self._undated(name, f"the registry of .{ending} does not say when a name runs out")
+            if entry.fails and not entry.asked:  # until the first answer, in every check
+                self._reason(name, NO_ANSWER)
+                self.undated.discard(name)
+            expires = _stamp(entry.expires) if entry.asked else None
             if entry.asked and (expires or entry.stop):
                 out.append(self._signal(name, entry, expires, now))
-        self._save(state)
+            self._save(state)
         self.checked = True
         return out
 
@@ -328,18 +359,37 @@ class DomainsDetector:
             self._said.add(f"{name}|{text}")
             log.info("domain %s: %s", name, text)
 
+    def _undated(self, name: str, text: str) -> None:
+        """A registry that tells no date, or no server: not a failure of monaitoring."""
+        self.undated.add(name)
+        self._reason(name, text)
+
     def _due(self, entry: Name, now: datetime) -> bool:
         if entry.fails:  # a failed question: after 1 hour, then every 6 hours
             return _due(entry.tried, RETRY_FIRST if entry.fails == 1 else RETRY_LATER, now)
+        expires = _stamp(entry.expires)
+        if expires is not None and expires <= now:
+            if not _answered_after(entry):
+                return True  # should have run out: asked at once, until an answer says so
+            return _due(entry.asked, RETRY_LATER, now)  # ran out: every 6 hours
+        if entry.stop:
+            return _due(entry.asked, RETRY_LATER, now)  # taken away: every 6 hours
         return _due(entry.asked, DAY, now)  # once a day; a restart keeps the day
 
     def _signal(self, name: str, entry: Name, expires: datetime | None, now: datetime) -> Signal:
-        severity, text = judge(expires, entry.stop, entry.renew, now, self.cfg.warn_days)
+        severity, text = judge(
+            expires,
+            entry.stop,
+            entry.renew,
+            now,
+            self.cfg.warn_days,
+            _answered_after(entry),
+        )
         if severity is None and expires is not None:
             text = (
                 "the registry renews it and waits for the payment"
                 if expires <= now
-                else f"runs out on {_day(expires)}"
+                else f"runs out on {_day(expires, now)}"
             )
         return Signal(
             source=DOMAIN_SOURCE,
@@ -374,34 +424,39 @@ class DomainsDetector:
     async def _ask_name(self, name: str, server: str, entry: Name, now: datetime) -> None:
         entry.tried = now.isoformat()
         try:
-            answer = await self._rdap(server, name)
+            answer = await self._rdap(server, name, entry)
         except EXPECTED as exc:
             entry.fails += 1
             entry.since = entry.since or now.isoformat()
-            self.why[name] = "the registry did not answer: it is asked again later"
             if entry.fails == 1:
                 log.info("domain %s: the registry did not answer (%s)", name, type(exc).__name__)
             return
         entry.fails, entry.since = 0, ""
         entry.asked = now.isoformat()
-        if answer is None:
-            entry.unknown, entry.expires, entry.stop, entry.renew = True, "", False, False
+        if answer is None:  # an answer, and it keeps the date of the last one
+            entry.unknown = True
             return
-        expires, entry.stop, entry.renew = answer
-        entry.unknown = False
+        candidate, (expires, entry.stop, entry.renew) = answer
+        entry.unknown, entry.answered_as = False, candidate
         entry.expires = expires.isoformat() if expires else ""
 
-    async def _rdap(self, server: str, name: str) -> tuple[datetime | None, bool, bool] | None:
-        """The answer for the name, or for the name without its first parts. None: unknown."""
-        for candidate in candidates(name):
-            if candidate != name:
+    async def _rdap(
+        self, server: str, name: str, entry: Name
+    ) -> tuple[str, tuple[datetime | None, bool, bool]] | None:
+        """The answer for the name, or for the name without its first parts. None: unknown.
+
+        A name that had a date asks only the name that answered then: a 404 must not give
+        the date of a shorter name (example.org.uk and org.uk)."""
+        options = [entry.answered_as] if entry.answered_as and entry.expires else candidates(name)
+        for index, candidate in enumerate(options):
+            if index:
                 await asyncio.sleep(GAP_S)
             status, body = await self.get(f"{server}domain/{candidate}")
             if status in (400, 404):
                 continue
             if status != 200 or not isinstance(body, dict):
                 raise Refused(f"the registry answered {status}")
-            return read_answer(body)
+            return candidate, read_answer(body)
         return None
 
     def _read(self) -> State:
@@ -433,11 +488,6 @@ class DomainsDetector:
         self._saved = text
 
 
-def _since(entry: Name) -> datetime:
-    when = _stamp(entry.since)
-    return when or utcnow()
-
-
 _TYPES: dict[str, type] = {
     "expires": str,
     "asked": str,
@@ -447,6 +497,7 @@ _TYPES: dict[str, type] = {
     "stop": bool,
     "renew": bool,
     "unknown": bool,
+    "answered_as": str,
 }
 
 

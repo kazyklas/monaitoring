@@ -364,5 +364,8 @@ async def test_a_domain_name_that_cannot_be_watched_says_why(tmp_path: Path) -> 
         found = next(d for d in monitor.detectors if d.name == "domains")
         found.checked = True  # no question is asked in a test: the reason is set by hand
         found.why = {"example.de": "the registry of .de tells nobody when a name runs out"}
-        assert states(monitor)["domains"] == "failing"
+        found.undated = {"example.de"}  # no date from the registry: unset, not broken
+        assert states(monitor)["domains"] == "unset"
         assert "tells nobody" in AREAS["domains"][3](monitor)["reason"]
+        found.undated = set()  # a name nobody answers for is a failure
+        assert states(monitor)["domains"] == "failing"

@@ -550,8 +550,18 @@ def _domains(m: Monitor) -> dict[str, Any]:
     if not reasons:
         return _is("watching", detail)
     none_watched = len(found.why) == len(cfg.names) and not found.silent
+    reason = " ".join(reasons)
+    if (
+        none_watched and set(found.why) <= found.undated
+    ):  # no date from the registry: nothing is broken
+        return _is(
+            "unset",
+            detail,
+            reason,
+            "Write the end date into your calendar: this registry tells it to nobody.",
+        )
     fix = "Leave out the names that cannot be watched, or check the internet connection."
-    return _is("failing" if none_watched else "watching", detail, " ".join(reasons), fix)
+    return _is("failing" if none_watched else "watching", detail, reason, fix)
 
 
 def _vpn(m: Monitor) -> dict[str, Any]:

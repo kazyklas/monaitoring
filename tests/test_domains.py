@@ -6,6 +6,7 @@ is patched, because it refuses everything that is not https; the address rule ha
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 from collections.abc import Iterator
@@ -28,19 +29,22 @@ NOW = datetime(2027, 1, 1, 12, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
-    ("days", "stop", "renew", "severity"),
+    ("days", "stop", "renew", "after", "severity"),
     [
-        (20, False, False, None),  # far away: fine
-        (14, False, False, Severity.MINOR),  # the warning, 14 days before
-        (3, False, False, Severity.MAJOR),
-        (-1, False, False, Severity.CRITICAL),  # the date has passed
-        (-1, False, True, None),  # renewed by the registry, waiting for the payment
-        (20, True, False, Severity.CRITICAL),  # being taken away whatever the date
+        (20, False, False, True, None),  # far away: fine
+        (14, False, False, True, Severity.MINOR),  # the warning, 14 days before
+        (3, False, False, True, Severity.MAJOR),
+        (-1, False, False, True, Severity.CRITICAL),  # the date has passed, and it is answered
+        (-1, False, False, False, Severity.MAJOR),  # no answer since the date: not "ran out"
+        (-1, False, True, True, None),  # renewed by the registry, waiting for the payment
+        (20, True, False, True, Severity.CRITICAL),  # being taken away whatever the date
     ],
 )
-def test_each_severity_step(days: int, stop: bool, renew: bool, severity: Severity | None) -> None:
+def test_each_severity_step(
+    days: int, stop: bool, renew: bool, after: bool, severity: Severity | None
+) -> None:
     expires = NOW + timedelta(days=days)
-    found, text = judge(expires, stop, renew, NOW, 14)
+    found, text = judge(expires, stop, renew, NOW, 14, after)
     assert found is severity
     assert (text == "") is (severity is None)
 
@@ -50,6 +54,12 @@ def test_dates_and_nonsense_from_outside_never_raise() -> None:
     assert parse_date("2027-01-11T05:00:00.5+01:00") == datetime(2027, 1, 11, 4, 0, 0, 500000, UTC)
     assert parse_date("2027-01-11") == datetime(2027, 1, 11, tzinfo=UTC)  # no offset: UTC
     assert parse_date(["2027-01-11"]) is None
+    far = judge(datetime(2031, 8, 30, tzinfo=UTC), False, False, NOW, 14, True)
+    assert far == (None, "")  # far away: no text at all
+    later = judge(
+        NOW - timedelta(days=1), False, False, datetime(2031, 8, 30, tzinfo=UTC), 14, True
+    )
+    assert "ran out on 31 Dec 2026" in later[1]
     assert parse_date("2027-13-45T00:00:00Z") is None
     assert read_answer([1, 2]) == (None, False, False)
     assert read_answer({"events": "x", "status": 5}) == (None, False, False)
@@ -221,3 +231,62 @@ def test_a_meta_row_that_is_not_what_we_wrote_is_dropped() -> None:
     assert domains._load("[" * 100_000) == domains.State()
     good = json.dumps({"names": {"example.org": {"expires": "2027-03-01T00:00:00+00:00"}}})
     assert domains._load(good).names["example.org"].expires == "2027-03-01T00:00:00+00:00"
+
+
+async def test_a_name_past_its_date_is_asked_at_once_and_is_major_until_a_later_answer(
+    registries: Any,
+) -> None:
+    store = Store(":memory:")
+    _answer(registries, "example.org", "2027-01-01T06:00:00Z")
+    [first] = await _detector(["example.org"], store, datetime(2026, 12, 28, tzinfo=UTC)).check()
+    assert first.severity is Severity.MINOR
+    # The date has passed and the answer is older than it: asked at once, and the registry fails.
+    registries.routes["/rdap/domain/example.org"] = (500, "{}", {})
+    [second] = await _detector(["example.org"], store, datetime(2027, 1, 1, 7, tzinfo=UTC)).check()
+    assert len(_domain_hits(registries)) == 2
+    assert second.status is SignalStatus.FAILING and second.severity is Severity.MAJOR
+    assert "should have run out on 1 Jan" in second.message
+
+
+async def test_a_name_the_registry_drops_keeps_its_date_and_runs_out(registries: Any) -> None:
+    store = Store(":memory:")
+    _answer(registries, "example.org", "2027-01-02T00:00:00Z")
+    await _detector(["example.org"], store, NOW).check()
+    registries.routes.pop("/rdap/domain/example.org")  # now the registry answers 404
+    found = _detector(["example.org"], store, datetime(2027, 1, 2, 13, tzinfo=UTC))
+    [dropped] = await found.check()
+    assert dropped.status is SignalStatus.FAILING and dropped.severity is Severity.CRITICAL
+    assert "ran out on 2 Jan" in dropped.message
+    assert found.why["example.org"] == "the registry does not know this name any more"
+
+
+async def test_a_name_never_answered_keeps_its_reason_until_an_answer(registries: Any) -> None:
+    store = Store(":memory:")
+    registries.routes["/rdap/domain/example.org"] = (500, "{}", {})
+    await _detector(["example.org"], store).check()
+    later = _detector(["example.org"], store, NOW + timedelta(minutes=30))
+    assert await later.check() == []  # not asked again this soon
+    assert later.why["example.org"] == "the registry did not answer: it is asked again later"
+
+
+async def test_each_answer_is_kept_before_the_next_name_is_asked(registries: Any) -> None:
+    store = Store(":memory:")
+    _answer(registries, "example.org", "2027-03-01T04:00:00Z")
+    names = ["example.org", "www.example.org"]
+
+    async def stopped_on_the_second(url: str) -> tuple[int, object]:
+        if "/domain/www.example.org" in url:
+            raise asyncio.CancelledError()  # the monitor is stopped in the middle of a check
+        return await get_json(url)
+
+    first = DomainsDetector(
+        DomainsSettings(names=names), store, get=stopped_on_the_second, now=lambda: NOW
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await first.check()
+    await _detector(names, store).check()
+    # the restart asks the name that was not answered yet, and does not ask the first one again
+    assert _domain_hits(registries)[1:] == [
+        "/rdap/domain/www.example.org",
+        "/rdap/domain/example.org",
+    ]
