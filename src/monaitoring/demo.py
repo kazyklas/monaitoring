@@ -112,6 +112,7 @@ SERVICES = [
 GROUPS = {"nas": "Devices", "printer": "Devices"}
 DNS_NAMES = ["example.org"]
 PUBLIC_NAMES = ["home.example.org"]
+DOMAIN_NAMES = ["example.org"]
 GPU = "NVIDIA GeForce RTX 3060"
 MUTED = "probe:syncthing"
 CERT = "nas.example.org:443"
@@ -508,6 +509,7 @@ def config(server: ServerConfig) -> Config:
             "detectors": {
                 "dns": {"names": DNS_NAMES},
                 "network": {"public_names": PUBLIC_NAMES},
+                "domains": {"names": DOMAIN_NAMES},
                 "resources": {"disks": ["/", "/srv/backup", "/srv/photos"]},
             },
             "notify_rules": {
@@ -1044,6 +1046,7 @@ class DemoMonitor(Monitor):
             "dns": f"1 name: {DNS_NAMES[0]}",
             "network": "the default route and the internet through enp3s0",
             "public_name": f"1 name: {PUBLIC_NAMES[0]}",
+            "domains": f"1 name: {DOMAIN_NAMES[0]}",
             "disks": "/, /srv/backup, /srv/photos",
             "storage": "1 RAID array, errors of 2 file systems",
             "drives": "3 drives",

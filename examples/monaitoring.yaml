@@ -134,6 +134,9 @@
 #  #  ignore: ["*-backup"]
 #  #  memory_limit_percent: 95   # near its own memory limit for 5 minutes; 0: off
 #  #tls:       { warn_days: 14 }
+##       A domain name you own. It is asked once a day at its registry, and you are warned
+##       14 days before it runs out. Nothing is asked while names is empty. See the websites page.
+#  #domains:   { names: [example.org] }
 #  #accounts:  { enabled: false }
 ##       A message about a new user or administrator (/etc/passwd, /etc/group). On by default.
 #  #logins:    { enabled: true, known: [] }   # off by default

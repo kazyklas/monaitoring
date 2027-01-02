@@ -49,6 +49,7 @@ CANNOT = {
     "pressure": "check swap and system pressure",
     "network": "check the network",
     "publicname": "check whether names point to this home",
+    "domains": "check when domain names run out",
     "journal": "check the system log for errors",
     "journal-watch": "check that the system log can be read",
     "containers": "check the containers",

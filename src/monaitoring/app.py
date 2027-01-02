@@ -90,6 +90,7 @@ from .detectors.crashes import TTL_S as CRASHES_TTL_S
 from .detectors.crashes import CrashesDetector
 from .detectors.devices import Devices
 from .detectors.dns import DnsDetector
+from .detectors.domains import DomainsDetector
 from .detectors.drives import DrivesDetector, DriveView
 from .detectors.gpu import GpuDetector
 from .detectors.http_probe import HttpProbeDetector, is_web
@@ -276,6 +277,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     PressureDetector,
     NetworkDetector,
     PublicNameDetector,
+    DomainsDetector,
     JournalDetector,
     JournalWatchDetector,
     ContainerDetector,
@@ -1025,6 +1027,8 @@ class Monitor:
                     det.network, det.dns.public_resolvers, self.store, outside=outside
                 )
             )
+        if det.domains.enabled and det.domains.names:  # nothing is asked without a name
+            self.detectors.append(DomainsDetector(det.domains, self.store))
         elif self.missing_config is None:  # defaults for a lost folder forget nothing
             publicname.forget(self.store)
         if det.journal.enabled and self.journal.available:

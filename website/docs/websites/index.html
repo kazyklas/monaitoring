@@ -128,6 +128,19 @@
         </section>
 
         <section>
+          <h2 id="domain-names">A domain name that runs out</h2>
+          <p>monaitoring asks the public registry once a day when each name you own runs out. Write the names under <code>detectors.domains.names</code>:</p>
+<div class="code"><pre data-lang="yaml">detectors:
+  domains:
+    names: [example.org]</pre></div>
+          <p>You are warned 14 days before the date, and again in the last 3 days. A name that has run out, or that the registry takes away, is critical. A name past its date is major until the registry answers after that date, because some registries renew on the last day.</p>
+          <p>Check at your provider that it renews by itself.</p>
+          <p>Only the name is sent, to the registry of its ending.</p>
+          <p>These endings tell the date: .com, .org, .net, .info, .dev, .app, .xyz, .uk, .cz and .fr. A .nl or .pl name is asked, but gets no date. Other endings, such as .de or .eu, have no server, and the page says so.</p>
+          <p>A <code>www.</code> name is asked without its first part.</p>
+        </section>
+
+        <section>
           <h2 id="probe-headers">A page that needs a token</h2>
           <p>Put the headers into a file that monaitoring may read, one in each line, and name the file:</p>
 <div class="code"><pre data-lang="yaml">probes:

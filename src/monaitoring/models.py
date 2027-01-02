@@ -301,6 +301,8 @@ LOGIN_SOURCE = "logins"
 ACCOUNT_SOURCE = "accounts"  # new users and new administrator rights
 # "Does my name still point to my home?" (detectors/publicname.py)
 PUBLIC_NAME_SOURCE = "address"
+# "When does a domain name I own run out?" (detectors/domains.py)
+DOMAIN_SOURCE = "domain"
 # Services of normal users (detectors/user_units.py). A source of its own: the system's
 # systemd must never be asked about them.
 USER_UNIT_SOURCE = "systemd-user"
@@ -321,6 +323,11 @@ def has_happened(incident: Incident) -> bool:
 def is_public_name(incident: Incident) -> bool:
     """Whether an incident is about a name that does not point to this home."""
     return incident.fingerprint.startswith(f"{PUBLIC_NAME_SOURCE}|")
+
+
+def is_domain_name(incident: Incident) -> bool:
+    """Whether an incident is about a domain name that runs out (detectors/domains.py)."""
+    return incident.fingerprint.startswith(f"{DOMAIN_SOURCE}|")
 
 
 def is_power_failure(incident: Incident) -> bool:
@@ -344,6 +351,7 @@ def asks_no_model(incident: Incident) -> bool:
         or is_power_failure(incident)
         or has_happened(incident)
         or is_public_name(incident)  # its addresses are private
+        or is_domain_name(incident)  # the message says what to do; a model adds nothing
     )
 
 

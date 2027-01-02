@@ -303,6 +303,9 @@ links:
               <tr><td colspan="3"><b>detectors.tls</b></td></tr>
               <tr><td><code>interval_s</code></td><td><code>6h</code></td><td>Time between checks. <code>1m</code> to <code>30d</code>. Keep it shorter than <code>warn_days</code>.</td></tr>
               <tr><td><code>warn_days</code></td><td><code>14</code></td><td>Days before expiry that open an incident. 1 to 3650.</td></tr>
+              <tr><td colspan="3"><b>detectors.domains</b></td></tr>
+              <tr><td><code>names</code></td><td><code>[]</code></td><td>Domain names you own, up to 50. Each is asked once a day. Nothing is asked while it is empty. See <a href="/docs/websites/#domain-names">domain names</a>.</td></tr>
+              <tr><td><code>warn_days</code></td><td><code>14</code></td><td>Days before a name runs out that open a minor problem. 1 to 3650.</td></tr>
               <tr><td colspan="3"><b>detectors.network</b></td></tr>
               <tr><td><code>enabled</code></td><td><code>true</code></td><td>Watch the internet connection, the cable, the default route and the VPN interfaces.</td></tr>
               <tr><td><code>interval_s</code></td><td><code>60s</code></td><td>Time between checks while all is fine. While the connection fails it is 15 s. <code>1s</code> to <code>7d</code>.</td></tr>

@@ -527,6 +527,43 @@ def _public_names(m: Monitor) -> dict[str, Any]:
     return _is(state, detail, reason=reason, fix=fix)
 
 
+def _domains(m: Monitor) -> dict[str, Any]:
+    cfg = m.config.detectors.domains
+    if not cfg.enabled:
+        return _off("detectors.domains.enabled")
+    if not cfg.names:
+        return _is(
+            "unset",
+            reason="No domain name is checked for its end date.",
+            fix="Write your names under detectors.domains.names.",
+        )
+    if _failed(m, "domains"):
+        return _broken()
+    found = _detector(m, "domains")
+    if found is None or not found.checked:
+        return _is("starting")
+    count = _count(len(cfg.names), "name")
+    detail = f"{count}: {_names(cfg.names, 'name')}" if _WITH_NAMES.get() else count
+    reasons = list(dict.fromkeys(found.why.values()))
+    if found.silent:
+        reasons.append("No answer from the registry for 7 days.")
+    if not reasons:
+        return _is("watching", detail)
+    none_watched = len(found.why) == len(cfg.names) and not found.silent
+    reason = " ".join(reasons)
+    if (
+        none_watched and set(found.why) <= found.undated
+    ):  # no date from the registry: nothing is broken
+        return _is(
+            "unset",
+            detail,
+            reason,
+            "Write the end date into your calendar: this registry tells it to nobody.",
+        )
+    fix = "Leave out the names that cannot be watched, or check the internet connection."
+    return _is("failing" if none_watched else "watching", detail, reason, fix)
+
+
 def _vpn(m: Monitor) -> dict[str, Any]:
     """Tailscale and the tunnels, with what is left to do about them."""
     det = m.config.detectors
@@ -1136,6 +1173,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "dns": ("DNS", "#cfg-detectors", False, _dns),
     "network": ("Network", "#cfg-detectors", False, _network),
     "public_name": ("Public name", "#public-name", False, _public_names),
+    "domains": ("Domain names", "#domain-names", False, _domains),
     "vpn": ("VPN", "#vpn", False, _vpn),
     "disks": ("Disks", "#cfg-detectors", False, _disks),
     "storage": ("RAID and file systems", "#raid", False, _storage),
@@ -1170,6 +1208,7 @@ DETECTOR_AREAS = {
     "sensors": ("sensors",),
     "tls": ("certificates",),
     "network": ("network", "public_name", "vpn"),
+    "domains": ("domains",),
     "vpn": ("vpn",),
     "journal": ("log",),
     "containers": ("containers",),

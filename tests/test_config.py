@@ -73,6 +73,18 @@ def test_13_detector_sections_are_consistent() -> None:
     assert config.detectors.systemd.enabled is True
 
 
+def test_domains_detector_defaults_names_and_bounds() -> None:
+    cfg = parse_config({}).detectors.domains
+    assert (cfg.enabled, cfg.names, cfg.warn_days) == (True, [], 14)
+    names = parse_config({"detectors": {"domains": {"names": ["Example.ORG.", "example.org"]}}})
+    assert names.detectors.domains.names == ["example.org"]
+    with pytest.raises(ConfigError):
+        parse_config({"detectors": {"domains": {"names": ["https://example.org/"]}}})
+    many = [f"host{i}.test" for i in range(51)]
+    with pytest.raises(ConfigError):
+        parse_config({"detectors": {"domains": {"names": many}}})
+
+
 def test_pressure_detector_defaults_and_bounds() -> None:
     cfg = parse_config({}).detectors.pressure
     assert (cfg.enabled, cfg.memory_percent, cfg.memory_for_s, cfg.swap) == (True, 10, 180, True)
