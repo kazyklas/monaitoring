@@ -458,6 +458,10 @@ PATTERN_KEEP = timedelta(days=35)  # weekly and monthly jobs must stay known
 PATTERNS_PER_SOURCE = 500
 PATTERNS_KEPT = 20_000
 LEARNING_STARTED = "journal_learning_started"  # in `meta`
+SYSTEM_IMAGE = "system_image"  # in `meta`: {"version", "boot", "seen"} of the booted image
+SYSTEM_IMAGE_CHANGES = "system_image_changes"  # in `meta`: [[boot time, old, new], ...]
+SYSTEM_IMAGE_KEPT = 10
+_PUT_META = "INSERT INTO meta VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value"
 SIGNAL_LOG_REFRESH = timedelta(hours=1)
 # The problems that the owner said something about; small, and both sides have an index.
 _ANSWERED = (
@@ -2941,6 +2945,35 @@ class Store:
                 (name, value),
             )
 
+    def note_system_image(
+        self, version: str, boot: str, booted: datetime | None, now: datetime
+    ) -> bool:
+        """Remember the version of the image that this boot runs. Called at every start. The
+        first version ever is only remembered. Another version after another boot is a change,
+        dated at the boot time; the same boot writes nothing. True when a change was recorded."""
+        with self._tx() as c:  # one transaction: a crash cannot record the change twice
+            last = _json_object(self.meta(SYSTEM_IMAGE) or "{}")
+            if last.get("boot") == boot:
+                return False
+            changed = bool(last) and last.get("version") != version
+            if changed:
+                changes = _json_list(self.meta(SYSTEM_IMAGE_CHANGES) or "[]")
+                changes.append([_ts(booted or now), last.get("version"), version])
+                value = json.dumps(changes[-SYSTEM_IMAGE_KEPT:])
+                c.execute(_PUT_META, (SYSTEM_IMAGE_CHANGES, value))
+            seen = {"version": version, "boot": boot, "seen": _ts(now)}
+            c.execute(_PUT_META, (SYSTEM_IMAGE, json.dumps(seen)))
+        return changed
+
+    def system_image_changes(self) -> list[tuple[datetime, str, str]]:
+        """The newest changes of the booted image, oldest first: (boot time, old, new)."""
+        out: list[tuple[datetime, str, str]] = []
+        for row in _json_list(self.meta(SYSTEM_IMAGE_CHANGES) or "[]"):
+            with suppress(TypeError, ValueError):  # a damaged entry is left out
+                when, old, new = row
+                out.append((datetime.fromisoformat(when), str(old), str(new)))
+        return out
+
     def learning_started(self) -> datetime | None:
         return _dt(self.meta(LEARNING_STARTED))
 
@@ -3550,6 +3583,14 @@ def _json_object(raw: str) -> dict[str, Any]:
     except ValueError:  # a damaged row must not stop the sync
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _json_list(raw: str) -> list[Any]:
+    try:
+        value = json.loads(raw)
+    except ValueError:  # a damaged row must not stop the start
+        return []
+    return value if isinstance(value, list) else []
 
 
 def _split(script: str) -> list[str]:

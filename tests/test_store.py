@@ -696,3 +696,41 @@ def test_v3_database_migrates_and_keeps_notifications(tmp_path: Path) -> None:
     )
     due = store.due_notifications(utcnow())
     assert {r.incident_id for r in due} == {1, None}
+
+
+def test_a_new_image_after_a_boot_is_a_change_dated_at_the_boot(tmp_path: Path) -> None:
+    db = tmp_path / "m.db"
+    first = datetime(2026, 12, 20, 7, tzinfo=UTC)
+    booted = datetime(2026, 12, 27, 7, 5, tzinfo=UTC)
+    store = Store(db)
+    assert not store.note_system_image("43.1", "boot-a", first, first)  # the first look
+    assert not store.note_system_image("43.1", "boot-a", first, first)  # a start in the same boot
+    assert store.note_system_image("43.2", "boot-b", booted, booted + timedelta(minutes=9))
+    store.close()
+    store = Store(db)  # a restart of the process keeps the change
+    assert store.system_image_changes() == [(booted, "43.1", "43.2")]
+    assert store.note_system_image("43.1", "boot-c", booted, booted)  # a rollback is a change too
+    store.close()
+
+
+def test_only_the_newest_ten_image_changes_are_kept(tmp_path: Path) -> None:
+    store = Store(tmp_path / "m.db")
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    for n in range(12):  # the first one only remembers, so eleven changes are made
+        at = start + timedelta(days=n)
+        store.note_system_image(f"v{n}", f"boot-{n}", at, at)
+    changes = store.system_image_changes()
+    assert len(changes) == 10
+    assert [new for _, _, new in changes] == [f"v{n}" for n in range(2, 12)]
+    store.close()
+
+
+@pytest.mark.parametrize("damaged", ["{", '[["not a time", "a", "b"], 5]'])
+def test_a_damaged_image_record_does_not_stop_the_start(tmp_path: Path, damaged: str) -> None:
+    store = Store(tmp_path / "m.db")
+    store.set_meta(store_mod.SYSTEM_IMAGE_CHANGES, damaged)
+    store.set_meta(store_mod.SYSTEM_IMAGE, "{")
+    now = datetime(2026, 12, 27, 7, tzinfo=UTC)
+    assert not store.note_system_image("43.1", "boot-a", now, now)  # the first look again
+    assert store.system_image_changes() == []
+    store.close()
