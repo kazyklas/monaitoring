@@ -1,0 +1,660 @@
+"""Your own checks (checks.py): the config, result files and values of exporters."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from monaitoring.config import ChecksConfig, NotifyRules, parse_config
+from monaitoring.detectors import checkfiles
+from monaitoring.detectors.checks import ChecksDetector
+from monaitoring.engine import Engine
+from monaitoring.models import Severity, Signal, SignalStatus
+from monaitoring.promtext import FormatError, parse_selector, read_samples, select
+from monaitoring.references import check_references
+from monaitoring.store import Store
+
+WATCH = {
+    "name": "water tank",
+    "prometheus": "http://ntfy.test:9100/metrics",
+    "metric": 'tank_level_percent{tank="roof"}',
+}
+
+
+def _watch(**extra: object) -> dict[str, object]:
+    return {**WATCH, **extra}
+
+
+def test_watch_reads_time_and_severity_defaults() -> None:
+    config = parse_config({"checks": {"watch": [_watch(below=20, **{"for": "10m"})]}})
+    entry = config.checks.watch[0]
+    assert (entry.hold_s, entry.severity, entry.below) == (600, "major", 20)
+    assert parse_config({}).checks == ChecksConfig()
+
+
+def test_watch_needs_exactly_one_comparison() -> None:
+    with pytest.raises(ValidationError, match="exactly one of above, below or equals"):
+        ChecksConfig.model_validate({"watch": [_watch(below=20, above=30)]})
+
+
+def test_watch_refuses_a_broken_metric_and_a_password() -> None:
+    with pytest.raises(ValidationError, match="one metric with its labels"):
+        ChecksConfig.model_validate({"watch": [_watch(metric="tank{level=20}", below=1)]})
+    with pytest.raises(ValidationError, match="without a user name or password"):
+        url = "http://user:secret@ntfy.test:9100/metrics"
+        ChecksConfig.model_validate({"watch": [_watch(prometheus=url, below=1)]})
+
+
+def test_names_are_one_short_line_and_unique() -> None:
+    with pytest.raises(ValidationError, match="at most 80 characters"):
+        ChecksConfig.model_validate({"watch": [_watch(name="x" * 81, below=1)]})
+    with pytest.raises(ValidationError, match="control characters"):
+        ChecksConfig.model_validate({"watch": [_watch(name="a\nb", below=1)]})
+    with pytest.raises(ValidationError, match="duplicate check name"):
+        ChecksConfig.model_validate({"watch": [_watch(below=1), _watch(below=2)]})
+
+
+def test_dir_must_be_absolute() -> None:
+    with pytest.raises(ValidationError, match="absolute path"):
+        ChecksConfig.model_validate({"dir": "checks.d"})
+
+
+def test_selector_reads_name_and_labels() -> None:
+    selector = parse_selector('tank_level_percent{tank="roof", zone="a\\"b"}')
+    assert selector.name == "tank_level_percent"
+    assert dict(selector.labels) == {"tank": "roof", "zone": 'a"b'}
+    with pytest.raises(FormatError):
+        parse_selector("tank{tank=roof}")
+
+
+def test_page_values_nan_inf_and_labels_in_any_order() -> None:
+    page = (
+        "# HELP tank_level_percent level\n"
+        "# TYPE tank_level_percent gauge\n"
+        'tank_level_percent{zone="a", tank="roof"} 17.5 1700000000000\n'
+        'tank_level_percent{tank="cellar"} NaN\n'
+        'tank_level_percent{tank="pool"} +Inf\n'
+    )
+    samples = read_samples(page)
+    roof = select(samples, parse_selector('tank_level_percent{tank="roof"}'))
+    assert [s.value for s in roof] == [17.5]
+    assert len(select(samples, parse_selector("tank_level_percent"))) == 3
+    with pytest.raises(FormatError, match="no line of the page"):
+        read_samples("tank_level_percent abc\n")
+
+
+def test_odd_lines_are_skipped_and_the_others_are_read() -> None:
+    page = (
+        'tank_level_percent{tank="roof"} 17 # {trace_id="abc"} 17 1700000000\n'
+        'tank_level_percent{tank="a"} 1.5 1700000000.5\n'
+        'tank_level_percent{tank="b"}\t-Inf\n'
+        'tank_level_percent{tank="c"} nan\n'
+        "this line is odd\n"
+    )
+    samples = read_samples(page)
+    assert [s.labels["tank"] for s in samples] == ["roof", "a", "b", "c"]
+    assert (samples[0].value, samples[1].value, samples[2].value) == (17.0, 1.5, -math.inf)
+    assert math.isnan(samples[3].value)
+
+
+def test_an_empty_page_is_valid_and_a_page_of_no_samples_is_not() -> None:
+    assert read_samples("# HELP x y\n\n") == []
+    with pytest.raises(FormatError):
+        read_samples("<html><body>Not found</body></html>\n")
+
+
+# Result files (checkfiles.py, checks.py). The clock of the detector is fixed, the files
+# get their modification time from it, so that no test waits for a real age.
+NOW = 1_800_000_000.0
+
+
+def _folder(tmp_path: Path, **watch: object) -> tuple[Path, ChecksDetector]:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    config = ChecksConfig.model_validate({"dir": str(folder), "watch": [watch] if watch else []})
+    return folder, ChecksDetector(config, tmp_path / "state", now=lambda: NOW)
+
+
+def _write(folder: Path, file: str, doc: object, age_s: float = 0) -> Path:
+    path = folder / file
+    path.write_text(json.dumps(doc) if not isinstance(doc, str) else doc)
+    os.utime(path, (NOW - age_s, NOW - age_s))
+    return path
+
+
+async def test_result_file_says_ok_or_failing(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(
+        folder,
+        "tape.json",
+        {
+            "name": "tape drive",
+            "status": "failing",
+            "message": "needs cleaning",
+            "severity": "minor",
+            "valid_for": "2h",
+        },
+    )
+    _write(folder, "pool.json", {"name": "pool", "status": "ok"})
+    by_subject = {s.subject: s for s in await detector.check()}
+    assert by_subject["tape drive"].status == SignalStatus.FAILING
+    assert (by_subject["tape drive"].message, by_subject["tape drive"].severity) == (
+        "needs cleaning",
+        Severity.MINOR,
+    )
+    assert by_subject["pool"].status == SignalStatus.OK
+
+
+async def test_old_result_is_no_result_failure(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "tape.json", {"name": "tape drive", "status": "ok", "valid_for": "2h"}, 3 * 3600)
+    [signal] = [s for s in await detector.check() if s.subject == "tape drive"]
+    assert (signal.status, signal.message.split(";")[0]) == (
+        SignalStatus.FAILING,
+        "no result for 3 h",
+    )
+
+
+async def test_broken_file_alarms_after_two_looks_and_never_shows_content(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "half.json", '{"name": "secret-pw-123", "stat')
+    assert [s for s in await detector.check() if s.subject.startswith("file ")] == []
+    [signal] = [s for s in await detector.check() if s.subject.startswith("file ")]
+    assert (signal.subject, signal.severity) == ("file half.json", Severity.MINOR)
+    assert "secret-pw-123" not in signal.message and "not valid JSON" in signal.message
+
+
+async def test_unsafe_files_are_not_read(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "real.json", {"name": "real", "status": "ok"})
+    os.symlink(folder / "real.json", folder / "link.json")
+    _write(folder, "big.json", '{"name": "big", "message": "' + "x" * 70_000 + '"}')
+    _write(folder, "open.json", {"name": "open", "status": "failing"})
+    os.chmod(folder / "open.json", 0o666)
+    await detector.check()
+    reasons = {s.subject: s.message for s in await detector.check() if s.subject.startswith("file")}
+    assert "link" in reasons["file link.json"] and "64 KiB" in reasons["file big.json"]
+    assert "others can write it" in reasons["file open.json"]
+    assert "open" not in {s.subject for s in await detector.check()}
+
+
+async def test_each_broken_file_gets_the_advice_for_its_own_reason(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "real.json", {"name": "real", "status": "ok"})
+    os.symlink(folder / "real.json", folder / "link.json")
+    _write(folder, "open.json", {"name": "open", "status": "failing"})
+    os.chmod(folder / "open.json", 0o666)
+    _write(folder, "half.json", '{"name": "half", "stat')
+    await detector.check()
+    messages = {
+        s.subject: s.message for s in await detector.check() if s.subject.startswith("file")
+    }
+    assert "write a real file" in messages["file link.json"]
+    assert "chmod o-w" in messages["file open.json"]
+    assert "new name, then move it" in messages["file half.json"]
+    assert "new name" not in messages["file link.json"]
+
+
+async def test_deleted_file_ends_without_recovered(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    path = _write(folder, "tape.json", {"name": "tape drive", "status": "failing", "message": "x"})
+    await detector.check()
+    path.unlink()
+    signals = await detector.check()
+    assert not any(s.subject == "tape drive" and s.status == SignalStatus.OK for s in signals)
+    assert detector.not_watched("check:tape drive") is not None
+
+
+async def test_before_first_look_nothing_is_ended(tmp_path: Path) -> None:
+    _, detector = _folder(tmp_path)
+    assert detector.not_watched("check:tape drive") is None
+
+
+async def test_unreadable_folder_says_and_ends_nothing(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "tape.json", {"name": "tape drive", "status": "failing", "message": "x"})
+    await detector.check()
+    os.chmod(folder, 0o777)
+    assert await detector.check() == []
+    assert detector.not_watched("check:tape drive") is None
+    os.chmod(folder, 0o755)
+
+
+async def test_missing_folder_is_silence(tmp_path: Path) -> None:
+    detector = ChecksDetector(ChecksConfig(dir=tmp_path / "none"), tmp_path, now=lambda: NOW)
+    assert await detector.check() == []
+
+
+async def test_config_name_wins_over_a_file(tmp_path: Path) -> None:
+    folder, detector = _folder(
+        tmp_path, name="tape drive", prometheus="http://ntfy.test/m", metric="x", below=1
+    )
+    _write(folder, "tape.json", {"name": "tape drive", "status": "failing", "message": "x"})
+    assert [s for s in await detector.check() if s.subject == "tape drive"] == []
+
+
+async def test_redaction_comes_before_the_cut(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    detector = ChecksDetector(
+        ChecksConfig(dir=folder),
+        tmp_path,
+        redact=lambda t: t.replace("hunter2", "***"),
+        now=lambda: NOW,
+    )
+    _write(folder, "pw.json", {"name": "pw", "status": "failing", "message": "login hunter2"})
+    [signal] = [s for s in await detector.check() if s.subject == "pw"]
+    assert "hunter2" not in signal.message and "login" in signal.message
+
+
+async def test_a_look_reads_at_most_200_files(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    for number in range(201):
+        _write(folder, f"c{number:03}.json", {"name": f"c{number:03}", "status": "ok"})
+    subjects = {s.subject for s in await detector.check()}
+    assert "c199" in subjects and "c200" not in subjects
+
+
+# Exporters: a real small HTTP server answers the page (the fixture `exporter`).
+class _Page(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path.startswith("/broken"):  # a second path of the same server, no answer
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = self.server.body.encode()  # type: ignore[attr-defined]
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def exporter() -> Iterator[ThreadingHTTPServer]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Page)
+    server.body = 'tank_level_percent{tank="roof"} 17\n'  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _url(server: ThreadingHTTPServer) -> str:
+    return f"http://127.0.0.1:{server.server_address[1]}/metrics"
+
+
+def _exporter_check(
+    tmp_path: Path, url: str, times: list[float], hold: str = "2m"
+) -> ChecksDetector:
+    """A detector that watches `water tank` (below 20 for 2 min). `times[0]` is its clock."""
+    config = ChecksConfig.model_validate(
+        {
+            "dir": str(tmp_path / "none"),
+            "watch": [
+                {
+                    "name": "water tank",
+                    "prometheus": url,
+                    "metric": 'tank_level_percent{tank="roof"}',
+                    "below": 20,
+                    "for": hold,
+                }
+            ],
+        }
+    )
+    return ChecksDetector(
+        config, tmp_path, client=httpx.AsyncClient(), now=lambda: NOW, clock=lambda: times[0]
+    )
+
+
+def _tank(signals: list[Signal]) -> list[Signal]:
+    return [s for s in signals if s.subject == "water tank"]
+
+
+async def test_value_is_told_after_its_time_and_ends_after_its_time_in_range(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    assert _tank(await detector.check()) == []  # first look: the value is out of range
+    times[0] = 120
+    [told] = _tank(await detector.check())
+    assert (told.status, told.message) == (
+        SignalStatus.FAILING,
+        "is 17, below 20 for 2 min; check the value at its source",
+    )
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times[0] = 240
+    assert (
+        _tank(await detector.check())[0].status == SignalStatus.FAILING
+    )  # not yet in range for 2 min
+    times[0] = 360
+    assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]
+
+
+async def test_short_dip_is_no_alarm(tmp_path: Path, exporter: ThreadingHTTPServer) -> None:
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    await detector.check()
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times[0] = 60
+    await detector.check()
+    exporter.body = 'tank_level_percent{tank="roof"} 17\n'  # type: ignore[attr-defined]
+    times[0] = 120
+    assert all(s.status == SignalStatus.OK for s in _tank(await detector.check()))
+
+
+async def test_after_a_start_a_good_value_is_not_recovered_at_once(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    assert _tank(await detector.check()) == []
+    times[0] = 120
+    assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]
+
+
+async def test_address_that_does_not_answer_is_one_incident(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    url = _url(exporter)
+    exporter.shutdown()
+    exporter.server_close()
+    times = [0.0]
+    detector = _exporter_check(tmp_path, url, times)
+    seen: list[Signal] = []
+    for look in range(3):
+        times[0] = 60.0 * look
+        seen = await detector.check()
+    assert _tank(seen) == []  # the checks of the address say nothing meanwhile
+    assert detector.down_subjects == [f"exporter 127.0.0.1:{exporter.server_address[1]}"]
+    [down] = [
+        s for s in seen if s.subject.startswith("exporter ") and s.status == SignalStatus.FAILING
+    ]
+    port = exporter.server_address[1]
+    assert (down.subject, down.status) == (f"exporter 127.0.0.1:{port}", SignalStatus.FAILING)
+
+
+async def test_several_matches_are_a_problem_after_three_looks(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    exporter.body = (  # type: ignore[attr-defined]
+        'tank_level_percent{tank="roof", zone="a"} 17\n'
+        'tank_level_percent{tank="roof", zone="b"} 17\n'
+    )
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times)
+    for look in range(2):
+        times[0] = 60.0 * look
+        assert _tank(await detector.check()) == []
+    times[0] = 120
+    [problem] = _tank(await detector.check())
+    assert (problem.status, problem.message) == (
+        SignalStatus.FAILING,
+        "matches 2 values, write more labels",
+    )
+
+
+class _Open:
+    """The open problems of the store, as far as the check uses them."""
+
+    def __init__(self, keys: list[str]) -> None:
+        self.keys = keys
+
+    def active_failing_keys(self, prefix: str) -> list[tuple[int, str, str]]:
+        return [(n, key, key.removeprefix("check:")) for n, key in enumerate(self.keys, 1)]
+
+
+async def test_gone_file_is_closed_without_recovered_also_after_a_start(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    closed: list[tuple[int, str, str, str]] = []
+    store = _Open(["check:tape drive"])
+    config = ChecksConfig(dir=folder)
+    detector = ChecksDetector(
+        config,
+        tmp_path,
+        now=lambda: NOW,
+        store=store,  # type: ignore[arg-type]
+        close=lambda *args: closed.append(args),
+    )
+    assert await detector.check() == []  # the first look after a start closes what is gone
+    assert [c[1] for c in closed] == ["check:tape drive"] and "gone" in closed[0][3]
+
+
+def test_a_folder_of_results_that_is_not_there_yet_is_a_hint(tmp_path: Path) -> None:
+    config = parse_config({"checks": {"dir": str(tmp_path / "not-yet")}})
+    levels = [p.level for p in check_references(config) if p.key == "checks.dir"]
+    assert levels == ["hint"]
+
+
+async def test_recovered_after_five_minutes_even_with_a_long_for(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    times = [0.0]
+    detector = _exporter_check(tmp_path, _url(exporter), times, hold="1d")
+    await detector.check()
+    times[0] = 86400  # a day later the value is still out of range: failing
+    assert _tank(await detector.check())[0].status == SignalStatus.FAILING
+    exporter.body = 'tank_level_percent{tank="roof"} 25\n'  # type: ignore[attr-defined]
+    times[0] = 86460
+    await detector.check()
+    times[0] = 86460 + 300  # in range for 5 minutes: recovered, not a day later
+    assert [s.status for s in _tank(await detector.check())] == [SignalStatus.OK]
+
+
+async def test_each_address_is_its_own_problem_and_the_path_stays_out(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    # Two addresses on one host:port: the first answers, the second does not answer.
+    config = ChecksConfig.model_validate(
+        {
+            "dir": str(tmp_path / "none"),
+            "watch": [
+                {
+                    "name": "water tank",
+                    "prometheus": _url(exporter),
+                    "metric": 'tank_level_percent{tank="roof"}',
+                    "below": 20,
+                    "for": "1m",
+                },
+                {
+                    "name": "pump",
+                    "prometheus": _url(exporter).replace("/metrics", "/broken"),
+                    "metric": "pump_on",
+                    "below": 1,
+                    "for": "1m",
+                },
+            ],
+        }
+    )
+    times = [0.0]
+    detector = ChecksDetector(
+        config, tmp_path, client=httpx.AsyncClient(), now=lambda: NOW, clock=lambda: times[0]
+    )
+    seen: list[Signal] = []
+    for look in range(3):
+        times[0] = 60.0 * look
+        seen = await detector.check()
+    assert [s for s in seen if s.subject == "water tank"][0].status == SignalStatus.FAILING
+    [down] = [
+        s for s in seen if s.subject.startswith("exporter ") and s.status == SignalStatus.FAILING
+    ]
+    port = exporter.server_address[1]
+    assert down.subject == f"exporter 127.0.0.1:{port} (2)"
+    healthy = [s.status for s in seen if s.subject == f"exporter 127.0.0.1:{port}"]
+    assert healthy == [SignalStatus.OK]  # the other path of the same host still answers
+    assert "broken" not in down.subject + down.message
+
+
+def test_a_name_of_the_detectors_own_problems_is_refused_in_config() -> None:
+    with pytest.raises(ValidationError, match="cannot start with"):
+        ChecksConfig.model_validate({"watch": [_watch(name="exporter 10.0.0.1:9", below=1)]})
+
+
+async def test_a_result_file_with_such_a_name_is_broken(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "x.json", {"name": "file x.json", "status": "ok"})
+    await detector.check()
+    [signal] = [s for s in await detector.check() if s.subject == "file x.json"]
+    assert (signal.status, signal.severity) == (SignalStatus.FAILING, Severity.MINOR)
+    assert "starts with" in signal.message
+
+
+async def test_a_second_file_with_the_same_name_is_broken_after_two_looks(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    _write(folder, "a.json", {"name": "tape drive", "status": "ok"})
+    _write(folder, "b.json", {"name": "tape drive", "status": "failing", "message": "x"})
+    assert not any(s.subject == "file b.json" for s in await detector.check())
+    [signal] = [s for s in await detector.check() if s.subject == "file b.json"]
+    assert "name of another check" in signal.message
+
+
+def test_an_unreadable_folder_says_why(tmp_path: Path) -> None:
+    folder = tmp_path / "open"
+    folder.mkdir()
+    os.chmod(folder, 0o777)
+    assert checkfiles.look(folder, NOW, str).reason == checkfiles.OTHERS_WRITE
+    os.chmod(folder, 0o755)
+
+
+async def test_a_changing_message_is_one_incident_and_one_notification(tmp_path: Path) -> None:
+    folder, detector = _folder(tmp_path)
+    engine = Engine(Store(tmp_path / "monaitoring.db"), NotifyRules())
+    pushed: list[str] = []
+    for text in ("read error 1", "read error 2", "read error 3"):
+        _write(folder, "tape.json", {"name": "tape drive", "status": "failing", "message": text})
+        for signal in await detector.check():
+            if signal.subject == "tape drive":
+                pushed += [event.kind.value for event in engine.process(signal) if event.notify]
+    assert len(engine.store.list_incidents()) == 1
+    assert len(pushed) == 1
+
+
+# "What is watched" (coverage.py): the real Monitor, as in test_coverage.py.
+from .test_coverage import by_id, check_all, make_config, watching  # noqa: E402
+
+
+async def test_area_says_why_the_folder_cannot_be_read(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    os.chmod(folder, 0o777)
+    async with watching(make_config(tmp_path)) as monitor:
+        await check_all(monitor)
+        area = by_id(monitor)["checks"]
+    os.chmod(folder, 0o755)
+    assert (area.state, "others can write" in area.reason) == ("no_access", True)
+
+
+async def test_area_says_no_results_yet_without_a_folder(tmp_path: Path) -> None:
+    async with watching(make_config(tmp_path)) as monitor:
+        await check_all(monitor)
+        area = by_id(monitor)["checks"]
+    assert (area.state, area.reason) == ("unset", "No results yet.")
+
+
+async def test_area_counts_the_broken_files(tmp_path: Path) -> None:
+    folder = tmp_path / "checks.d"
+    folder.mkdir()
+    _write(folder, "ok.json", {"name": "pool", "status": "ok"})
+    _write(folder, "half.json", '{"name": ')
+    async with watching(make_config(tmp_path)) as monitor:
+        await check_all(monitor)
+        await check_all(monitor)  # a broken file is told after two looks
+        area = by_id(monitor)["checks"]
+    assert (area.state, area.reason) == ("failing", "1 result file cannot be read.")
+
+
+async def test_evidence_of_a_check_has_its_message_age_limit_and_value(
+    tmp_path: Path, exporter: ThreadingHTTPServer
+) -> None:
+    from monaitoring.evidence import Collector
+    from monaitoring.models import utcnow
+
+    from .test_evidence import Journal, Units
+
+    folder, detector = _folder(tmp_path)
+    _write(
+        folder,
+        "tape.json",
+        {"name": "tape drive", "status": "failing", "message": "needs cleaning", "valid_for": "2h"},
+    )
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    for signal in await detector.check():
+        if signal.subject == "tape drive":
+            [event] = engine.process(signal)
+    collector = Collector(
+        parse_config({}),
+        store,
+        journal=Journal(10),  # type: ignore[arg-type]
+        units=Units(),
+        checks=lambda: detector,
+    )  # type: ignore[arg-type]
+    parts = await collector.collect(event.incident, utcnow())
+    assert "needs cleaning" in parts["own_check"] and "valid for 2 h" in parts["own_check"]
+
+
+async def test_the_token_of_an_exporter_address_is_in_no_log_incident_or_evidence(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from monaitoring.evidence import Collector
+    from monaitoring.models import utcnow
+
+    from .test_evidence import Journal, Units
+
+    token = "TOKEN" + "x" * 20
+    config = ChecksConfig.model_validate(
+        {
+            "dir": str(tmp_path / "none"),
+            "watch": [
+                {
+                    "name": "water tank",
+                    "prometheus": f"http://127.0.0.1:9/metrics?token={token}",
+                    "metric": "tank",
+                    "below": 1,
+                }
+            ],
+        }
+    )
+    store = Store(":memory:")
+    engine = Engine(store, NotifyRules())
+    detector = ChecksDetector(
+        config,
+        tmp_path,
+        client=httpx.AsyncClient(),
+        now=lambda: NOW,
+        clock=lambda: 0.0,
+        store=store,
+    )
+    seen: list[Signal] = []
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(3):
+            seen = await detector.check()
+    [down] = [s for s in seen if s.status == SignalStatus.FAILING]
+    [event] = engine.process(down)
+    collector = Collector(
+        parse_config({}),
+        store,
+        journal=Journal(10),  # type: ignore[arg-type]
+        units=Units(),
+        checks=lambda: detector,
+    )  # type: ignore[arg-type]
+    parts = await collector.collect(event.incident, utcnow())
+    texts = [caplog.text, str(seen), str(store.list_incidents()), " ".join(parts.values())]
+    assert not any(token in text for text in texts)

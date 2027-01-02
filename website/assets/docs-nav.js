@@ -19,7 +19,8 @@ window.DOCS_NAV = [
     ["/docs/disks/", "Disks and drives"],
     ["/docs/hardware/", "Hardware"],
     ["/docs/containers/", "Containers and images"],
-    ["/docs/jobs/", "Jobs and backups"]
+    ["/docs/jobs/", "Jobs and backups"],
+    ["/docs/own-checks/", "Your own checks"]
   ]],
   ["Alerts", [
     ["/docs/alerts/", "How alerts behave"],

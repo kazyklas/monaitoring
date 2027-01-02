@@ -154,6 +154,7 @@ PARTS = (
     "nixos_config",
     "signals",
     "job",
+    "own_check",
     "storage",
     "previous_boot",
     "account_log",
@@ -174,6 +175,12 @@ PARTS = (
 
 # "2026-12-22T11:42:01+0100 host unit[1234]: message" -> "unit: message"
 _JOURNAL_PREFIX = re.compile(r"^\S+\s+\S+\s+(?P<ident>[^\s\[:]+)(?:\[\d+\])?:\s?")
+
+
+class CheckNotes(Protocol):
+    """What the checks of the config say about one of their subjects (detectors/checks.py)."""
+
+    def evidence_for(self, subject: str) -> str | None: ...
 
 
 class UnitProps(Protocol):
@@ -463,6 +470,7 @@ class Collector:
         disks: DiskWalker | None = None,
         gpu: Callable[[], Awaitable[list[str]]] | None = None,
         jobs: Jobs | None = None,
+        checks: Callable[[], CheckNotes | None] | None = None,
         storage: StorageReader | None = None,
         drives: Callable[[], list[str]] | None = None,
         history: History | None = None,
@@ -476,6 +484,7 @@ class Collector:
         self.power = power
         self.machines = machines
         self.jobs = jobs
+        self.checks = checks
         self.storage = storage
         self.drives = drives
         self.usage = usage
@@ -564,6 +573,7 @@ class Collector:
             ),
             "signals": self._async(lambda: self._signals(incident)),
             "job": self._async(lambda: self._jobs(subjects, now)),
+            "own_check": self._async(lambda: self._own_checks(subjects)),
             "storage": lambda: self._storage(incident, signals, now),
             "previous_boot": lambda: self._previous_boot(signals),
             "account_log": lambda: self._account_log(signals),
@@ -1418,6 +1428,17 @@ class Collector:
             return f"## {name}\n{info}\n\n" + "\n".join(logs)
 
         return read
+
+    def _own_checks(self, subjects: list[tuple[str, str, Any]]) -> str:
+        """What each of your own checks says: its last message or value, its age and its limit."""
+        notes = self.checks() if self.checks is not None else None
+        if notes is None:
+            return ""
+        blocks = []
+        for key, subject, _ in subjects:
+            if key.startswith("check:") and (note := notes.evidence_for(subject)):
+                blocks.append(f"## {subject}\n{note}")
+        return "\n\n".join(blocks)
 
     def _jobs(self, subjects: list[tuple[str, str, Any]], now: datetime) -> str:
         """For each job in the incident: its numbers, its last runs and the output."""

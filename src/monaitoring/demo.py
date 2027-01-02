@@ -1069,6 +1069,7 @@ class DemoMonitor(Monitor):
             "vpn": "Tailscale, wg0",
             "machines": "3 virtual machines",
             "jobs": "3 jobs",
+            "checks": "4 result files; 2 exporter values",
         }
         # What is not set up says the same words as on a real computer.
         other = {

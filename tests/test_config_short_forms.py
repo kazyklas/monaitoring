@@ -87,6 +87,7 @@ ENTRIES: dict[str, dict[str, Any]] = {
     "NotifierConfig": {"type": "ntfy", "url": "https://ntfy.test/" + TOKEN},
     "AppConfig": {"name": "a", "token": TOKEN},
     "JobConfig": {"name": "a"},
+    "WatchedValue": {"name": "a", "prometheus": "http://a.test/m", "metric": "t", "below": 1},
     "ProviderConfig": {"model": "a"},
     "PlannedPause": {"time": "03:00-04:30"},
 }

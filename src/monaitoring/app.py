@@ -84,6 +84,7 @@ from .detectors import (
 from .detectors.accounts import META as ACCOUNTS_META
 from .detectors.accounts import TTL_S as ACCOUNTS_TTL_S
 from .detectors.accounts import AccountsDetector
+from .detectors.checks import ChecksDetector
 from .detectors.containers import ContainerDetector
 from .detectors.crashes import SOURCE as CRASHES_SOURCE
 from .detectors.crashes import TTL_S as CRASHES_TTL_S
@@ -296,6 +297,7 @@ DETECTOR_CLASSES: tuple[type, ...] = (
     LoginsDetector,
     AccountsDetector,
     JobsDetector,
+    ChecksDetector,
 )
 CONFIGURED = "configured"  # in the details of a report
 ROUTE_KEPT_S = 24 * 3600  # a website that a proxy no longer lists is kept this long
@@ -511,6 +513,7 @@ class Monitor:
             )
         self.discovery = Discovery(config.discovery, client)
         self.detectors: list[Detector] = []
+        self.checks_detector: ChecksDetector | None = None  # built below; for the evidence
         self.log_reads: list[LogRead] = []  # filled by the detectors that read the journal
         self.unit_scan: UnitScanDetector | None = None
         self.container_check: ContainerDetector | None = None
@@ -561,6 +564,7 @@ class Monitor:
             unverified=self.unverified_client,
             listeners=self.refresh_listeners,
             jobs=self.jobs,
+            checks=lambda: self.checks_detector,
             history=self.history,
             upkeep=self.upkeep_lines,
             power=self.power_lines,
@@ -1141,6 +1145,16 @@ class Monitor:
                 image=in_image(),
             )
             self.detectors.append(self.updates)
+        # Your own checks: a folder that is not there is silence, so it is cheap to add.
+        self.checks_detector = ChecksDetector(
+            self.config.checks,
+            self.config.server.state_dir,
+            client=self.client,
+            redact=self.redact,
+            store=self.store,
+            close=self._close_quietly,
+        )
+        self.detectors.append(self.checks_detector)
         # Last: it needs no source that could be missing.
         self.detectors.append(JobsDetector(self.jobs, self.close_gone_jobs))
 

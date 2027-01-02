@@ -407,6 +407,12 @@ class _Check:
         if server.themes_dir is not None:
             self.folder(("server", "themes_dir"), server.themes_dir)
 
+    def own_checks(self) -> None:
+        """A folder that is not there yet is normal: result files may come later."""
+        folder = self.config.checks.dir
+        if folder is not None:
+            self.folder(("checks", "dir"), folder, missing="hint")
+
     def auth(self) -> None:
         auth = self.config.auth
         for field in type(auth).model_fields:
@@ -1052,6 +1058,7 @@ def check_references(
             check.models,
             check.redact,
             check.other,
+            check.own_checks,
             check.checks,
         ]
     for part in parts:

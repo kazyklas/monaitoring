@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from . import gpu_sysfs
 from .aiuse import next_day
 from .containers import denied_advice
+from .detectors.checkfiles import advice_for
 from .detectors.machines import socket_exists
 from .detectors.publicname import FIXES, OFFLINE
 from .detectors.user_units import MOST_OPEN
@@ -1194,6 +1195,58 @@ def _heartbeat(m: Monitor) -> dict[str, Any]:
     return _is("watching", f"a ping every {cfg.interval_s:g} s")
 
 
+CHECKS_FIX = (
+    "Make the checks folder a real folder, owned by root or this service, not writable by others."
+)
+
+
+def _checks(m: Monitor) -> dict[str, Any] | None:
+    det = _detector(m, "checks")
+    if det is None:
+        return None
+    if _failed(m, "checks"):
+        return _broken()
+    if det.folder_state == "starting":
+        return _is("starting")
+    if det.folder_state == "unreadable":
+        return _is(
+            "no_access",
+            reason=f"The checks folder cannot be read: {det.folder_reason}.",
+            fix=CHECKS_FIX,
+        )
+    down = det.down_subjects
+    if down:
+        names = _names(
+            [s.removeprefix("exporter ") for s in down], "exporter address", "exporter addresses"
+        )
+        count = _count(len(down), "exporter address", "exporter addresses")
+        verb = "does" if len(down) == 1 else "do"
+        return _is(
+            "failing",
+            names,
+            reason=f"{count} {verb} not give values.",
+            fix="Check that the exporter runs at that address; its checks wait until it answers.",
+        )
+    broken = det.broken_files
+    if broken:
+        names = _names(list(broken), "result file")
+        return _is(
+            "failing",
+            names,
+            reason=f"{_count(len(broken), 'result file')} cannot be read.",
+            fix=advice_for(broken.values()),
+        )
+    if not det.watch and det.answered == 0:
+        return _is(
+            "unset",
+            reason="No results yet.",
+            fix="Write a result file into the checks folder, or add checks to the config.",
+        )
+    results = _count(det.answered, "result file") if det.answered else "no results yet"
+    values = _count(len(det.watch), "exporter value") if det.watch else ""
+    return _is("watching", "; ".join(part for part in (results, values) if part))
+
+
 # id -> (title, docs anchor, who is told, how it is)
 AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None]]] = {
     "services": ("Services (systemd)", "#detectors", False, _services),
@@ -1221,6 +1274,7 @@ AREAS: dict[str, tuple[str, str, bool, Callable[[Monitor], dict[str, Any] | None
     "power": ("Battery backup", "#ups", False, _power),
     "upkeep": ("Clock, restart and end of support", "#upkeep", False, _upkeep),
     "jobs": ("Backups and other jobs", "#jobs", False, _jobs),
+    "checks": ("Your own checks", "#own-checks", False, _checks),
     "ai": ("AI explanations", "#providers", True, _ai),
     "messages": ("Messages", "#notifiers", True, _messages),
     "heartbeat": ("Heartbeat", "#cfg-other", True, _heartbeat),
