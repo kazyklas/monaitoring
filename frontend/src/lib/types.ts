@@ -818,3 +818,45 @@ export interface HostHistory {
   days: number;
   series: HistorySeries[];
 }
+
+/** One check of the Checks page: from the config file (`from: "file"`) or the dashboard. */
+export interface CheckEntry {
+  id: number | null;
+  from: "file" | "dashboard";
+  kind: "probe" | "dns";
+  name: string;
+  url?: string;
+  entry?: Record<string, unknown>;
+  used: boolean;
+  why: string;
+  has_headers?: boolean;
+  by?: string;
+  changed?: string;
+}
+
+export interface CheckChange {
+  id: number;
+  ts: string;
+  by: string;
+  what: "added" | "changed" | "removed";
+  kind: "probe" | "dns";
+  name: string;
+  old: Record<string, unknown> | null;
+  new: Record<string, unknown> | null;
+  undone: boolean;
+}
+
+export interface CheckList {
+  editable: boolean;
+  limit: number;
+  checks: CheckEntry[];
+  changes: CheckChange[];
+}
+
+export interface CheckTest {
+  works: boolean;
+  status: number | null;
+  ms: number | null;
+  reason: string;
+  certificate_until: string | null;
+}

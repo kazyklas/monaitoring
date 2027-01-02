@@ -910,6 +910,12 @@ class DemoMonitor(Monitor):
         self.outbox = _Outbox(notifier_names(cfg.notify))  # type: ignore[assignment]
         self.checks = DashboardChecks(cfg, store)
         self.checks.load()
+        if not store.list_dashboard_checks():  # two, so that the page has what to show
+            when = at or utcnow()
+            wiki = {"name": "wiki", "url": "https://wiki.example.org/"}
+            store.add_dashboard_check("probe", "wiki", wiki, "admin", when)
+            store.add_dashboard_check("dns", "example.org", {"name": "example.org"}, "admin", when)
+            self.checks.refresh()
         # A test of a check never leaves the demo: every answer is made up.
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(_demo_answer))
         self.unverified_client = self.client
