@@ -725,6 +725,21 @@ def _public_name(entry: str) -> str:
     return name
 
 
+class DomainsDetector(_Section):
+    """Expiry of the domain names that the owner writes, as the public registry tells it."""
+
+    enabled: bool = True
+    # Each name is a question to a registry outside, once a day. Nothing is asked while empty.
+    names: Annotated[list[str], Words] = Field(default_factory=list, max_length=50)
+    # Minor this many days before a name runs out, the same as for certificates.
+    warn_days: int = Field(default=14, ge=1, le=MAX_RETENTION_DAYS)
+
+    @field_validator("names")
+    @classmethod
+    def _names(cls, entries: list[str]) -> list[str]:
+        return list(dict.fromkeys(_public_name(entry) for entry in entries))
+
+
 class NetworkDetector(_Section):
     """Internet, default route, cable, and optionally that VPN interfaces are up."""
 
@@ -937,6 +952,7 @@ class DetectorsConfig(_Section):
     sensors: SensorsDetector = Field(default_factory=SensorsDetector)
     tls: TlsDetector = Field(default_factory=TlsDetector)
     network: NetworkDetector = Field(default_factory=NetworkDetector)
+    domains: DomainsDetector = Field(default_factory=DomainsDetector)
     journal: JournalDetector = Field(default_factory=JournalDetector)
     containers: ContainersDetector = Field(default_factory=ContainersDetector)
     upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
