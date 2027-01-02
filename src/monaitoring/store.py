@@ -2957,7 +2957,7 @@ class Store:
                 return False
             changed = bool(last) and last.get("version") != version
             if changed:
-                changes = json.loads(self.meta(SYSTEM_IMAGE_CHANGES) or "[]")
+                changes = _json_list(self.meta(SYSTEM_IMAGE_CHANGES) or "[]")
                 changes.append([_ts(booted or now), last.get("version"), version])
                 value = json.dumps(changes[-SYSTEM_IMAGE_KEPT:])
                 c.execute(_PUT_META, (SYSTEM_IMAGE_CHANGES, value))
@@ -2967,8 +2967,12 @@ class Store:
 
     def system_image_changes(self) -> list[tuple[datetime, str, str]]:
         """The newest changes of the booted image, oldest first: (boot time, old, new)."""
-        raw = json.loads(self.meta(SYSTEM_IMAGE_CHANGES) or "[]")
-        return [(datetime.fromisoformat(when), old, new) for when, old, new in raw]
+        out: list[tuple[datetime, str, str]] = []
+        for row in _json_list(self.meta(SYSTEM_IMAGE_CHANGES) or "[]"):
+            with suppress(TypeError, ValueError):  # a damaged entry is left out
+                when, old, new = row
+                out.append((datetime.fromisoformat(when), str(old), str(new)))
+        return out
 
     def learning_started(self) -> datetime | None:
         return _dt(self.meta(LEARNING_STARTED))
@@ -3579,6 +3583,14 @@ def _json_object(raw: str) -> dict[str, Any]:
     except ValueError:  # a damaged row must not stop the sync
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _json_list(raw: str) -> list[Any]:
+    try:
+        value = json.loads(raw)
+    except ValueError:  # a damaged row must not stop the start
+        return []
+    return value if isinstance(value, list) else []
 
 
 def _split(script: str) -> list[str]:

@@ -723,3 +723,14 @@ def test_only_the_newest_ten_image_changes_are_kept(tmp_path: Path) -> None:
     assert len(changes) == 10
     assert [new for _, _, new in changes] == [f"v{n}" for n in range(2, 12)]
     store.close()
+
+
+@pytest.mark.parametrize("damaged", ["{", '[["not a time", "a", "b"], 5]'])
+def test_a_damaged_image_record_does_not_stop_the_start(tmp_path: Path, damaged: str) -> None:
+    store = Store(tmp_path / "m.db")
+    store.set_meta(store_mod.SYSTEM_IMAGE_CHANGES, damaged)
+    store.set_meta(store_mod.SYSTEM_IMAGE, "{")
+    now = datetime(2026, 12, 27, 7, tzinfo=UTC)
+    assert not store.note_system_image("43.1", "boot-a", now, now)  # the first look again
+    assert store.system_image_changes() == []
+    store.close()
