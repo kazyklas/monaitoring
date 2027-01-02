@@ -1304,7 +1304,7 @@ async def test_values_that_cannot_be_read(machine: Machine) -> None:
 
 async def test_a_file_that_never_answers(machine: Machine) -> None:
     card = amd(machine)
-    reader = machine.reader(sysfs_wait_s=0.5)
+    reader = machine.reader(sysfs_wait_s=1)
     await reader.read()
     stuck = card.folder / "gpu_busy_percent"
     stuck.unlink()

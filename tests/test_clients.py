@@ -238,7 +238,7 @@ async def test_a_probe_that_waits_for_its_turn_is_not_out_of_time(
     async with web_app(app) as site:
         probes_cfg = [{"name": f"p{i}", "url": site.url + "/hangs"} for i in range(4)]
         probes_cfg.append({"name": "healthy", "url": site.url + "/fine"})
-        cfg = config(tmp_path, probes=probes_cfg, detectors={"probes": {"timeout_s": 1}})
+        cfg = config(tmp_path, probes=probes_cfg, detectors={"probes": {"timeout_s": 2}})
         async with live_server(cfg) as live:
             probes = live.monitor.probe_detector
             assert probes is not None

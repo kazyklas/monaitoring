@@ -896,6 +896,30 @@ async def test_alerts_survive_a_multi_hour_notifier_outage() -> None:
     assert sent == ["x"]
 
 
+async def test_giving_up_is_visible_in_health(tmp_path: Path) -> None:
+    from monaitoring.app import create_app
+    from monaitoring.engine import EventKind
+
+    cfg = Config(
+        server=ServerConfig(state_dir=tmp_path, allowed_hosts=["test"]),
+        notify=[NotifierConfig(type="webhook", url="http://hook.example/x")],  # type: ignore[arg-type]
+        notify_rules=NotifyRules(delivery_ttl_s=3600),
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    app = create_app(cfg, start_background=False, store=Store(":memory:"), http_client=client)
+    async with app.router.lifespan_context(app):
+        m = app.state.monitor
+        await m.emit(signal_at())
+        for minute in range(0, 130, 5):
+            await m.outbox.deliver_pending(datetime.now(UTC) + timedelta(minutes=minute))
+        tr = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=tr, base_url="http://test") as c:
+            health = (await c.get("/api/health")).json()
+    assert health["status"] == "degraded"
+    assert health["notifications_failed"] == 1
+    assert EventKind.OPENED  # silence unused import
+
+
 async def test_secret_urls_never_reach_last_error_or_the_public_api() -> None:
     from monaitoring.engine import EventKind
 
