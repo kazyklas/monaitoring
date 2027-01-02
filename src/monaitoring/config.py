@@ -940,6 +940,23 @@ class VpnDetector(_Section):
         return {name: list(dict.fromkeys(e.strip() for e in v)) for name, v in value.items()}
 
 
+class MachinesDetector(_Section):
+    """Virtual machines: libvirt, through `virsh --readonly`. Off until switched on, because
+    a question can wake a sleeping libvirt."""
+
+    libvirt: bool = False
+    # The connection of virsh. Its test driver (`test:///path/to/file.xml`) is for tests.
+    uri: str = Field(default="qemu:///system", max_length=300)
+    ignore: Annotated[list[str], Words] = Field(default_factory=list)  # machine names, fnmatch
+
+    @field_validator("uri")
+    @classmethod
+    def _uri(cls, value: str) -> str:
+        if "://" not in value or any(c.isspace() for c in value):
+            raise ValueError("write a libvirt address such as qemu:///system, without spaces")
+        return value
+
+
 class DetectorsConfig(_Section):
     probes: ProbesDetector = Field(default_factory=ProbesDetector)
     dns: DnsDetector = Field(default_factory=DnsDetector)
@@ -955,6 +972,7 @@ class DetectorsConfig(_Section):
     domains: DomainsDetector = Field(default_factory=DomainsDetector)
     journal: JournalDetector = Field(default_factory=JournalDetector)
     containers: ContainersDetector = Field(default_factory=ContainersDetector)
+    machines: MachinesDetector = Field(default_factory=MachinesDetector)
     upkeep: UpkeepDetector = Field(default_factory=UpkeepDetector)
     logins: LoginsDetector = Field(default_factory=LoginsDetector)
     accounts: AccountsDetector = Field(default_factory=AccountsDetector)
