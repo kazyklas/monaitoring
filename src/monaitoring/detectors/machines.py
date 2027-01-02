@@ -410,7 +410,8 @@ class MachineDetector:
                 _, shown = memory.opened.pop(uuid)
                 out.append(self._signal(shown, shown, SignalStatus.OK))
         memory.up = sorted(up | {u for u in memory.up if u not in answered and u in uuids})
-        memory.started = sorted(started)[:MAX_MACHINES]
+        # Only machines that are still listed: the list stays at most MAX_MACHINES long.
+        memory.started = sorted(u for u in started if u in uuids)
         return out
 
     def _problem(self, kind: str, name: str) -> Signal:
