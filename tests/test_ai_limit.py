@@ -624,6 +624,8 @@ def test_an_older_database_gets_the_table(tmp_path: Path) -> None:
     path = tmp_path / "m.db"
     store = Store(path)
     with store._tx() as c:
+        c.execute("DROP TABLE dashboard_check_changes")  # v25
+        c.execute("DROP TABLE dashboard_checks")  # v25
         c.execute("DROP TABLE ai_use")
         c.execute("DROP TABLE job_runs")
         c.execute("DROP TABLE jobs")

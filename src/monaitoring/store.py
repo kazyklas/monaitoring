@@ -2073,10 +2073,16 @@ class Store:
                 c.execute("DELETE FROM dashboard_checks WHERE id=?", (current["id"],))
             elif row["what"] == "changed":
                 # The entry holds its name, so a renamed check gets its old name back.
-                c.execute(
-                    "UPDATE dashboard_checks SET name=?, entry=?, changed=?, by_whom=? WHERE id=?",
-                    (str(old["name"]), json.dumps(old), _ts(now), by, current["id"]),
-                )
+                try:
+                    c.execute(
+                        "UPDATE dashboard_checks SET name=?, entry=?, changed=?, by_whom=?"
+                        " WHERE id=?",
+                        (str(old["name"]), json.dumps(old), _ts(now), by, current["id"]),
+                    )
+                except sqlite3.IntegrityError:
+                    raise ValueError(
+                        "Another check has the old name now, so the change cannot be undone."
+                    ) from None
             else:  # removed: it comes back as it was
                 try:
                     c.execute(

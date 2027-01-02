@@ -314,8 +314,10 @@ class DashboardChecks:
     def undo(self, actor: str, now: datetime) -> None:
         self._allowed()
         last = self.store.list_dashboard_changes(1)
-        if last and not last[0].undone and last[0].what != "added":
-            if self._file_has(last[0].kind, last[0].name):
+        if last and not last[0].undone:
+            # A rename gives back the old name, which the file may have taken since.
+            names = {last[0].name, str((last[0].old or {}).get("name", ""))} - {""}
+            if any(self._file_has(last[0].kind, name) for name in names):
                 raise CheckError("The config file has this name now, so it cannot be undone.", 409)
         try:
             self.store.undo_dashboard_change(actor, now)

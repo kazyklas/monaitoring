@@ -917,7 +917,7 @@ class DemoMonitor(Monitor):
             store.add_dashboard_check("dns", "example.org", {"name": "example.org"}, "admin", when)
             self.checks.refresh()
         # A test of a check never leaves the demo: every answer is made up.
-        self.client = httpx.AsyncClient(transport=httpx.MockTransport(_demo_answer))
+        self.client = new_client(transport=httpx.MockTransport(_demo_answer))
         self.unverified_client = self.client
         self.redaction = Redactor  # type: ignore[assignment]
         self.bus = EventBus()
