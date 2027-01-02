@@ -1440,7 +1440,7 @@ class Store:
         self, key: str, until: datetime, by: str | None = None, severity: Severity | None = None
     ) -> None:
         """`severity` is how bad the thing was when it was muted (see `severity_of_key`); None for
-        a healthy thing, whose mute then never ends."""
+        a healthy thing, whose mute then lasts its full time."""
         with self._tx() as c:
             c.execute(
                 "INSERT INTO mutes(key, until, by, severity) VALUES (?,?,?,?)"
